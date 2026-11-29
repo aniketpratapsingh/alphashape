@@ -15,6 +15,12 @@
 namespace alphashape::ortho {
 namespace {
 
+/// Colour reads that landed outside the camera's image crop since the last
+/// reset. Test-only, like the occlusion counter: a correct crop box makes it 0,
+/// and a tile store that reads the wrong crop would otherwise be invisible.
+/// Declared here (before sample_rgb) because the sampler increments it.
+std::atomic<std::uint64_t> g_out_of_crop_reads{0};
+
 /// Bilinear DEM height at the plane-frame point (x, y), nodata-aware: nodata
 /// neighbours are dropped and the remaining weights renormalised. Returns
 /// `nodata` when nothing valid contributes, or the point is off the grid (the
@@ -186,16 +192,48 @@ std::pair<double, double> sensor_dimensions(const OrthoCamera& camera) {
 /// exact: a full-resolution coordinate u maps to the decoded coordinate u/scale,
 /// because decoded pixel j (the mean of full-resolution pixels [j*scale,
 /// (j+1)*scale)) has its centre at full-resolution u = (j + 0.5) * scale.
-void sample_rgb(const Image& image, double u, double v, double scale, std::uint8_t out[3]) {
+/// `origin_x/y` are the decoded-pixel position of `image`'s top-left pixel
+/// inside the whole decoded frame (OrthoCamera::image_origin_x/y): a crop is
+/// read at the decoded coordinate minus the origin. A read that lands outside
+/// the crop is clamped to the crop's edge, exactly as a read outside the whole
+/// image is clamped to the image's edge; a correct crop box never asks for one.
+/// `is_crop` says whether `image` is a crop at all, and `frame_w`/`frame_h` are
+/// the whole decoded frame's size, so a read the crop clamps but the frame would
+/// not (a genuine crop miss) is counted while a read at the frame's own edge is
+/// not.
+void sample_rgb(const Image& image, double u, double v, double scale, std::uint8_t out[3],
+                int origin_x = 0, int origin_y = 0, bool is_crop = false, int frame_w = 0,
+                int frame_h = 0) {
     const int w = image.width();
     const int h = image.height();
     const int ch = image.channels();
-    const double xc = u / scale - 0.5;
-    const double yc = v / scale - 0.5;
+    const double xc = u / scale - 0.5 - static_cast<double>(origin_x);
+    const double yc = v / scale - 0.5 - static_cast<double>(origin_y);
     const int x0 = static_cast<int>(std::floor(xc));
     const int y0 = static_cast<int>(std::floor(yc));
     const double fx = xc - static_cast<double>(x0);
     const double fy = yc - static_cast<double>(y0);
+    // A crop read that lands outside the crop is a silent wrong colour (it is
+    // clamped to the crop's edge). Count it so a too-small crop box is visible.
+    // The bilinear support is the 2x2 block at (x0, y0). A read is a crop MISS
+    // only when the crop clamps it to a different pixel than the whole frame
+    // would: a read at the frame's own edge (the crop's edge coincides with the
+    // frame's) clamps identically either way, so it is not a miss and is not
+    // counted. With a correct box (padded past every pixel the block reads) the
+    // count is exactly 0.
+    if (is_crop && frame_w > 0 && frame_h > 0) {
+        const auto clamps_differently = [](int c, int origin, int crop_extent, int frame_extent) {
+            const int crop_clamped = std::clamp(c, 0, crop_extent - 1) + origin;
+            const int frame_clamped = std::clamp(c + origin, 0, frame_extent - 1);
+            return crop_clamped != frame_clamped;
+        };
+        if (clamps_differently(x0, origin_x, w, frame_w) ||
+            clamps_differently(x0 + 1, origin_x, w, frame_w) ||
+            clamps_differently(y0, origin_y, h, frame_h) ||
+            clamps_differently(y0 + 1, origin_y, h, frame_h)) {
+            g_out_of_crop_reads.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     for (int c = 0; c < 3; ++c) {
         const int channel = (ch >= 3) ? c : 0;  // grey replicates to RGB
         double acc = 0.0;
@@ -443,6 +481,14 @@ std::uint64_t occlusion_sample_count() {
 
 void reset_occlusion_sample_count() {
     g_occlusion_samples.store(0, std::memory_order_relaxed);
+}
+
+std::uint64_t out_of_crop_read_count() {
+    return g_out_of_crop_reads.load(std::memory_order_relaxed);
+}
+
+void reset_out_of_crop_read_count() {
+    g_out_of_crop_reads.store(0, std::memory_order_relaxed);
 }
 
 void SurfaceSample::sample_colour(const Image& image, double scale, std::uint8_t out[3]) const {
@@ -782,6 +828,89 @@ TileBounds camera_footprint_bounds(
     return bounds;
 }
 
+ImageCropBox camera_image_crop_box(const RasterGrid& out_grid, const OrthoCamera& camera,
+                                   int decoded_width, int decoded_height, double lowest_height,
+                                   double highest_height, int samples, int pad_pixels) {
+    ImageCropBox box;
+    if (decoded_width <= 0 || decoded_height <= 0 || out_grid.width <= 0 ||
+        out_grid.height <= 0 || samples < 2) {
+        return box;
+    }
+    const auto [iw, ih] = sensor_dimensions(camera);
+    if (!(iw > 0.0) || !(ih > 0.0)) {
+        return box;
+    }
+    const double scale = camera.image_scale > 0.0 ? camera.image_scale : 1.0;
+    double params[kCalibrationParamCount];
+    calibration_params(camera.calibration, params);
+
+    // The window's ground footprint, sampled on a grid at both heights. The
+    // projection is the rectifier's own: plane_to_local, then the pose, then the
+    // calibration's forward model. A point that fails to project (behind the
+    // camera, or the model undefined) is skipped; if NOTHING projects the box is
+    // empty and the caller falls back to the whole frame.
+    //
+    // `lowest_height`/`highest_height` are PLANE heights (the same frame as the
+    // grid's x/y). Each ground point is built in the plane frame and mapped
+    // through plane_to_local here, exactly as the rectifier maps the cell it is
+    // about to read, so the projection matches the rectifier's own.
+    double min_u = std::numeric_limits<double>::infinity();
+    double max_u = -std::numeric_limits<double>::infinity();
+    double min_v = min_u;
+    double max_v = max_u;
+    bool any = false;
+    const double east = out_grid.origin_x +
+                        static_cast<double>(out_grid.width) * out_grid.pixel_size_x;
+    const double south = out_grid.origin_y -
+                         static_cast<double>(out_grid.height) * out_grid.pixel_size_y;
+    for (int j = 0; j < samples; ++j) {
+        const double fy = static_cast<double>(j) / static_cast<double>(samples - 1);
+        const double y = out_grid.origin_y + (south - out_grid.origin_y) * fy;
+        for (int i = 0; i < samples; ++i) {
+            const double fx = static_cast<double>(i) / static_cast<double>(samples - 1);
+            const double x = out_grid.origin_x + (east - out_grid.origin_x) * fx;
+            for (const double z : {lowest_height, highest_height}) {
+                if (!std::isfinite(z)) {
+                    continue;
+                }
+                const Eigen::Vector3d P(x, y, z);
+                const Eigen::Vector3d posed = camera.plane_to_local ? camera.plane_to_local(P) : P;
+                const Eigen::Vector3d p_cam = camera.R * posed + camera.t;
+                double pixel[2] = {0.0, 0.0};
+                const double p_cam_arr[3] = {p_cam.x(), p_cam.y(), p_cam.z()};
+                if (!try_project_point(camera.calibration.type, camera.calibration.width,
+                                       camera.calibration.height, params, p_cam_arr, pixel)) {
+                    continue;
+                }
+                if (!std::isfinite(pixel[0]) || !std::isfinite(pixel[1])) {
+                    continue;
+                }
+                min_u = std::min(min_u, pixel[0]);
+                max_u = std::max(max_u, pixel[0]);
+                min_v = std::min(min_v, pixel[1]);
+                max_v = std::max(max_v, pixel[1]);
+                any = true;
+            }
+        }
+    }
+    if (!any) {
+        return box;
+    }
+    // Full-resolution pixel coordinates -> decoded pixels, then pad. The pad
+    // covers the bilinear support (one decoded pixel each side) plus the caller's
+    // safety margin, so a pixel the rectifier reads is inside the box.
+    const double pad = static_cast<double>(std::max(0, pad_pixels));
+    const double dx0 = min_u / scale - pad;
+    const double dy0 = min_v / scale - pad;
+    const double dx1 = max_u / scale + pad;
+    const double dy1 = max_v / scale + pad;
+    box.x0 = std::clamp(static_cast<int>(std::floor(dx0)), 0, decoded_width);
+    box.y0 = std::clamp(static_cast<int>(std::floor(dy0)), 0, decoded_height);
+    box.x1 = std::clamp(static_cast<int>(std::ceil(dx1)), 0, decoded_width);
+    box.y1 = std::clamp(static_cast<int>(std::ceil(dy1)), 0, decoded_height);
+    return box;
+}
+
 OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
                        const RasterGrid& out_grid, const OrthoCamera& camera,
                        int camera_index, double occlusion_tolerance, bool crop,
@@ -1028,7 +1157,9 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
 
             // -- colour -----------------------------------------------------
             std::uint8_t rgb[3];
-            sample_rgb(image, u, v, camera.image_scale, rgb);
+            sample_rgb(image, u, v, camera.image_scale, rgb, camera.image_origin_x,
+                       camera.image_origin_y, camera.image_is_crop, camera.image_frame_width,
+                       camera.image_frame_height);
             const std::size_t cell =
                 static_cast<std::size_t>(row) * static_cast<std::size_t>(width) +
                 static_cast<std::size_t>(col);

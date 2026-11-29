@@ -20,6 +20,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "base/platform/env.hpp"
 #include "base/platform/memory.hpp"
 #include "common/algorithm/elevation/dem_builder.hpp"
 #include "common/algorithm/elevation/interpolate.hpp"
@@ -31,6 +32,7 @@
 #include "common/algorithm/ortho/gain.hpp"
 #include "common/algorithm/ortho/ghosting.hpp"
 #include "common/algorithm/ortho/orthorectify.hpp"
+#include "common/algorithm/ortho/photo_tile_store.hpp"
 #include "common/algorithm/ortho/seamlines.hpp"
 #include "common/io/camera_image.hpp"
 #include "model/camera/film_geometry.hpp"
@@ -772,6 +774,19 @@ constexpr double kPhotoCacheBudgetFraction = 0.5;
 /// budget: beyond a couple of gigabytes the reuse stops paying for the bytes.
 constexpr std::uint64_t kPhotoCacheMaxBytes = 2048ULL * 1024ULL * 1024ULL;
 
+/// The ground-footprint sampling grid (per axis) the disk spill uses to bound
+/// the part of a photograph a block can read. 17 points per axis brackets the
+/// footprint's bow under lens distortion and the relief between the DEM's
+/// lowest and highest height; the box is padded past the bilinear support, so a
+/// pixel the rectifier reads is always inside it.
+constexpr int kCropBoxSamples = 17;
+/// The decoded-pixel pad added to every side of the crop box: 16 pixels of
+/// safety margin for the footprint's own sampling error, plus the bilinear
+/// support (one decoded pixel each side, so the 2x2 read block at the box edge
+/// stays inside). A correct box makes the rectifier's out-of-crop reads exactly
+/// 0.
+constexpr int kCropBoxPadPixels = 16 + 1;
+
 /// fill_holes()'s per-cell residency on the ASSEMBLED grid, on top of the
 /// assembled labels (4 B) and RGBA (4 B) that are already alive: the same figure
 /// kBytesPerCellFinalize's third component already models for the single-piece
@@ -938,6 +953,23 @@ public:
             entries_[found->second].last = ++clock_;
             return entries_[found->second].image;
         }
+        Image image = decode(entry);
+        if (image.empty()) {
+            static const Image kEmpty;
+            return kEmpty;
+        }
+        const std::uint64_t bytes = static_cast<std::uint64_t>(image.size_bytes());
+        evict_for(bytes);
+        entries_.push_back(Entry{slot, bytes, ++clock_, std::move(image)});
+        index_.emplace(slot, entries_.size() - 1);
+        used_ += bytes;
+        return entries_.back().image;
+    }
+
+    /// Decode `entry` WITHOUT caching it, counting the decode as a miss. This is
+    /// the disk-spill path's one decode per camera: the caller writes the frame
+    /// to the spill and drops it, so the cache never holds a whole frame.
+    Image decode(const CameraEntry& entry) {
         ++misses_;
         // A film camera's scan is resampled into the film-normalised frame, a
         // per-pixel warp that needs the scan's own resolution, so it is never
@@ -950,8 +982,7 @@ public:
             image = read_image(entry.image_path);
         }
         if (image.empty()) {
-            static const Image kEmpty;
-            return kEmpty;
+            return image;
         }
         if (entry.film.enabled) {
             if (!entry.film_transform.has_value()) {
@@ -961,12 +992,7 @@ public:
             }
             image = resample_film_image(image, *entry.film_transform, entry.film);
         }
-        const std::uint64_t bytes = static_cast<std::uint64_t>(image.size_bytes());
-        evict_for(bytes);
-        entries_.push_back(Entry{slot, bytes, ++clock_, std::move(image)});
-        index_.emplace(slot, entries_.size() - 1);
-        used_ += bytes;
-        return entries_.back().image;
+        return image;
     }
 
     /// The OrthoCamera::image_scale for `entry`: the denominator the frame was
@@ -1037,6 +1063,122 @@ private:
     std::unordered_map<std::size_t, std::size_t> index_;
 };
 
+/// The photographs of one run, served either from the decoded-frame LRU
+/// (PhotoCache) or from the disk spill (PhotoTileStore).
+///
+/// The spill is the large-flight path: each photograph is decoded ONCE, written
+/// to a scratch file as tiles, and every block reads back only the crop it
+/// needs. When the spill is inactive (no scratch space, or a small run) this is
+/// exactly the old PhotoCache behaviour. The two share the same decode
+/// accounting, so the summary line means the same thing either way.
+class PhotoSource {
+public:
+    PhotoSource(PhotoCache& cache, ortho::PhotoTileStore* spill)
+        : cache_(cache), spill_(spill) {}
+
+    /// True when the disk spill is active.
+    bool spilled() const { return spill_ != nullptr; }
+
+    /// The whole decoded frame for `slot`, for a caller that needs full-frame
+    /// colour (the gain / affine estimators). With the spill active this reads
+    /// the frame back from the scratch file into `scratch` instead of re-decoding
+    /// the JPEG, so the run still decodes each photograph once. Without the spill
+    /// it is the cached frame itself (no copy). The returned reference is valid
+    /// until the next call on this source.
+    const Image& full_frame(std::size_t slot, const CameraEntry& entry, Image& scratch) {
+        if (spill_ != nullptr) {
+            if (!spill_->has(slot)) {
+                Image decoded = cache_.decode(entry);
+                if (decoded.empty()) {
+                    scratch = Image();
+                    return scratch;
+                }
+                spill_->spill(slot, decoded);
+            }
+            scratch = spill_->read_full(slot);
+            return scratch;
+        }
+        return cache_.get(slot, entry);
+    }
+
+    /// Decode and spill `slot` if it is not already on disk. A no-op without the
+    /// spill (the LRU decodes on demand). Returns false when the photograph
+    /// cannot be read. The block loop calls this before computing a crop box, so
+    /// the decoded frame's size is known.
+    bool ensure_spilled(std::size_t slot, const CameraEntry& entry) {
+        if (spill_ == nullptr || spill_->has(slot)) {
+            return true;
+        }
+        Image decoded = cache_.decode(entry);
+        if (decoded.empty()) {
+            return false;
+        }
+        spill_->spill(slot, decoded);
+        return true;
+    }
+
+    /// Decoded frame size of a spilled slot (0 when absent). Only meaningful
+    /// with the spill active and after ensure_spilled().
+    int decoded_width(std::size_t slot) const { return spill_ != nullptr ? spill_->width(slot) : 0; }
+    int decoded_height(std::size_t slot) const {
+        return spill_ != nullptr ? spill_->height(slot) : 0;
+    }
+
+    /// A view of the pixels the rectifier should read for `slot`, with the
+    /// decoded-pixel origin of that view inside the whole frame. With the spill
+    /// active this is the crop box assembled from tiles (or the whole frame when
+    /// the box is empty); without it, the cached whole frame (origin 0, no copy).
+    /// The view is valid until the next call on this source.
+    struct FrameView {
+        const Image* image = nullptr;
+        int origin_x = 0;
+        int origin_y = 0;
+        bool is_crop = false;
+        int frame_width = 0;   ///< whole decoded frame size, when is_crop
+        int frame_height = 0;
+    };
+    FrameView frame(std::size_t slot, const CameraEntry& entry, const ortho::ImageCropBox& box) {
+        if (spill_ != nullptr) {
+            if (!ensure_spilled(slot, entry)) {
+                return FrameView{};
+            }
+            const int fw = spill_->width(slot);
+            const int fh = spill_->height(slot);
+            if (box.empty()) {
+                // No usable box: hand back the whole frame, origin 0.
+                crop_scratch_ = spill_->read_full(slot);
+                return FrameView{&crop_scratch_, 0, 0, false, fw, fh};
+            }
+            ortho::PhotoTileStore::Crop crop = spill_->crop(slot, box.x0, box.y0, box.x1, box.y1);
+            crop_scratch_ = std::move(crop.image);
+            return FrameView{&crop_scratch_, crop.origin_x, crop.origin_y, true, fw, fh};
+        }
+        const Image& image = cache_.get(slot, entry);
+        return FrameView{&image, 0, 0, false, 0, 0};
+    }
+
+    /// The OrthoCamera::image_scale for `entry` (the decode denominator).
+    double image_scale(const CameraEntry& entry) const { return cache_.image_scale(entry); }
+
+    std::size_t misses() const { return cache_.misses(); }
+    std::size_t hits() const { return cache_.hits(); }
+    std::uint64_t budget_bytes() const { return cache_.budget_bytes(); }
+    bool contains(std::size_t slot) const {
+        return spill_ != nullptr ? spill_->has(slot) : cache_.contains(slot);
+    }
+    void touch(std::size_t slot) {
+        if (spill_ == nullptr) {
+            cache_.touch(slot);
+        }
+    }
+
+private:
+    PhotoCache& cache_;
+    ortho::PhotoTileStore* spill_ = nullptr;
+    /// The assembled crop the last frame() returned, kept alive for the caller.
+    Image crop_scratch_;
+};
+
 /// Wall-clock seconds per phase of a blocked orthomosaic run, accumulated across
 /// every block. The block loop is single-threaded (the OpenMP regions inside
 /// orthorectify/seamlines/blend are joined before each phase returns), so these
@@ -1080,7 +1222,7 @@ std::vector<std::array<double, 3>> estimate_camera_gains(
     const std::vector<CameraEntry>& cameras, const elevation::SurfaceFrame& frame,
     const GeoRaster<float>& surface, float surface_nodata,
     const ortho::OrthoSurfaceRange& surface_range, double occlusion_tolerance,
-    const RasterGrid& grid, int stride, double fallback_height, PhotoCache& photos,
+    const RasterGrid& grid, int stride, double fallback_height, PhotoSource& photos,
     const Progress& progress, const std::string& stage,
     const ortho::OcclusionMaxPyramid* occlusion) {
     std::vector<std::array<double, 3>> identity(
@@ -1109,7 +1251,8 @@ std::vector<std::array<double, 3>> estimate_camera_gains(
             throw Error("BuildOrthomosaic cancelled");
         }
         const CameraEntry& entry = cameras[k];
-        const Image& image = photos.get(k, entry);
+        Image scratch;
+        const Image& image = photos.full_frame(k, entry, scratch);
         if (image.empty()) {
             throw ValueError("BuildOrthomosaic: camera " + std::to_string(entry.camera_id) +
                              " has an unreadable image");
@@ -1291,7 +1434,7 @@ std::vector<ortho::CameraColour> estimate_camera_colours(
     const std::vector<CameraEntry>& cameras, const elevation::SurfaceFrame& frame,
     const GeoRaster<float>& surface, float surface_nodata,
     const ortho::OrthoSurfaceRange& surface_range, double occlusion_tolerance,
-    const RasterGrid& grid, int stride, PhotoCache& photos, const Progress& progress,
+    const RasterGrid& grid, int stride, PhotoSource& photos, const Progress& progress,
     const std::string& stage, const ortho::OcclusionMaxPyramid* occlusion) {
     std::vector<ortho::CameraColour> identity(cameras.size());
     if (cameras.size() < 2 || grid.width <= 0 || grid.height <= 0 || stride <= 0 ||
@@ -1433,7 +1576,8 @@ std::vector<ortho::CameraColour> estimate_camera_colours(
             continue;
         }
         const CameraEntry& entry = cameras[k];
-        const Image& image = photos.get(k, entry);
+        Image scratch;
+        const Image& image = photos.full_frame(k, entry, scratch);
         if (image.empty()) {
             throw ValueError("BuildOrthomosaic: camera " + std::to_string(entry.camera_id) +
                              " has an unreadable image");
@@ -2653,6 +2797,12 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     plan_input.budget_bytes = budget;
     plan_input.forced_block_cells =
         static_cast<int>(std::max<std::int64_t>(0, params.get_int("block_size")));
+    // A test hook: force the disk spill on or off regardless of the plan, so a
+    // test can compare the two paths on the same run. Unset (the normal case)
+    // leaves the decision to the plan and the free-space check.
+    const std::string spill_override = platform::get_env("ALPHASHAPE_ORTHO_SPILL");
+    const bool spill_forced_off = spill_override == "0";
+    const bool spill_forced_on = spill_override == "1";
     OrthoBlockPlan plan = plan_ortho_blocks(plan_input);
     if (plan.block_cells > 0) {
         log(LogLevel::Info) << "BuildOrthomosaic: processing in " << plan.columns << "x"
@@ -2715,6 +2865,44 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << format_number(finest_ground_pixel) << " m)";
     }
 
+    // -- the disk spill ------------------------------------------------------
+    // On a large flight the decoded-frame LRU cannot hold the cameras a block
+    // needs, so almost every (block, camera) pair re-decodes the JPEG. The spill
+    // decodes each photograph ONCE, writes it to a scratch file as tiles, and
+    // lets every block read back only the crop it needs. It needs temporary disk
+    // space of about the decoded size of the flight plus 2 GiB of headroom; when
+    // that is not free (or the run is a single block, where the LRU already
+    // holds the one frame) it is disabled and the run keeps the old behaviour
+    // exactly. The tile LRU reuses the plan's photo-cache budget, so the spill
+    // never asks for more RAM than the plan already reserved.
+    std::unique_ptr<ortho::PhotoTileStore> spill;
+    if (plan.block_cells > 0 && !spill_forced_off) {
+        const double decoded_frame_bytes =
+            3.0 * scaled_photo_cells(decode_denom) * static_cast<double>(cameras.size());
+        const std::uint64_t required =
+            static_cast<std::uint64_t>(std::ceil(decoded_frame_bytes)) +
+            2048ULL * 1024ULL * 1024ULL;
+        std::string reason;
+        // The free-space check is skipped when a test forces the spill on, so the
+        // test does not depend on the machine's free disk.
+        spill = ortho::PhotoTileStore::create(plan.photo_cache_bytes, required,
+                                              !spill_forced_on, reason);
+        if (spill != nullptr) {
+            if (Log::enabled(LogLevel::Info)) {
+                log(LogLevel::Info) << "BuildOrthomosaic: spilling decoded photographs to "
+                                    << spill->directory() << " (tiles of "
+                                    << ortho::PhotoTileStore::kTileSize << " px, tile cache "
+                                    << platform::format_gb(
+                                           static_cast<double>(plan.photo_cache_bytes))
+                                    << ")";
+            }
+        } else if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildOrthomosaic: disk spill disabled (" << reason
+                                << "); decoding photographs through the LRU cache";
+        }
+    }
+    PhotoSource photos_source(photos, spill.get());
+
     // -- per-camera colour correction -----------------------------------------
     // Solved ONCE over the whole flight, before any block runs, so every block
     // applies the same model to the same camera. The model lives outside the
@@ -2737,7 +2925,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     if (options.colour == ColourMode::Gain) {
         gains = estimate_camera_gains(cameras, frame, surface, surface_nodata,
                                       surface_range, occlusion_tolerance, grid,
-                                      kGainSampleStride, fallback_height, photos, progress,
+                                      kGainSampleStride, fallback_height, photos_source, progress,
                                       "color_correction", &occlusion_pyramid);
         if (Log::enabled(LogLevel::Info)) {
             double lo = 1.0;
@@ -2754,7 +2942,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         }
     } else if (options.colour == ColourMode::Affine) {
         colours = estimate_camera_colours(cameras, frame, surface, surface_nodata, surface_range,
-                                          occlusion_tolerance, grid, kGainSampleStride, photos,
+                                          occlusion_tolerance, grid, kGainSampleStride, photos_source,
                                           progress, "color_correction", &occlusion_pyramid);
     }
     timing.colour = seconds_between(colour_started, std::chrono::steady_clock::now());
@@ -2784,6 +2972,10 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const int rows = std::max(1, plan.rows);
     const int total_blocks = columns * rows;
     int block_index = 0;
+    // The out-of-crop counter is process-wide (the rectifier is shared), so zero
+    // it here: the summary line then reports THIS run's crop misses, not the
+    // history of every run in the process.
+    ortho::reset_out_of_crop_read_count();
 
     // The block's window grid, built from its own cell range. Used for the block
     // being processed and (cheaply) for the next one, so the photograph cache
@@ -2954,7 +3146,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                 std::min(grid.height, ny0 + side), margin);
             for (const std::size_t slot :
                  cameras_reaching(next_window.grid, to_local, metres_per_unit)) {
-                photos.touch(slot);
+                photos_source.touch(slot);
             }
         }
 
@@ -2970,12 +3162,12 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         std::vector<std::size_t> fetch_order;
         fetch_order.reserve(block_cameras.size());
         for (std::size_t k = 0; k < block_cameras.size(); ++k) {
-            if (photos.contains(block_cameras[k])) {
+            if (photos_source.contains(block_cameras[k])) {
                 fetch_order.push_back(k);
             }
         }
         for (std::size_t k = 0; k < block_cameras.size(); ++k) {
-            if (!photos.contains(block_cameras[k])) {
+            if (!photos_source.contains(block_cameras[k])) {
                 fetch_order.push_back(k);
             }
         }
@@ -2987,20 +3179,11 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 throw Error("BuildOrthomosaic cancelled");
             }
             const CameraEntry& entry = cameras[block_cameras[k]];
-            const auto decode_started = std::chrono::steady_clock::now();
-            const Image& image = photos.get(block_cameras[k], entry);
-            t_decode += seconds_between(decode_started, std::chrono::steady_clock::now());
-            if (image.empty()) {
-                throw ValueError("BuildOrthomosaic: camera " +
-                                 std::to_string(entry.camera_id) +
-                                 " has an unreadable image");
-            }
             ortho::OrthoCamera camera;
             camera.calibration = entry.calibration;
             camera.R = entry.R;
             camera.t = entry.t;
-            camera.image = &image;
-            camera.image_scale = photos.image_scale(entry);
+            camera.image_scale = photos_source.image_scale(entry);
             camera.plane_metres_per_unit = metres_per_unit;
             if (to_local) {
                 camera.plane_to_local = to_local;
@@ -3009,6 +3192,48 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 };
                 camera.plane_centre = plane_centres[block_cameras[k]];
             }
+            // The part of the photograph this block can read. With the spill
+            // active the crop box is computed from the window's ground footprint
+            // (the same projection the rectifier uses) and only those tiles are
+            // read; without it the whole frame is handed over, origin 0, exactly
+            // as before. The box is padded past the bilinear support so a pixel
+            // the rectifier reads is always inside it (out-of-crop reads stay 0).
+            // The photo fetch (decode on a miss, or a tile read) is the "decode"
+            // phase the timing line reports.
+            const auto decode_started = std::chrono::steady_clock::now();
+            ortho::ImageCropBox box;
+            if (photos_source.spilled()) {
+                // Decode and spill the frame first, so its decoded size is known
+                // for the box clamp. This is the run's one decode of this photo.
+                if (!photos_source.ensure_spilled(block_cameras[k], entry)) {
+                    throw ValueError("BuildOrthomosaic: camera " +
+                                     std::to_string(entry.camera_id) +
+                                     " has an unreadable image");
+                }
+                // The box projects the window's ground footprint at the DEM's
+                // lowest and highest heights. Those are PLANE heights: the box
+                // builds each ground point in the plane frame and maps it through
+                // plane_to_local itself, exactly as the rectifier does, so the
+                // heights must be in the same frame as the grid's x/y.
+                box = ortho::camera_image_crop_box(
+                    window, camera, photos_source.decoded_width(block_cameras[k]),
+                    photos_source.decoded_height(block_cameras[k]), heights.lowest,
+                    heights.highest, kCropBoxSamples, kCropBoxPadPixels);
+            }
+            const PhotoSource::FrameView view =
+                photos_source.frame(block_cameras[k], entry, box);
+            t_decode += seconds_between(decode_started, std::chrono::steady_clock::now());
+            if (view.image == nullptr || view.image->empty()) {
+                throw ValueError("BuildOrthomosaic: camera " +
+                                 std::to_string(entry.camera_id) +
+                                 " has an unreadable image");
+            }
+            camera.image = view.image;
+            camera.image_origin_x = view.origin_x;
+            camera.image_origin_y = view.origin_y;
+            camera.image_is_crop = view.is_crop;
+            camera.image_frame_width = view.frame_width;
+            camera.image_frame_height = view.frame_height;
             const auto rectify_started = std::chrono::steady_clock::now();
             tiles[k] = ortho::orthorectify(
                 surface, surface_nodata, window, camera, static_cast<int>(k),
@@ -3486,12 +3711,20 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << " margin), epsg " << result.epsg();
         // Decode accounting: a cache too small for the flight shows up here as
         // decodes well above the camera count, which is the number to watch if a
-        // future change to the plan or the block order starts thrashing.
-        log(LogLevel::Info) << "BuildOrthomosaic: photographs decoded " << photos.misses()
-                            << " of " << (photos.hits() + photos.misses())
-                            << " (cache " << platform::format_gb(
-                                   static_cast<double>(photos.budget_bytes()))
-                            << ", " << cameras.size() << " cameras)";
+        // future change to the plan or the block order starts thrashing. With the
+        // disk spill active the decodes should equal the camera count (one per
+        // photograph), and the tile reads / spill bytes say what the disk did.
+        std::ostringstream decode_line;
+        decode_line << "BuildOrthomosaic: photographs decoded " << photos.misses() << " of "
+                    << (photos.hits() + photos.misses()) << " (cache "
+                    << platform::format_gb(static_cast<double>(photos.budget_bytes())) << ", "
+                    << cameras.size() << " cameras";
+        if (spill != nullptr) {
+            decode_line << "; tiles read " << spill->tiles_read() << ", spill "
+                        << platform::format_gb(static_cast<double>(spill->spill_bytes()));
+        }
+        decode_line << "; out-of-crop reads " << ortho::out_of_crop_read_count() << ")";
+        log(LogLevel::Info) << decode_line.str();
         // Phase totals across the whole run. The block loop is single-threaded,
         // so every figure is WALL seconds (the OpenMP regions inside a phase are
         // joined before it returns), not summed thread time. `decodes per photo`

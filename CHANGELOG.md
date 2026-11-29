@@ -98,6 +98,21 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Changed
 
+- **Build Orthomosaic decodes each photograph once and keeps it on disk in
+  tiles.** On a large flight the decoded-frame cache cannot hold the 50-100
+  cameras a block touches, so almost every (block, camera) pair re-decoded the
+  full JPEG. Each photograph is now decoded once, written to a scratch file as
+  fixed 256x256 tiles, and dropped from memory; every block reads back only the
+  crop of each photograph its window can actually see, assembled from those
+  tiles through a small in-memory tile cache that reuses the block plan's
+  existing photo-cache budget (no new memory). The output is unchanged: the
+  spilled and non-spilled paths produce a byte-identical orthomosaic, and the
+  rectifier never reads outside a crop. The spill needs temporary disk space of
+  about the decoded size of the flight plus 2 GiB of headroom; when that is not
+  free (or the run is a single block) it is disabled and the run keeps the old
+  behaviour exactly. The scratch directory is removed when the run ends, even on
+  error, and lives under `$ALPHASHAPE_SCRATCH_DIR` when set. The summary line now
+  also reports tiles read, spill bytes and out-of-crop reads.
 - **Hole filling runs in tiles, so large orthomosaics no longer need ~29 bytes
   per cell of RAM for it.** BuildOrthomosaic's smooth hole fill used to run once
   on the whole assembled raster, allocating a float plane, validity masks and an

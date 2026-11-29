@@ -74,6 +74,33 @@ struct OrthoCamera {
     /// place.
     double image_scale = 1.0;
 
+    /// Origin of `image` inside the decoded frame, in DECODED pixels: the
+    /// top-left pixel of `image` is decoded pixel (image_origin_x,
+    /// image_origin_y). Zero when `image` is the whole decoded frame. A caller
+    /// that hands the rectifier a CROP of the decoded photograph (a block reads
+    /// only the part it needs from the disk spill) sets this so the pixel read
+    /// lands at the right place. ALL geometry -- projection, footprint, taper,
+    /// in-image tests -- still uses the full-resolution sensor frame, exactly as
+    /// image_scale does; only the pixel READ subtracts this origin.
+    int image_origin_x = 0;
+    int image_origin_y = 0;
+
+    /// True when `image` is a CROP of the decoded frame rather than the whole
+    /// frame. A read that lands outside a crop is clamped to the crop's edge (a
+    /// silent wrong colour), so it is counted in out_of_crop_read_count(); a
+    /// read at the edge of the WHOLE frame is not a miss and is never counted.
+    /// The origin alone cannot tell the two apart (a crop can start at 0,0), so
+    /// the caller states it explicitly.
+    bool image_is_crop = false;
+
+    /// The decoded frame's full size, in decoded pixels, when `image` is a crop
+    /// of it (0 when unknown or when `image` is the whole frame). The crop is
+    /// clamped to this frame, so a read the crop clamps but the frame would not
+    /// is a genuine crop miss; a read at the frame's own edge is not. The
+    /// out-of-crop counter uses these to tell the two apart.
+    int image_frame_width = 0;
+    int image_frame_height = 0;
+
     /// Optional plane-frame -> chunk-local map (identity when empty).
     std::function<Eigen::Vector3d(const Eigen::Vector3d&)> plane_to_local;
 
@@ -172,6 +199,37 @@ struct OrthoCellLattice {
     int col_offset = 0;     ///< the window's first cell, in parent columns
     int row_offset = 0;
 };
+
+/// A rectangle of DECODED-image pixels: the part of a photograph a block reads.
+struct ImageCropBox {
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;  ///< exclusive
+    int y1 = 0;  ///< exclusive
+    bool empty() const { return x1 <= x0 || y1 <= y0; }
+};
+
+/// The decoded-pixel rectangle of `camera`'s photograph that the block window
+/// `out_grid` can read, padded by `pad_pixels` on every side and clamped to the
+/// decoded frame.
+///
+/// The box is the bounding box of the projections of the window's ground
+/// footprint, sampled on a `samples` x `samples` grid over the window at BOTH
+/// `lowest_height` and `highest_height` (the DEM's valid range, in the PLANE
+/// frame -- the same frame as the grid's x/y; the function maps each point
+/// through plane_to_local itself, exactly as the rectifier does). It uses the
+/// SAME projection the rectifier does (the camera's calibration and distortion,
+/// plane_to_local, try_project_point), so a pixel the rectifier reads is inside
+/// the box. The result is divided by `image_scale` to decoded pixels.
+///
+/// `decoded_width`/`decoded_height` are the size of the decoded frame the box is
+/// clamped to; the caller knows them (it is about to fetch that frame) and the
+/// camera's `image` pointer is not set yet at this point. Returns an empty box
+/// when the frame is empty, the window is empty, or nothing projects; the caller
+/// then falls back to the whole frame.
+ImageCropBox camera_image_crop_box(const RasterGrid& out_grid, const OrthoCamera& camera,
+                                   int decoded_width, int decoded_height, double lowest_height,
+                                   double highest_height, int samples, int pad_pixels);
 
 /// The valid height range of the DEM, so a caller rectifying many cameras over
 /// the same surface does not rescan it once per camera (a block-wise run would
@@ -333,5 +391,17 @@ std::uint64_t occlusion_sample_count();
 
 /// Zero the counter. Call before the run being measured.
 void reset_occlusion_sample_count();
+
+/// Colour reads that landed OUTSIDE the camera's image crop since the last
+/// reset (all threads). A read outside the crop is clamped to the crop's edge,
+/// exactly as a read outside the whole image is clamped to the image's edge, so
+/// it is a silent wrong colour rather than a crash. With a correct crop box
+/// (padded past every pixel the block can read) this stays 0; a non-zero value
+/// means the box was too small. The full-image path (origin 0, whole frame)
+/// never counts, because a read at the image edge is not a crop miss.
+std::uint64_t out_of_crop_read_count();
+
+/// Zero the out-of-crop counter. Call before the run being measured.
+void reset_out_of_crop_read_count();
 
 }  // namespace alphashape::ortho
