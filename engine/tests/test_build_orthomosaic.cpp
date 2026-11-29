@@ -9,6 +9,7 @@
 #include "aerial_fixture.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -375,6 +376,245 @@ TEST(BuildOrthomosaic, SmoothHoleFillWritesEveryColourChannel) {
             }
         }
     }
+}
+
+namespace {
+
+/// A smooth, deterministic colour field so a filled hole's value is a real
+/// function of position (a flat field would hide a wrong source).
+std::uint8_t field_colour(int x, int y, int channel) {
+    const int v = 40 + ((x * 3 + y * 5 + channel * 37) % 180);
+    return static_cast<std::uint8_t>(v);
+}
+
+/// Fill a grid with the colour field, then punch `holes` (each a disc of the
+/// given radius at a centre) to nodata. `exterior` punches a nodata band along
+/// the top and left borders so the exterior mask has something to find.
+std::vector<std::uint8_t> make_holey_grid(int width, int height,
+                                          const std::vector<std::array<int, 3>>& holes,
+                                          bool exterior) {
+    std::vector<std::uint8_t> rgba(
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4U, 0);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i =
+                (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+                 static_cast<std::size_t>(x)) * 4U;
+            for (int c = 0; c < 3; ++c) {
+                rgba[i + static_cast<std::size_t>(c)] = field_colour(x, y, c);
+            }
+            rgba[i + 3U] = 255;
+        }
+    }
+    if (exterior) {
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                if (x < 6 || y < 6) {
+                    const std::size_t i =
+                        (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+                         static_cast<std::size_t>(x)) * 4U;
+                    rgba[i + 3U] = 0;
+                }
+            }
+        }
+    }
+    for (const auto& hole : holes) {
+        const int cx = hole[0];
+        const int cy = hole[1];
+        const int r = hole[2];
+        for (int y = std::max(0, cy - r); y <= std::min(height - 1, cy + r); ++y) {
+            for (int x = std::max(0, cx - r); x <= std::min(width - 1, cx + r); ++x) {
+                const int dx = x - cx;
+                const int dy = y - cy;
+                if (dx * dx + dy * dy <= r * r) {
+                    const std::size_t i =
+                        (static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+                         static_cast<std::size_t>(x)) * 4U;
+                    rgba[i + 3U] = 0;
+                }
+            }
+        }
+    }
+    return rgba;
+}
+
+}  // namespace
+
+TEST(BuildOrthomosaic, TiledFillMatchesGlobalFill) {
+    // A grid larger than one window (tile=1024, margin=128 -> a 1280-cell
+    // window), with several small interior holes, some straddling tile borders,
+    // and an exterior nodata band on the top/left borders. The tiled result must
+    // equal the global fill byte for byte: every hole is fully inside a window,
+    // and a window is a sub-rectangle of the original raster (holes restored),
+    // so the natural-neighbour weights of an interior cell read the same sources.
+    constexpr int kWidth = 3000;
+    constexpr int kHeight = 2600;
+    constexpr int kTile = 1024;
+    constexpr int kMargin = 128;
+    const std::vector<std::array<int, 3>> holes = {
+        {500, 500, 18},    // well inside tile (0,0)
+        {1024, 700, 20},   // straddles the x = 1024 tile border
+        {1500, 1024, 16},  // straddles the y = 1024 tile border
+        {2048, 2048, 20},  // straddles both borders of tile (1,1)/(2,2)
+        {2600, 300, 12},   // near the right edge, inside the last column
+        {300, 2000, 19},   // near the bottom, inside the last row
+    };
+    const std::vector<std::uint8_t> base =
+        make_holey_grid(kWidth, kHeight, holes, /*exterior=*/true);
+
+    elevation::HoleFillOptions fill;
+    fill.method = elevation::HoleFill::NaturalNeighbour;
+    fill.interior_only = true;
+
+    std::vector<std::uint8_t> global = base;
+    ortho::detail::fill_smooth_rgba_holes(kWidth, kHeight, global, fill);
+
+    std::vector<std::uint8_t> tiled = base;
+    ortho::detail::fill_smooth_rgba_holes_tiled(kWidth, kHeight, tiled, fill, kTile, kMargin);
+
+    std::size_t differing = 0;
+    int max_diff = 0;
+    for (std::size_t i = 0; i < global.size(); ++i) {
+        const int d = std::abs(static_cast<int>(global[i]) - static_cast<int>(tiled[i]));
+        if (d != 0) {
+            ++differing;
+            max_diff = std::max(max_diff, d);
+        }
+    }
+    std::printf("[BuildOrthomosaic.TiledFillMatchesGlobalFill] differing=%zu max_diff=%d\n",
+                differing, max_diff);
+    EXPECT_EQ(differing, 0U) << "tiled fill must equal the global fill byte for byte";
+}
+
+TEST(BuildOrthomosaic, TiledFillLeavesExteriorTransparent) {
+    // interior_only=true: a nodata cell 4-connected to the border through nodata
+    // is exterior and must stay transparent, even though it lies inside a tile.
+    constexpr int kWidth = 3000;
+    constexpr int kHeight = 2600;
+    constexpr int kTile = 1024;
+    constexpr int kMargin = 128;
+    // One interior hole and the exterior band from make_holey_grid.
+    const std::vector<std::uint8_t> base =
+        make_holey_grid(kWidth, kHeight, {{1500, 1300, 15}}, /*exterior=*/true);
+    std::vector<std::uint8_t> tiled = base;
+    elevation::HoleFillOptions fill;
+    fill.method = elevation::HoleFill::NaturalNeighbour;
+    fill.interior_only = true;
+    ortho::detail::fill_smooth_rgba_holes_tiled(kWidth, kHeight, tiled, fill, kTile, kMargin);
+
+    // The exterior band (x < 6 or y < 6) must be untouched: still alpha 0.
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            if (x < 6 || y < 6) {
+                const std::size_t i =
+                    (static_cast<std::size_t>(y) * static_cast<std::size_t>(kWidth) +
+                     static_cast<std::size_t>(x)) * 4U;
+                ASSERT_EQ(static_cast<int>(tiled[i + 3U]), 0)
+                    << "exterior cell (" << x << "," << y << ") was filled";
+            }
+        }
+    }
+    // The interior hole must be filled and opaque.
+    const std::size_t centre =
+        (static_cast<std::size_t>(1300) * static_cast<std::size_t>(kWidth) + 1500U) * 4U;
+    EXPECT_EQ(static_cast<int>(tiled[centre + 3U]), 255) << "interior hole not filled";
+}
+
+TEST(BuildOrthomosaic, TiledFillFillsHoleWiderThanWindow) {
+    // A hole wider than the window (tile=64, margin=16 -> an 96-cell window) has
+    // no valid site inside any window that covers its middle, so the tiles leave
+    // it and the coarse fallback completes it. It must end fully opaque with a
+    // colour between the surrounding colours.
+    constexpr int kWidth = 400;
+    constexpr int kHeight = 400;
+    constexpr int kTile = 64;
+    constexpr int kMargin = 16;
+    // A 200-cell-wide square hole in the middle: far wider than the window.
+    std::vector<std::uint8_t> rgba(
+        static_cast<std::size_t>(kWidth) * static_cast<std::size_t>(kHeight) * 4U, 0);
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const std::size_t i =
+                (static_cast<std::size_t>(y) * static_cast<std::size_t>(kWidth) +
+                 static_cast<std::size_t>(x)) * 4U;
+            // Surrounding colour: a mid grey with a slight gradient.
+            const std::uint8_t v = static_cast<std::uint8_t>(100 + (x + y) % 40);
+            rgba[i] = v;
+            rgba[i + 1U] = v;
+            rgba[i + 2U] = v;
+            rgba[i + 3U] = 255;
+        }
+    }
+    const int hx0 = 100;
+    const int hy0 = 100;
+    const int hx1 = 300;
+    const int hy1 = 300;
+    for (int y = hy0; y < hy1; ++y) {
+        for (int x = hx0; x < hx1; ++x) {
+            const std::size_t i =
+                (static_cast<std::size_t>(y) * static_cast<std::size_t>(kWidth) +
+                 static_cast<std::size_t>(x)) * 4U;
+            rgba[i + 3U] = 0;
+        }
+    }
+    elevation::HoleFillOptions fill;
+    fill.method = elevation::HoleFill::NaturalNeighbour;
+    fill.interior_only = true;
+    ortho::detail::fill_smooth_rgba_holes_tiled(kWidth, kHeight, rgba, fill, kTile, kMargin);
+
+    std::size_t unfilled = 0;
+    for (int y = hy0; y < hy1; ++y) {
+        for (int x = hx0; x < hx1; ++x) {
+            const std::size_t i =
+                (static_cast<std::size_t>(y) * static_cast<std::size_t>(kWidth) +
+                 static_cast<std::size_t>(x)) * 4U;
+            if (rgba[i + 3U] != 255) {
+                ++unfilled;
+                continue;
+            }
+            // Plausible colour: the surrounding grey is 100..139, so a filled
+            // cell must be in that band (the coarse average of valid cells).
+            for (int c = 0; c < 3; ++c) {
+                EXPECT_GE(static_cast<int>(rgba[i + static_cast<std::size_t>(c)]), 95);
+                EXPECT_LE(static_cast<int>(rgba[i + static_cast<std::size_t>(c)]), 145);
+            }
+        }
+    }
+    EXPECT_EQ(unfilled, 0U) << "a hole wider than the window must still be filled";
+}
+
+TEST(BuildOrthomosaic, TiledFillSmallGridEqualsGlobal) {
+    // A grid that fits one window takes the global path inside the tiled
+    // function: the output must be byte-identical to fill_smooth_rgba_holes.
+    constexpr int kWidth = 300;
+    constexpr int kHeight = 260;
+    const std::vector<std::uint8_t> base =
+        make_holey_grid(kWidth, kHeight, {{150, 130, 20}, {40, 200, 12}}, /*exterior=*/true);
+    elevation::HoleFillOptions fill;
+    fill.method = elevation::HoleFill::NaturalNeighbour;
+    fill.interior_only = true;
+
+    std::vector<std::uint8_t> global = base;
+    ortho::detail::fill_smooth_rgba_holes(kWidth, kHeight, global, fill);
+    std::vector<std::uint8_t> tiled = base;
+    // Default tile/margin: the grid is far smaller than one window.
+    ortho::detail::fill_smooth_rgba_holes_tiled(kWidth, kHeight, tiled, fill);
+    EXPECT_EQ(global, tiled) << "the small-grid path must be byte-identical";
+}
+
+TEST(OrthoBlockPlan, TiledFillEstimateIsFarBelowWholeGrid) {
+    // 671 M cells (the 214-photo DJI native grid): the old whole-grid fill
+    // charged ~21 B per cell on top of the assembled raster, about 19.5 GB. The
+    // tiled fill charges the assembled raster, a 1/8 B exterior mask, one
+    // window's fill and the coarse fallback -- well under 8 GB.
+    constexpr std::uint64_t kCells = 26857ULL * 24995ULL;  // ~671 M
+    const double tiled = estimate_fill_holes_peak_bytes(kCells, false);
+    const double old_whole_grid =
+        static_cast<double>(kCells) * (4.0 + 4.0 + 21.0) + 96.0 * 1024.0 * 1024.0;
+    std::printf("[OrthoBlockPlan.TiledFillEstimate] cells=%llu tiled=%.2f GB old=%.2f GB\n",
+                static_cast<unsigned long long>(kCells), tiled / 1e9, old_whole_grid / 1e9);
+    EXPECT_LT(tiled, 8.0e9) << "the tiled fill must fit a 16 GB machine's budget";
+    EXPECT_LT(tiled, old_whole_grid / 2.0) << "the tiled estimate must be far below the old one";
 }
 
 TEST(BuildOrthomosaic, MatchesTruthOrtho) {
