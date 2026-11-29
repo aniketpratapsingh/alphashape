@@ -20,6 +20,7 @@
 
 #include <gtest/gtest.h>
 
+#include "base/utils/portable_rng.hpp"
 #include "common/algorithm/ortho/blend.hpp"
 #include "common/algorithm/ortho/orthorectify.hpp"
 
@@ -482,15 +483,14 @@ TEST(OrthoBlend, FillInvalidFrontierMatchesReference) {
         const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
         for (const int density : densities) {
             std::vector<std::uint8_t> valid(n, 0);
-            std::uniform_int_distribution<int> pick(0, 99);
             for (std::size_t i = 0; i < n; ++i) {
-                valid[i] = pick(rng) < density ? 1 : 0;
+                const std::uint32_t roll = rng::uniform_below(rng, 99);
+                valid[i] = roll < static_cast<std::uint32_t>(density) ? 1 : 0;
             }
             // A random float plane; the fill copies values, so any bits work.
             std::vector<float> base(n);
-            std::uniform_real_distribution<float> value(-1000.0F, 1000.0F);
             for (std::size_t i = 0; i < n; ++i) {
-                base[i] = value(rng);
+                base[i] = static_cast<float>(rng::uniform_real(rng, -1000.0, 1000.0));
             }
             for (const int max_passes : passes) {
                 std::vector<float> expected = base;
@@ -523,9 +523,9 @@ TEST(OrthoBlend, FillInvalidSourcesMatchReference) {
         const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
         for (const int density : densities) {
             std::vector<std::uint8_t> valid(n, 0);
-            std::uniform_int_distribution<int> pick(0, 99);
             for (std::size_t i = 0; i < n; ++i) {
-                valid[i] = pick(rng) < density ? 1 : 0;
+                const std::uint32_t roll = rng::uniform_below(rng, 99);
+                valid[i] = roll < static_cast<std::uint32_t>(density) ? 1 : 0;
             }
             std::vector<float> base(n);
             for (std::size_t i = 0; i < n; ++i) {
@@ -574,17 +574,21 @@ RandomLayout make_random_layout(int width, int height, int tile_count, int densi
     layout.height = height;
     const std::size_t cells = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     layout.tiles.resize(static_cast<std::size_t>(tile_count));
-    std::uniform_int_distribution<int> col_pick(0, width - 1);
-    std::uniform_int_distribution<int> row_pick(0, height - 1);
-    std::uniform_int_distribution<int> byte_pick(0, 255);
-    std::uniform_int_distribution<int> pct(0, 99);
-    std::uniform_real_distribution<float> score_pick(0.05F, 1.0F);
     for (OrthoTile& tile : layout.tiles) {
-        // A random crop box, sometimes touching an edge.
-        const int x0 = (pct(rng) < 30) ? 0 : col_pick(rng);
-        const int y0 = (pct(rng) < 30) ? 0 : row_pick(rng);
-        const int x1 = (pct(rng) < 30) ? width : std::min(width, x0 + 1 + col_pick(rng));
-        const int y1 = (pct(rng) < 30) ? height : std::min(height, y0 + 1 + row_pick(rng));
+        // A random crop box, sometimes touching an edge. Each draw is its own
+        // statement so the draw order is the source's, not the compiler's.
+        const std::uint32_t edge_x0 = rng::uniform_below(rng, 99);
+        const int x0 = edge_x0 < 30 ? 0 : static_cast<int>(rng::index_below(rng, static_cast<std::size_t>(width)));
+        const std::uint32_t edge_y0 = rng::uniform_below(rng, 99);
+        const int y0 = edge_y0 < 30 ? 0 : static_cast<int>(rng::index_below(rng, static_cast<std::size_t>(height)));
+        const std::uint32_t edge_x1 = rng::uniform_below(rng, 99);
+        const int x1 = edge_x1 < 30
+                           ? width
+                           : std::min(width, x0 + 1 + static_cast<int>(rng::index_below(rng, static_cast<std::size_t>(width))));
+        const std::uint32_t edge_y1 = rng::uniform_below(rng, 99);
+        const int y1 = edge_y1 < 30
+                           ? height
+                           : std::min(height, y0 + 1 + static_cast<int>(rng::index_below(rng, static_cast<std::size_t>(height))));
         tile.x0 = std::min(x0, x1 - 1);
         tile.y0 = std::min(y0, y1 - 1);
         tile.width = std::max(1, x1 - tile.x0);
@@ -595,12 +599,13 @@ RandomLayout make_random_layout(int width, int height, int tile_count, int densi
         tile.valid.assign(n, 0);
         tile.score.assign(n, 0.0F);
         for (std::size_t i = 0; i < n; ++i) {
-            const bool v = pct(rng) < density;
+            const std::uint32_t roll = rng::uniform_below(rng, 99);
+            const bool v = roll < static_cast<std::uint32_t>(density);
             tile.valid[i] = v ? 1 : 0;
-            tile.score[i] = v ? score_pick(rng) : 0.0F;
+            tile.score[i] = v ? static_cast<float>(rng::uniform_real(rng, 0.05, 1.0)) : 0.0F;
             for (int c = 0; c < 3; ++c) {
                 tile.rgb[i * 3 + static_cast<std::size_t>(c)] =
-                    static_cast<std::uint8_t>(byte_pick(rng));
+                    static_cast<std::uint8_t>(rng::uniform_below(rng, 255));
             }
         }
     }
@@ -611,7 +616,8 @@ RandomLayout make_random_layout(int width, int height, int tile_count, int densi
             const std::size_t cell = static_cast<std::size_t>(row) *
                                          static_cast<std::size_t>(width) +
                                      static_cast<std::size_t>(col);
-            if (pct(rng) < 10) {
+            const std::uint32_t hole = rng::uniform_below(rng, 99);
+            if (hole < 10) {
                 continue;  // a -1 hole
             }
             std::vector<std::int32_t> candidates;
@@ -622,8 +628,8 @@ RandomLayout make_random_layout(int width, int height, int tile_count, int densi
                 }
             }
             if (!candidates.empty()) {
-                std::uniform_int_distribution<std::size_t> which(0, candidates.size() - 1);
-                layout.labels[cell] = candidates[which(rng)];
+                const std::size_t which = rng::index_below(rng, candidates.size());
+                layout.labels[cell] = candidates[which];
             }
         }
     }
@@ -693,7 +699,6 @@ TEST(OrthoBlend, MosaicMatchesReferenceWithEdgeTilesAndHoles) {
     // centred box that leaves a hole band between it and the strips.
     const int boxes[3][4] = {{0, 0, 120, kH}, {kW - 120, 0, 120, kH}, {140, 60, 60, 120}};
     std::mt19937 rng(99U);
-    std::uniform_int_distribution<int> byte_pick(0, 255);
     for (std::size_t t = 0; t < tiles.size(); ++t) {
         OrthoTile& tile = tiles[t];
         tile.x0 = boxes[t][0];
@@ -710,7 +715,7 @@ TEST(OrthoBlend, MosaicMatchesReferenceWithEdgeTilesAndHoles) {
             tile.score[i] = 1.0F;
             for (int c = 0; c < 3; ++c) {
                 tile.rgb[i * 3 + static_cast<std::size_t>(c)] =
-                    static_cast<std::uint8_t>(byte_pick(rng));
+                    static_cast<std::uint8_t>(rng::uniform_below(rng, 255));
             }
         }
     }
