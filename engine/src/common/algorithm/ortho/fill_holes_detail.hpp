@@ -81,9 +81,7 @@ namespace tiled_fill_detail {
 class BitGrid {
   public:
     BitGrid(int width, int height)
-        : width_(width),
-          height_(height),
-          words_((static_cast<std::size_t>(width) * static_cast<std::size_t>(height) +
+        : words_((static_cast<std::size_t>(width) * static_cast<std::size_t>(height) +
                   63U) /
                      64U,
                  0U) {}
@@ -91,12 +89,8 @@ class BitGrid {
         return ((words_[i >> 6U] >> (i & 63U)) & 1ULL) != 0ULL;
     }
     void set(std::size_t i) { words_[i >> 6U] |= (1ULL << (i & 63U)); }
-    int width() const { return width_; }
-    int height() const { return height_; }
 
   private:
-    int width_ = 0;
-    int height_ = 0;
     std::vector<std::uint64_t> words_;
 };
 
@@ -104,8 +98,8 @@ class BitGrid {
 /// contains any of the `seed` cells, writing 1s into `out` (1 bit per cell).
 /// A span stack, not a per-cell queue: the exterior of a big ortho can be
 /// hundreds of millions of cells, and a queue of size_t would be gigabytes.
-void flood_from_seeds(int width, int height, const BitGrid& walk,
-                      const std::vector<std::size_t>& seeds, BitGrid& out) {
+inline void flood_from_seeds(int width, int height, const BitGrid& walk,
+                             const std::vector<std::size_t>& seeds, BitGrid& out) {
     struct Span {
         int x0;
         int x1;
@@ -462,8 +456,11 @@ inline void fill_smooth_rgba_holes_tiled(int width, int height,
     }
     // The coarse grid is `factor` times smaller, so a distance in fine cells is
     // `factor` times larger in coarse cells: scale max_distance so the same
-    // physical reach applies. (The default is +inf, which stays +inf.)
+    // physical reach applies. (The default is +inf, which stays +inf.) The
+    // region is dropped: it is sized to the fine grid, and the coarse fill only
+    // sources colours for cells the tiles already decided are fillable.
     elevation::HoleFillOptions coarse_opts = window_opts;
+    coarse_opts.region.clear();
     if (std::isfinite(coarse_opts.max_distance)) {
         coarse_opts.max_distance = coarse_opts.max_distance / static_cast<double>(factor);
     }
