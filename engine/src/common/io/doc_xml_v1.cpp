@@ -291,7 +291,7 @@ void read_assets(const XmlNode& node, Chunk& chunk, const ZipSource& source,
                             "support_path", "interpolation"},
                            report);
         const std::string path = require_attr(*elevation, "path");
-        ScopedScratchFile scratch("dem_read", context.scratch_dir);
+        sidecar::ScopedScratchFile scratch("dem_read", context.scratch_dir);
         source.extract_to_file(path, scratch.path());
         Elevation dem = sidecar::decode_elevation_file(scratch.path());
         dem.source = require_attr(*elevation, "source");
@@ -335,7 +335,7 @@ void read_assets(const XmlNode& node, Chunk& chunk, const ZipSource& source,
                            report);
         const std::string path = require_attr(*ortho, "path");
         const std::string labels_path = require_attr(*ortho, "labels_path");
-        ScopedScratchFile scratch("ortho_read", context.scratch_dir);
+        sidecar::ScopedScratchFile scratch("ortho_read", context.scratch_dir);
         source.extract_to_file(path, scratch.path());
         Orthomosaic mosaic = sidecar::decode_orthomosaic_file(scratch.path());
         mosaic.surface = require_attr(*ortho, "surface");
@@ -401,8 +401,8 @@ void read_chunk(const XmlNode& node, Workspace& workspace, const ZipSource& sour
     v1_detail::read_cameras(node, chunk, report);
     v1_detail::read_frames(node, chunk, report);
     warn_missing_frame_files(chunk.frames(), report);
-    v1_detail::read_tie_points(node, chunk, archive, report);
-    v1_detail::read_assets(node, chunk, archive, report, context);
+    v1_detail::read_tie_points(node, chunk, source, report);
+    v1_detail::read_assets(node, chunk, source, report, context);
 
     if (const XmlNode* region = find_child(node, "region")) {
         chunk.region().centre = parse_vec3(require_attr(*region, "centre"));
@@ -449,7 +449,7 @@ std::shared_ptr<Document> read_v1(const XmlNode& root, const ZipSource& source,
     if (const XmlNode* chunks = find_child(root, "chunks")) {
         for (const XmlNode& node : chunks->children) {
             if (node.name == "chunk") {
-                v1_detail::read_chunk(node, workspace, archive, report, context);
+                v1_detail::read_chunk(node, workspace, source, report, context);
             }
         }
     }

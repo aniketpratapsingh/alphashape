@@ -10,6 +10,9 @@
 // 70000 empty entries.
 
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -373,6 +376,182 @@ TEST(Zip64, TruncatedZip64ExtraIsRejected) {
     bytes[extra + 2] = 8;
     bytes[extra + 3] = 0;
     EXPECT_THROW(ZipArchive::parse(bytes), ProjectIOError);
+}
+
+// -- streaming writer and lazy reader ---------------------------------------
+
+namespace {
+
+/// A unique scratch path under the system temp dir, removed on destruction.
+class ScratchFile {
+public:
+    explicit ScratchFile(const std::string& tag) {
+        static int counter = 0;
+        path_ = (std::filesystem::temp_directory_path() /
+                 ("alphashape_zip_" + tag + "_" + std::to_string(++counter) + ".zip"))
+                    .string();
+    }
+    ~ScratchFile() {
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+    }
+    const std::string& path() const { return path_; }
+
+private:
+    std::string path_;
+};
+
+std::vector<std::uint8_t> read_file_bytes(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), {});
+}
+
+}  // namespace
+
+/// A streamed archive round-trips through both the old in-memory parser and the
+/// new lazy reader, with identical entry bytes.
+TEST(ZipStream, RoundTripsThroughBothReaders) {
+    ScratchFile file("roundtrip");
+    const std::vector<std::uint8_t> big(200000);
+    std::vector<std::uint8_t> big_data = big;
+    for (std::size_t i = 0; i < big_data.size(); ++i) {
+        big_data[i] = static_cast<std::uint8_t>(i * 31U);
+    }
+    {
+        ZipStreamWriter writer(file.path());
+        writer.add("small.txt", std::string("hello world"));
+        writer.add("big.bin", big_data);
+        writer.add_stream("streamed", [n = std::size_t{0}](std::uint8_t* buf,
+                                                           std::size_t cap) mutable {
+            if (n >= 100000) {
+                return std::size_t{0};
+            }
+            const std::size_t take = std::min<std::size_t>(cap, 100000 - n);
+            for (std::size_t i = 0; i < take; ++i) {
+                buf[i] = static_cast<std::uint8_t>((n + i) & 0xFFU);
+            }
+            n += take;
+            return take;
+        });
+        writer.finish();
+    }
+
+    const std::vector<std::uint8_t> bytes = read_file_bytes(file.path());
+    const ZipArchive parsed = ZipArchive::parse(bytes);
+    EXPECT_EQ(parsed.get_text("small.txt"), std::string("hello world"));
+    EXPECT_EQ(parsed.get("big.bin"), big_data);
+    ASSERT_EQ(parsed.get("streamed").size(), 100000U);
+    for (std::size_t i = 0; i < 100000; ++i) {
+        ASSERT_EQ(parsed.get("streamed")[i], static_cast<std::uint8_t>(i & 0xFFU));
+    }
+
+    const ZipFileReader reader(file.path());
+    EXPECT_EQ(reader.read_text("small.txt"), std::string("hello world"));
+    EXPECT_EQ(reader.read("big.bin"), big_data);
+    std::vector<std::uint8_t> streamed;
+    reader.for_each_chunk("streamed", [&streamed](const std::uint8_t* p, std::size_t n) {
+        streamed.insert(streamed.end(), p, p + n);
+    });
+    EXPECT_EQ(streamed, parsed.get("streamed"));
+}
+
+/// A force_zip64 streamed archive parses with both readers.
+TEST(ZipStream, ForcedZip64Parses) {
+    ScratchFile file("zip64");
+    ZipWriteOptions options;
+    options.force_zip64 = true;
+    {
+        ZipStreamWriter writer(file.path(), options);
+        writer.add("a", std::string("hello"));
+        writer.add("b", std::string(4096, 'q'));
+        writer.finish();
+    }
+    const std::vector<std::uint8_t> bytes = read_file_bytes(file.path());
+    EXPECT_NE(find_sig(bytes, kZip64EndOfCentralSig), std::string::npos);
+    const ZipArchive parsed = ZipArchive::parse(bytes);
+    EXPECT_EQ(parsed.get_text("a"), std::string("hello"));
+    EXPECT_EQ(parsed.get_text("b"), std::string(4096, 'q'));
+    const ZipFileReader reader(file.path());
+    EXPECT_EQ(reader.read_text("b"), std::string(4096, 'q'));
+}
+
+/// A producer entry larger than the writer's chunk size is correct: the chunk
+/// boundary must not corrupt the stream.
+TEST(ZipStream, ProducerLargerThanChunkIsCorrect) {
+    ScratchFile file("large");
+    constexpr std::size_t kSize = 20U << 20;  // 20 MiB, > the 8 MiB chunk
+    {
+        ZipStreamWriter writer(file.path());
+        writer.add_stream("large", [n = std::size_t{0}](std::uint8_t* buf,
+                                                        std::size_t cap) mutable {
+            if (n >= kSize) {
+                return std::size_t{0};
+            }
+            const std::size_t take = std::min<std::size_t>(cap, kSize - n);
+            for (std::size_t i = 0; i < take; ++i) {
+                buf[i] = static_cast<std::uint8_t>(((n + i) * 7U) & 0xFFU);
+            }
+            n += take;
+            return take;
+        });
+        writer.finish();
+    }
+    const ZipFileReader reader(file.path());
+    std::size_t seen = 0;
+    reader.for_each_chunk("large", [&seen](const std::uint8_t* p, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) {
+            ASSERT_EQ(p[i], static_cast<std::uint8_t>(((seen + i) * 7U) & 0xFFU));
+        }
+        seen += n;
+    });
+    EXPECT_EQ(seen, kSize);
+}
+
+/// add_file with store_only stores the bytes verbatim (no deflate), and the
+/// entry reads back identically.
+TEST(ZipStream, AddFileStoreOnly) {
+    ScratchFile file("store");
+    ScratchFile source("source");
+    std::vector<std::uint8_t> data(50000);
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        data[i] = static_cast<std::uint8_t>((i * 13U) & 0xFFU);
+    }
+    {
+        std::ofstream out(source.path(), std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(data.data()),
+                  static_cast<std::streamsize>(data.size()));
+    }
+    {
+        ZipStreamWriter writer(file.path());
+        writer.add_file("stored.bin", source.path(), /*store_only=*/true);
+        writer.finish();
+    }
+    const ZipFileReader reader(file.path());
+    EXPECT_EQ(reader.read("stored.bin"), data);
+    // The stored entry's compressed size equals its uncompressed size.
+    const std::vector<std::uint8_t> bytes = read_file_bytes(file.path());
+    const std::size_t central = find_sig(bytes, kCentralHeaderSig);
+    ASSERT_NE(central, std::string::npos);
+    EXPECT_EQ(read32(bytes, central + 20), read32(bytes, central + 24));
+}
+
+/// An archive written by the old in-memory writer loads with the new lazy
+/// reader (old projects must still load).
+TEST(ZipStream, OldInMemoryArchiveLoadsWithLazyReader) {
+    ZipArchive archive;
+    archive.add("doc.xml", std::string("<document/>"));
+    archive.add("payload", std::vector<std::uint8_t>{1, 2, 3, 4, 5});
+    const std::vector<std::uint8_t> bytes = archive.serialise();
+
+    ScratchFile file("old");
+    {
+        std::ofstream out(file.path(), std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+    }
+    const ZipFileReader reader(file.path());
+    EXPECT_EQ(reader.read_text("doc.xml"), std::string("<document/>"));
+    EXPECT_EQ(reader.read("payload"), (std::vector<std::uint8_t>{1, 2, 3, 4, 5}));
 }
 
 }  // namespace

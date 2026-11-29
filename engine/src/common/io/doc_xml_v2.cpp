@@ -776,7 +776,7 @@ void write_elevations(const Chunk& chunk, XmlNode& node, ZipSink& sink,
         // The GeoTIFF is written to a scratch file and streamed into the sink,
         // so the whole raster is never held as a second in-memory copy.
         {
-            ScopedScratchFile scratch("dem", context.scratch_dir);
+            sidecar::ScopedScratchFile scratch("dem", context.scratch_dir);
             sidecar::write_elevation_geotiff(elevation, scratch.path());
             sink.add_file(entry, scratch.path(), /*store_only=*/true);
         }
@@ -837,13 +837,11 @@ void write_orthomosaics(const Chunk& chunk, XmlNode& node, ZipSink& sink,
         // are produced in chunks straight into the sink. Neither the raster nor
         // the label array is ever materialised as a second full-size buffer.
         {
-            ScopedScratchFile scratch("ortho", context.scratch_dir);
+            sidecar::ScopedScratchFile scratch("ortho", context.scratch_dir);
             sidecar::write_orthomosaic_geotiff(ortho, scratch.path());
             sink.add_file(entry, scratch.path(), /*store_only=*/true);
         }
-        sink.add_stream(labels, [&ortho](std::uint8_t* buf, std::size_t cap) {
-            return sidecar::ortho_labels_producer(ortho, buf, cap);
-        });
+        sink.add_stream(labels, sidecar::ortho_labels_producer(ortho));
         const RasterGrid& g = ortho.raster.grid;
         set_attr(e, "path", entry);
         set_attr(e, "labels_path", labels);
@@ -1709,8 +1707,8 @@ void read_models(const XmlNode& node, Chunk& chunk, const ZipSource& source,
                            report);
         ModelAsset slot;
         read_slot_identity(e, slot);
-        if (const std::string* source = find_attr(e, "source_id")) {
-            slot.source_id = parse_ll(*source);
+        if (const std::string* source_id = find_attr(e, "source_id")) {
+            slot.source_id = parse_ll(*source_id);
         }
         if (const std::string* path = find_attr(e, "path")) {
             *slot.data = sidecar::decode_mesh(require_entry(source, *path));
@@ -1767,7 +1765,7 @@ void read_elevations(const XmlNode& node, Chunk& chunk, const ZipSource& source,
         if (const std::string* path = find_attr(e, "path")) {
             // Extract the GeoTIFF straight to a scratch file and decode it from
             // there, so the whole raster is never held as a second copy.
-            ScopedScratchFile scratch("dem_read", context.scratch_dir);
+            sidecar::ScopedScratchFile scratch("dem_read", context.scratch_dir);
             source.extract_to_file(*path, scratch.path());
             Elevation dem = sidecar::decode_elevation_file(scratch.path());
             dem.source = attr_or(e, "source_data", std::string());
@@ -1830,7 +1828,7 @@ void read_orthomosaics(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
         if (const std::string* path = find_attr(e, "path")) {
             // Extract the GeoTIFF straight to a scratch file and decode it from
             // there, so the whole raster is never held as a second copy.
-            ScopedScratchFile scratch("ortho_read", context.scratch_dir);
+            sidecar::ScopedScratchFile scratch("ortho_read", context.scratch_dir);
             source.extract_to_file(*path, scratch.path());
             Orthomosaic mosaic = sidecar::decode_orthomosaic_file(scratch.path());
             mosaic.surface = attr_or(e, "blendingMode", std::string());
