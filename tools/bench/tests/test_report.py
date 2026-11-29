@@ -655,6 +655,13 @@ class ExperimentTest(unittest.TestCase):
             {"OptimizeCameras.adaptive_fitting": "true"},
         )
 
+    def test_a_capped_memory_budget_is_an_experiment(self):
+        # A starved photo cache is not a task parameter but it is just as much a
+        # non-default configuration, so it must not compare as the control.
+        current = metrics()
+        current["memory_budget_mb"] = 512
+        self.assertEqual(report.experiment_params(current), {"memory_budget_mb": "512"})
+
     def test_both_inputs_are_folded_into_one_mapping(self):
         current = metrics()
         current["depth_params"] = {"cost_type": "census"}

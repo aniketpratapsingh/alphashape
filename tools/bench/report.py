@@ -157,6 +157,12 @@ def experiment_params(metrics: dict) -> dict[str, str]:
         if isinstance(value, dict):
             for name, item in value.items():
                 combined[f"{prefix}.{name}"] = str(item)
+    # A capped memory budget is not a task parameter but it is just as much a
+    # non-default configuration: a run that starved the photo cache must not
+    # compare as if it were the control.
+    budget = metrics.get("memory_budget_mb")
+    if budget:
+        combined["memory_budget_mb"] = str(budget)
     return combined
 
 

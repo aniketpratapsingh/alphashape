@@ -1331,6 +1331,33 @@ class OrthoParamsTest(unittest.TestCase):
         self.assertIn("CC-BY-4.0", out.getvalue())
 
 
+class MemoryBudgetTest(unittest.TestCase):
+    """``memory_budget_mb`` caps the engine budget and marks the run an experiment."""
+
+    def test_empty_is_the_machine_default(self):
+        self.assertIsNone(run_bench.parse_memory_budget(""))
+        self.assertIsNone(run_bench.parse_memory_budget(None))
+
+    def test_a_positive_value_is_parsed(self):
+        self.assertEqual(run_bench.parse_memory_budget("512"), 512)
+        self.assertEqual(run_bench.parse_memory_budget(1024), 1024)
+
+    def test_a_non_positive_or_non_integer_value_is_rejected(self):
+        for token in ("0", "-1", "abc", "1.5", "512MB"):
+            with self.assertRaises(run_bench.MemoryBudgetError, msg=token):
+                run_bench.parse_memory_budget(token)
+
+    def test_the_command_line_exits_on_a_bad_value(self):
+        import contextlib
+        import io
+
+        with contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit):
+                run_bench.main(
+                    ["--dataset", "aerial-nadir", "--list", "--memory-budget-mb", "oops"]
+                )
+
+
 class OrthoParamMergeTest(unittest.TestCase):
     """``ortho_params`` land in BuildOrthomosaic and nowhere else."""
 
@@ -1599,6 +1626,11 @@ class IsExperimentTest(unittest.TestCase):
         self.assertEqual(
             self.status(json.dumps({"match_params": {"keypoint_limit_per_mpx": "1000"}})), 1
         )
+
+    def test_a_capped_memory_budget_is_an_experiment(self):
+        # A starved photo cache is not the machine's own configuration, so a run
+        # that capped the budget must never become the baseline.
+        self.assertEqual(self.status(json.dumps({"memory_budget_mb": 512})), 1)
 
     def test_a_run_with_both_inputs_is_an_experiment(self):
         self.assertEqual(
