@@ -235,6 +235,18 @@ bool blocked(const GeoRaster<float>& dem, float nodata, double tol, double x, do
     return surface != static_cast<double>(nodata) && surface > z + tol;
 }
 
+/// A safety stop against a pathological (or NaN-driven) loop, NOT a geometric
+/// bound. The march's real bound is metric: it stops as soon as the ray climbs
+/// above `dem_max + tol`, at which height occlusion is impossible. How far that
+/// takes is a property of the scene, not of the output grid, which is what the
+/// per-output-cell cost contract relies on (see the comment at the march).
+///
+/// The previous fixed cap of 4096 samples was an implicit geometry assumption:
+/// 4096 half-DEM-cell steps do not always reach the crest of a long slope viewed
+/// at a grazing angle, so a genuine occluder could be dropped. The cap is now
+/// only what turns "this ray never got above the terrain" into a finite loop.
+constexpr std::size_t kMaxOcclusionSamplesPerRay = 1000000;
+
 /// The coarsest pyramid level the skip considers. Level L covers 2^L node
 /// columns/rows, so 8 is a 256-cell block: on a 10 cm DEM that is a 25 m square,
 /// far larger than any single occluder's shadow, and the level count is capped
@@ -384,18 +396,6 @@ bool march_occluded(const GeoRaster<float>& dem, float nodata, double tol,
     }
     return false;
 }
-
-/// A safety stop against a pathological (or NaN-driven) loop, NOT a geometric
-/// bound. The march's real bound is metric: it stops as soon as the ray climbs
-/// above `dem_max + tol`, at which height occlusion is impossible. How far that
-/// takes is a property of the scene, not of the output grid, which is what the
-/// per-output-cell cost contract relies on (see the comment at the march).
-///
-/// The previous fixed cap of 4096 samples was an implicit geometry assumption:
-/// 4096 half-DEM-cell steps do not always reach the crest of a long slope viewed
-/// at a grazing angle, so a genuine occluder could be dropped. The cap is now
-/// only what turns "this ray never got above the terrain" into a finite loop.
-constexpr std::size_t kMaxOcclusionSamplesPerRay = 1000000;
 
 /// The smallest cosine of the incidence angle (against the local surface normal)
 /// a cell may be coloured from. The ground footprint of one image pixel is
