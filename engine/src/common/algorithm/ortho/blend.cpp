@@ -742,6 +742,12 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         const int oy = full ? 0 : cy0;
         const int pw = full ? pad_w : cw;
         const int ph = full ? pad_h : ch;
+        // The crop's REAL region: the part of the crop inside the window. The
+        // full plane's real region is the window, edge-replicated out to the
+        // padded size; the crop must replicate from the same window edge, not
+        // from its own crop edge, or the padding differs and the bytes drift.
+        const int rw = std::min(pw, width - ox);
+        const int rh = std::min(ph, height - oy);
 
         // Per-channel plane (the tile's colour over its valid area, zero
         // elsewhere) and the binary label mask, built at the crop's real size.
@@ -750,21 +756,21 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         // by the pyramid's reach, which is all any level can read.
         std::vector<Plane> gauss_ch(3);
         for (int c = 0; c < 3; ++c) {
-            gauss_ch[static_cast<std::size_t>(c)] = make_plane(pw, ph);
+            gauss_ch[static_cast<std::size_t>(c)] = make_plane(rw, rh);
         }
-        Plane mask = make_plane(pw, ph);
+        Plane mask = make_plane(rw, rh);
         // The crop's own validity grid, for the colour extension. The flood runs
-        // on the crop, not the window: a source outside the crop is never read by
-        // any level, and the crop is grown past the flood's reach, so the crop's
-        // fill equals the window's fill over the crop.
-        std::vector<std::uint8_t> crop_valid(static_cast<std::size_t>(pw) *
-                                             static_cast<std::size_t>(ph), 0);
+        // on the crop's real region, not the window: a source outside the crop is
+        // never read by any level, and the crop is grown past the flood's reach,
+        // so the crop's fill equals the window's fill over the crop.
+        std::vector<std::uint8_t> crop_valid(static_cast<std::size_t>(rw) *
+                                             static_cast<std::size_t>(rh), 0);
         for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
-            if (row < oy || row >= oy + ph) {
+            if (row < oy || row >= oy + rh) {
                 continue;
             }
             for (int col = tile.x0; col < tile.x0 + tile.width; ++col) {
-                if (col < ox || col >= ox + pw) {
+                if (col < ox || col >= ox + rw) {
                     continue;
                 }
                 const std::size_t buf = tile.index(col, row);
@@ -775,7 +781,7 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                                              static_cast<std::size_t>(width) +
                                          static_cast<std::size_t>(col);
                 const std::size_t local = static_cast<std::size_t>(row - oy) *
-                                              static_cast<std::size_t>(pw) +
+                                              static_cast<std::size_t>(rw) +
                                           static_cast<std::size_t>(col - ox);
                 for (int c = 0; c < 3; ++c) {
                     gauss_ch[static_cast<std::size_t>(c)].v[local] = static_cast<float>(
@@ -817,7 +823,7 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         // so out[c] = out[src[c]] in fill order is the per-channel flood exactly.
         std::vector<std::int32_t> fill_order;
         const std::vector<std::int32_t> fill_src =
-            detail::fill_invalid_sources(crop_valid, pw, ph, fill_passes, &fill_order);
+            detail::fill_invalid_sources(crop_valid, rw, rh, fill_passes, &fill_order);
         // The three channels are independent: each reads its own gauss_ch[c] and
         // writes its own num[c], and mask_pyr / fill_order / fill_src are shared
         // read-only. Running them in parallel changes no arithmetic order, so the
