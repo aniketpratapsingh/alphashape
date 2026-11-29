@@ -3697,10 +3697,11 @@ TEST(OrthoSpill, BlockedRunIsByteIdenticalWithAndWithoutTheSpill) {
     // and one with it disabled (a scratch directory that cannot be created) must
     // agree byte for byte, and the rectifier must never read outside a crop.
     //
-    // A small memory budget forces a multi-block plan (the fixture's whole grid
-    // would otherwise fit one piece, where the spill is not used at all).
+    // A forced 512-cell block side makes the plan multi-block (the fixture's
+    // whole grid would otherwise fit one piece, where the spill is not used at
+    // all); the platform's own memory budget is left alone, so the run is not
+    // refused for being too small.
     OrthoSetup& s = setup();
-    ScopedMemoryBudget budget("64");
     const std::string previous = platform::get_env("ALPHASHAPE_SCRATCH_DIR");
     const std::string previous_spill = platform::get_env("ALPHASHAPE_ORTHO_SPILL");
 
