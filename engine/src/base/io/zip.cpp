@@ -1,10 +1,14 @@
 #include "base/io/zip.hpp"
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <limits>
+#include <memory>
 
 #include <zlib.h>
 
+#include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
 
 // Layout follows the PKWARE APPNOTE: per entry a local file header + data,
@@ -350,6 +354,69 @@ std::string ZipArchive::get_text(const std::string& name) const {
     return std::string(data.begin(), data.end());
 }
 
+void ZipArchive::add_file(std::string name, const std::string& path,
+                          bool /*store_only*/) {
+    std::ifstream in(platform::path_from_utf8(path), std::ios::binary);
+    if (!in) {
+        throw ProjectIOError("zip: cannot open '" + path + "'");
+    }
+    std::vector<std::uint8_t> data((std::istreambuf_iterator<char>(in)),
+                                   std::istreambuf_iterator<char>());
+    if (!in.eof() && in.fail()) {
+        throw ProjectIOError("zip: cannot read '" + path + "'");
+    }
+    add(std::move(name), data);
+}
+
+void ZipArchive::add_stream(
+    std::string name,
+    std::function<std::size_t(std::uint8_t*, std::size_t)> producer) {
+    std::vector<std::uint8_t> data;
+    std::vector<std::uint8_t> buffer(64U << 10);
+    for (;;) {
+        const std::size_t n = producer(buffer.data(), buffer.size());
+        if (n == 0) {
+            break;
+        }
+        if (n > buffer.size()) {
+            throw ProjectIOError("zip: stream producer overran its buffer");
+        }
+        data.insert(data.end(), buffer.data(), buffer.data() + n);
+    }
+    add(std::move(name), data);
+}
+
+std::vector<std::uint8_t> ZipArchive::read(const std::string& name) const {
+    return get(name);
+}
+
+std::string ZipArchive::read_text(const std::string& name) const {
+    return get_text(name);
+}
+
+void ZipArchive::extract_to_file(const std::string& name,
+                                 const std::string& path) const {
+    const auto& data = get(name);
+    std::ofstream out(platform::path_from_utf8(path), std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw ProjectIOError("zip: cannot write '" + path + "'");
+    }
+    out.write(reinterpret_cast<const char*>(data.data()),
+              static_cast<std::streamsize>(data.size()));
+    if (!out) {
+        throw ProjectIOError("zip: short write to '" + path + "'");
+    }
+}
+
+void ZipArchive::for_each_chunk(
+    const std::string& name,
+    const std::function<void(const std::uint8_t*, std::size_t)>& on_chunk) const {
+    const auto& data = get(name);
+    if (!data.empty()) {
+        on_chunk(data.data(), data.size());
+    }
+}
+
 std::vector<std::uint8_t> ZipArchive::serialise(const ZipWriteOptions& options) const {
     std::vector<std::uint8_t> out;
     std::vector<std::uint8_t> central;
@@ -614,6 +681,713 @@ ZipArchive ZipArchive::parse(const std::vector<std::uint8_t>& bytes) {
         r.seek(next_central);
     }
     return archive;
+}
+
+// ---------------------------------------------------------------------------
+// Streaming writer.
+//
+// Every entry's local header is written with the Zip64 sentinels and a reserved
+// 0x0001 extra field carrying both sizes, so a >4 GiB entry can be patched in
+// place after it has been streamed. The data is written, then the header is
+// seeked back to and patched with the real CRC and sizes. No data descriptor
+// (bit 3) is used, so the existing reader needs no change.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr std::size_t kStreamChunk = std::size_t(8) << 20;   // 8 MiB
+constexpr std::size_t kDeflateOutChunk = std::size_t(256) << 10;
+
+std::uint16_t read16_at(const std::vector<std::uint8_t>& b, std::size_t at) {
+    return static_cast<std::uint16_t>(static_cast<unsigned>(b[at]) |
+                                      (static_cast<unsigned>(b[at + 1]) << 8U));
+}
+
+std::uint32_t read32_at(const std::vector<std::uint8_t>& b, std::size_t at) {
+    std::uint32_t v = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        v |= static_cast<std::uint32_t>(b[at + i]) << (8U * i);
+    }
+    return v;
+}
+
+std::uint64_t read64_at(const std::vector<std::uint8_t>& b, std::size_t at) {
+    std::uint64_t v = 0;
+    for (unsigned i = 0; i < 8; ++i) {
+        v |= static_cast<std::uint64_t>(b[at + i]) << (8U * i);
+    }
+    return v;
+}
+
+/// Read exactly `n` bytes at `pos` from an open file.
+std::vector<std::uint8_t> read_at(std::ifstream& file, std::uint64_t pos,
+                                  std::size_t n) {
+    file.clear();
+    file.seekg(static_cast<std::streamoff>(pos));
+    if (!file) {
+        throw ProjectIOError("zip: seek failed");
+    }
+    std::vector<std::uint8_t> buf(n);
+    if (n > 0) {
+        file.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(n));
+        if (static_cast<std::size_t>(file.gcount()) != n) {
+            throw ProjectIOError("zip: truncated archive");
+        }
+    }
+    return buf;
+}
+
+}  // namespace
+
+ZipStreamWriter::ZipStreamWriter(std::string path, ZipWriteOptions options)
+    : path_(std::move(path)), options_(options) {
+    file_.open(platform::path_from_utf8(path_),
+               std::ios::binary | std::ios::out | std::ios::trunc);
+    if (!file_) {
+        throw ProjectIOError("zip: cannot write '" + path_ + "'");
+    }
+}
+
+ZipStreamWriter::~ZipStreamWriter() {
+    if (!finished_) {
+        try {
+            finish();
+        } catch (...) {
+            // A destructor must not throw; the caller that wanted the archive
+            // calls finish() itself and sees the error.
+        }
+    }
+}
+
+void ZipStreamWriter::write_bytes(const void* data, std::size_t size) {
+    if (size == 0) {
+        return;
+    }
+    file_.write(reinterpret_cast<const char*>(data), static_cast<std::streamsize>(size));
+    if (!file_) {
+        throw ProjectIOError("zip: short write to '" + path_ + "'");
+    }
+    pos_ += size;
+}
+
+void ZipStreamWriter::write_u16(std::uint16_t v) {
+    std::uint8_t b[2] = {static_cast<std::uint8_t>(v & 0xFFU),
+                         static_cast<std::uint8_t>((v >> 8U) & 0xFFU)};
+    write_bytes(b, 2);
+}
+
+void ZipStreamWriter::write_u32(std::uint32_t v) {
+    std::uint8_t b[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        b[i] = static_cast<std::uint8_t>((v >> (8U * i)) & 0xFFU);
+    }
+    write_bytes(b, 4);
+}
+
+void ZipStreamWriter::write_u64(std::uint64_t v) {
+    std::uint8_t b[8];
+    for (unsigned i = 0; i < 8; ++i) {
+        b[i] = static_cast<std::uint8_t>((v >> (8U * i)) & 0xFFU);
+    }
+    write_bytes(b, 8);
+}
+
+void ZipStreamWriter::patch_u32(std::uint64_t at, std::uint32_t v) {
+    file_.clear();
+    file_.seekp(static_cast<std::streamoff>(at));
+    if (!file_) {
+        throw ProjectIOError("zip: seek failed");
+    }
+    std::uint8_t b[4];
+    for (unsigned i = 0; i < 4; ++i) {
+        b[i] = static_cast<std::uint8_t>((v >> (8U * i)) & 0xFFU);
+    }
+    file_.write(reinterpret_cast<const char*>(b), 4);
+    if (!file_) {
+        throw ProjectIOError("zip: short write to '" + path_ + "'");
+    }
+    file_.seekp(static_cast<std::streamoff>(pos_));
+    if (!file_) {
+        throw ProjectIOError("zip: seek failed");
+    }
+}
+
+void ZipStreamWriter::patch_u64(std::uint64_t at, std::uint64_t v) {
+    file_.clear();
+    file_.seekp(static_cast<std::streamoff>(at));
+    if (!file_) {
+        throw ProjectIOError("zip: seek failed");
+    }
+    std::uint8_t b[8];
+    for (unsigned i = 0; i < 8; ++i) {
+        b[i] = static_cast<std::uint8_t>((v >> (8U * i)) & 0xFFU);
+    }
+    file_.write(reinterpret_cast<const char*>(b), 8);
+    if (!file_) {
+        throw ProjectIOError("zip: short write to '" + path_ + "'");
+    }
+    file_.seekp(static_cast<std::streamoff>(pos_));
+    if (!file_) {
+        throw ProjectIOError("zip: seek failed");
+    }
+}
+
+ZipStreamWriter::OpenEntry ZipStreamWriter::begin_entry(const std::string& name,
+                                                        std::uint16_t method) {
+    if (name.size() > std::numeric_limits<std::uint16_t>::max()) {
+        throw ProjectIOError("zip: entry name longer than 65535 bytes");
+    }
+    OpenEntry e;
+    e.name = name;
+    e.method = method;
+    e.offset = pos_;
+    const auto name_len = static_cast<std::uint16_t>(name.size());
+
+    write_u32(kLocalHeaderSig);
+    write_u16(kVersionZip64);  // version needed: Zip64
+    write_u16(0);              // flags: no data descriptor
+    write_u16(method);
+    write_u16(0);              // time
+    write_u16(kDosDate);
+    e.crc_pos = pos_;
+    write_u32(0);              // CRC, patched later
+    write_u32(kMax32);         // compressed size sentinel
+    write_u32(kMax32);         // uncompressed size sentinel
+    write_u16(name_len);
+    write_u16(20);             // extra: id(2) + len(2) + usize(8) + csize(8)
+    write_bytes(name.data(), name.size());
+    write_u16(kZip64ExtraId);
+    write_u16(16);
+    e.usize_pos = pos_;
+    write_u64(0);
+    e.csize_pos = pos_;
+    write_u64(0);
+    return e;
+}
+
+void ZipStreamWriter::end_entry(OpenEntry& e) {
+    patch_u32(e.crc_pos, e.crc);
+    patch_u64(e.usize_pos, e.uncompressed);
+    patch_u64(e.csize_pos, e.compressed);
+
+    Entry entry;
+    entry.name = e.name;
+    entry.method = e.method;
+    entry.crc = e.crc;
+    entry.compressed = e.compressed;
+    entry.uncompressed = e.uncompressed;
+    entry.offset = e.offset;
+    // The local header always carries the Zip64 extra, so the central directory
+    // does too: the two agree and any reader resolves the sizes the same way.
+    entry.size_zip64 = true;
+    entry.offset_zip64 = options_.force_zip64 ||
+                         e.offset >= static_cast<std::uint64_t>(kMax32);
+    entries_.push_back(std::move(entry));
+}
+
+void ZipStreamWriter::stream_store(
+    const std::function<std::size_t(std::uint8_t*, std::size_t)>& producer,
+    OpenEntry& e) {
+    std::vector<std::uint8_t> buffer(kStreamChunk);
+    peak_buffer_ = std::max<std::uint64_t>(peak_buffer_, buffer.size());
+    uLong crc = crc32(0L, Z_NULL, 0);
+    for (;;) {
+        const std::size_t n = producer(buffer.data(), buffer.size());
+        if (n == 0) {
+            break;
+        }
+        if (n > buffer.size()) {
+            throw ProjectIOError("zip: stream producer overran its buffer");
+        }
+        crc = crc32(crc, buffer.data(), static_cast<uInt>(n));
+        write_bytes(buffer.data(), n);
+        e.uncompressed += n;
+        e.compressed += n;
+    }
+    e.crc = static_cast<std::uint32_t>(crc);
+}
+
+void ZipStreamWriter::stream_deflate(
+    const std::function<std::size_t(std::uint8_t*, std::size_t)>& producer,
+    OpenEntry& e) {
+    z_stream zs{};
+    if (deflateInit2(&zs, Z_DEFAULT_COMPRESSION, Z_DEFLATED, -MAX_WBITS, 8,
+                     Z_DEFAULT_STRATEGY) != Z_OK) {
+        throw ProjectIOError("zip: deflateInit failed");
+    }
+    std::vector<std::uint8_t> in(kStreamChunk);
+    std::vector<std::uint8_t> out(kDeflateOutChunk);
+    peak_buffer_ = std::max<std::uint64_t>(peak_buffer_, in.size() + out.size());
+    uLong crc = crc32(0L, Z_NULL, 0);
+    bool done = false;
+    try {
+        while (!done) {
+            const std::size_t n = producer(in.data(), in.size());
+            if (n > in.size()) {
+                throw ProjectIOError("zip: stream producer overran its buffer");
+            }
+            crc = crc32(crc, in.data(), static_cast<uInt>(n));
+            e.uncompressed += n;
+            zs.next_in = in.data();
+            zs.avail_in = static_cast<uInt>(n);
+            const int flush = (n == 0) ? Z_FINISH : Z_NO_FLUSH;
+            int rc = Z_OK;
+            do {
+                zs.next_out = out.data();
+                zs.avail_out = static_cast<uInt>(out.size());
+                rc = deflate(&zs, flush);
+                if (rc != Z_OK && rc != Z_STREAM_END) {
+                    throw ProjectIOError("zip: deflate failed");
+                }
+                const std::size_t produced = out.size() - zs.avail_out;
+                if (produced > 0) {
+                    write_bytes(out.data(), produced);
+                    e.compressed += produced;
+                }
+            } while (zs.avail_out == 0 && rc != Z_STREAM_END);
+            if (flush == Z_FINISH) {
+                if (rc != Z_STREAM_END) {
+                    throw ProjectIOError("zip: deflate failed");
+                }
+                done = true;
+            }
+        }
+    } catch (...) {
+        deflateEnd(&zs);
+        throw;
+    }
+    deflateEnd(&zs);
+    e.crc = static_cast<std::uint32_t>(crc);
+}
+
+void ZipStreamWriter::add_stream_impl(
+    std::string name,
+    std::function<std::size_t(std::uint8_t*, std::size_t)> producer,
+    std::uint16_t method) {
+    OpenEntry e = begin_entry(name, method);
+    if (method == kMethodStore) {
+        stream_store(producer, e);
+    } else {
+        stream_deflate(producer, e);
+    }
+    end_entry(e);
+}
+
+void ZipStreamWriter::add(std::string name, const std::vector<std::uint8_t>& data) {
+    // Small entries: compress in memory, then choose store vs deflate exactly
+    // as serialise() does, so the entry content is identical either way.
+    std::vector<std::uint8_t> packed = deflate_raw(data);
+    const bool store = packed.size() >= data.size();
+    OpenEntry e = begin_entry(name, store ? kMethodStore : kMethodDeflate);
+    if (store) {
+        write_bytes(data.data(), data.size());
+        e.compressed = data.size();
+    } else {
+        write_bytes(packed.data(), packed.size());
+        e.compressed = packed.size();
+    }
+    e.crc = crc_of(data.data(), data.size());
+    e.uncompressed = data.size();
+    end_entry(e);
+}
+
+void ZipStreamWriter::add(std::string name, const std::string& text) {
+    add(std::move(name), std::vector<std::uint8_t>(text.begin(), text.end()));
+}
+
+void ZipStreamWriter::add_file(std::string name, const std::string& path,
+                               bool store_only) {
+    std::ifstream in(platform::path_from_utf8(path), std::ios::binary);
+    if (!in) {
+        throw ProjectIOError("zip: cannot open '" + path + "'");
+    }
+    auto producer = [&in](std::uint8_t* buf, std::size_t cap) -> std::size_t {
+        in.read(reinterpret_cast<char*>(buf), static_cast<std::streamsize>(cap));
+        return static_cast<std::size_t>(in.gcount());
+    };
+    add_stream_impl(std::move(name), producer,
+                    store_only ? kMethodStore : kMethodDeflate);
+}
+
+void ZipStreamWriter::add_stream(
+    std::string name,
+    std::function<std::size_t(std::uint8_t*, std::size_t)> producer) {
+    add_stream_impl(std::move(name), std::move(producer), kMethodDeflate);
+}
+
+bool ZipStreamWriter::contains(const std::string& name) const {
+    for (const auto& entry : entries_) {
+        if (entry.name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void ZipStreamWriter::write_central_directory() {
+    const std::uint64_t central_offset = pos_;
+    for (const auto& entry : entries_) {
+        const auto name_len = static_cast<std::uint16_t>(entry.name.size());
+
+        std::vector<std::uint8_t> values;
+        if (entry.size_zip64) {
+            put64(values, entry.uncompressed);
+            put64(values, entry.compressed);
+        }
+        if (entry.offset_zip64) {
+            put64(values, entry.offset);
+        }
+        std::vector<std::uint8_t> extra;
+        if (!values.empty()) {
+            put16(extra, kZip64ExtraId);
+            put16(extra, static_cast<std::uint16_t>(values.size()));
+            extra.insert(extra.end(), values.begin(), values.end());
+        }
+        const auto version = static_cast<std::uint16_t>(
+            (entry.size_zip64 || entry.offset_zip64) ? kVersionZip64 : kVersion);
+
+        write_u32(kCentralHeaderSig);
+        write_u16(version);  // made by
+        write_u16(version);  // needed
+        write_u16(0);
+        write_u16(entry.method);
+        write_u16(0);
+        write_u16(kDosDate);
+        write_u32(entry.crc);
+        write_u32(entry.size_zip64 ? kMax32
+                                   : static_cast<std::uint32_t>(entry.compressed));
+        write_u32(entry.size_zip64 ? kMax32
+                                   : static_cast<std::uint32_t>(entry.uncompressed));
+        write_u16(name_len);
+        write_u16(static_cast<std::uint16_t>(extra.size()));
+        write_u16(0);  // comment
+        write_u16(0);  // disk
+        write_u16(0);  // internal attrs
+        write_u32(0);  // external attrs
+        write_u32(entry.offset_zip64 ? kMax32
+                                     : static_cast<std::uint32_t>(entry.offset));
+        write_bytes(entry.name.data(), entry.name.size());
+        if (!extra.empty()) {
+            write_bytes(extra.data(), extra.size());
+        }
+    }
+
+    const std::uint64_t central_size = pos_ - central_offset;
+    const std::uint64_t count = entries_.size();
+    const bool eocd_zip64 = options_.force_zip64 ||
+                            count >= static_cast<std::uint64_t>(kMax16) ||
+                            central_size >= static_cast<std::uint64_t>(kMax32) ||
+                            central_offset >= static_cast<std::uint64_t>(kMax32);
+    if (eocd_zip64) {
+        const std::uint64_t zip64_eocd_offset = pos_;
+        write_u32(kZip64EndOfCentralSig);
+        write_u64(44U);
+        write_u16(kVersionZip64);
+        write_u16(kVersionZip64);
+        write_u32(0);
+        write_u32(0);
+        write_u64(count);
+        write_u64(count);
+        write_u64(central_size);
+        write_u64(central_offset);
+
+        write_u32(kZip64LocatorSig);
+        write_u32(0);
+        write_u64(zip64_eocd_offset);
+        write_u32(1);
+    }
+
+    write_u32(kEndOfCentralSig);
+    write_u16(0);
+    write_u16(0);
+    write_u16(eocd_zip64 ? kMax16 : static_cast<std::uint16_t>(count));
+    write_u16(eocd_zip64 ? kMax16 : static_cast<std::uint16_t>(count));
+    write_u32(eocd_zip64 ? kMax32 : static_cast<std::uint32_t>(central_size));
+    write_u32(eocd_zip64 ? kMax32 : static_cast<std::uint32_t>(central_offset));
+    write_u16(0);  // comment length
+}
+
+void ZipStreamWriter::finish() {
+    if (finished_) {
+        return;
+    }
+    write_central_directory();
+    file_.flush();
+    if (!file_) {
+        throw ProjectIOError("zip: short write to '" + path_ + "'");
+    }
+    file_.close();
+    finished_ = true;
+}
+
+// ---------------------------------------------------------------------------
+// Lazy reader.
+//
+// Only the central directory is parsed up front; an entry's data is inflated on
+// demand, one at a time, so a large project never holds the whole archive.
+// ---------------------------------------------------------------------------
+
+ZipFileReader::ZipFileReader(const std::string& path) : path_(path) {
+    file_.open(platform::path_from_utf8(path_), std::ios::binary);
+    if (!file_) {
+        throw ProjectIOError("zip: cannot open '" + path_ + "'");
+    }
+    parse_central_directory();
+}
+
+ZipFileReader::~ZipFileReader() = default;
+
+void ZipFileReader::parse_central_directory() {
+    file_.seekg(0, std::ios::end);
+    const std::streamoff end = file_.tellg();
+    if (end < 0) {
+        throw ProjectIOError("zip: cannot size '" + path_ + "'");
+    }
+    const std::uint64_t size = static_cast<std::uint64_t>(end);
+    constexpr std::size_t kEocdSize = 22;
+    if (size < kEocdSize) {
+        throw ProjectIOError("zip: file too small");
+    }
+    const std::size_t tail_len = static_cast<std::size_t>(
+        std::min<std::uint64_t>(size, kEocdSize + 65535));
+    const std::vector<std::uint8_t> tail =
+        read_at(file_, size - tail_len, tail_len);
+
+    std::size_t eocd = std::string::npos;
+    for (std::size_t i = tail_len - kEocdSize + 1; i-- > 0;) {
+        if (tail[i] == 0x50 && tail[i + 1] == 0x4b && tail[i + 2] == 0x05 &&
+            tail[i + 3] == 0x06) {
+            eocd = i;
+            break;
+        }
+    }
+    if (eocd == std::string::npos) {
+        throw ProjectIOError("zip: end of central directory not found");
+    }
+
+    std::uint64_t count = read16_at(tail, eocd + 10);
+    std::uint64_t central_size = read32_at(tail, eocd + 12);
+    std::uint64_t central_offset = read32_at(tail, eocd + 16);
+
+    if (count == static_cast<std::uint64_t>(kMax16) ||
+        central_size == static_cast<std::uint64_t>(kMax32) ||
+        central_offset == static_cast<std::uint64_t>(kMax32)) {
+        if (eocd < 20) {
+            throw ProjectIOError("zip: Zip64 locator missing");
+        }
+        if (read32_at(tail, eocd - 20) != kZip64LocatorSig) {
+            throw ProjectIOError("zip: Zip64 locator missing");
+        }
+        const std::uint64_t zip64_eocd = read64_at(tail, eocd - 20 + 8);
+        const std::vector<std::uint8_t> rec = read_at(file_, zip64_eocd, 56);
+        if (read32_at(rec, 0) != kZip64EndOfCentralSig) {
+            throw ProjectIOError("zip: bad Zip64 end of central directory");
+        }
+        count = read64_at(rec, 32);
+        central_size = read64_at(rec, 40);
+        central_offset = read64_at(rec, 48);
+    }
+
+    const std::vector<std::uint8_t> central =
+        read_at(file_, central_offset, static_cast<std::size_t>(central_size));
+    Reader r(central);
+    for (std::uint64_t i = 0; i < count; ++i) {
+        if (r.u32() != kCentralHeaderSig) {
+            throw ProjectIOError("zip: bad central directory header");
+        }
+        r.skip(6);
+        const std::uint16_t method = r.u16();
+        r.skip(4);
+        const std::uint32_t crc = r.u32();
+        const std::uint32_t packed_size32 = r.u32();
+        const std::uint32_t size32 = r.u32();
+        const std::uint16_t name_len = r.u16();
+        const std::uint16_t extra_len = r.u16();
+        const std::uint16_t comment_len = r.u16();
+        r.skip(8);
+        const std::uint32_t local_offset32 = r.u32();
+        std::string name = r.str(name_len);
+        const std::uint8_t* extra = r.take(extra_len);
+        r.skip(comment_len);
+
+        std::uint64_t packed_size = packed_size32;
+        std::uint64_t uncompressed = size32;
+        std::uint64_t local_offset = local_offset32;
+        if (packed_size32 == kMax32 || size32 == kMax32 || local_offset32 == kMax32) {
+            parse_zip64_extra(extra, extra_len, size32 == kMax32,
+                              packed_size32 == kMax32, local_offset32 == kMax32,
+                              uncompressed, packed_size, local_offset);
+        }
+
+        Entry entry;
+        entry.name = std::move(name);
+        entry.method = method;
+        entry.crc = crc;
+        entry.compressed = packed_size;
+        entry.uncompressed = uncompressed;
+        entry.offset = local_offset;
+        names_.push_back(entry.name);
+        entries_.push_back(std::move(entry));
+    }
+}
+
+bool ZipFileReader::contains(const std::string& name) const {
+    for (const auto& entry : entries_) {
+        if (entry.name == name) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const ZipFileReader::Entry& ZipFileReader::find(const std::string& name) const {
+    for (const auto& entry : entries_) {
+        if (entry.name == name) {
+            return entry;
+        }
+    }
+    throw ProjectIOError("zip: no entry named '" + name + "'");
+}
+
+std::uint64_t ZipFileReader::data_offset(const Entry& entry) const {
+    const std::vector<std::uint8_t> header = read_at(file_, entry.offset, 30);
+    if (read32_at(header, 0) != kLocalHeaderSig) {
+        throw ProjectIOError("zip: bad local header for '" + entry.name + "'");
+    }
+    const std::uint16_t name_len = read16_at(header, 26);
+    const std::uint16_t extra_len = read16_at(header, 28);
+    return entry.offset + 30 + name_len + extra_len;
+}
+
+void ZipFileReader::stream_entry(
+    const Entry& entry,
+    const std::function<void(const std::uint8_t*, std::size_t)>& on_chunk) const {
+    const std::uint64_t data_off = data_offset(entry);
+    file_.clear();
+    file_.seekg(static_cast<std::streamoff>(data_off));
+    if (!file_) {
+        throw ProjectIOError("zip: seek failed");
+    }
+
+    uLong crc = crc32(0L, Z_NULL, 0);
+    std::uint64_t produced_total = 0;
+
+    if (entry.method == kMethodStore) {
+        if (entry.compressed != entry.uncompressed) {
+            throw ProjectIOError("zip: stored entry size mismatch");
+        }
+        std::vector<std::uint8_t> buffer(kStreamChunk);
+        std::uint64_t remaining = entry.compressed;
+        while (remaining > 0) {
+            const std::size_t n = static_cast<std::size_t>(
+                std::min<std::uint64_t>(remaining, buffer.size()));
+            file_.read(reinterpret_cast<char*>(buffer.data()),
+                       static_cast<std::streamsize>(n));
+            if (static_cast<std::size_t>(file_.gcount()) != n) {
+                throw ProjectIOError("zip: truncated archive");
+            }
+            crc = crc32(crc, buffer.data(), static_cast<uInt>(n));
+            on_chunk(buffer.data(), n);
+            produced_total += n;
+            remaining -= n;
+        }
+    } else if (entry.method == kMethodDeflate) {
+        z_stream zs{};
+        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+            throw ProjectIOError("zip: inflateInit failed");
+        }
+        std::vector<std::uint8_t> in(kStreamChunk);
+        std::vector<std::uint8_t> out(kStreamChunk);
+        std::uint64_t remaining = entry.compressed;
+        int rc = Z_OK;
+        try {
+            while (rc != Z_STREAM_END) {
+                if (zs.avail_in == 0 && remaining > 0) {
+                    const std::size_t n = static_cast<std::size_t>(
+                        std::min<std::uint64_t>(remaining, in.size()));
+                    file_.read(reinterpret_cast<char*>(in.data()),
+                               static_cast<std::streamsize>(n));
+                    if (static_cast<std::size_t>(file_.gcount()) != n) {
+                        throw ProjectIOError("zip: truncated archive");
+                    }
+                    zs.next_in = in.data();
+                    zs.avail_in = static_cast<uInt>(n);
+                    remaining -= n;
+                }
+                zs.next_out = out.data();
+                zs.avail_out = static_cast<uInt>(out.size());
+                rc = inflate(&zs, Z_NO_FLUSH);
+                if (rc != Z_OK && rc != Z_STREAM_END) {
+                    throw ProjectIOError("zip: corrupt deflate stream");
+                }
+                const std::size_t produced = out.size() - zs.avail_out;
+                if (produced > 0) {
+                    crc = crc32(crc, out.data(), static_cast<uInt>(produced));
+                    on_chunk(out.data(), produced);
+                    produced_total += produced;
+                }
+                if (rc != Z_STREAM_END && zs.avail_in == 0 && remaining == 0 &&
+                    produced == 0) {
+                    throw ProjectIOError("zip: corrupt deflate stream");
+                }
+            }
+        } catch (...) {
+            inflateEnd(&zs);
+            throw;
+        }
+        inflateEnd(&zs);
+    } else {
+        throw ProjectIOError("zip: unsupported compression method " +
+                             std::to_string(entry.method));
+    }
+
+    if (produced_total != entry.uncompressed) {
+        throw ProjectIOError("zip: size mismatch for '" + entry.name + "'");
+    }
+    if (static_cast<std::uint32_t>(crc) != entry.crc) {
+        throw ProjectIOError("zip: CRC mismatch for '" + entry.name + "'");
+    }
+}
+
+std::vector<std::uint8_t> ZipFileReader::read(const std::string& name) const {
+    const Entry& entry = find(name);
+    std::vector<std::uint8_t> out;
+    out.reserve(static_cast<std::size_t>(entry.uncompressed));
+    stream_entry(entry, [&out](const std::uint8_t* p, std::size_t n) {
+        out.insert(out.end(), p, p + n);
+    });
+    return out;
+}
+
+std::string ZipFileReader::read_text(const std::string& name) const {
+    const std::vector<std::uint8_t> data = read(name);
+    return std::string(data.begin(), data.end());
+}
+
+void ZipFileReader::extract_to_file(const std::string& name,
+                                    const std::string& path) const {
+    const Entry& entry = find(name);
+    std::ofstream out(platform::path_from_utf8(path),
+                      std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw ProjectIOError("zip: cannot write '" + path + "'");
+    }
+    stream_entry(entry, [&out, &path](const std::uint8_t* p, std::size_t n) {
+        out.write(reinterpret_cast<const char*>(p), static_cast<std::streamsize>(n));
+        if (!out) {
+            throw ProjectIOError("zip: short write to '" + path + "'");
+        }
+    });
+    out.flush();
+    if (!out) {
+        throw ProjectIOError("zip: short write to '" + path + "'");
+    }
+}
+
+void ZipFileReader::for_each_chunk(
+    const std::string& name,
+    const std::function<void(const std::uint8_t*, std::size_t)>& on_chunk) const {
+    stream_entry(find(name), on_chunk);
 }
 
 }  // namespace alphashape

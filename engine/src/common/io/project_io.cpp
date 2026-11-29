@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <sstream>
 #include <string>
@@ -47,6 +48,32 @@ void write_file_atomically(const fs::path& path, const std::vector<std::uint8_t>
             fs::remove(tmp, ignored);
             throw ProjectIOError("short write to '" + tmp.string() + "'");
         }
+    }
+    std::error_code ec;
+    fs::rename(tmp, path, ec);
+    if (ec) {
+        std::error_code ignored;
+        fs::remove(tmp, ignored);
+        throw ProjectIOError("cannot replace '" + path.string() + "': " + ec.message());
+    }
+}
+
+/// Write the archive through a ZipStreamWriter into a temp file in the same
+/// directory, then rename it over `path`. Same semantics as
+/// write_file_atomically, but the entries are streamed to disk one at a time
+/// instead of being built whole in memory.
+void write_archive_atomically(const fs::path& path,
+                              const std::function<void(ZipStreamWriter&)>& fill) {
+    fs::path tmp = path;
+    tmp += ".tmp";
+    try {
+        ZipStreamWriter writer(platform::path_to_utf8(tmp));
+        fill(writer);
+        writer.finish();
+    } catch (...) {
+        std::error_code ignored;
+        fs::remove(tmp, ignored);
+        throw;
     }
     std::error_code ec;
     fs::rename(tmp, path, ec);
@@ -122,13 +149,12 @@ void ProjectIO::save(const Document& document, const std::string& path,
     }
     context.absolute_paths = absolute_paths;
 
-    ZipArchive archive;
-    write_document(view, archive, Document::kFormatVersion, context);
-
     if (single_file) {
         // One archive carrying exactly what project.zip carries: doc.xml plus
-        // every chunk payload sidecar.
-        write_file_atomically(project, archive.serialise());
+        // every chunk payload sidecar. Streamed entry by entry to the temp file.
+        write_archive_atomically(project, [&](ZipStreamWriter& writer) {
+            write_document(view, writer, Document::kFormatVersion, context);
+        });
         return;
     }
 
@@ -137,7 +163,9 @@ void ProjectIO::save(const Document& document, const std::string& path,
     if (ec) {
         throw ProjectIOError("cannot create '" + files_dir.string() + "': " + ec.message());
     }
-    write_file_atomically(zip_path, archive.serialise());
+    write_archive_atomically(zip_path, [&](ZipStreamWriter& writer) {
+        write_document(view, writer, Document::kFormatVersion, context);
+    });
 
     std::ostringstream manifest;
     manifest << kManifestMagic << ' ' << Document::kFormatVersion << '\n'
@@ -205,12 +233,13 @@ void Document::save(const std::string& path,
 
 std::shared_ptr<Document> ProjectIO::load(const std::string& path, ReadReport* report) {
     const fs::path project = platform::path_from_utf8(path);
-    ZipArchive archive;
+    fs::path zip_path;
 
     if (project.extension() == ".psz" || project.extension() == ".zip") {
         // .psz is the single-file project; a bare .zip is the old direct
-        // project.zip form. Both parse into memory whole.
-        archive = ZipArchive::parse(read_file(project));
+        // project.zip form. Both are read lazily: only the central directory is
+        // parsed up front, and each entry is inflated when the reader asks.
+        zip_path = project;
     } else {
         const auto bytes = read_file(project);
         std::istringstream manifest(std::string(bytes.begin(), bytes.end()));
@@ -220,7 +249,6 @@ std::shared_ptr<Document> ProjectIO::load(const std::string& path, ReadReport* r
         if (magic != kManifestMagic) {
             throw ProjectIOError("Invalid project file: '" + path + "'");
         }
-        fs::path zip_path;
         std::string line;
         while (std::getline(manifest, line)) {
             if (line.rfind(kFilesKey, 0) == 0) {
@@ -230,13 +258,13 @@ std::shared_ptr<Document> ProjectIO::load(const std::string& path, ReadReport* r
         if (zip_path.empty()) {
             throw ProjectIOError("Invalid project file: no files= entry in '" + path + "'");
         }
-        archive = ZipArchive::parse(read_file(zip_path));
     }
 
     IoContext context;
     context.project_dir = project_directory(project);
     context.scratch_dir = project_cache_directory(path);
-    auto document = read_document(archive, report, context);
+    ZipFileReader reader(platform::path_to_utf8(zip_path));
+    auto document = read_document(reader, report, context);
     document->set_path(path);
 
     // The storage flag describes how the file was written. Consume it so a

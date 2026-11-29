@@ -26,6 +26,7 @@
 // anything we read is something we could have written.
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -167,6 +168,72 @@ Orthomosaic decode_orthomosaic(const std::vector<std::uint8_t>& bytes,
 std::vector<std::uint8_t> encode_ortho_labels(const Orthomosaic& ortho);
 std::vector<std::int32_t> decode_ortho_labels(const std::vector<std::uint8_t>& in,
                                               int width, int height);
+
+/// Streaming forms of the two large sidecars, so a save never builds the whole
+/// entry in memory. The bytes they emit are exactly what the vector encoders
+/// above produce.
+///
+/// `encode_ortho_labels_stream` calls `sink` with the "AOL1" header and then
+/// with the label array in chunks. `OrthoLabelsStreamDecoder` consumes the same
+/// bytes in chunks (as ZipSource::for_each_chunk delivers them) and fills the
+/// label vector, validating the header, the count and the dimensions exactly as
+/// the vector decoder does.
+void encode_ortho_labels_stream(
+    const Orthomosaic& ortho,
+    const std::function<void(const std::uint8_t*, std::size_t)>& sink);
+
+/// A pull-based producer for the "AOL1" labels entry, for ZipSink::add_stream.
+/// It emits the header first, then the label array in chunks, and returns 0
+/// once the whole entry has been produced.
+std::function<std::size_t(std::uint8_t*, std::size_t)> ortho_labels_producer(
+    const Orthomosaic& ortho);
+
+/// Push-based decoder for the "AOL1" labels entry. Feed it each chunk from
+/// ZipSource::for_each_chunk; it buffers a partial header or partial label
+/// across chunk boundaries. finish() validates the total and returns the
+/// labels.
+class OrthoLabelsStreamDecoder {
+public:
+    OrthoLabelsStreamDecoder(int width, int height);
+    void consume(const std::uint8_t* data, std::size_t size);
+    std::vector<std::int32_t> finish();
+
+private:
+    int width_;
+    int height_;
+    std::vector<std::uint8_t> header_;
+    bool header_done_ = false;
+    std::uint64_t expected_ = 0;
+    std::vector<std::int32_t> labels_;
+    std::vector<std::uint8_t> pending_;  ///< partial i32 across chunks
+};
+
+/// A uniquely named scratch file (pid + per-process counter) in `scratch_dir`,
+/// or the platform temporary directory when that is empty. Removed on
+/// destruction, including on an exception from the codec.
+class ScopedScratchFile {
+public:
+    ScopedScratchFile(const char* tag, const std::string& scratch_dir);
+    ~ScopedScratchFile();
+    ScopedScratchFile(const ScopedScratchFile&) = delete;
+    ScopedScratchFile& operator=(const ScopedScratchFile&) = delete;
+
+    const std::string& path() const { return path_; }
+
+private:
+    std::string path_;
+};
+
+/// Write the orthomosaic GeoTIFF to `path` (the same bytes encode_orthomosaic
+/// returns) so the caller can stream the file into the archive instead of
+/// holding it in memory.
+void write_orthomosaic_geotiff(const Orthomosaic& ortho, const std::string& path);
+/// Decode an orthomosaic from a GeoTIFF already on disk.
+Orthomosaic decode_orthomosaic_file(const std::string& path);
+
+/// The same pair for the DEM.
+void write_elevation_geotiff(const Elevation& elevation, const std::string& path);
+Elevation decode_elevation_file(const std::string& path);
 
 /// The DEM support mask sidecar (see kElevationSupportMagic). `support` is
 /// width*height cells; the encoder writes it as-is. The decoder checks the
