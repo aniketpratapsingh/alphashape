@@ -1,6 +1,7 @@
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -976,6 +977,27 @@ private:
     std::vector<Entry> entries_;
     std::unordered_map<std::size_t, std::size_t> index_;
 };
+
+/// Wall-clock seconds per phase of a blocked orthomosaic run, accumulated across
+/// every block. The block loop is single-threaded (the OpenMP regions inside
+/// orthorectify/seamlines/blend are joined before each phase returns), so these
+/// are WALL seconds, not summed thread time: a phase's figure is how long the
+/// run actually spent in it.
+struct OrthoTiming {
+    double decode = 0.0;    ///< photo fetch/decode on a cache miss
+    double rectify = 0.0;   ///< per-camera rectification (incl. colour apply)
+    double seam = 0.0;      ///< seamline/label selection
+    double mosaic = 0.0;    ///< mosaic/blending (pyramid)
+    double copy = 0.0;      ///< copying the block interior into the output
+    double colour = 0.0;    ///< the colour-correction pass before the loop
+    double fill = 0.0;      ///< fill_holes after the loop
+};
+
+/// Seconds between two steady_clock samples.
+double seconds_between(std::chrono::steady_clock::time_point from,
+                       std::chrono::steady_clock::time_point to) {
+    return std::chrono::duration<double>(to - from).count();
+}
 
 /// Estimate one gain per camera per channel over the WHOLE output grid, read on
 /// a coarse lattice.
@@ -2498,6 +2520,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     std::vector<std::array<double, 3>> gains(
         cameras.size(), std::array<double, 3>{1.0, 1.0, 1.0});
     std::vector<ortho::CameraColour> colours(cameras.size());
+    OrthoTiming timing;
+    const auto colour_started = std::chrono::steady_clock::now();
     if (options.colour == ColourMode::Gain) {
         gains = estimate_camera_gains(cameras, frame, surface, surface_nodata,
                                       surface_range, occlusion_tolerance, grid,
@@ -2521,6 +2545,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                           occlusion_tolerance, grid, kGainSampleStride, photos,
                                           progress, "color_correction");
     }
+    timing.colour = seconds_between(colour_started, std::chrono::steady_clock::now());
 
     // The global cell lattice: a window's cell (col, row) is global cell
     // (col + wx0, row + wy0), and its centre is evaluated on the GLOBAL origin so
@@ -2639,6 +2664,17 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             const int wx0 = block_window.x0;
             const int wy0 = block_window.y0;
 
+            // Per-block phase timers. The loop is single-threaded, so these are
+            // wall seconds; the OpenMP regions inside each phase are joined
+            // before the phase returns.
+            const std::size_t decodes_before = photos.misses();
+            const std::size_t hits_before = photos.hits();
+            double t_decode = 0.0;
+            double t_rectify = 0.0;
+            double t_seam = 0.0;
+            double t_mosaic = 0.0;
+            double t_copy = 0.0;
+
             // Per-block plane->local map: the node lattice follows the block, so
             // a large output never carries the whole-grid map (20 B/cell).
             if (block_lattice.has_value()) {
@@ -2696,7 +2732,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                     throw Error("BuildOrthomosaic cancelled");
                 }
                 const CameraEntry& entry = cameras[block_cameras[k]];
+                const auto decode_started = std::chrono::steady_clock::now();
                 const Image& image = photos.get(block_cameras[k], entry);
+                t_decode += seconds_between(decode_started, std::chrono::steady_clock::now());
                 if (image.empty()) {
                     throw ValueError("BuildOrthomosaic: camera " +
                                      std::to_string(entry.camera_id) +
@@ -2715,10 +2753,12 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                     };
                     camera.plane_centre = plane_centres[block_cameras[k]];
                 }
+                const auto rectify_started = std::chrono::steady_clock::now();
                 tiles.push_back(ortho::orthorectify(
                     surface, surface_nodata, window, camera, static_cast<int>(k),
                     occlusion_tolerance, true, &surface_range,
                     plan.block_cells > 0 ? &cell_lattice : nullptr, support));
+                t_rectify += seconds_between(rectify_started, std::chrono::steady_clock::now());
                 // Apply the camera's precomputed correction to the tile just
                 // rectified, BEFORE the seam labeller reads it. The model is a
                 // whole-flight constant (see estimate_camera_gains /
@@ -2771,6 +2811,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             // decided there is a boundary artefact; leaving it free keeps the
             // optimiser's context intact, and those cells are never written to
             // the output (only this block's own region is copied out).
+            const auto seam_started = std::chrono::steady_clock::now();
             std::vector<std::int32_t> seed;
             std::vector<std::uint8_t> frozen;
             // `result.labels` is allocated at the first block's interior copy,
@@ -2964,23 +3005,22 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                         << " merged " << removed << " small seam region(s)";
                 }
             }
-            if (Log::enabled(LogLevel::Info)) {
-                log(LogLevel::Info) << "BuildOrthomosaic: block " << block_index << " pinned="
-                                    << pinned_cells << " conflicts=" << pinned_changed
-                                    << " cameras=" << block_cameras.size();
-            }
+            t_seam = seconds_between(seam_started, std::chrono::steady_clock::now());
             progress.update("seamlines",
                             static_cast<double>(block_index + 1) /
                                 static_cast<double>(total_blocks));
 
+            const auto mosaic_started = std::chrono::steady_clock::now();
             const ortho::OrthoMosaic mosaic =
                 ortho::blend(window.width, window.height, tiles, labels, options.blending,
                              plan.levels, options.ghosting_filter ? &deviant_masks : nullptr);
+            t_mosaic = seconds_between(mosaic_started, std::chrono::steady_clock::now());
             progress.update("blend", static_cast<double>(block_index + 1) /
                                          static_cast<double>(total_blocks));
 
             // Copy the interior only: the margin exists to make the seams and
             // the blend continuous, it is not part of this block's output.
+            const auto copy_started = std::chrono::steady_clock::now();
             if (result.raster.data.empty()) {
                 result.raster.data.assign(output_cells * 4U, 0);
                 result.labels.assign(output_cells, -1);
@@ -3004,6 +3044,26 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                     result.raster.data[oc * 4 + 3] = mosaic.valid[wc] != 0 ? 255 : 0;
                 }
             }
+            t_copy = seconds_between(copy_started, std::chrono::steady_clock::now());
+
+            // One INFO line per block: the phase split that says where a starved
+            // run's time goes. `decodes`/`hits` are this block's cache misses and
+            // hits; the times are wall seconds for this block.
+            if (Log::enabled(LogLevel::Info)) {
+                log(LogLevel::Info) << "BuildOrthomosaic: block " << block_index << " pinned="
+                                    << pinned_cells << " conflicts=" << pinned_changed
+                                    << " cameras=" << block_cameras.size()
+                                    << " decodes=" << (photos.misses() - decodes_before)
+                                    << " hits=" << (photos.hits() - hits_before)
+                                    << " t_decode=" << t_decode << "s t_rectify=" << t_rectify
+                                    << "s t_seam=" << t_seam << "s t_mosaic=" << t_mosaic
+                                    << "s t_copy=" << t_copy << "s";
+            }
+            timing.decode += t_decode;
+            timing.rectify += t_rectify;
+            timing.seam += t_seam;
+            timing.mosaic += t_mosaic;
+            timing.copy += t_copy;
 
             // Record this block's seam decision in the margin it decided but does
             // not own: the right margin (the columns the next block to the right
@@ -3064,6 +3124,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << options.seam_min_region << ")";
     }
 
+    const auto fill_started = std::chrono::steady_clock::now();
     if (options.fill_holes) {
         // Fill interior nodata holes in each colour channel from the
         // surroundings, ONCE on the assembled raster: `interior_only` decides
@@ -3114,6 +3175,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             }
         }
     }
+    timing.fill = seconds_between(fill_started, std::chrono::steady_clock::now());
     result.set_epsg(frame.epsg());
 #if defined(ALPHASHAPE_USE_PROJ)
     if (!frame.is_local()) {
@@ -3142,6 +3204,34 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << " (cache " << platform::format_gb(
                                    static_cast<double>(photos.budget_bytes()))
                             << ", " << cameras.size() << " cameras)";
+        // Phase totals across the whole run. The block loop is single-threaded,
+        // so every figure is WALL seconds (the OpenMP regions inside a phase are
+        // joined before it returns), not summed thread time. `decodes per photo`
+        // is the thrash ratio: 1.0 means each photograph was decoded once.
+        const double frame_bytes = 3.0 * std::max(1.0, photo_cells);
+        const double cache_frames =
+            frame_bytes > 0.0 ? static_cast<double>(photos.budget_bytes()) / frame_bytes : 0.0;
+        const double ortho_seconds = timing.decode + timing.rectify + timing.seam +
+                                     timing.mosaic + timing.copy + timing.colour + timing.fill;
+        const auto pct = [ortho_seconds](double part) {
+            return ortho_seconds > 0.0 ? 100.0 * part / ortho_seconds : 0.0;
+        };
+        log(LogLevel::Info) << "BuildOrthomosaic: phase totals (wall s) decode=" << timing.decode
+                            << " (" << pct(timing.decode) << "%) rectify=" << timing.rectify
+                            << " (" << pct(timing.rectify) << "%) seam=" << timing.seam << " ("
+                            << pct(timing.seam) << "%) mosaic=" << timing.mosaic << " ("
+                            << pct(timing.mosaic) << "%) copy=" << timing.copy << " ("
+                            << pct(timing.copy) << "%) colour=" << timing.colour << " ("
+                            << pct(timing.colour) << "%) fill=" << timing.fill << " ("
+                            << pct(timing.fill) << "%) total=" << ortho_seconds
+                            << "s; cache " << platform::format_gb(
+                                   static_cast<double>(photos.budget_bytes()))
+                            << " (" << cache_frames << " frames); decodes=" << photos.misses()
+                            << " hits=" << photos.hits() << " over " << cameras.size()
+                            << " photos (" << (cameras.empty() ? 0.0
+                                                               : static_cast<double>(photos.misses()) /
+                                                                     static_cast<double>(cameras.size()))
+                            << " per photo)";
     }
     // Each run APPENDS a new orthomosaic asset and makes it active, so an
     // earlier orthomosaic is never overwritten.
