@@ -89,6 +89,7 @@ add_library(alphashape_algorithms STATIC
     elevation/export_crs.cpp
     elevation/export_dem_task.cpp
     ortho/orthorectify.cpp
+    ortho/photo_tile_store.cpp
     ortho/seamlines.cpp
     ortho/blend.cpp
     ortho/gain.cpp
