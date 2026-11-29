@@ -44,6 +44,8 @@
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/algorithm/ortho/blend.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
+#include "common/algorithm/ortho/orthorectify.hpp"
+#include "common/algorithm/ortho/photo_tile_store.hpp"
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
 #include "common/algorithm/ortho/fill_holes_detail.hpp"
 #include "common/core/document.hpp"
@@ -3815,6 +3817,169 @@ TEST(OrthoDecodeScale, MultiBlockDecodeCountStaysNearTheCameraCount) {
     std::printf("[OrthoDecodeScale.MultiBlock] decoded=%zu cameras=%zu\n", decoded, cameras);
     EXPECT_LE(decoded, 2 * cameras)
         << "serpentine order should keep decodes near the camera count, not per block";
+}
+
+// ---------------------------------------------------------------------------
+// 11. The disk spill: decode each photograph once, read per-block crops
+// ---------------------------------------------------------------------------
+//
+// On a large flight the decoded-frame LRU cannot hold the cameras a block needs,
+// so almost every (block, camera) pair re-decodes the JPEG. The spill decodes
+// each photograph once, writes it to a scratch file as tiles, and lets every
+// block read back only the crop it needs. These cases pin the two properties
+// that make it safe: the tile store returns exactly the source pixels for any
+// crop, and a spilled blocked run is byte-identical to the non-spill one.
+
+namespace {
+
+/// A deterministic RGB test frame with a per-pixel pattern, so a wrong crop or a
+/// transposed tile shows up as a mismatch rather than a uniform colour.
+Image make_test_frame(int width, int height) {
+    Image image(width, height, 3);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            image.at(x, y, 0) = static_cast<std::uint8_t>((x * 7 + y * 3) & 0xFF);
+            image.at(x, y, 1) = static_cast<std::uint8_t>((x * 11 + y * 5) & 0xFF);
+            image.at(x, y, 2) = static_cast<std::uint8_t>((x * 13 + y * 17) & 0xFF);
+        }
+    }
+    return image;
+}
+
+/// Compare a crop against the source frame at the crop's origin.
+void expect_crop_matches(const Image& source, const ortho::PhotoTileStore::Crop& crop) {
+    ASSERT_FALSE(crop.image.empty());
+    for (int y = 0; y < crop.image.height(); ++y) {
+        for (int x = 0; x < crop.image.width(); ++x) {
+            for (int c = 0; c < 3; ++c) {
+                ASSERT_EQ(crop.image.at(x, y, c),
+                          source.at(crop.origin_x + x, crop.origin_y + y, c))
+                    << "crop pixel (" << x << "," << y << ") channel " << c;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+TEST(PhotoTileStore, CropsMatchTheSourceIncludingEdgesAndOddSizes) {
+    // A frame whose size is not a multiple of the tile edge, so the right and
+    // bottom tiles are padded. Every crop, including ones that straddle tile
+    // boundaries and ones clamped at the frame edge, must return the source
+    // pixels exactly.
+    const int w = ortho::PhotoTileStore::kTileSize * 2 + 37;
+    const int h = ortho::PhotoTileStore::kTileSize + 91;
+    const Image source = make_test_frame(w, h);
+
+    std::string reason;
+    std::unique_ptr<ortho::PhotoTileStore> store =
+        ortho::PhotoTileStore::create(4ULL * 1024ULL * 1024ULL, 0, false, reason);
+    ASSERT_NE(store, nullptr) << reason;
+    ASSERT_TRUE(store->spill(0, source));
+    EXPECT_EQ(store->width(0), w);
+    EXPECT_EQ(store->height(0), h);
+    EXPECT_EQ(store->channels(0), 3);
+
+    // The whole frame.
+    expect_crop_matches(source, store->crop(0, 0, 0, w, h));
+    // A crop straddling the first tile boundary.
+    expect_crop_matches(source, store->crop(0, 200, 200, 400, 400));
+    // A crop in the padded bottom-right corner.
+    expect_crop_matches(source, store->crop(0, w - 50, h - 40, w, h));
+    // A one-pixel crop.
+    expect_crop_matches(source, store->crop(0, 5, 7, 6, 8));
+    // A crop clamped past the frame edge (the store clamps, the source read
+    // clamps the same way).
+    expect_crop_matches(source, store->crop(0, w - 10, h - 10, w + 100, h + 100));
+    // A degenerate crop is empty.
+    EXPECT_TRUE(store->crop(0, 10, 10, 10, 20).image.empty());
+    // The full read-back equals the source.
+    const Image full = store->read_full(0);
+    ASSERT_EQ(full.width(), w);
+    ASSERT_EQ(full.height(), h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                ASSERT_EQ(full.at(x, y, c), source.at(x, y, c));
+            }
+        }
+    }
+}
+
+TEST(PhotoTileStore, ScratchDirectoryIsRemovedOnDestruction) {
+    std::string reason;
+    std::string directory;
+    {
+        std::unique_ptr<ortho::PhotoTileStore> store =
+            ortho::PhotoTileStore::create(1024ULL * 1024ULL, 0, false, reason);
+        ASSERT_NE(store, nullptr) << reason;
+        directory = store->directory();
+        ASSERT_TRUE(std::filesystem::exists(directory));
+        ASSERT_TRUE(store->spill(0, make_test_frame(64, 64)));
+        ASSERT_TRUE(std::filesystem::exists(directory));
+    }
+    EXPECT_FALSE(std::filesystem::exists(directory))
+        << "the scratch directory must be removed when the store is destroyed";
+}
+
+TEST(PhotoTileStore, SpaceCheckDisablesTheStoreWhenTooLittleIsFree) {
+    // Asking for more free space than any machine has must refuse to create the
+    // store and explain why, so the caller falls back to the LRU path.
+    std::string reason;
+    std::unique_ptr<ortho::PhotoTileStore> store = ortho::PhotoTileStore::create(
+        1024ULL * 1024ULL, std::numeric_limits<std::uint64_t>::max(), true, reason);
+    EXPECT_EQ(store, nullptr);
+    EXPECT_FALSE(reason.empty());
+}
+
+TEST(OrthoSpill, BlockedRunIsByteIdenticalWithAndWithoutTheSpill) {
+    // The spill must not change the product: a blocked run with the spill active
+    // and one with it disabled (a scratch directory that cannot be created) must
+    // agree byte for byte, and the rectifier must never read outside a crop.
+    //
+    // A forced 512-cell block side makes the plan multi-block (the fixture's
+    // whole grid would otherwise fit one piece, where the spill is not used at
+    // all); the platform's own memory budget is left alone, so the run is not
+    // refused for being too small.
+    OrthoSetup& s = setup();
+    const std::string previous = platform::get_env("ALPHASHAPE_SCRATCH_DIR");
+    const std::string previous_spill = platform::get_env("ALPHASHAPE_ORTHO_SPILL");
+
+    // Spill ON: a writable scratch directory, forced on so the free-space check
+    // does not depend on the machine.
+    const std::string scratch = platform::unique_temp_path("alphashape_spill_test_", "");
+    std::filesystem::create_directories(scratch);
+    platform::set_env("ALPHASHAPE_SCRATCH_DIR", scratch);
+    platform::set_env("ALPHASHAPE_ORTHO_SPILL", "1");
+    ortho::reset_out_of_crop_read_count();
+    ScopedLogCapture capture;
+    const Orthomosaic spilled = run_ortho(s, block_params("average", 0.125, 512, false, false));
+    const std::string info = capture.text(LogLevel::Info);
+    const std::uint64_t out_of_crop = ortho::out_of_crop_read_count();
+    std::filesystem::remove_all(scratch);
+
+    // Spill OFF: forced off, so the run keeps the LRU path.
+    platform::set_env("ALPHASHAPE_ORTHO_SPILL", "0");
+    const Orthomosaic plain = run_ortho(s, block_params("average", 0.125, 512, false, false));
+    platform::set_env("ALPHASHAPE_SCRATCH_DIR", previous);
+    platform::set_env("ALPHASHAPE_ORTHO_SPILL", previous_spill);
+
+    ASSERT_FALSE(spilled.empty());
+    ASSERT_EQ(spilled.raster.grid, plain.raster.grid);
+    EXPECT_EQ(spilled.labels, plain.labels);
+    EXPECT_EQ(spilled.raster.data, plain.raster.data)
+        << "the disk spill must produce a byte-identical orthomosaic";
+    EXPECT_EQ(out_of_crop, 0U) << "a correct crop box must never read outside the crop";
+    EXPECT_NE(info.find("spilling decoded photographs"), std::string::npos)
+        << "the spill must be active for this case:\n" << info;
+    // One decode per camera: the spill decodes each photograph exactly once.
+    const std::size_t at = info.find("photographs decoded ");
+    ASSERT_NE(at, std::string::npos);
+    const std::size_t decoded = std::strtoul(info.c_str() + at + 20, nullptr, 10);
+    const std::size_t cameras = s.document.active_chunk()->cameras().size();
+    std::printf("[OrthoSpill.ByteIdentical] decoded=%zu cameras=%zu out_of_crop=%llu\n", decoded,
+                cameras, static_cast<unsigned long long>(out_of_crop));
+    EXPECT_LE(decoded, cameras) << "the spill must decode each photograph once";
 }
 
 }  // namespace
