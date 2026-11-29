@@ -148,43 +148,6 @@ Plane resize(const Plane& in, int dw, int dh) {
     return out;
 }
 
-/// Bilinear resize of a CROP of a plane, using the FULL plane's ratios so the
-/// arithmetic is bit-identical to resizing the whole plane and taking the crop.
-///
-/// `in` is the crop's level-k plane (its origin is `ox >> k`, `oy >> k` in the
-/// full level-k grid). `full_w`/`full_h` are the full level-k plane's size, and
-/// `dw`/`dh` the full level-(k-1) plane's size. Output cell (x, y) is the full
-/// plane's cell (ox >> (k-1) + x, oy >> (k-1) + y); its source is the full
-/// plane's `floor(global * sx)` with the same clamp, mapped back into the crop.
-Plane resize_crop(const Plane& in, int full_w, int full_h, int dw, int dh, int ox, int oy) {
-    Plane out = make_plane(dw, dh);
-    const double sx = static_cast<double>(full_w) / static_cast<double>(dw);
-    const double sy = static_cast<double>(full_h) / static_cast<double>(dh);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-    for (int y = 0; y < dh; ++y) {
-        const double fy = static_cast<double>(oy + y) * sy;
-        const int y0 = static_cast<int>(std::floor(fy));
-        const double ay = fy - static_cast<double>(y0);
-        for (int x = 0; x < dw; ++x) {
-            const double fx = static_cast<double>(ox + x) * sx;
-            const int x0 = static_cast<int>(std::floor(fx));
-            const double ax = fx - static_cast<double>(x0);
-            const int cx0 = std::clamp(x0, 0, full_w - 1) - ox;
-            const int cx1 = std::clamp(x0 + 1, 0, full_w - 1) - ox;
-            const int cy0 = std::clamp(y0, 0, full_h - 1) - oy;
-            const int cy1 = std::clamp(y0 + 1, 0, full_h - 1) - oy;
-            const double top = (1.0 - ax) * static_cast<double>(in.at(cx0, cy0)) +
-                               ax * static_cast<double>(in.at(cx1, cy0));
-            const double bot = (1.0 - ax) * static_cast<double>(in.at(cx0, cy1)) +
-                               ax * static_cast<double>(in.at(cx1, cy1));
-            out.at(x, y) = static_cast<float>((1.0 - ay) * top + ay * bot);
-        }
-    }
-    return out;
-}
-
 /// The cell count the deepest pyramid level must still hold. level_count()
 /// stops before a level would decimate below this, so a grid that can carry
 /// `levels` levels has min(width, height) >= kLevelMinCells << levels.
@@ -236,18 +199,11 @@ std::vector<Plane> weight_pyramid(Plane base, int levels) {
     return pyramid;
 }
 
-/// Laplacian pyramid of a CROP of a plane. `gauss` holds the crop's Gaussian
-/// levels (level k is the crop of the full level-k plane at origin
-/// (ox >> k, oy >> k)); `full_w`/`full_h` are the full level-k plane's sizes.
-/// The expand uses resize_crop, so each level's Laplacian is the full plane's
-/// Laplacian over the crop, bit for bit.
-std::vector<Plane> laplacian_pyramid_crop(const std::vector<Plane>& gauss,
-                                          const std::vector<int>& full_w,
-                                          const std::vector<int>& full_h, int ox, int oy) {
+/// Laplacian pyramid: L_k = G_k - expand(G_{k+1}), top level is G_top.
+std::vector<Plane> laplacian_pyramid(const std::vector<Plane>& gauss) {
     std::vector<Plane> laplacian;
     for (std::size_t k = 0; k + 1 < gauss.size(); ++k) {
-        const Plane up = resize_crop(gauss[k + 1], full_w[k + 1], full_h[k + 1], gauss[k].w,
-                                     gauss[k].h, ox >> k, oy >> k);
+        const Plane up = resize(gauss[k + 1], gauss[k].w, gauss[k].h);
         Plane l = make_plane(gauss[k].w, gauss[k].h);
         for (std::size_t i = 0; i < l.v.size(); ++i) {
             l.v[i] = gauss[k].v[i] - up.v[i];
@@ -724,33 +680,8 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
     const std::vector<Plane> coverage_pyr =
         weight_pyramid(pad_plane(std::move(coverage)), levels);
 
-    // A tile contributes only within its labelled cells' bounding box grown by
-    // the pyramid's reach: no level of its Laplacian or mask pyramid reads a
-    // cell farther than that from a labelled cell, so the rest of the window is
-    // dead weight. Build each tile's pyramids on a crop of the padded window
-    // instead of the whole thing. The crop is grown by 3 * support + 16 (the
-    // support is 2 * (2^levels - 1), so this is comfortably past the reach), its
-    // origin is aligned to 2^levels so every level's decimation lands on the same
-    // cells as the full plane's, and it is clamped to the padded window.
-    //
-    // The colour extension still runs on the FULL window: the flood's result at a
-    // cell depends on the whole tile footprint, not just the crop, so cropping it
-    // would change the bytes. It is linear-time now, so this is cheap; only the
-    // pyramids (the expensive part) are cropped.
-    const int crop_margin = 3 * pyramid_support_cells(levels) + 16;
-    const int align = 1 << levels;
-
-    // Reused across tiles: the tile's validity over the window, for the flood.
-    std::vector<std::uint8_t> tile_mask(cells, 0);
-
-    // The full padded plane's size at every level, so a crop's expand can use
-    // the full plane's ratios (see resize_crop).
-    std::vector<int> full_level_w(static_cast<std::size_t>(levels) + 1);
-    std::vector<int> full_level_h(static_cast<std::size_t>(levels) + 1);
-    for (int k = 0; k <= levels; ++k) {
-        full_level_w[static_cast<std::size_t>(k)] = std::max(1, (pad_w + (1 << k) - 1) >> k);
-        full_level_h[static_cast<std::size_t>(k)] = std::max(1, (pad_h + (1 << k) - 1) >> k);
-    }
+    // Reused across tiles, so the blend never holds one validity copy per camera.
+    std::vector<std::uint8_t> scratch_mask(cells, 0);
 
     for (std::size_t t = 0; t < tiles.size(); ++t) {
         if (used[t] == 0) {
@@ -758,64 +689,20 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         }
         const OrthoTile& tile = tiles[t];
 
-        // The tile's labelled cells' bounding box (the cells where this tile is
-        // the winner). A used tile has at least one, but guard anyway.
-        int lab_x0 = width;
-        int lab_y0 = height;
-        int lab_x1 = -1;
-        int lab_y1 = -1;
-        for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
-            for (int col = tile.x0; col < tile.x0 + tile.width; ++col) {
-                const std::size_t cell = static_cast<std::size_t>(row) *
-                                             static_cast<std::size_t>(width) +
-                                         static_cast<std::size_t>(col);
-                if (out.labels[cell] == static_cast<std::int32_t>(t)) {
-                    lab_x0 = std::min(lab_x0, col);
-                    lab_y0 = std::min(lab_y0, row);
-                    lab_x1 = std::max(lab_x1, col);
-                    lab_y1 = std::max(lab_y1, row);
-                }
-            }
-        }
-        if (lab_x1 < 0) {
-            continue;
-        }
-
-        // The crop box in the padded window, aligned and clamped. When the crop
-        // would be most of the window, use the whole window: the bookkeeping is
-        // not worth it and the full path is the reference.
-        int cx0 = std::max(0, lab_x0 - crop_margin);
-        int cy0 = std::max(0, lab_y0 - crop_margin);
-        int cx1 = std::min(pad_w, lab_x1 + 1 + crop_margin);
-        int cy1 = std::min(pad_h, lab_y1 + 1 + crop_margin);
-        cx0 -= cx0 % align;
-        cy0 -= cy0 % align;
-        cx1 = std::min(pad_w, cx1 + ((align - cx1 % align) % align));
-        cy1 = std::min(pad_h, cy1 + ((align - cy1 % align) % align));
-        const int cw = cx1 - cx0;
-        const int ch = cy1 - cy0;
-        const bool full = (cw >= pad_w && ch >= pad_h) ||
-                          (static_cast<long long>(cw) * ch * 100 >=
-                           static_cast<long long>(pad_w) * pad_h * 60);
-        const int ox = full ? 0 : cx0;
-        const int oy = full ? 0 : cy0;
-        const int pw = full ? pad_w : cw;
-        const int ph = full ? pad_h : ch;
-        // The crop's REAL region: the part of the crop inside the window. The
-        // full plane's real region is the window, edge-replicated out to the
-        // padded size; the crop must replicate from the same window edge, not
-        // from its own crop edge, or the padding differs and the bytes drift.
-        const int rw = std::min(pw, width - ox);
-        const int rh = std::min(ph, height - oy);
-
-        // The tile's colour over the FULL window (zero elsewhere) and its
-        // validity, for the colour extension. The flood's result at a cell
-        // depends on the whole footprint, so it runs on the window; the filled
-        // planes are then cropped for the pyramids.
+        // Per-channel plane (the tile's colour over its valid area, zero
+        // elsewhere) and the binary label mask, built at the REAL window size and
+        // padded afterwards. The pyramid's blur reads across the tile's validity
+        // edge, so the plane cannot be cropped to the tile box without changing
+        // the result.
         std::vector<Plane> gauss_ch(3);
         for (int c = 0; c < 3; ++c) {
             gauss_ch[static_cast<std::size_t>(c)] = make_plane(width, height);
         }
+        Plane mask = make_plane(width, height);
+        // One reusable validity mask for fill_invalid(): rewritten over the
+        // tile's crop each iteration and cleared afterwards, so the blend holds
+        // no per-tile full-grid copy at all.
+        std::vector<std::uint8_t>& tile_mask = scratch_mask;
         for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
             for (int col = tile.x0; col < tile.x0 + tile.width; ++col) {
                 const std::size_t buf = tile.index(col, row);
@@ -830,48 +717,13 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                         tile.rgb[buf * 3 + static_cast<std::size_t>(c)]);
                 }
                 tile_mask[cell] = 1;
-            }
-        }
-
-        // The binary label mask, built at the crop's real size (it is only read
-        // by the pyramid, which is cropped).
-        Plane mask = make_plane(rw, rh);
-        for (int row = oy; row < oy + rh; ++row) {
-            for (int col = ox; col < ox + rw; ++col) {
-                const std::size_t cell = static_cast<std::size_t>(row) *
-                                             static_cast<std::size_t>(width) +
-                                         static_cast<std::size_t>(col);
                 if (out.labels[cell] == static_cast<std::int32_t>(t)) {
-                    mask.v[static_cast<std::size_t>(row - oy) *
-                               static_cast<std::size_t>(rw) +
-                           static_cast<std::size_t>(col - ox)] = 1.0F;
+                    mask.v[cell] = 1.0F;
                 }
             }
         }
 
-        // The crop's real region edge-replicated out to the padded size. The
-        // crop is already the padded size when it is the whole window; a smaller
-        // crop is padded to the same per-level sizes the full plane would have,
-        // so the pyramid levels line up cell for cell.
-        const auto pad_crop = [pw, ph](Plane real) {
-            if (real.w == pw && real.h == ph) {
-                return real;
-            }
-            Plane padded = make_plane(pw, ph);
-            for (int row = 0; row < real.h; ++row) {
-                std::copy_n(real.v.begin() +
-                                static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
-                                                           static_cast<std::size_t>(real.w)),
-                            real.w,
-                            padded.v.begin() +
-                                static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
-                                                           static_cast<std::size_t>(pw)));
-            }
-            replicate_edges(padded, real.w, real.h);
-            return padded;
-        };
-
-        const std::vector<Plane> mask_pyr = weight_pyramid(pad_crop(std::move(mask)), levels);
+        const std::vector<Plane> mask_pyr = weight_pyramid(pad_plane(std::move(mask)), levels);
         // The colour extension is the same flood for all three channels: resolve
         // the source cell and fill order once, then copy each channel's values in
         // that order. Sources are always known before the cell that reads them,
@@ -895,57 +747,30 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                 filled.v[static_cast<std::size_t>(cell)] =
                     filled.v[static_cast<std::size_t>(fill_src[static_cast<std::size_t>(cell)])];
             }
-            // Crop the filled plane to the crop's real region, then pad it to the
-            // full plane's per-level sizes.
-            Plane cropped = make_plane(rw, rh);
-            for (int row = 0; row < rh; ++row) {
-                std::copy_n(filled.v.begin() +
-                                static_cast<std::ptrdiff_t>(static_cast<std::size_t>(oy + row) *
-                                                           static_cast<std::size_t>(width) +
-                                                           static_cast<std::size_t>(ox)),
-                            rw,
-                            cropped.v.begin() +
-                                static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
-                                                           static_cast<std::size_t>(rw)));
-            }
             const std::vector<Plane> g_ch =
-                gaussian_pyramid(pad_crop(std::move(cropped)), levels);
-            const std::vector<Plane> lap =
-                laplacian_pyramid_crop(g_ch, full_level_w, full_level_h, ox, oy);
+                gaussian_pyramid(pad_plane(std::move(filled)), levels);
+            const std::vector<Plane> lap = laplacian_pyramid(g_ch);
             for (int k = 0; k <= levels; ++k) {
                 Plane& acc = num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)];
                 const Plane& l = lap[static_cast<std::size_t>(k)];
                 const Plane& w = mask_pyr[static_cast<std::size_t>(k)];
-                // The crop's level-k origin in the full plane's level-k grid.
-                const int lox = ox >> k;
-                const int loy = oy >> k;
                 // Rows are independent; each cell's sum is unchanged.
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
 #endif
-                for (int y = 0; y < l.h; ++y) {
-                    const int ay = loy + y;
-                    if (ay < 0 || ay >= acc.h) {
-                        continue;
-                    }
-                    const std::size_t acc_row = static_cast<std::size_t>(ay) *
-                                                static_cast<std::size_t>(acc.w);
-                    const std::size_t l_row = static_cast<std::size_t>(y) *
-                                              static_cast<std::size_t>(l.w);
-                    for (int x = 0; x < l.w; ++x) {
-                        const int ax = lox + x;
-                        if (ax < 0 || ax >= acc.w) {
-                            continue;
-                        }
-                        const std::size_t ai = acc_row + static_cast<std::size_t>(ax);
-                        const std::size_t li = l_row + static_cast<std::size_t>(x);
-                        acc.v[ai] += l.v[li] * w.v[li];
+                for (int y = 0; y < acc.h; ++y) {
+                    const std::size_t row = static_cast<std::size_t>(y) *
+                                            static_cast<std::size_t>(acc.w);
+                    for (int x = 0; x < acc.w; ++x) {
+                        const std::size_t i = row + static_cast<std::size_t>(x);
+                        acc.v[i] += l.v[i] * w.v[i];
                     }
                 }
             }
         }
-        // Clear the reused validity mask over the tile's crop: a stale 1 from
-        // this tile would look like real colour to the next tile's flood.
+        // Clear the reused mask over the same crop it was written across: a
+        // stale 1 from this tile would look like real colour to the next tile's
+        // fill_invalid().
         for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
             const std::ptrdiff_t start =
                 static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
