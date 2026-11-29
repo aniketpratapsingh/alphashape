@@ -42,12 +42,6 @@ bool tile_valid(const OrthoTile& tile, int col, int row) {
     return tile.contains(col, row) && tile.valid[tile.index(col, row)] != 0;
 }
 
-std::uint8_t tile_rgb(const OrthoTile& tile, int col, int row, int channel) {
-    return tile.contains(col, row)
-               ? tile.rgb[tile.index(col, row) * 3 + static_cast<std::size_t>(channel)]
-               : std::uint8_t{0};
-}
-
 struct Plane {
     int w = 0;
     int h = 0;
