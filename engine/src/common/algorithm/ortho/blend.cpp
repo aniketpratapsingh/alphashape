@@ -67,6 +67,10 @@ Plane blur5(const Plane& in) {
     const float k[5] = {1.0F / 16.0F, 4.0F / 16.0F, 6.0F / 16.0F, 4.0F / 16.0F,
                         1.0F / 16.0F};
     Plane tmp = make_plane(in.w, in.h);
+    // Each output row reads only its own input row, so the rows are independent.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int y = 0; y < in.h; ++y) {
         for (int x = 0; x < in.w; ++x) {
             float acc = 0.0F;
@@ -77,6 +81,9 @@ Plane blur5(const Plane& in) {
         }
     }
     Plane out = make_plane(in.w, in.h);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int y = 0; y < in.h; ++y) {
         for (int x = 0; x < in.w; ++x) {
             float acc = 0.0F;
@@ -93,6 +100,9 @@ Plane blur5(const Plane& in) {
 Plane reduce(const Plane& in) {
     const Plane blurred = blur5(in);
     Plane out = make_plane((in.w + 1) / 2, (in.h + 1) / 2);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int y = 0; y < out.h; ++y) {
         for (int x = 0; x < out.w; ++x) {
             out.at(x, y) = blurred.at(std::min(2 * x, in.w - 1), std::min(2 * y, in.h - 1));
@@ -113,6 +123,9 @@ Plane resize(const Plane& in, int dw, int dh) {
     Plane out = make_plane(dw, dh);
     const double sx = static_cast<double>(in.w) / static_cast<double>(dw);
     const double sy = static_cast<double>(in.h) / static_cast<double>(dh);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int y = 0; y < dh; ++y) {
         const double fy = static_cast<double>(y) * sy;
         const int y0 = static_cast<int>(std::floor(fy));
@@ -717,6 +730,13 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         std::vector<std::int32_t> fill_order;
         const std::vector<std::int32_t> fill_src =
             detail::fill_invalid_sources(tile_mask, width, height, fill_passes, &fill_order);
+        // The three channels are independent: each reads its own gauss_ch[c] and
+        // writes its own num[c], and mask_pyr / fill_order / fill_src are shared
+        // read-only. Running them in parallel changes no arithmetic order, so the
+        // result is byte-identical.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
         for (int c = 0; c < 3; ++c) {
             // Extend the tile's colour into its invalid region before the
             // pyramid, so the coarse levels see no artificial zero step at the
@@ -733,8 +753,17 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                 Plane& acc = num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)];
                 const Plane& l = lap[static_cast<std::size_t>(k)];
                 const Plane& w = mask_pyr[static_cast<std::size_t>(k)];
-                for (std::size_t i = 0; i < acc.v.size(); ++i) {
-                    acc.v[i] += l.v[i] * w.v[i];
+                // Rows are independent; each cell's sum is unchanged.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                for (int y = 0; y < acc.h; ++y) {
+                    const std::size_t row = static_cast<std::size_t>(y) *
+                                            static_cast<std::size_t>(acc.w);
+                    for (int x = 0; x < acc.w; ++x) {
+                        const std::size_t i = row + static_cast<std::size_t>(x);
+                        acc.v[i] += l.v[i] * w.v[i];
+                    }
                 }
             }
         }
@@ -766,9 +795,18 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         for (int k = 0; k <= levels; ++k) {
             Plane& acc = num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)];
             const Plane& cov = coverage_pyr[static_cast<std::size_t>(k)];
-            for (std::size_t i = 0; i < acc.v.size(); ++i) {
-                const float divisor = std::max(cov.v[i], kMinCoverage);
-                acc.v[i] /= divisor;
+            // Rows are independent; each cell's division is unchanged.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (int y = 0; y < acc.h; ++y) {
+                const std::size_t row = static_cast<std::size_t>(y) *
+                                        static_cast<std::size_t>(acc.w);
+                for (int x = 0; x < acc.w; ++x) {
+                    const std::size_t i = row + static_cast<std::size_t>(x);
+                    const float divisor = std::max(cov.v[i], kMinCoverage);
+                    acc.v[i] /= divisor;
+                }
             }
         }
     }
@@ -782,8 +820,16 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
             const Plane& nk = n[static_cast<std::size_t>(k)];
             const Plane up = resize(cur, nk.w, nk.h);
             Plane sum = make_plane(nk.w, nk.h);
-            for (std::size_t i = 0; i < sum.v.size(); ++i) {
-                sum.v[i] = nk.v[i] + up.v[i];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (int y = 0; y < sum.h; ++y) {
+                const std::size_t row = static_cast<std::size_t>(y) *
+                                        static_cast<std::size_t>(sum.w);
+                for (int x = 0; x < sum.w; ++x) {
+                    const std::size_t i = row + static_cast<std::size_t>(x);
+                    sum.v[i] = nk.v[i] + up.v[i];
+                }
             }
             cur = std::move(sum);
         }
