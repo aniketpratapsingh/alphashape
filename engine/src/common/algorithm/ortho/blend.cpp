@@ -360,15 +360,16 @@ std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& 
                                                int w, int h, int max_passes,
                                                std::vector<std::int32_t>* order) {
     const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    const std::size_t ws = static_cast<std::size_t>(w);
     std::vector<std::int32_t> src(n, -1);
     // pass[i] = the pass at which cell i became known (0 = valid), -1 = unknown.
     std::vector<std::int32_t> pass(n, -1);
-    std::vector<std::int32_t> frontier;
+    std::vector<std::size_t> frontier;
     for (std::size_t i = 0; i < n; ++i) {
         if (valid[i] != 0) {
             src[i] = static_cast<std::int32_t>(i);
             pass[i] = 0;
-            frontier.push_back(static_cast<std::int32_t>(i));
+            frontier.push_back(i);
         }
     }
     if (order != nullptr) {
@@ -377,15 +378,15 @@ std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& 
     // queued[i] = the pass at which cell i was last added as a candidate, so a
     // cell reached from several frontier cells is queued once per pass.
     std::vector<std::int32_t> queued(n, -1);
-    std::vector<std::int32_t> candidates;
-    std::vector<std::int32_t> next;
+    std::vector<std::size_t> candidates;
+    std::vector<std::size_t> next;
     int d = 0;
     while (!frontier.empty() && (max_passes < 0 || d < max_passes)) {
         ++d;
         candidates.clear();
-        for (const std::int32_t cell : frontier) {
-            const int col = cell % w;
-            const int row = cell / w;
+        for (const std::size_t cell : frontier) {
+            const int col = static_cast<int>(cell % ws);
+            const int row = static_cast<int>(cell / ws);
             for (int dy = -1; dy <= 1; ++dy) {
                 const int ny = row + dy;
                 if (ny < 0 || ny >= h) {
@@ -399,8 +400,8 @@ std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& 
                     if (nx < 0 || nx >= w) {
                         continue;
                     }
-                    const std::int32_t nc =
-                        static_cast<std::int32_t>(ny) * w + static_cast<std::int32_t>(nx);
+                    const std::size_t nc =
+                        static_cast<std::size_t>(ny) * ws + static_cast<std::size_t>(nx);
                     if (pass[nc] == -1 && queued[nc] != d) {
                         queued[nc] = d;
                         candidates.push_back(nc);
@@ -411,16 +412,16 @@ std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& 
         // Ascending index order is the reference's scan order.
         std::sort(candidates.begin(), candidates.end());
         next.clear();
-        for (const std::int32_t cell : candidates) {
-            const int col = cell % w;
-            const int row = cell / w;
-            std::int32_t found = -1;
-            for (int dy = -1; dy <= 1 && found < 0; ++dy) {
+        for (const std::size_t cell : candidates) {
+            const int col = static_cast<int>(cell % ws);
+            const int row = static_cast<int>(cell / ws);
+            std::size_t found = n;  // n = "no source"
+            for (int dy = -1; dy <= 1 && found == n; ++dy) {
                 const int ny = row + dy;
                 if (ny < 0 || ny >= h) {
                     continue;
                 }
-                for (int dx = -1; dx <= 1 && found < 0; ++dx) {
+                for (int dx = -1; dx <= 1 && found == n; ++dx) {
                     if (dx == 0 && dy == 0) {
                         continue;
                     }
@@ -428,20 +429,20 @@ std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& 
                     if (nx < 0 || nx >= w) {
                         continue;
                     }
-                    const std::int32_t nc =
-                        static_cast<std::int32_t>(ny) * w + static_cast<std::int32_t>(nx);
+                    const std::size_t nc =
+                        static_cast<std::size_t>(ny) * ws + static_cast<std::size_t>(nx);
                     // Known BEFORE this pass: valid, or filled at an earlier pass.
                     if (pass[nc] >= 0 && pass[nc] < d) {
                         found = nc;
                     }
                 }
             }
-            if (found >= 0) {
-                src[cell] = found;
+            if (found != n) {
+                src[cell] = static_cast<std::int32_t>(found);
                 pass[cell] = d;
                 next.push_back(cell);
                 if (order != nullptr) {
-                    order->push_back(cell);
+                    order->push_back(static_cast<std::int32_t>(cell));
                 }
             }
         }
