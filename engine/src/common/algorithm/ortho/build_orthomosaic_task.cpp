@@ -779,10 +779,12 @@ constexpr std::uint64_t kPhotoCacheMaxBytes = 2048ULL * 1024ULL * 1024ULL;
 /// lowest and highest height; the box is padded past the bilinear support, so a
 /// pixel the rectifier reads is always inside it.
 constexpr int kCropBoxSamples = 17;
-/// The decoded-pixel pad added to every side of the crop box: the bilinear
-/// support (one pixel) plus a safety margin for the footprint's own sampling
-/// error. A correct box makes the rectifier's out-of-crop reads exactly 0.
-constexpr int kCropBoxPadPixels = 16;
+/// The decoded-pixel pad added to every side of the crop box: 16 pixels of
+/// safety margin for the footprint's own sampling error, plus the bilinear
+/// support (one decoded pixel each side, so the 2x2 read block at the box edge
+/// stays inside). A correct box makes the rectifier's out-of-crop reads exactly
+/// 0.
+constexpr int kCropBoxPadPixels = 16 + 1;
 
 /// fill_holes()'s per-cell residency on the ASSEMBLED grid, on top of the
 /// assembled labels (4 B) and RGBA (4 B) that are already alive: the same figure
@@ -1098,31 +1100,60 @@ public:
         return cache_.get(slot, entry);
     }
 
-    /// The decoded-pixel crop of `slot`'s frame that a block reads, with its
-    /// origin. With the spill active the frame is decoded and spilled on first
-    /// use, then the crop is assembled from tiles. Without the spill this is the
-    /// whole frame (origin 0), which the rectifier reads exactly as before.
-    ortho::PhotoTileStore::Crop crop(std::size_t slot, const CameraEntry& entry,
-                                     const ortho::ImageCropBox& box) {
+    /// Decode and spill `slot` if it is not already on disk. A no-op without the
+    /// spill (the LRU decodes on demand). Returns false when the photograph
+    /// cannot be read. The block loop calls this before computing a crop box, so
+    /// the decoded frame's size is known.
+    bool ensure_spilled(std::size_t slot, const CameraEntry& entry) {
+        if (spill_ == nullptr || spill_->has(slot)) {
+            return true;
+        }
+        Image decoded = cache_.decode(slot, entry);
+        if (decoded.empty()) {
+            return false;
+        }
+        spill_->spill(slot, decoded);
+        return true;
+    }
+
+    /// Decoded frame size of a spilled slot (0 when absent). Only meaningful
+    /// with the spill active and after ensure_spilled().
+    int decoded_width(std::size_t slot) const { return spill_ != nullptr ? spill_->width(slot) : 0; }
+    int decoded_height(std::size_t slot) const {
+        return spill_ != nullptr ? spill_->height(slot) : 0;
+    }
+
+    /// A view of the pixels the rectifier should read for `slot`, with the
+    /// decoded-pixel origin of that view inside the whole frame. With the spill
+    /// active this is the crop box assembled from tiles (or the whole frame when
+    /// the box is empty); without it, the cached whole frame (origin 0, no copy).
+    /// The view is valid until the next call on this source.
+    struct FrameView {
+        const Image* image = nullptr;
+        int origin_x = 0;
+        int origin_y = 0;
+        bool is_crop = false;
+        int frame_width = 0;   ///< whole decoded frame size, when is_crop
+        int frame_height = 0;
+    };
+    FrameView frame(std::size_t slot, const CameraEntry& entry, const ortho::ImageCropBox& box) {
         if (spill_ != nullptr) {
-            if (!spill_->has(slot)) {
-                Image decoded = cache_.decode(slot, entry);
-                if (decoded.empty()) {
-                    return ortho::PhotoTileStore::Crop{};
-                }
-                spill_->spill(slot, decoded);
+            if (!ensure_spilled(slot, entry)) {
+                return FrameView{};
             }
+            const int fw = spill_->width(slot);
+            const int fh = spill_->height(slot);
             if (box.empty()) {
                 // No usable box: hand back the whole frame, origin 0.
-                ortho::PhotoTileStore::Crop whole;
-                whole.image = spill_->read_full(slot);
-                return whole;
+                crop_scratch_ = spill_->read_full(slot);
+                return FrameView{&crop_scratch_, 0, 0, false, fw, fh};
             }
-            return spill_->crop(slot, box.x0, box.y0, box.x1, box.y1);
+            ortho::PhotoTileStore::Crop crop = spill_->crop(slot, box.x0, box.y0, box.x1, box.y1);
+            crop_scratch_ = std::move(crop.image);
+            return FrameView{&crop_scratch_, crop.origin_x, crop.origin_y, true, fw, fh};
         }
-        ortho::PhotoTileStore::Crop whole;
-        whole.image = cache_.get(slot, entry);
-        return whole;
+        const Image& image = cache_.get(slot, entry);
+        return FrameView{&image, 0, 0, false, 0, 0};
     }
 
     /// The OrthoCamera::image_scale for `entry` (the decode denominator).
@@ -1143,6 +1174,8 @@ public:
 private:
     PhotoCache& cache_;
     ortho::PhotoTileStore* spill_ = nullptr;
+    /// The assembled crop the last frame() returned, kept alive for the caller.
+    Image crop_scratch_;
 };
 
 /// Estimate one gain per camera per channel over the WHOLE output grid, read on
@@ -2876,6 +2909,10 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const int rows = std::max(1, plan.rows);
     const int total_blocks = columns * rows;
     int block_index = 0;
+    // The out-of-crop counter is process-wide (the rectifier is shared), so zero
+    // it here: the summary line then reports THIS run's crop misses, not the
+    // history of every run in the process.
+    ortho::reset_out_of_crop_read_count();
 
     // The block's window grid, built from its own cell range. Used for the block
     // being processed and (cheaply) for the next one, so the photograph cache
@@ -3089,31 +3126,36 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             // the rectifier reads is always inside it (out-of-crop reads stay 0).
             ortho::ImageCropBox box;
             if (photos_source.spilled()) {
-                double local_low = heights.lowest;
-                double local_high = heights.highest;
-                if (to_local) {
-                    const Eigen::Vector2d mid =
-                        window.pixel_center(window.width / 2, window.height / 2);
-                    const Eigen::Vector3d lo =
-                        frame.to_local(Eigen::Vector3d(mid.x(), mid.y(), heights.lowest));
-                    const Eigen::Vector3d hi =
-                        frame.to_local(Eigen::Vector3d(mid.x(), mid.y(), heights.highest));
-                    local_low = std::min(lo.z(), hi.z());
-                    local_high = std::max(lo.z(), hi.z());
+                // Decode and spill the frame first, so its decoded size is known
+                // for the box clamp. This is the run's one decode of this photo.
+                if (!photos_source.ensure_spilled(block_cameras[k], entry)) {
+                    throw ValueError("BuildOrthomosaic: camera " +
+                                     std::to_string(entry.camera_id) +
+                                     " has an unreadable image");
                 }
-                box = ortho::camera_image_crop_box(window, camera, local_low, local_high,
-                                                   kCropBoxSamples, kCropBoxPadPixels);
+                // The box projects the window's ground footprint at the DEM's
+                // lowest and highest heights. Those are PLANE heights: the box
+                // builds each ground point in the plane frame and maps it through
+                // plane_to_local itself, exactly as the rectifier does, so the
+                // heights must be in the same frame as the grid's x/y.
+                box = ortho::camera_image_crop_box(
+                    window, camera, photos_source.decoded_width(block_cameras[k]),
+                    photos_source.decoded_height(block_cameras[k]), heights.lowest,
+                    heights.highest, kCropBoxSamples, kCropBoxPadPixels);
             }
-            ortho::PhotoTileStore::Crop crop =
-                photos_source.crop(block_cameras[k], entry, box);
-            if (crop.image.empty()) {
+            const PhotoSource::FrameView view =
+                photos_source.frame(block_cameras[k], entry, box);
+            if (view.image == nullptr || view.image->empty()) {
                 throw ValueError("BuildOrthomosaic: camera " +
                                  std::to_string(entry.camera_id) +
                                  " has an unreadable image");
             }
-            camera.image = &crop.image;
-            camera.image_origin_x = crop.origin_x;
-            camera.image_origin_y = crop.origin_y;
+            camera.image = view.image;
+            camera.image_origin_x = view.origin_x;
+            camera.image_origin_y = view.origin_y;
+            camera.image_is_crop = view.is_crop;
+            camera.image_frame_width = view.frame_width;
+            camera.image_frame_height = view.frame_height;
             tiles[k] = ortho::orthorectify(
                 surface, surface_nodata, window, camera, static_cast<int>(k),
                 occlusion_tolerance, true, &surface_range,

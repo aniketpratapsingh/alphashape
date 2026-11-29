@@ -3,6 +3,7 @@
 #include "common/algorithm/ortho/photo_tile_store.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -50,9 +51,15 @@ std::unique_ptr<PhotoTileStore> PhotoTileStore::create(std::uint64_t tile_cache_
             return nullptr;
         }
     }
-    // A unique subdirectory, so two runs (or two tests) never share files.
-    const std::string unique = platform::unique_temp_path("alphashape_ortho_spill_", "");
-    const fs::path dir = platform::path_from_utf8(unique);
+    // A unique subdirectory of the scratch root, so two runs (or two tests)
+    // never share files. unique_temp_path() always uses the platform temporary
+    // directory, so the name is built here against the chosen root instead.
+    static std::atomic<unsigned long long> counter{0};
+    const unsigned long long ticket = counter.fetch_add(1, std::memory_order_relaxed);
+    const std::string name = "alphashape_ortho_spill_" +
+                             std::to_string(platform::process_id()) + "_" +
+                             std::to_string(ticket);
+    const fs::path dir = root / platform::path_from_utf8(name);
     fs::create_directories(dir, ec);
     if (ec) {
         reason = "cannot create scratch directory " + platform::path_to_utf8(dir) + ": " +
@@ -181,9 +188,11 @@ const std::vector<std::uint8_t>& PhotoTileStore::tile_for(const Slot& slot, std:
         throw Error("PhotoTileStore: short read for " + slot.path);
     }
     // Evict least-recently-used tiles until this one fits. A cache smaller than
-    // one tile still works: the tile just inserted is the only entry.
-    while (tile_cache_bytes_ > 0 && !lru_.empty() &&
-           lru_bytes_ + tile_bytes > tile_cache_bytes_) {
+    // one tile still works: the tile just inserted is the only entry. A zero
+    // budget (the plan reserved no photo cache) keeps exactly one tile, so the
+    // LRU never grows without bound.
+    const std::uint64_t limit = tile_cache_bytes_ > 0 ? tile_cache_bytes_ : tile_bytes;
+    while (!lru_.empty() && lru_bytes_ + tile_bytes > limit) {
         lru_bytes_ -= lru_.back().data.size();
         index_.erase(lru_.back().key);
         lru_.pop_back();

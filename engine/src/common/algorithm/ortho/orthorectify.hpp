@@ -85,6 +85,22 @@ struct OrthoCamera {
     int image_origin_x = 0;
     int image_origin_y = 0;
 
+    /// True when `image` is a CROP of the decoded frame rather than the whole
+    /// frame. A read that lands outside a crop is clamped to the crop's edge (a
+    /// silent wrong colour), so it is counted in out_of_crop_read_count(); a
+    /// read at the edge of the WHOLE frame is not a miss and is never counted.
+    /// The origin alone cannot tell the two apart (a crop can start at 0,0), so
+    /// the caller states it explicitly.
+    bool image_is_crop = false;
+
+    /// The decoded frame's full size, in decoded pixels, when `image` is a crop
+    /// of it (0 when unknown or when `image` is the whole frame). The crop is
+    /// clamped to this frame, so a read the crop clamps but the frame would not
+    /// is a genuine crop miss; a read at the frame's own edge is not. The
+    /// out-of-crop counter uses these to tell the two apart.
+    int image_frame_width = 0;
+    int image_frame_height = 0;
+
     /// Optional plane-frame -> chunk-local map (identity when empty).
     std::function<Eigen::Vector3d(const Eigen::Vector3d&)> plane_to_local;
 
@@ -199,16 +215,21 @@ struct ImageCropBox {
 ///
 /// The box is the bounding box of the projections of the window's ground
 /// footprint, sampled on a `samples` x `samples` grid over the window at BOTH
-/// `lowest_height` and `highest_height` (the DEM's valid range, in the frame the
-/// pose acts in). It uses the SAME projection the rectifier does (the camera's
-/// calibration and distortion, plane_to_local, try_project_point), so a pixel
-/// the rectifier reads is inside the box. The result is divided by
-/// `image_scale` to decoded pixels. Returns an empty box when the camera has no
-/// image, the window is empty, or a projection fails; the caller then falls back
-/// to the whole frame.
+/// `lowest_height` and `highest_height` (the DEM's valid range, in the PLANE
+/// frame -- the same frame as the grid's x/y; the function maps each point
+/// through plane_to_local itself, exactly as the rectifier does). It uses the
+/// SAME projection the rectifier does (the camera's calibration and distortion,
+/// plane_to_local, try_project_point), so a pixel the rectifier reads is inside
+/// the box. The result is divided by `image_scale` to decoded pixels.
+///
+/// `decoded_width`/`decoded_height` are the size of the decoded frame the box is
+/// clamped to; the caller knows them (it is about to fetch that frame) and the
+/// camera's `image` pointer is not set yet at this point. Returns an empty box
+/// when the frame is empty, the window is empty, or nothing projects; the caller
+/// then falls back to the whole frame.
 ImageCropBox camera_image_crop_box(const RasterGrid& out_grid, const OrthoCamera& camera,
-                                   double lowest_height, double highest_height, int samples,
-                                   int pad_pixels);
+                                   int decoded_width, int decoded_height, double lowest_height,
+                                   double highest_height, int samples, int pad_pixels);
 
 /// The valid height range of the DEM, so a caller rectifying many cameras over
 /// the same surface does not rescan it once per camera (a block-wise run would
