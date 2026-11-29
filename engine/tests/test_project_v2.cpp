@@ -1361,6 +1361,40 @@ TEST_F(ProjectV2, LoadsV1Fixture) {
     EXPECT_TRUE(got.validate().empty());
 }
 
+/// The checked-in v1 fixture also loads through the lazy, file-backed reader
+/// that ProjectIO::load now uses: an old project must open without the whole
+/// archive being materialised in memory.
+TEST_F(ProjectV2, LoadsV1FixtureThroughLazyReader) {
+    std::ifstream in(std::string(ALPHASHAPE_TEST_FIXTURE_DIR) + "/v1_project.zip",
+                     std::ios::binary);
+    ASSERT_TRUE(in) << "tests/fixtures/v1_project.zip is missing";
+    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                          std::istreambuf_iterator<char>());
+    const std::string zip = path("v1_project.zip");
+    {
+        std::ofstream out(zip, std::ios::binary | std::ios::trunc);
+        ASSERT_TRUE(out);
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+    }
+
+    // A bare .zip is the old direct project.zip form; ProjectIO::load opens it
+    // with ZipFileReader and inflates each entry on demand.
+    ReadReport report;
+    const std::shared_ptr<Document> loaded = ProjectIO::load(zip, &report);
+    EXPECT_EQ(report.version, 1);
+    ASSERT_EQ(loaded->workspace().chunks().size(), 1U);
+    const Chunk& got = *loaded->workspace().chunks().front();
+    EXPECT_EQ(got.cameras().size(), 3U);
+    EXPECT_EQ(got.tie_points().matches.size(), 2U);
+    EXPECT_EQ(got.tie_points().tracks.size(), 8U);
+    ASSERT_EQ(got.elevations().size(), 1U);
+    EXPECT_EQ(got.elevations().front().data->raster.grid.width, 4);
+    ASSERT_EQ(got.orthomosaics().size(), 1U);
+    EXPECT_EQ(got.orthomosaics().front().data->labels.size(), 2U * 2U);
+    EXPECT_TRUE(got.validate().empty());
+}
+
 /// The same compatibility promise on a document this build produces: every
 /// container the v1 *writer* could emit (build_full_document), minus the M11
 /// ones, round-trips through the v1 writer and back.

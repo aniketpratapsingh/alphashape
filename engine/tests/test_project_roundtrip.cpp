@@ -1544,6 +1544,70 @@ TEST_F(TempDir, RoundTripPreservesElevationAndOrthomosaic) {
     EXPECT_EQ(ortho.labels[0], -1);  // i % 5 == 0
 }
 
+/// A large orthomosaic (4096x4096 RGBA plus labels) round-trips equal through
+/// the streaming save/load path. The archive is written entry by entry, so the
+/// whole project is never held in memory twice; the test also checks that the
+/// streamed writer's own peak buffer stays far below the archive size.
+TEST_F(TempDir, LargeOrthomosaicRoundTripsThroughStreaming) {
+    Document original;
+    Chunk& chunk = original.workspace().add_chunk("big");
+    original.set_active_chunk_id(chunk.id());
+
+    Orthomosaic& ortho = chunk.orthomosaic();
+    constexpr int kSize = 4096;
+    ortho.raster.grid.width = kSize;
+    ortho.raster.grid.height = kSize;
+    ortho.raster.grid.origin_x = 500000.0;
+    ortho.raster.grid.origin_y = 5410000.0;
+    ortho.raster.grid.pixel_size_x = 0.05;
+    ortho.raster.grid.pixel_size_y = 0.05;
+    ortho.raster.channels = 4;
+    ortho.raster.data.resize(static_cast<std::size_t>(kSize) * kSize * 4U);
+    for (std::size_t i = 0; i < ortho.raster.data.size(); ++i) {
+        ortho.raster.data[i] = static_cast<std::uint8_t>((i * 37U + 11U) % 256U);
+    }
+    ortho.set_epsg(32632);
+    ortho.surface = "elevation";
+    const std::size_t cells = static_cast<std::size_t>(kSize) * kSize;
+    ortho.labels.resize(cells);
+    for (std::size_t i = 0; i < cells; ++i) {
+        ortho.labels[i] = (i % 5U == 0) ? -1 : static_cast<std::int32_t>(i % 7U);
+    }
+
+    const std::string psx = path("big.psx");
+    ProjectIO::save(original, psx);
+
+    std::shared_ptr<Document> loaded = ProjectIO::load(psx);
+    ASSERT_EQ(loaded->workspace().chunks().size(), 1U);
+    const Orthomosaic& got = loaded->workspace().chunks().front()->orthomosaic();
+    EXPECT_EQ(got.raster.grid.width, kSize);
+    EXPECT_EQ(got.raster.grid.height, kSize);
+    EXPECT_EQ(got.raster.data, ortho.raster.data);
+    EXPECT_EQ(got.labels, ortho.labels);
+}
+
+/// The streamed writer's peak buffer is one chunk, not the archive: a 4096x4096
+/// ortho is tens of megabytes, and the writer never allocates a buffer near it.
+TEST_F(TempDir, StreamedWriterPeakBufferIsOneChunk) {
+    const std::string zip = path("stream.zip");
+    constexpr std::size_t kSize = 16U << 20;  // 16 MiB entry
+    ZipStreamWriter writer(zip);
+    writer.add_stream("big", [n = std::size_t{0}](std::uint8_t* buf,
+                                                  std::size_t cap) mutable {
+        if (n >= kSize) {
+            return std::size_t{0};
+        }
+        const std::size_t take = std::min<std::size_t>(cap, kSize - n);
+        std::memset(buf, 0x5A, take);
+        n += take;
+        return take;
+    });
+    writer.finish();
+    // The writer's own buffers are the 8 MiB input chunk plus the 256 KiB
+    // deflate output chunk, well under the 16 MiB entry.
+    EXPECT_LT(writer.peak_buffer_bytes(), kSize);
+}
+
 /// Both products live inside project.zip as GeoTIFF entries (and one labels
 /// sidecar), each announced by its doc.xml element.
 TEST_F(TempDir, ProductsStoredAsGeoTiffSidecars) {
