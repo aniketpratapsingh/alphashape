@@ -129,6 +129,19 @@ on:
         description: "Independent runs of each dataset (default 1)"
         type: string
         default: "1"
+      # Cap the engine's memory budget (ALPHASHAPE_MEMORY_BUDGET_MB) at this many
+      # megabytes, to reproduce a starved photo cache on a runner with plenty of
+      # RAM: a budget too small to hold the flight makes the orthomosaic planner
+      # shrink the cache and the blocks, so blocks re-decode photographs. Empty
+      # leaves the engine planning against the machine's own memory, which is what
+      # every scheduled, push and ordinary manual run gets. Validated by
+      # tools/bench/run_bench.py --memory-budget-mb, passed through an environment
+      # variable (never interpolated into `run:`), and strictly a reporting mode —
+      # the run is recorded as an experiment, never the baseline, never gates.
+      memory_budget_mb:
+        description: 'Cap the engine memory budget in MB (empty = machine default; e.g. "512")'
+        type: string
+        default: ""
       # Accept a regression BY HAND, so a deliberate trade-off (worse on one metric,
       # clearly better on the rest) can become the new baseline instead of failing
       # every later run against a baseline nobody can reach.
@@ -170,7 +183,7 @@ concurrency:
   # pending one before it starts. A per-run id keeps every experiment independent
   # while still keeping all of them away from the control run they are measured
   # against. Scheduled and push runs take the `|| ''` arm and are unaffected.
-  group: quality-bench-${{ github.event.inputs.dataset || 'scheduled' }}${{ (github.event.inputs.depth_params || github.event.inputs.dem_params || github.event.inputs.ortho_params || github.event.inputs.optimize_params || github.event.inputs.match_params || (github.event.inputs.reps != '' && github.event.inputs.reps != '1')) && format('-experiment-{0}', github.run_id) || '' }}
+  group: quality-bench-${{ github.event.inputs.dataset || 'scheduled' }}${{ (github.event.inputs.depth_params || github.event.inputs.dem_params || github.event.inputs.ortho_params || github.event.inputs.optimize_params || github.event.inputs.match_params || github.event.inputs.memory_budget_mb || (github.event.inputs.reps != '' && github.event.inputs.reps != '1')) && format('-experiment-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 env:
@@ -423,6 +436,10 @@ jobs:
           # gcp-rtk diagnostic allowlist; empty keeps the full set. Untrusted
           # dispatch text, validated by the protocol.
           GCP_VARIANTS: ${{ github.event.inputs.gcp_variants }}
+          # Cap the engine memory budget, to reproduce a starved photo cache.
+          # Validated by `--memory-budget-mb`; empty on every run that did not ask
+          # for it, which is what keeps those runs identical.
+          MEMORY_BUDGET_MB: ${{ github.event.inputs.memory_budget_mb }}
         run: |
           mkdir -p build/bench
           set +e
@@ -434,6 +451,7 @@ jobs:
             --optimize-params "$OPTIMIZE_PARAMS" \
             --match-params "$MATCH_PARAMS" \
             --reps "${REPS:-1}" \
+            --memory-budget-mb "$MEMORY_BUDGET_MB" \
             --work build/bench \
             --json "build/bench/metrics-${{ matrix.dataset }}.json" 2>&1 | tee build/bench/run.log
           status=${PIPESTATUS[0]}

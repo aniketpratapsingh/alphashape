@@ -144,6 +144,10 @@ class MatchParamError(ParamError):
     """A ``match_params`` string that is not a list of well-formed ``key=value``."""
 
 
+class MemoryBudgetError(ValueError):
+    """A ``memory_budget_mb`` value that is not a positive whole number of MB."""
+
+
 class RepsError(ValueError):
     """A ``reps`` value that is not a positive whole number of runs."""
 
@@ -167,6 +171,27 @@ def parse_reps(text: str | int | None) -> int:
         raise RepsError(f"{text!r} is not a whole number of runs") from None
     if value < 1:
         raise RepsError(f"{text!r} is not a positive number of runs")
+    return value
+
+
+def parse_memory_budget(text: str | int | None) -> int | None:
+    """The ``ALPHASHAPE_MEMORY_BUDGET_MB`` override for a run, or None for the default.
+
+    Empty means "let the engine plan against the machine's own memory", which is
+    what every scheduled, push and ordinary manual run gets. A positive value
+    caps the budget the orthomosaic planner sees, which is how a starved regime
+    (a photo cache too small to hold the flight, so blocks re-decode) is
+    reproduced on a runner with plenty of RAM. Parsed here rather than with
+    ``argparse``'s ``type=int`` so the error names the contract.
+    """
+    if text is None or text == "":
+        return None
+    try:
+        value = int(text)
+    except (TypeError, ValueError):
+        raise MemoryBudgetError(f"{text!r} is not a whole number of megabytes") from None
+    if value < 1:
+        raise MemoryBudgetError(f"{text!r} is not a positive number of megabytes")
     return value
 
 
@@ -1403,6 +1428,7 @@ def run(
     optimize_params: dict[str, str] | None = None,
     match_params: dict[str, str] | None = None,
     reps: int = 1,
+    memory_budget_mb: int | None = None,
 ) -> dict:
     """Run one dataset and score it.
 
@@ -1422,9 +1448,20 @@ def run(
     the medoid run's metrics with a ``repetitions`` block holding every run, the
     per-metric median and range, and the alignment pose hashes. One run returns
     exactly what it always did, with no ``repetitions`` key.
+
+    ``memory_budget_mb`` caps the engine's memory budget (the
+    ``ALPHASHAPE_MEMORY_BUDGET_MB`` override) for this run, so a starved photo
+    cache can be reproduced on a runner with plenty of RAM. It is set in the
+    environment the CLI inherits and recorded in the metrics, which marks the run
+    as an experiment: a budget that is not the machine's own is not the default
+    the regression gate defends.
     """
     if reps < 1:
         raise RepsError(f"{reps!r} is not a positive number of runs")
+    if memory_budget_mb is not None:
+        # The CLI reads this from its environment; run_cli inherits ours. Set it
+        # here, before any stage runs, and leave it set for the whole run.
+        os.environ["ALPHASHAPE_MEMORY_BUDGET_MB"] = str(memory_budget_mb)
     manifest = load_manifest()
     if dataset_name not in manifest["datasets"]:
         raise SystemExit(
@@ -1548,6 +1585,7 @@ def run(
             dataset_name, dataset, rep_work, references, images, available, selection,
             overrides, manifest, depth_params, dem_params, ortho_params, optimize_params,
             capture_pose_hashes=reps > 1, match_params=match_params,
+            memory_budget_mb=memory_budget_mb,
         )
         results.append(result)
         timing = result.get("timing") or {}
@@ -1579,6 +1617,7 @@ def _score_pipeline(
     optimize_params: dict[str, str] | None,
     capture_pose_hashes: bool = False,
     match_params: dict[str, str] | None = None,
+    memory_budget_mb: int | None = None,
 ) -> dict:
     """Run the pipeline once in ``work`` and score it.
 
@@ -1643,6 +1682,11 @@ def _score_pipeline(
             result["optimize_log"] = optimize_log
     if match_params:
         result["match_params"] = dict(match_params)
+    if memory_budget_mb is not None:
+        # A capped budget is not the machine's own, so the run is an experiment:
+        # is_experiment.py and report.py both read this key. Absent on every
+        # default run, which keeps a control run's JSON byte-identical.
+        result["memory_budget_mb"] = memory_budget_mb
     result["dataset_manifest"] = {
         "title": dataset["title"],
         "doi": dataset.get("doi"),
@@ -2120,6 +2164,13 @@ def main(argv: list[str] | None = None) -> int:
         help="run the dataset this many times and report the median and range "
         "of every metric (default: 1)",
     )
+    parser.add_argument(
+        "--memory-budget-mb",
+        default="",
+        help="cap the engine's memory budget (ALPHASHAPE_MEMORY_BUDGET_MB) at this "
+        "many megabytes, to reproduce a starved photo cache; marks the run as an "
+        "experiment (never a baseline, never gated)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -2152,6 +2203,11 @@ def main(argv: list[str] | None = None) -> int:
     except RepsError as exc:
         parser.error(f"--reps: {exc}")
 
+    try:
+        memory_budget_mb = parse_memory_budget(args.memory_budget_mb)
+    except MemoryBudgetError as exc:
+        parser.error(f"--memory-budget-mb: {exc}")
+
     manifest = load_manifest()
 
     if args.list_datasets:
@@ -2183,6 +2239,7 @@ def main(argv: list[str] | None = None) -> int:
         optimize_params=optimize_params,
         match_params=match_params,
         reps=reps,
+        memory_budget_mb=memory_budget_mb,
     )
 
     if args.json:
