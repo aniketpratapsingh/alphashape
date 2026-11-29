@@ -683,15 +683,21 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
     // A tile contributes only within its labelled cells' bounding box grown by
     // the pyramid's reach: no level of its Laplacian or mask pyramid reads a
     // cell farther than that from a labelled cell, so the rest of the window is
-    // dead weight. Process each tile on a crop of the padded window instead of
-    // the whole thing. The crop is grown by 3 * support + 16 (the support is
-    // 2 * (2^levels - 1), so this is comfortably past the reach), its origin is
-    // aligned to 2^levels so every level's decimation lands on the same cells as
-    // the full plane's, and it is clamped to the padded window. resize() keeps
-    // using the FULL plane's sx, sy and a global coordinate minus the integer
-    // origin, so the arithmetic is bit-identical to the full-window run.
+    // dead weight. Build each tile's pyramids on a crop of the padded window
+    // instead of the whole thing. The crop is grown by 3 * support + 16 (the
+    // support is 2 * (2^levels - 1), so this is comfortably past the reach), its
+    // origin is aligned to 2^levels so every level's decimation lands on the same
+    // cells as the full plane's, and it is clamped to the padded window.
+    //
+    // The colour extension still runs on the FULL window: the flood's result at a
+    // cell depends on the whole tile footprint, not just the crop, so cropping it
+    // would change the bytes. It is linear-time now, so this is cheap; only the
+    // pyramids (the expensive part) are cropped.
     const int crop_margin = 3 * pyramid_support_cells(levels) + 16;
     const int align = 1 << levels;
+
+    // Reused across tiles: the tile's validity over the window, for the flood.
+    std::vector<std::uint8_t> tile_mask(cells, 0);
 
     for (std::size_t t = 0; t < tiles.size(); ++t) {
         if (used[t] == 0) {
@@ -749,30 +755,16 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         const int rw = std::min(pw, width - ox);
         const int rh = std::min(ph, height - oy);
 
-        // Per-channel plane (the tile's colour over its valid area, zero
-        // elsewhere) and the binary label mask, built at the crop's real size.
-        // The pyramid's blur reads across the tile's validity edge, so the plane
-        // cannot be cropped to the tile box; the crop is the labelled box grown
-        // by the pyramid's reach, which is all any level can read.
+        // The tile's colour over the FULL window (zero elsewhere) and its
+        // validity, for the colour extension. The flood's result at a cell
+        // depends on the whole footprint, so it runs on the window; the filled
+        // planes are then cropped for the pyramids.
         std::vector<Plane> gauss_ch(3);
         for (int c = 0; c < 3; ++c) {
-            gauss_ch[static_cast<std::size_t>(c)] = make_plane(rw, rh);
+            gauss_ch[static_cast<std::size_t>(c)] = make_plane(width, height);
         }
-        Plane mask = make_plane(rw, rh);
-        // The crop's own validity grid, for the colour extension. The flood runs
-        // on the crop's real region, not the window: a source outside the crop is
-        // never read by any level, and the crop is grown past the flood's reach,
-        // so the crop's fill equals the window's fill over the crop.
-        std::vector<std::uint8_t> crop_valid(static_cast<std::size_t>(rw) *
-                                             static_cast<std::size_t>(rh), 0);
         for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
-            if (row < oy || row >= oy + rh) {
-                continue;
-            }
             for (int col = tile.x0; col < tile.x0 + tile.width; ++col) {
-                if (col < ox || col >= ox + rw) {
-                    continue;
-                }
                 const std::size_t buf = tile.index(col, row);
                 if (tile.valid[buf] == 0) {
                     continue;
@@ -780,16 +772,26 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                 const std::size_t cell = static_cast<std::size_t>(row) *
                                              static_cast<std::size_t>(width) +
                                          static_cast<std::size_t>(col);
-                const std::size_t local = static_cast<std::size_t>(row - oy) *
-                                              static_cast<std::size_t>(rw) +
-                                          static_cast<std::size_t>(col - ox);
                 for (int c = 0; c < 3; ++c) {
-                    gauss_ch[static_cast<std::size_t>(c)].v[local] = static_cast<float>(
+                    gauss_ch[static_cast<std::size_t>(c)].v[cell] = static_cast<float>(
                         tile.rgb[buf * 3 + static_cast<std::size_t>(c)]);
                 }
-                crop_valid[local] = 1;
+                tile_mask[cell] = 1;
+            }
+        }
+
+        // The binary label mask, built at the crop's real size (it is only read
+        // by the pyramid, which is cropped).
+        Plane mask = make_plane(rw, rh);
+        for (int row = oy; row < oy + rh; ++row) {
+            for (int col = ox; col < ox + rw; ++col) {
+                const std::size_t cell = static_cast<std::size_t>(row) *
+                                             static_cast<std::size_t>(width) +
+                                         static_cast<std::size_t>(col);
                 if (out.labels[cell] == static_cast<std::int32_t>(t)) {
-                    mask.v[local] = 1.0F;
+                    mask.v[static_cast<std::size_t>(row - oy) *
+                               static_cast<std::size_t>(rw) +
+                           static_cast<std::size_t>(col - ox)] = 1.0F;
                 }
             }
         }
@@ -823,7 +825,7 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         // so out[c] = out[src[c]] in fill order is the per-channel flood exactly.
         std::vector<std::int32_t> fill_order;
         const std::vector<std::int32_t> fill_src =
-            detail::fill_invalid_sources(crop_valid, rw, rh, fill_passes, &fill_order);
+            detail::fill_invalid_sources(tile_mask, width, height, fill_passes, &fill_order);
         // The three channels are independent: each reads its own gauss_ch[c] and
         // writes its own num[c], and mask_pyr / fill_order / fill_src are shared
         // read-only. Running them in parallel changes no arithmetic order, so the
@@ -840,8 +842,21 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                 filled.v[static_cast<std::size_t>(cell)] =
                     filled.v[static_cast<std::size_t>(fill_src[static_cast<std::size_t>(cell)])];
             }
+            // Crop the filled plane to the crop's real region, then pad it to the
+            // full plane's per-level sizes.
+            Plane cropped = make_plane(rw, rh);
+            for (int row = 0; row < rh; ++row) {
+                std::copy_n(filled.v.begin() +
+                                static_cast<std::ptrdiff_t>(static_cast<std::size_t>(oy + row) *
+                                                           static_cast<std::size_t>(width) +
+                                                           static_cast<std::size_t>(ox)),
+                            rw,
+                            cropped.v.begin() +
+                                static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
+                                                           static_cast<std::size_t>(rw)));
+            }
             const std::vector<Plane> g_ch =
-                gaussian_pyramid(pad_crop(std::move(filled)), levels);
+                gaussian_pyramid(pad_crop(std::move(cropped)), levels);
             const std::vector<Plane> lap = laplacian_pyramid(g_ch);
             for (int k = 0; k <= levels; ++k) {
                 Plane& acc = num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)];
@@ -874,6 +889,16 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                     }
                 }
             }
+        }
+        // Clear the reused validity mask over the tile's crop: a stale 1 from
+        // this tile would look like real colour to the next tile's flood.
+        for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
+            const std::ptrdiff_t start =
+                static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
+                                            static_cast<std::size_t>(width) +
+                                            static_cast<std::size_t>(tile.x0));
+            std::fill_n(tile_mask.begin() + start, static_cast<std::ptrdiff_t>(tile.width),
+                        std::uint8_t{0});
         }
     }
 
