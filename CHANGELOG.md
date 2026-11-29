@@ -93,6 +93,18 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Changed
 
+- **Hole filling runs in tiles, so large orthomosaics no longer need ~29 bytes
+  per cell of RAM for it.** BuildOrthomosaic's smooth hole fill used to run once
+  on the whole assembled raster, allocating a float plane, validity masks and an
+  exact distance transform over every cell: on a 671 M-cell native grid that was
+  about 19.5 GB on top of the assembled image, and it was the main reason a
+  native-resolution ortho did not fit a 16 GB machine. The fill now runs one
+  (tile + margin) window at a time and copies back only each tile's interior, so
+  its scratch is bounded by the window rather than the grid. Small rasters that
+  fit one window are unchanged, byte for byte. A hole wider than the window (or
+  with no valid pixel inside it) is completed from a coarse downsampled level, so
+  it is still filled. The planner's memory estimate charges the tiled cost, so a
+  large grid is no longer coarsened just to make room for the fill.
 - **Build Orthomosaic decodes photographs at the output's resolution and visits
   blocks in a serpentine order.** On a 214-photo DJI block (20 MP, ~2.4 cm ground
   pixel) at a 5 cm cell, the run took 3.3 hours and decoded every photograph
