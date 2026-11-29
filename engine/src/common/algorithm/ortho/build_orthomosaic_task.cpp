@@ -952,7 +952,7 @@ public:
             entries_[found->second].last = ++clock_;
             return entries_[found->second].image;
         }
-        Image image = decode(slot, entry);
+        Image image = decode(entry);
         if (image.empty()) {
             static const Image kEmpty;
             return kEmpty;
@@ -965,10 +965,10 @@ public:
         return entries_.back().image;
     }
 
-    /// Decode `slot` WITHOUT caching it, counting the decode as a miss. This is
+    /// Decode `entry` WITHOUT caching it, counting the decode as a miss. This is
     /// the disk-spill path's one decode per camera: the caller writes the frame
     /// to the spill and drops it, so the cache never holds a whole frame.
-    Image decode(std::size_t slot, const CameraEntry& entry) {
+    Image decode(const CameraEntry& entry) {
         ++misses_;
         // A film camera's scan is resampled into the film-normalised frame, a
         // per-pixel warp that needs the scan's own resolution, so it is never
@@ -1087,7 +1087,7 @@ public:
     const Image& full_frame(std::size_t slot, const CameraEntry& entry, Image& scratch) {
         if (spill_ != nullptr) {
             if (!spill_->has(slot)) {
-                Image decoded = cache_.decode(slot, entry);
+                Image decoded = cache_.decode(entry);
                 if (decoded.empty()) {
                     scratch = Image();
                     return scratch;
@@ -1108,7 +1108,7 @@ public:
         if (spill_ == nullptr || spill_->has(slot)) {
             return true;
         }
-        Image decoded = cache_.decode(slot, entry);
+        Image decoded = cache_.decode(entry);
         if (decoded.empty()) {
             return false;
         }
