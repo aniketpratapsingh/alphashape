@@ -248,9 +248,20 @@ void replicate_edges(Plane& p, int w, int h) {
 /// `max_passes` bounds how far the growth may travel (< 0 = unbounded). The blend
 /// passes the pyramid's own reach, which is what makes the operator local; see
 /// the comment at the call site for why the bound matters to block-wise runs.
-void fill_invalid(Plane& p, const std::vector<std::uint8_t>& valid, int max_passes) {
-    const int w = p.w;
-    const int h = p.h;
+///
+/// The implementation is a frontier flood (see detail::fill_invalid_sources): it
+/// visits each cell a constant number of times instead of rescanning the whole
+/// window once per ring, which is what made this the dominant cost of a blend.
+
+}  // namespace
+
+namespace detail {
+
+// The original flood, kept verbatim as the oracle the frontier version is
+// tested against. It rescans the whole window once per ring, so it is
+// O(cells * passes); the frontier version below is O(cells).
+void fill_invalid_reference(std::vector<float>& v, int w, int h,
+                            const std::vector<std::uint8_t>& valid, int max_passes) {
     std::vector<std::uint8_t> known(valid.begin(), valid.end());
     std::vector<std::uint8_t> next = known;
     std::size_t remaining = 0;
@@ -290,13 +301,13 @@ void fill_invalid(Plane& p, const std::vector<std::uint8_t>& valid, int max_pass
                             static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
                             static_cast<std::size_t>(nx);
                         if (known[nc] != 0) {
-                            value = p.v[nc];
+                            value = v[nc];
                             found = true;
                         }
                     }
                 }
                 if (found) {
-                    p.v[cell] = value;
+                    v[cell] = value;
                     next[cell] = 1;
                     --remaining;
                     progressed = true;
@@ -310,7 +321,133 @@ void fill_invalid(Plane& p, const std::vector<std::uint8_t>& valid, int max_pass
     }
 }
 
-}  // namespace
+// Frontier flood. Why it equals fill_invalid_reference, pass for pass:
+//
+//   * The reference's pass d fills an unknown cell iff some 8-neighbour was
+//     known after pass d-1 (valid, or filled at a pass <= d-1). A cell filled at
+//     a pass < d-1 has all its unknown neighbours filled at pass (that pass + 1)
+//     -- it was already known then -- so the only unknown cells that can be
+//     filled at pass d are the unknown neighbours of the cells filled at pass
+//     d-1, i.e. of the frontier F(d-1). (For d = 1, F(0) is every valid cell.)
+//   * The reference visits cells in ascending index order and reads the first
+//     known neighbour in dy = -1..1, dx = -1..1 order. Known cells are never
+//     rewritten, so the value read is that neighbour's final value. Processing
+//     the candidates in ascending index order and recording the immediate
+//     neighbour as the source reproduces both the tie-break and the value.
+//   * A candidate always has a known neighbour before pass d (the frontier cell
+//     that queued it), so every candidate is filled; the frontier is exactly the
+//     set of cells filled at pass d.
+//
+// The result is a source index per cell: itself when valid, the immediate
+// neighbour it copies from when filled, -1 when never filled. Applying
+// out[c] = out[src[c]] in fill order (the order cells were filled) reproduces
+// the reference for any plane, because a source is always known before the cell
+// that reads it.
+std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& valid,
+                                               int w, int h, int max_passes,
+                                               std::vector<std::int32_t>* order) {
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<std::int32_t> src(n, -1);
+    // pass[i] = the pass at which cell i became known (0 = valid), -1 = unknown.
+    std::vector<std::int32_t> pass(n, -1);
+    std::vector<std::int32_t> frontier;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (valid[i] != 0) {
+            src[i] = static_cast<std::int32_t>(i);
+            pass[i] = 0;
+            frontier.push_back(static_cast<std::int32_t>(i));
+        }
+    }
+    if (order != nullptr) {
+        order->clear();
+    }
+    // queued[i] = the pass at which cell i was last added as a candidate, so a
+    // cell reached from several frontier cells is queued once per pass.
+    std::vector<std::int32_t> queued(n, -1);
+    std::vector<std::int32_t> candidates;
+    std::vector<std::int32_t> next;
+    int d = 0;
+    while (!frontier.empty() && (max_passes < 0 || d < max_passes)) {
+        ++d;
+        candidates.clear();
+        for (const std::int32_t cell : frontier) {
+            const int col = cell % w;
+            const int row = cell / w;
+            for (int dy = -1; dy <= 1; ++dy) {
+                const int ny = row + dy;
+                if (ny < 0 || ny >= h) {
+                    continue;
+                }
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) {
+                        continue;
+                    }
+                    const int nx = col + dx;
+                    if (nx < 0 || nx >= w) {
+                        continue;
+                    }
+                    const std::int32_t nc =
+                        static_cast<std::int32_t>(ny) * w + static_cast<std::int32_t>(nx);
+                    if (pass[nc] == -1 && queued[nc] != d) {
+                        queued[nc] = d;
+                        candidates.push_back(nc);
+                    }
+                }
+            }
+        }
+        // Ascending index order is the reference's scan order.
+        std::sort(candidates.begin(), candidates.end());
+        next.clear();
+        for (const std::int32_t cell : candidates) {
+            const int col = cell % w;
+            const int row = cell / w;
+            std::int32_t found = -1;
+            for (int dy = -1; dy <= 1 && found < 0; ++dy) {
+                const int ny = row + dy;
+                if (ny < 0 || ny >= h) {
+                    continue;
+                }
+                for (int dx = -1; dx <= 1 && found < 0; ++dx) {
+                    if (dx == 0 && dy == 0) {
+                        continue;
+                    }
+                    const int nx = col + dx;
+                    if (nx < 0 || nx >= w) {
+                        continue;
+                    }
+                    const std::int32_t nc =
+                        static_cast<std::int32_t>(ny) * w + static_cast<std::int32_t>(nx);
+                    // Known BEFORE this pass: valid, or filled at an earlier pass.
+                    if (pass[nc] >= 0 && pass[nc] < d) {
+                        found = nc;
+                    }
+                }
+            }
+            if (found >= 0) {
+                src[cell] = found;
+                pass[cell] = d;
+                next.push_back(cell);
+                if (order != nullptr) {
+                    order->push_back(cell);
+                }
+            }
+        }
+        frontier.swap(next);
+    }
+    return src;
+}
+
+void fill_invalid_frontier(std::vector<float>& v, int w, int h,
+                           const std::vector<std::uint8_t>& valid, int max_passes) {
+    std::vector<std::int32_t> order;
+    const std::vector<std::int32_t> src =
+        fill_invalid_sources(valid, w, h, max_passes, &order);
+    for (const std::int32_t cell : order) {
+        v[static_cast<std::size_t>(cell)] = v[static_cast<std::size_t>(src[static_cast<std::size_t>(cell)])];
+    }
+}
+
+}  // namespace detail
 
 OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                   const std::vector<std::int32_t>& labels, Blending mode,
@@ -573,12 +710,22 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         }
 
         const std::vector<Plane> mask_pyr = weight_pyramid(pad_plane(std::move(mask)), levels);
+        // The colour extension is the same flood for all three channels: resolve
+        // the source cell and fill order once, then copy each channel's values in
+        // that order. Sources are always known before the cell that reads them,
+        // so out[c] = out[src[c]] in fill order is the per-channel flood exactly.
+        std::vector<std::int32_t> fill_order;
+        const std::vector<std::int32_t> fill_src =
+            detail::fill_invalid_sources(tile_mask, width, height, fill_passes, &fill_order);
         for (int c = 0; c < 3; ++c) {
             // Extend the tile's colour into its invalid region before the
             // pyramid, so the coarse levels see no artificial zero step at the
             // validity edge (see fill_invalid).
             Plane filled = gauss_ch[static_cast<std::size_t>(c)];
-            fill_invalid(filled, tile_mask, fill_passes);
+            for (const std::int32_t cell : fill_order) {
+                filled.v[static_cast<std::size_t>(cell)] =
+                    filled.v[static_cast<std::size_t>(fill_src[static_cast<std::size_t>(cell)])];
+            }
             const std::vector<Plane> g_ch =
                 gaussian_pyramid(pad_plane(std::move(filled)), levels);
             const std::vector<Plane> lap = laplacian_pyramid(g_ch);
