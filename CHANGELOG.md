@@ -8,6 +8,11 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Changed
 
+- **The multiband mosaic blend is much faster, with unchanged output.** The
+  colour extension that keeps the coarse pyramid levels free of a validity-edge
+  step is now a linear-time frontier flood instead of a per-ring rescan of the
+  whole window, and a tile's three channels and every pyramid row loop run in
+  parallel. The blended raster is byte-identical to before.
 - **Projects are saved and loaded entry by entry, streamed to disk.** Saving a
   large orthomosaic, depth maps or dense cloud no longer needs memory for the
   whole project: each sidecar is written straight into the archive as it is
@@ -103,6 +108,18 @@ All notable changes to alphashape are recorded here. The format follows
   behaviour exactly. The scratch directory is removed when the run ends, even on
   error, and lives under `$ALPHASHAPE_SCRATCH_DIR` when set. The summary line now
   also reports tiles read, spill bytes and out-of-crop reads.
+- **Hole filling runs in tiles, so large orthomosaics no longer need ~29 bytes
+  per cell of RAM for it.** BuildOrthomosaic's smooth hole fill used to run once
+  on the whole assembled raster, allocating a float plane, validity masks and an
+  exact distance transform over every cell: on a 671 M-cell native grid that was
+  about 19.5 GB on top of the assembled image, and it was the main reason a
+  native-resolution ortho did not fit a 16 GB machine. The fill now runs one
+  (tile + margin) window at a time and copies back only each tile's interior, so
+  its scratch is bounded by the window rather than the grid. Small rasters that
+  fit one window are unchanged, byte for byte. A hole wider than the window (or
+  with no valid pixel inside it) is completed from a coarse downsampled level, so
+  it is still filled. The planner's memory estimate charges the tiled cost, so a
+  large grid is no longer coarsened just to make room for the fill.
 - **Build Orthomosaic decodes photographs at the output's resolution and visits
   blocks in a serpentine order.** On a 214-photo DJI block (20 MP, ~2.4 cm ground
   pixel) at a 5 cm cell, the run took 3.3 hours and decoded every photograph

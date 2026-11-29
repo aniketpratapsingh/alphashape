@@ -251,10 +251,13 @@ double estimate_block_peak_bytes(std::uint64_t window_cells, double window_footp
                                  std::uint64_t photo_cache_bytes, bool fill_holes = true,
                                  bool ghosting = false, bool seam_merge = false,
                                  bool texture_fill = false);
-/// The peak of the assembled-grid fill_holes stage alone (labels + RGBA + one
-/// channel's float plane, validity mask, EDT and banded Sibson accumulators).
-/// `texture_fill` adds the resident per-component texture window; the smooth
-/// fill alone is byte-for-byte the estimate it always was.
+/// The peak of the assembled-grid fill_holes stage alone. A grid that fits one
+/// (tile + 2*margin) window pays the old whole-grid figure (labels + RGBA + one
+/// channel's float plane, validity mask, EDT and banded Sibson accumulators);
+/// a larger one pays the assembled labels + RGBA, the bit-packed exterior mask,
+/// one window's fill peak and the coarse fallback's fixed peak instead.
+/// `texture_fill` adds the resident per-component texture window and the two
+/// whole-grid u8 masks the texture path holds.
 double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_fill = false);
 
 /// The peak of the colour-correction pass that runs BEFORE the block loop, in

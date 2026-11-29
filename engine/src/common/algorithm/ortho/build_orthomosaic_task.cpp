@@ -1706,6 +1706,11 @@ int block_margin_cells(int block_cells, int pyramid_levels) {
 /// peak, not an afterthought: the assembled labels and RGBA stay alive while one
 /// channel's float plane, validity mask, EDT and Sibson accumulators are built,
 /// and on a big grid that is several hundred megabytes.
+///
+/// The fill is TILED (fill_smooth_rgba_holes_tiled): a grid that fits one window
+/// still pays the old whole-grid figure, but a larger one pays only the assembled
+/// labels + RGBA, the bit-packed exterior mask, ONE window's fill peak, and the
+/// coarse fallback's fixed peak -- not 21 B on every cell.
 double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_fill) {
     const double cells = static_cast<double>(output_cells);
     double texture_window_bytes = 0.0;
@@ -1728,10 +1733,35 @@ double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_f
         const double window_cells =
             std::min(static_cast<double>(texture_defaults.max_window_cells), cells);
         texture_window_bytes = window_cells * 72.0 /* bytes per window cell, see above */;
+        // The texture path also holds two whole-grid u8 masks beside the RGBA:
+        // `was_hole` (the pre-fill alpha snapshot) and `mask` (the cells the
+        // smooth pass filled, which the texture pass may touch). 2 B per cell.
+        texture_window_bytes += cells * 2.0;
     }
-    return cells * (kBytesPerCellGridLabels + 4.0 /* result RGBA */ +
-                    kBytesPerCellFillHoles) +
-           kFillHolesFixedBytes + texture_window_bytes;
+    // The assembled labels (4 B) and RGBA (4 B) are alive through the fill.
+    const double assembled = cells * (kBytesPerCellGridLabels + 4.0 /* result RGBA */);
+    // One window covers the whole grid: the global fill runs, exactly as before.
+    const double window_side =
+        static_cast<double>(ortho::detail::kFillTileCells + 2 * ortho::detail::kFillTileMargin);
+    const double window_cells = window_side * window_side;
+    if (cells <= window_cells) {
+        return assembled + cells * kBytesPerCellFillHoles + kFillHolesFixedBytes +
+               texture_window_bytes;
+    }
+    // Tiled: two bit-packed masks (1 bit per cell each, 1/4 B per cell total):
+    // the original-hole mask (so a window restores holes an earlier tile filled)
+    // and the exterior mask (interior_only). One window's fill peak is
+    // (tile + 2*margin)^2 * (4 RGBA + 21 fill).
+    const double masks = cells / 4.0;
+    const double one_window = window_cells * (4.0 + kBytesPerCellFillHoles);
+    // The coarse fallback runs on at most kFillCoarseMaxCells cells. Its two
+    // stages do not overlap: the downsample holds the coarse RGBA (4 B) plus the
+    // three double sums and the uint32 count (28 B) while it builds, then frees
+    // the accumulators and runs the fill (4 RGBA + 21). Charge the larger.
+    const double coarse_cells = static_cast<double>(ortho::detail::kFillCoarseMaxCells);
+    const double coarse = coarse_cells * std::max(4.0 + 28.0, 4.0 + kBytesPerCellFillHoles);
+    return assembled + masks + one_window + coarse + kFillHolesFixedBytes +
+           texture_window_bytes;
 }
 
 double estimate_colour_pass_peak_bytes(int camera_count) {
@@ -3628,8 +3658,11 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // One validity snapshot for all three channels: rebuilding it per
         // channel would read the alpha this loop sets, so after channel 0 every
         // filled cell would look valid and G and B would stay 0 (red holes).
-        ortho::detail::fill_smooth_rgba_holes(grid.width, grid.height, result.raster.data,
-                                              fill);
+        // Tiled: the same fill runs one (tile + margin) window at a time, so a
+        // large grid no longer needs ~21 B per cell of fill scratch. A grid that
+        // fits one window takes the global path inside and is byte-identical.
+        ortho::detail::fill_smooth_rgba_holes_tiled(grid.width, grid.height,
+                                                    result.raster.data, fill);
         if (use_texture) {
             // The mask is exactly the cells the smooth pass just filled: a
             // pre-existing pixel (opaque before this stage) is never touched.
