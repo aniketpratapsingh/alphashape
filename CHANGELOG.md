@@ -6,6 +6,14 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Projects are saved and loaded entry by entry, streamed to disk.** Saving a
+  large orthomosaic, depth maps or dense cloud no longer needs memory for the
+  whole project: each sidecar is written straight into the archive as it is
+  produced, and loading inflates one entry at a time. The file format is
+  unchanged, so existing projects open exactly as before.
+
 ### Documentation
 
 - **WP-12.12: M12 coordinate-systems close-out.** New `engine/docs/crs-guide.md`,

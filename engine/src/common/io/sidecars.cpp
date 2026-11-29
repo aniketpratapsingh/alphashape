@@ -1,11 +1,13 @@
 #include "common/io/sidecars.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -787,48 +789,6 @@ Mesh decode_mesh(const std::vector<std::uint8_t>& in) {
 // ---------------------------------------------------------------------------
 namespace {
 
-/// A per-process counter plus the pid names every scratch file.
-class ScopedTempFile {
-public:
-    ScopedTempFile(const char* tag, const std::string& scratch_dir) {
-        static std::atomic<unsigned> counter{0};
-        std::error_code ec;
-        std::filesystem::path dir;
-        if (!scratch_dir.empty()) {
-            dir = platform::path_from_utf8(scratch_dir);
-            std::filesystem::create_directories(dir, ec);
-            if (ec) {
-                // The project cache is unavailable; the platform temp dir is a
-                // safe fallback and the codec result is identical.
-                ec.clear();
-                dir.clear();
-            }
-        }
-        if (dir.empty()) {
-            dir = std::filesystem::temp_directory_path(ec);
-        }
-        if (ec) {
-            throw ProjectIOError("no temporary directory for a GeoTIFF scratch file");
-        }
-        const std::string name =
-            std::string("alphashape_") + tag + "_" +
-            std::to_string(platform::process_id()) + "_" +
-            std::to_string(counter.fetch_add(1)) + ".tif";
-        path_ = platform::path_to_utf8(dir / name);
-    }
-    ~ScopedTempFile() {
-        std::error_code ec;
-        std::filesystem::remove(path_, ec);
-    }
-    ScopedTempFile(const ScopedTempFile&) = delete;
-    ScopedTempFile& operator=(const ScopedTempFile&) = delete;
-
-    const std::string& path() const { return path_; }
-
-private:
-    std::string path_;
-};
-
 std::vector<std::uint8_t> read_whole_file(const std::string& path) {
     std::ifstream in(platform::path_from_utf8(path), std::ios::binary);
     if (!in) {
@@ -868,9 +828,46 @@ void validate_raster_grid(const RasterGrid& grid, const char* what) {
 
 }  // namespace
 
+ScopedScratchFile::ScopedScratchFile(const char* tag, const std::string& scratch_dir) {
+    static std::atomic<unsigned> counter{0};
+    std::error_code ec;
+    std::filesystem::path dir;
+    if (!scratch_dir.empty()) {
+        dir = platform::path_from_utf8(scratch_dir);
+        std::filesystem::create_directories(dir, ec);
+        if (ec) {
+            // The project cache is unavailable; the platform temp dir is a
+            // safe fallback and the codec result is identical.
+            ec.clear();
+            dir.clear();
+        }
+    }
+    if (dir.empty()) {
+        dir = std::filesystem::temp_directory_path(ec);
+    }
+    if (ec) {
+        throw ProjectIOError("no temporary directory for a GeoTIFF scratch file");
+    }
+    const std::string name =
+        std::string("alphashape_") + tag + "_" +
+        std::to_string(platform::process_id()) + "_" +
+        std::to_string(counter.fetch_add(1)) + ".tif";
+    path_ = platform::path_to_utf8(dir / name);
+}
+
+ScopedScratchFile::~ScopedScratchFile() {
+    std::error_code ec;
+    std::filesystem::remove(path_, ec);
+}
+
 std::vector<std::uint8_t> encode_elevation(const Elevation& elevation,
                                            const std::string& scratch_dir) {
-    ScopedTempFile scratch("dem", scratch_dir);
+    ScopedScratchFile scratch("dem", scratch_dir);
+    write_elevation_geotiff(elevation, scratch.path());
+    return read_whole_file(scratch.path());
+}
+
+void write_elevation_geotiff(const Elevation& elevation, const std::string& path) {
     GeoTiffOptions options;
     options.epsg = elevation.epsg();
 #if defined(ALPHASHAPE_USE_PROJ)
@@ -885,20 +882,23 @@ std::vector<std::uint8_t> encode_elevation(const Elevation& elevation,
     options.tile_size = 256;
     options.deflate = true;
     options.nodata = static_cast<double>(elevation.nodata);
-    write_geotiff(scratch.path(), elevation.raster, options);
-    return read_whole_file(scratch.path());
+    write_geotiff(path, elevation.raster, options);
 }
 
 Elevation decode_elevation(const std::vector<std::uint8_t>& bytes,
                            const std::string& scratch_dir) {
-    ScopedTempFile scratch("dem_read", scratch_dir);
+    ScopedScratchFile scratch("dem_read", scratch_dir);
     write_whole_file(scratch.path(), bytes);
-    const GeoTiffInfo info = read_geotiff_info(scratch.path());
+    return decode_elevation_file(scratch.path());
+}
+
+Elevation decode_elevation_file(const std::string& path) {
+    const GeoTiffInfo info = read_geotiff_info(path);
     if (!info.is_float || info.channels != 1) {
         throw ProjectIOError("elevation GeoTIFF is not a single-band float raster");
     }
     Elevation elevation;
-    elevation.raster = read_geotiff_float(scratch.path());
+    elevation.raster = read_geotiff_float(path);
 #if defined(ALPHASHAPE_USE_PROJ)
     // Keep the full CRS the file records, not just the code the legacy
     // accessor exposes: a custom WKT would otherwise be lost on the round trip.
@@ -916,7 +916,12 @@ Elevation decode_elevation(const std::vector<std::uint8_t>& bytes,
 
 std::vector<std::uint8_t> encode_orthomosaic(const Orthomosaic& ortho,
                                              const std::string& scratch_dir) {
-    ScopedTempFile scratch("ortho", scratch_dir);
+    ScopedScratchFile scratch("ortho", scratch_dir);
+    write_orthomosaic_geotiff(ortho, scratch.path());
+    return read_whole_file(scratch.path());
+}
+
+void write_orthomosaic_geotiff(const Orthomosaic& ortho, const std::string& path) {
     GeoTiffOptions options;
     options.epsg = ortho.epsg();
 #if defined(ALPHASHAPE_USE_PROJ)
@@ -930,20 +935,23 @@ std::vector<std::uint8_t> encode_orthomosaic(const Orthomosaic& ortho,
     options.tiled = true;
     options.tile_size = 256;
     options.deflate = true;
-    write_geotiff(scratch.path(), ortho.raster, options);
-    return read_whole_file(scratch.path());
+    write_geotiff(path, ortho.raster, options);
 }
 
 Orthomosaic decode_orthomosaic(const std::vector<std::uint8_t>& bytes,
                                const std::string& scratch_dir) {
-    ScopedTempFile scratch("ortho_read", scratch_dir);
+    ScopedScratchFile scratch("ortho_read", scratch_dir);
     write_whole_file(scratch.path(), bytes);
-    const GeoTiffInfo info = read_geotiff_info(scratch.path());
+    return decode_orthomosaic_file(scratch.path());
+}
+
+Orthomosaic decode_orthomosaic_file(const std::string& path) {
+    const GeoTiffInfo info = read_geotiff_info(path);
     if (info.is_float || info.channels != 4) {
         throw ProjectIOError("orthomosaic GeoTIFF is not an 8-bit RGBA raster");
     }
     Orthomosaic ortho;
-    ortho.raster = read_geotiff_u8(scratch.path());
+    ortho.raster = read_geotiff_u8(path);
 #if defined(ALPHASHAPE_USE_PROJ)
     if (info.crs.has_value()) {
         ortho.crs = CRS(*info.crs);
@@ -965,6 +973,137 @@ std::vector<std::uint8_t> encode_ortho_labels(const Orthomosaic& ortho) {
         put_i32(out, label);
     }
     return out;
+}
+
+void encode_ortho_labels_stream(
+    const Orthomosaic& ortho,
+    const std::function<void(const std::uint8_t*, std::size_t)>& sink) {
+    std::vector<std::uint8_t> header = with_magic(kOrthoLabelsMagic);
+    put_u32(header, static_cast<std::uint32_t>(ortho.labels.size()));
+    put_i32(header, ortho.raster.grid.width);
+    put_i32(header, ortho.raster.grid.height);
+    sink(header.data(), header.size());
+
+    // Emit the labels in chunks of whole i32 values, so the caller never holds
+    // the whole array as bytes.
+    constexpr std::size_t kLabelsPerChunk = 64U << 10;  // 256 KiB of labels
+    std::vector<std::uint8_t> buffer;
+    buffer.reserve(kLabelsPerChunk * 4);
+    std::size_t i = 0;
+    while (i < ortho.labels.size()) {
+        buffer.clear();
+        const std::size_t end = std::min(ortho.labels.size(), i + kLabelsPerChunk);
+        for (; i < end; ++i) {
+            put_i32(buffer, ortho.labels[i]);
+        }
+        sink(buffer.data(), buffer.size());
+    }
+}
+
+OrthoLabelsStreamDecoder::OrthoLabelsStreamDecoder(int width, int height)
+    : width_(width), height_(height) {}
+
+void OrthoLabelsStreamDecoder::consume(const std::uint8_t* data, std::size_t size) {
+    std::size_t at = 0;
+    // Fill the 16-byte header first, across as many chunks as it takes.
+    if (!header_done_) {
+        while (at < size && header_.size() < 16) {
+            header_.push_back(data[at++]);
+        }
+        if (header_.size() < 16) {
+            return;
+        }
+        if (std::memcmp(header_.data(), kOrthoLabelsMagic, 4) != 0) {
+            throw ProjectIOError("orthomosaic labels file: bad header");
+        }
+        const std::uint32_t count = get_u32(header_, 4);
+        const std::int32_t stored_width =
+            static_cast<std::int32_t>(get_u32(header_, 8));
+        const std::int32_t stored_height =
+            static_cast<std::int32_t>(get_u32(header_, 12));
+        if (stored_width != width_ || stored_height != height_) {
+            throw ProjectIOError(
+                "orthomosaic labels file: dimensions do not match the GeoTIFF");
+        }
+        expected_ = static_cast<std::uint64_t>(width_) *
+                    static_cast<std::uint64_t>(height_);
+        if (count != expected_) {
+            throw ProjectIOError(
+                "orthomosaic labels file: label count does not match width*height");
+        }
+        labels_.reserve(static_cast<std::size_t>(expected_));
+        header_done_ = true;
+    }
+
+    // Then whole i32 labels, carrying a partial value across chunk boundaries.
+    while (at < size) {
+        const std::size_t need = 4 - pending_.size();
+        const std::size_t take = std::min(need, size - at);
+        pending_.insert(pending_.end(), data + at, data + at + take);
+        at += take;
+        if (pending_.size() == 4) {
+            if (labels_.size() >= expected_) {
+                throw ProjectIOError("orthomosaic labels file: trailing bytes");
+            }
+            labels_.push_back(static_cast<std::int32_t>(get_u32(pending_, 0)));
+            pending_.clear();
+        }
+    }
+}
+
+std::vector<std::int32_t> OrthoLabelsStreamDecoder::finish() {
+    if (!header_done_) {
+        throw ProjectIOError("orthomosaic labels file: bad header");
+    }
+    if (!pending_.empty() || labels_.size() != expected_) {
+        throw ProjectIOError(
+            "orthomosaic labels file: truncated or trailing label bytes");
+    }
+    return std::move(labels_);
+}
+
+std::function<std::size_t(std::uint8_t*, std::size_t)> ortho_labels_producer(
+    const Orthomosaic& ortho) {
+    // The producer owns its cursor and a small staging buffer, so the caller
+    // (ZipStreamWriter) only ever sees one chunk at a time.
+    struct State {
+        std::vector<std::uint8_t> header;
+        std::size_t header_pos = 0;
+        std::size_t label_index = 0;
+        std::vector<std::uint8_t> buffer;
+    };
+    auto state = std::make_shared<State>();
+    state->header = with_magic(kOrthoLabelsMagic);
+    put_u32(state->header, static_cast<std::uint32_t>(ortho.labels.size()));
+    put_i32(state->header, ortho.raster.grid.width);
+    put_i32(state->header, ortho.raster.grid.height);
+    const Orthomosaic* ortho_ptr = &ortho;
+    return [state, ortho_ptr](std::uint8_t* buf, std::size_t cap) -> std::size_t {
+        std::size_t written = 0;
+        // Header first, possibly split across calls.
+        while (state->header_pos < state->header.size() && written < cap) {
+            const std::size_t n =
+                std::min(cap - written, state->header.size() - state->header_pos);
+            std::memcpy(buf + written, state->header.data() + state->header_pos, n);
+            state->header_pos += n;
+            written += n;
+        }
+        if (written == cap) {
+            return written;
+        }
+        // Then whole i32 labels, as many as fit.
+        const std::size_t labels = ortho_ptr->labels.size();
+        while (state->label_index < labels && written + 4 <= cap) {
+            const std::uint32_t v =
+                static_cast<std::uint32_t>(ortho_ptr->labels[state->label_index]);
+            for (unsigned b = 0; b < 4; ++b) {
+                buf[written + b] = static_cast<std::uint8_t>((v >> (8U * b)) & 0xFFU);
+            }
+            state->label_index += 1;
+            written += 4;
+        }
+        return written;
+    };
 }
 
 std::vector<std::int32_t> decode_ortho_labels(const std::vector<std::uint8_t>& in,

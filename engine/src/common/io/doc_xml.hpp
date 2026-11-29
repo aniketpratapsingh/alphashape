@@ -77,23 +77,28 @@ struct IoContext {
     bool absolute_paths = false;
 };
 
-/// Write doc.xml and every binary sidecar into `archive`.
+/// Write doc.xml and every binary sidecar into `sink`.
+///
+/// `sink` is either an in-memory ZipArchive (tests, existing callers) or a
+/// ZipStreamWriter that streams each entry straight to disk. The document
+/// writer only ever sees the ZipSink interface, so the same code produces both.
 ///
 /// Only the current format (Document::kFormatVersion, v4) can be written; a
 /// different `version` raises ProjectIOError rather than silently upgrading.
 /// Throws ProjectIOError for content the format cannot represent, rather than
 /// silently dropping it.
-void write_document(const Document& document, ZipArchive& archive,
+void write_document(const Document& document, ZipSink& sink,
                     int version = Document::kFormatVersion,
                     const IoContext& context = IoContext{});
 
 /// Rebuild a Document from an archive written by write_document.
 ///
-/// When `report` is non-null it receives the format version that was read and
-/// any non-fatal warnings. When `context.project_dir` is set, relative frame
-/// paths are resolved against it and a missing photo is a warning, not an
-/// error. Throws ProjectIOError on malformed or unsupported input.
-std::shared_ptr<Document> read_document(const ZipArchive& archive,
+/// `source` is either an in-memory ZipArchive or a lazy ZipFileReader. When
+/// `report` is non-null it receives the format version that was read and any
+/// non-fatal warnings. When `context.project_dir` is set, relative frame paths
+/// are resolved against it and a missing photo is a warning, not an error.
+/// Throws ProjectIOError on malformed or unsupported input.
+std::shared_ptr<Document> read_document(const ZipSource& source,
                                         ReadReport* report = nullptr,
                                         const IoContext& context = IoContext{});
 

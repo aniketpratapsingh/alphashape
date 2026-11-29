@@ -73,26 +73,26 @@ void resolve_frame_paths(Document& document, const std::string& project_dir,
 // cpp} and sidecars.{hpp,cpp}; the two readers share it, so a v1 project and a
 // v2 project decode through exactly the same value and sidecar code.
 
-void write_document(const Document& document, ZipArchive& archive, int version,
+void write_document(const Document& document, ZipSink& sink, int version,
                     const IoContext& context) {
     if (version != Document::kFormatVersion) {
         throw ProjectIOError("cannot write project format version " +
                              std::to_string(version) + ": this build writes version " +
                              std::to_string(Document::kFormatVersion) + " only");
     }
-    docxml::write_v2(document, archive, context);
+    docxml::write_v2(document, sink, context);
 }
 
-std::shared_ptr<Document> read_document(const ZipArchive& archive, ReadReport* report,
+std::shared_ptr<Document> read_document(const ZipSource& source, ReadReport* report,
                                         const IoContext& context) {
     if (report != nullptr) {
         report->version = 0;
         report->warnings.clear();
     }
-    if (!archive.contains(kDocXmlEntry)) {
+    if (!source.contains(kDocXmlEntry)) {
         throw ProjectIOError("Invalid project file: no doc.xml");
     }
-    const std::string text = archive.get_text(kDocXmlEntry);
+    const std::string text = source.read_text(kDocXmlEntry);
     const docxml::XmlNode root = docxml::parse_xml(text);
     if (root.name != "document") {
         throw ProjectIOError("Invalid project file: root element is <" + root.name + ">");
@@ -115,12 +115,12 @@ std::shared_ptr<Document> read_document(const ZipArchive& archive, ReadReport* r
     std::shared_ptr<Document> document;
     try {
         if (version == 1) {
-            document = docxml::read_v1(root, archive, report, context);
+            document = docxml::read_v1(root, source, report, context);
         } else if (version >= 2 && version <= Document::kFormatVersion) {
             // v2, v3 and v4 share the reader: v3 and v4 are sidecar-encoding
             // bumps only (ADM1 -> ADM2 -> ADM3 for depth maps), and the codec
             // keys off its own magic.
-            document = docxml::read_v2(root, archive, report, context);
+            document = docxml::read_v2(root, source, report, context);
         } else {
             throw ProjectIOError("Invalid project file: unsupported format version " +
                                  std::to_string(version));

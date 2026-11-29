@@ -47,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
         or metrics.get("ortho_params")
         or metrics.get("optimize_params")
         or metrics.get("match_params")
+        or metrics.get("memory_budget_mb")
     ):
         return 1
     return 0
