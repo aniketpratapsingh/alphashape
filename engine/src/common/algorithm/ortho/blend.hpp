@@ -23,6 +23,29 @@
 
 namespace alphashape::ortho {
 
+namespace detail {
+
+/// The original O(cells * passes) colour-extension flood, kept verbatim as the
+/// oracle the frontier implementation is tested against. `v` is the plane's
+/// row-major buffer (w * h floats); `valid` is the same grid's validity.
+void fill_invalid_reference(std::vector<float>& v, int w, int h,
+                            const std::vector<std::uint8_t>& valid, int max_passes);
+
+/// The frontier (linear-time) colour extension. Same result as
+/// fill_invalid_reference, byte for byte.
+void fill_invalid_frontier(std::vector<float>& v, int w, int h,
+                           const std::vector<std::uint8_t>& valid, int max_passes);
+
+/// Resolve, for every cell, the cell its colour is copied from: itself when
+/// valid, the source cell when the flood fills it, -1 when it is never filled.
+/// `order`, when non-null, receives the filled cells in fill order, so applying
+/// out[c] = out[src[c]] in that order reproduces the flood for any plane.
+std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& valid,
+                                               int w, int h, int max_passes,
+                                               std::vector<std::int32_t>* order = nullptr);
+
+}  // namespace detail
+
 /// Metashape's public Blending names: MosaicBlending / AverageBlending /
 /// DisabledBlending.
 enum class Blending { Mosaic, Average, Disabled };

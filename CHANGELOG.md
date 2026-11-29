@@ -8,6 +8,11 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Changed
 
+- **The multiband mosaic blend is much faster, with unchanged output.** The
+  colour extension that keeps the coarse pyramid levels free of a validity-edge
+  step is now a linear-time frontier flood instead of a per-ring rescan of the
+  whole window, and a tile's three channels and every pyramid row loop run in
+  parallel. The blended raster is byte-identical to before.
 - **Projects are saved and loaded entry by entry, streamed to disk.** Saving a
   large orthomosaic, depth maps or dense cloud no longer needs memory for the
   whole project: each sidecar is written straight into the archive as it is

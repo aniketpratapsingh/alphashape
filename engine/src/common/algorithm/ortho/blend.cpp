@@ -67,6 +67,10 @@ Plane blur5(const Plane& in) {
     const float k[5] = {1.0F / 16.0F, 4.0F / 16.0F, 6.0F / 16.0F, 4.0F / 16.0F,
                         1.0F / 16.0F};
     Plane tmp = make_plane(in.w, in.h);
+    // Each output row reads only its own input row, so the rows are independent.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int y = 0; y < in.h; ++y) {
         for (int x = 0; x < in.w; ++x) {
             float acc = 0.0F;
@@ -77,6 +81,9 @@ Plane blur5(const Plane& in) {
         }
     }
     Plane out = make_plane(in.w, in.h);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int y = 0; y < in.h; ++y) {
         for (int x = 0; x < in.w; ++x) {
             float acc = 0.0F;
@@ -93,6 +100,9 @@ Plane blur5(const Plane& in) {
 Plane reduce(const Plane& in) {
     const Plane blurred = blur5(in);
     Plane out = make_plane((in.w + 1) / 2, (in.h + 1) / 2);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int y = 0; y < out.h; ++y) {
         for (int x = 0; x < out.w; ++x) {
             out.at(x, y) = blurred.at(std::min(2 * x, in.w - 1), std::min(2 * y, in.h - 1));
@@ -113,6 +123,9 @@ Plane resize(const Plane& in, int dw, int dh) {
     Plane out = make_plane(dw, dh);
     const double sx = static_cast<double>(in.w) / static_cast<double>(dw);
     const double sy = static_cast<double>(in.h) / static_cast<double>(dh);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int y = 0; y < dh; ++y) {
         const double fy = static_cast<double>(y) * sy;
         const int y0 = static_cast<int>(std::floor(fy));
@@ -248,9 +261,20 @@ void replicate_edges(Plane& p, int w, int h) {
 /// `max_passes` bounds how far the growth may travel (< 0 = unbounded). The blend
 /// passes the pyramid's own reach, which is what makes the operator local; see
 /// the comment at the call site for why the bound matters to block-wise runs.
-void fill_invalid(Plane& p, const std::vector<std::uint8_t>& valid, int max_passes) {
-    const int w = p.w;
-    const int h = p.h;
+///
+/// The implementation is a frontier flood (see detail::fill_invalid_sources): it
+/// visits each cell a constant number of times instead of rescanning the whole
+/// window once per ring, which is what made this the dominant cost of a blend.
+
+}  // namespace
+
+namespace detail {
+
+// The original flood, kept verbatim as the oracle the frontier version is
+// tested against. It rescans the whole window once per ring, so it is
+// O(cells * passes); the frontier version below is O(cells).
+void fill_invalid_reference(std::vector<float>& v, int w, int h,
+                            const std::vector<std::uint8_t>& valid, int max_passes) {
     std::vector<std::uint8_t> known(valid.begin(), valid.end());
     std::vector<std::uint8_t> next = known;
     std::size_t remaining = 0;
@@ -290,13 +314,13 @@ void fill_invalid(Plane& p, const std::vector<std::uint8_t>& valid, int max_pass
                             static_cast<std::size_t>(ny) * static_cast<std::size_t>(w) +
                             static_cast<std::size_t>(nx);
                         if (known[nc] != 0) {
-                            value = p.v[nc];
+                            value = v[nc];
                             found = true;
                         }
                     }
                 }
                 if (found) {
-                    p.v[cell] = value;
+                    v[cell] = value;
                     next[cell] = 1;
                     --remaining;
                     progressed = true;
@@ -310,7 +334,134 @@ void fill_invalid(Plane& p, const std::vector<std::uint8_t>& valid, int max_pass
     }
 }
 
-}  // namespace
+// Frontier flood. Why it equals fill_invalid_reference, pass for pass:
+//
+//   * The reference's pass d fills an unknown cell iff some 8-neighbour was
+//     known after pass d-1 (valid, or filled at a pass <= d-1). A cell filled at
+//     a pass < d-1 has all its unknown neighbours filled at pass (that pass + 1)
+//     -- it was already known then -- so the only unknown cells that can be
+//     filled at pass d are the unknown neighbours of the cells filled at pass
+//     d-1, i.e. of the frontier F(d-1). (For d = 1, F(0) is every valid cell.)
+//   * The reference visits cells in ascending index order and reads the first
+//     known neighbour in dy = -1..1, dx = -1..1 order. Known cells are never
+//     rewritten, so the value read is that neighbour's final value. Processing
+//     the candidates in ascending index order and recording the immediate
+//     neighbour as the source reproduces both the tie-break and the value.
+//   * A candidate always has a known neighbour before pass d (the frontier cell
+//     that queued it), so every candidate is filled; the frontier is exactly the
+//     set of cells filled at pass d.
+//
+// The result is a source index per cell: itself when valid, the immediate
+// neighbour it copies from when filled, -1 when never filled. Applying
+// out[c] = out[src[c]] in fill order (the order cells were filled) reproduces
+// the reference for any plane, because a source is always known before the cell
+// that reads it.
+std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& valid,
+                                               int w, int h, int max_passes,
+                                               std::vector<std::int32_t>* order) {
+    const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    const std::size_t ws = static_cast<std::size_t>(w);
+    std::vector<std::int32_t> src(n, -1);
+    // pass[i] = the pass at which cell i became known (0 = valid), -1 = unknown.
+    std::vector<std::int32_t> pass(n, -1);
+    std::vector<std::size_t> frontier;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (valid[i] != 0) {
+            src[i] = static_cast<std::int32_t>(i);
+            pass[i] = 0;
+            frontier.push_back(i);
+        }
+    }
+    if (order != nullptr) {
+        order->clear();
+    }
+    // queued[i] = the pass at which cell i was last added as a candidate, so a
+    // cell reached from several frontier cells is queued once per pass.
+    std::vector<std::int32_t> queued(n, -1);
+    std::vector<std::size_t> candidates;
+    std::vector<std::size_t> next;
+    int d = 0;
+    while (!frontier.empty() && (max_passes < 0 || d < max_passes)) {
+        ++d;
+        candidates.clear();
+        for (const std::size_t cell : frontier) {
+            const int col = static_cast<int>(cell % ws);
+            const int row = static_cast<int>(cell / ws);
+            for (int dy = -1; dy <= 1; ++dy) {
+                const int ny = row + dy;
+                if (ny < 0 || ny >= h) {
+                    continue;
+                }
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dy == 0) {
+                        continue;
+                    }
+                    const int nx = col + dx;
+                    if (nx < 0 || nx >= w) {
+                        continue;
+                    }
+                    const std::size_t nc =
+                        static_cast<std::size_t>(ny) * ws + static_cast<std::size_t>(nx);
+                    if (pass[nc] == -1 && queued[nc] != d) {
+                        queued[nc] = d;
+                        candidates.push_back(nc);
+                    }
+                }
+            }
+        }
+        // Ascending index order is the reference's scan order.
+        std::sort(candidates.begin(), candidates.end());
+        next.clear();
+        for (const std::size_t cell : candidates) {
+            const int col = static_cast<int>(cell % ws);
+            const int row = static_cast<int>(cell / ws);
+            std::size_t found = n;  // n = "no source"
+            for (int dy = -1; dy <= 1 && found == n; ++dy) {
+                const int ny = row + dy;
+                if (ny < 0 || ny >= h) {
+                    continue;
+                }
+                for (int dx = -1; dx <= 1 && found == n; ++dx) {
+                    if (dx == 0 && dy == 0) {
+                        continue;
+                    }
+                    const int nx = col + dx;
+                    if (nx < 0 || nx >= w) {
+                        continue;
+                    }
+                    const std::size_t nc =
+                        static_cast<std::size_t>(ny) * ws + static_cast<std::size_t>(nx);
+                    // Known BEFORE this pass: valid, or filled at an earlier pass.
+                    if (pass[nc] >= 0 && pass[nc] < d) {
+                        found = nc;
+                    }
+                }
+            }
+            if (found != n) {
+                src[cell] = static_cast<std::int32_t>(found);
+                pass[cell] = d;
+                next.push_back(cell);
+                if (order != nullptr) {
+                    order->push_back(static_cast<std::int32_t>(cell));
+                }
+            }
+        }
+        frontier.swap(next);
+    }
+    return src;
+}
+
+void fill_invalid_frontier(std::vector<float>& v, int w, int h,
+                           const std::vector<std::uint8_t>& valid, int max_passes) {
+    std::vector<std::int32_t> order;
+    const std::vector<std::int32_t> src =
+        fill_invalid_sources(valid, w, h, max_passes, &order);
+    for (const std::int32_t cell : order) {
+        v[static_cast<std::size_t>(cell)] = v[static_cast<std::size_t>(src[static_cast<std::size_t>(cell)])];
+    }
+}
+
+}  // namespace detail
 
 OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                   const std::vector<std::int32_t>& labels, Blending mode,
@@ -573,12 +724,29 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         }
 
         const std::vector<Plane> mask_pyr = weight_pyramid(pad_plane(std::move(mask)), levels);
+        // The colour extension is the same flood for all three channels: resolve
+        // the source cell and fill order once, then copy each channel's values in
+        // that order. Sources are always known before the cell that reads them,
+        // so out[c] = out[src[c]] in fill order is the per-channel flood exactly.
+        std::vector<std::int32_t> fill_order;
+        const std::vector<std::int32_t> fill_src =
+            detail::fill_invalid_sources(tile_mask, width, height, fill_passes, &fill_order);
+        // The three channels are independent: each reads its own gauss_ch[c] and
+        // writes its own num[c], and mask_pyr / fill_order / fill_src are shared
+        // read-only. Running them in parallel changes no arithmetic order, so the
+        // result is byte-identical.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
         for (int c = 0; c < 3; ++c) {
             // Extend the tile's colour into its invalid region before the
             // pyramid, so the coarse levels see no artificial zero step at the
             // validity edge (see fill_invalid).
             Plane filled = gauss_ch[static_cast<std::size_t>(c)];
-            fill_invalid(filled, tile_mask, fill_passes);
+            for (const std::int32_t cell : fill_order) {
+                filled.v[static_cast<std::size_t>(cell)] =
+                    filled.v[static_cast<std::size_t>(fill_src[static_cast<std::size_t>(cell)])];
+            }
             const std::vector<Plane> g_ch =
                 gaussian_pyramid(pad_plane(std::move(filled)), levels);
             const std::vector<Plane> lap = laplacian_pyramid(g_ch);
@@ -586,8 +754,17 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                 Plane& acc = num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)];
                 const Plane& l = lap[static_cast<std::size_t>(k)];
                 const Plane& w = mask_pyr[static_cast<std::size_t>(k)];
-                for (std::size_t i = 0; i < acc.v.size(); ++i) {
-                    acc.v[i] += l.v[i] * w.v[i];
+                // Rows are independent; each cell's sum is unchanged.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                for (int y = 0; y < acc.h; ++y) {
+                    const std::size_t row = static_cast<std::size_t>(y) *
+                                            static_cast<std::size_t>(acc.w);
+                    for (int x = 0; x < acc.w; ++x) {
+                        const std::size_t i = row + static_cast<std::size_t>(x);
+                        acc.v[i] += l.v[i] * w.v[i];
+                    }
                 }
             }
         }
@@ -619,9 +796,18 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         for (int k = 0; k <= levels; ++k) {
             Plane& acc = num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)];
             const Plane& cov = coverage_pyr[static_cast<std::size_t>(k)];
-            for (std::size_t i = 0; i < acc.v.size(); ++i) {
-                const float divisor = std::max(cov.v[i], kMinCoverage);
-                acc.v[i] /= divisor;
+            // Rows are independent; each cell's division is unchanged.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (int y = 0; y < acc.h; ++y) {
+                const std::size_t row = static_cast<std::size_t>(y) *
+                                        static_cast<std::size_t>(acc.w);
+                for (int x = 0; x < acc.w; ++x) {
+                    const std::size_t i = row + static_cast<std::size_t>(x);
+                    const float divisor = std::max(cov.v[i], kMinCoverage);
+                    acc.v[i] /= divisor;
+                }
             }
         }
     }
@@ -635,8 +821,16 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
             const Plane& nk = n[static_cast<std::size_t>(k)];
             const Plane up = resize(cur, nk.w, nk.h);
             Plane sum = make_plane(nk.w, nk.h);
-            for (std::size_t i = 0; i < sum.v.size(); ++i) {
-                sum.v[i] = nk.v[i] + up.v[i];
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (int y = 0; y < sum.h; ++y) {
+                const std::size_t row = static_cast<std::size_t>(y) *
+                                        static_cast<std::size_t>(sum.w);
+                for (int x = 0; x < sum.w; ++x) {
+                    const std::size_t i = row + static_cast<std::size_t>(x);
+                    sum.v[i] = nk.v[i] + up.v[i];
+                }
             }
             cur = std::move(sum);
         }
