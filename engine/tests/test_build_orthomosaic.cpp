@@ -605,8 +605,8 @@ TEST(BuildOrthomosaic, TiledFillSmallGridEqualsGlobal) {
 TEST(OrthoBlockPlan, TiledFillEstimateIsFarBelowWholeGrid) {
     // 671 M cells (the 214-photo DJI native grid): the old whole-grid fill
     // charged ~21 B per cell on top of the assembled raster, about 19.5 GB. The
-    // tiled fill charges the assembled raster, a 1/8 B exterior mask, one
-    // window's fill and the coarse fallback -- well under 8 GB.
+    // tiled fill charges the assembled raster, two bit-packed masks (1/4 B per
+    // cell total), one window's fill and the coarse fallback -- well under 8 GB.
     constexpr std::uint64_t kCells = 26857ULL * 24995ULL;  // ~671 M
     const double tiled = estimate_fill_holes_peak_bytes(kCells, false);
     const double old_whole_grid =

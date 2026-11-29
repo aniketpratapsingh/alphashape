@@ -422,37 +422,43 @@ inline void fill_smooth_rgba_holes_tiled(int width, int height,
         (static_cast<std::uint64_t>(height) + static_cast<std::uint64_t>(factor) - 1U) /
         static_cast<std::uint64_t>(factor));
     const std::size_t ccells = static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch);
-    std::vector<double> sum_r(ccells, 0.0);
-    std::vector<double> sum_g(ccells, 0.0);
-    std::vector<double> sum_b(ccells, 0.0);
-    std::vector<std::uint32_t> count(ccells, 0U);
-    for (int y = 0; y < height; ++y) {
-        const std::size_t base = static_cast<std::size_t>(y) *
-                                 static_cast<std::size_t>(width);
-        const std::size_t crow = static_cast<std::size_t>(y / factor) *
-                                 static_cast<std::size_t>(cw);
-        for (int x = 0; x < width; ++x) {
-            const std::size_t gi = base + static_cast<std::size_t>(x);
-            if (orig_hole.get(gi)) {
-                continue;  // average only originally-valid cells
-            }
-            const std::size_t ci = crow + static_cast<std::size_t>(x / factor);
-            sum_r[ci] += static_cast<double>(rgba[gi * 4U]);
-            sum_g[ci] += static_cast<double>(rgba[gi * 4U + 1U]);
-            sum_b[ci] += static_cast<double>(rgba[gi * 4U + 2U]);
-            ++count[ci];
-        }
-    }
     std::vector<std::uint8_t> coarse(ccells * 4U, 0U);
-    for (std::size_t ci = 0; ci < ccells; ++ci) {
-        if (count[ci] == 0U) {
-            continue;  // no valid fine cell: coarse nodata, the fill will source it
+    {
+        // The downsample accumulators live only in this block: they are freed
+        // before the coarse fill allocates its own planes, so the coarse stage's
+        // peak is the larger of the two, not their sum. (The planner charges the
+        // larger, see estimate_fill_holes_peak_bytes.)
+        std::vector<double> sum_r(ccells, 0.0);
+        std::vector<double> sum_g(ccells, 0.0);
+        std::vector<double> sum_b(ccells, 0.0);
+        std::vector<std::uint32_t> count(ccells, 0U);
+        for (int y = 0; y < height; ++y) {
+            const std::size_t base = static_cast<std::size_t>(y) *
+                                     static_cast<std::size_t>(width);
+            const std::size_t crow = static_cast<std::size_t>(y / factor) *
+                                     static_cast<std::size_t>(cw);
+            for (int x = 0; x < width; ++x) {
+                const std::size_t gi = base + static_cast<std::size_t>(x);
+                if (orig_hole.get(gi)) {
+                    continue;  // average only originally-valid cells
+                }
+                const std::size_t ci = crow + static_cast<std::size_t>(x / factor);
+                sum_r[ci] += static_cast<double>(rgba[gi * 4U]);
+                sum_g[ci] += static_cast<double>(rgba[gi * 4U + 1U]);
+                sum_b[ci] += static_cast<double>(rgba[gi * 4U + 2U]);
+                ++count[ci];
+            }
         }
-        const double inv = 1.0 / static_cast<double>(count[ci]);
-        coarse[ci * 4U] = static_cast<std::uint8_t>(std::lround(sum_r[ci] * inv));
-        coarse[ci * 4U + 1U] = static_cast<std::uint8_t>(std::lround(sum_g[ci] * inv));
-        coarse[ci * 4U + 2U] = static_cast<std::uint8_t>(std::lround(sum_b[ci] * inv));
-        coarse[ci * 4U + 3U] = 255U;
+        for (std::size_t ci = 0; ci < ccells; ++ci) {
+            if (count[ci] == 0U) {
+                continue;  // no valid fine cell: coarse nodata, the fill will source it
+            }
+            const double inv = 1.0 / static_cast<double>(count[ci]);
+            coarse[ci * 4U] = static_cast<std::uint8_t>(std::lround(sum_r[ci] * inv));
+            coarse[ci * 4U + 1U] = static_cast<std::uint8_t>(std::lround(sum_g[ci] * inv));
+            coarse[ci * 4U + 2U] = static_cast<std::uint8_t>(std::lround(sum_b[ci] * inv));
+            coarse[ci * 4U + 3U] = 255U;
+        }
     }
     // The coarse grid is `factor` times smaller, so a distance in fine cells is
     // `factor` times larger in coarse cells: scale max_distance so the same

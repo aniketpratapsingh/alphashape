@@ -1585,12 +1585,15 @@ double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_f
     // Tiled: two bit-packed masks (1 bit per cell each, 1/4 B per cell total):
     // the original-hole mask (so a window restores holes an earlier tile filled)
     // and the exterior mask (interior_only). One window's fill peak is
-    // (tile + 2*margin)^2 * (4 RGBA + 21 fill), and the coarse fallback's own
-    // fill runs on at most kFillCoarseMaxCells cells at the same per-cell rate.
+    // (tile + 2*margin)^2 * (4 RGBA + 21 fill).
     const double masks = cells / 4.0;
     const double one_window = window_cells * (4.0 + kBytesPerCellFillHoles);
-    const double coarse =
-        static_cast<double>(ortho::detail::kFillCoarseMaxCells) * (4.0 + 4.0 + kBytesPerCellFillHoles);
+    // The coarse fallback runs on at most kFillCoarseMaxCells cells. Its two
+    // stages do not overlap: the downsample holds the coarse RGBA (4 B) plus the
+    // three double sums and the uint32 count (28 B) while it builds, then frees
+    // the accumulators and runs the fill (4 RGBA + 21). Charge the larger.
+    const double coarse_cells = static_cast<double>(ortho::detail::kFillCoarseMaxCells);
+    const double coarse = coarse_cells * std::max(4.0 + 28.0, 4.0 + kBytesPerCellFillHoles);
     return assembled + masks + one_window + coarse + kFillHolesFixedBytes +
            texture_window_bytes;
 }
