@@ -158,14 +158,28 @@ void ProjectIO::save(const Document& document, const std::string& path,
         return;
     }
 
+    // The directory is created before the archive is streamed, but a document
+    // that fails validation must leave nothing behind: the old in-memory writer
+    // validated before touching the filesystem. Remember whether we created the
+    // directory so a failed save can remove it again.
     std::error_code ec;
+    const bool files_dir_existed = fs::exists(files_dir, ec);
+    ec.clear();
     fs::create_directories(files_dir, ec);
     if (ec) {
         throw ProjectIOError("cannot create '" + files_dir.string() + "': " + ec.message());
     }
-    write_archive_atomically(zip_path, [&](ZipStreamWriter& writer) {
-        write_document(view, writer, Document::kFormatVersion, context);
-    });
+    try {
+        write_archive_atomically(zip_path, [&](ZipStreamWriter& writer) {
+            write_document(view, writer, Document::kFormatVersion, context);
+        });
+    } catch (...) {
+        if (!files_dir_existed) {
+            std::error_code ignored;
+            fs::remove_all(files_dir, ignored);
+        }
+        throw;
+    }
 
     std::ostringstream manifest;
     manifest << kManifestMagic << ' ' << Document::kFormatVersion << '\n'
