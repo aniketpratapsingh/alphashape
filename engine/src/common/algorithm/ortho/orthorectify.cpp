@@ -235,6 +235,156 @@ bool blocked(const GeoRaster<float>& dem, float nodata, double tol, double x, do
     return surface != static_cast<double>(nodata) && surface > z + tol;
 }
 
+/// The coarsest pyramid level the skip considers. Level L covers 2^L node
+/// columns/rows, so 8 is a 256-cell block: on a 10 cm DEM that is a 25 m square,
+/// far larger than any single occluder's shadow, and the level count is capped
+/// anyway by the DEM's own size.
+constexpr int kMaxOcclusionSkipLevel = 8;
+
+/// The rounding margin the skip requires before it declares a block safe. The
+/// renormalised bilinear sample is a convex combination of the valid nodes, so
+/// it is <= the four-node max in exact arithmetic; a float max and a double
+/// renormalisation can still round a hair above it, so the block is only
+/// trusted when `pz + tol` clears the max by this much.
+double occlusion_skip_margin(double max_height) {
+    return 1e-6 * std::max(1.0, std::abs(max_height));
+}
+
+/// The march's skip test: the coarsest level whose block containing node
+/// (c0, r0) is safe at height `pz`, or -1 when none is. A safe block means every
+/// sample whose floor()-ed node position stays inside it is unblocked, because
+/// the ray only rises (the caller only asks when dir.z > 0).
+int safe_skip_level(const OcclusionMaxPyramid& pyramid, int c0, int r0, double pz,
+                    double tol) {
+    const int levels = std::min(pyramid.level_count(), kMaxOcclusionSkipLevel + 1);
+    for (int level = levels - 1; level >= 0; --level) {
+        const int bc = c0 >> level;
+        const int br = r0 >> level;
+        if (bc < 0 || br < 0 || bc >= pyramid.level_width(level) ||
+            br >= pyramid.level_height(level)) {
+            continue;
+        }
+        const double m = static_cast<double>(pyramid.at(level, bc, br));
+        if (!std::isfinite(m)) {
+            continue;  // no valid node in the block: nothing to skip over
+        }
+        if (pz + tol >= m + occlusion_skip_margin(m)) {
+            return level;
+        }
+    }
+    return -1;
+}
+
+/// The last sample index k' whose position is CERTAINLY inside the level-L block
+/// that holds node (c0, r0) at sample k, given the linear pixel-space ray. The
+/// block spans node columns [bc*2^L, (bc+1)*2^L) and rows likewise; the ray's
+/// node position is (to_pixel(px, py) - 0.5) floored. One step of slack is
+/// subtracted so a floating-point difference in to_pixel can never make the
+/// caller skip a sample that would have left the block.
+///
+/// Returns k (the current sample) when the ray leaves the block immediately, so
+/// the caller evaluates that sample and continues normally.
+std::size_t last_sample_in_block(const RasterGrid& grid, const Eigen::Vector3d& p,
+                                 const Eigen::Vector3d& dir, double mx, double my, double step,
+                                 std::size_t k, int level, int c0, int r0) {
+    const int bc = c0 >> level;
+    const int br = r0 >> level;
+    // The block's node-coordinate bounds, in the same frame sample_dem floors.
+    const double node_lo_c = static_cast<double>(bc << level);
+    const double node_hi_c = static_cast<double>((bc + 1) << level);
+    const double node_lo_r = static_cast<double>(br << level);
+    const double node_hi_r = static_cast<double>((br + 1) << level);
+    // Node coordinate = to_pixel(px, py) - 0.5. to_pixel is affine in (px, py),
+    // and (px, py) is affine in s, so the node coordinate is affine in s too.
+    const Eigen::Vector2d c0_px = grid.to_pixel(p.x(), p.y());
+    const Eigen::Vector2d c1_px =
+        grid.to_pixel(p.x() + dir.x() * step / mx, p.y() + dir.y() * step / my);
+    const double dc = c1_px.x() - c0_px.x();  // node-column change per step
+    const double dr = c1_px.y() - c0_px.y();  // node-row change per step
+    const double nc = c0_px.x() - 0.5;
+    const double nr = c0_px.y() - 0.5;
+    // The largest k' >= k with node position still inside the block. Solve the
+    // two axes independently and take the tighter bound.
+    double k_max = std::numeric_limits<double>::infinity();
+    const auto bound_axis = [&](double n, double dn, double lo, double hi) {
+        if (dn > 0.0) {
+            k_max = std::min(k_max, (hi - n) / dn);
+        } else if (dn < 0.0) {
+            k_max = std::min(k_max, (lo - n) / dn);
+        }
+    };
+    bound_axis(nc, dc, node_lo_c, node_hi_c);
+    bound_axis(nr, dr, node_lo_r, node_hi_r);
+    if (!std::isfinite(k_max)) {
+        return k;  // the ray does not move in node space: no skip
+    }
+    // k_max is a real-valued sample index; the last INTEGER sample certainly
+    // inside is floor(k_max), minus one step of slack.
+    const double k_last = std::floor(k_max) - 1.0;
+    if (!(k_last > static_cast<double>(k))) {
+        return k;  // leaves the block at once: evaluate this sample
+    }
+    return static_cast<std::size_t>(k_last);
+}
+
+/// The occlusion march shared by orthorectify() and project_surface_point().
+/// Returns true when the ray from P toward the camera is blocked. `samples`
+/// counts EVALUATED samples (skipped ones are not counted), which is the
+/// test-only cost contract. With `occlusion == nullptr` this is the original
+/// per-sample march, untouched.
+bool march_occluded(const GeoRaster<float>& dem, float nodata, double tol,
+                    const Eigen::Vector3d& p, const Eigen::Vector3d& dir, double mx, double my,
+                    double step, double march_end, double max_height,
+                    const OcclusionMaxPyramid* occlusion, std::size_t& samples) {
+    const bool can_skip = occlusion != nullptr && !occlusion->empty() && dir.z() > 0.0 &&
+                          occlusion->width == dem.grid.width &&
+                          occlusion->height == dem.grid.height;
+    const RasterGrid& grid = dem.grid;
+    std::size_t k = 0;
+    for (double s = step; s <= march_end && k < kMaxOcclusionSamplesPerRay; s += step) {
+        ++k;
+        const double px = p.x() + dir.x() * s / mx;
+        const double py = p.y() + dir.y() * s / my;
+        const double pz = p.z() + dir.z() * s;
+        if (pz > max_height + tol) {
+            break;  // above every surface sample: cannot be occluded
+        }
+        if (can_skip) {
+            // The node position sample_dem would floor, exactly as it computes it.
+            const Eigen::Vector2d c = grid.to_pixel(px, py);
+            const int c0 = static_cast<int>(std::floor(c.x() - 0.5));
+            const int r0 = static_cast<int>(std::floor(c.y() - 0.5));
+            const int level = safe_skip_level(*occlusion, c0, r0, pz, tol);
+            if (level >= 0) {
+                std::size_t k_last = last_sample_in_block(grid, p, dir, mx, my, step, k,
+                                                          level, c0, r0);
+                // The cap counts skipped samples exactly as if evaluated, so a
+                // capped ray stops at the same k.
+                if (k_last >= kMaxOcclusionSamplesPerRay) {
+                    k_last = kMaxOcclusionSamplesPerRay - 1;
+                }
+                if (k_last > k) {
+                    // Every sample k+1 .. k_last stays in the safe block and the
+                    // ray only rises, so none can be blocked. Advance s by the
+                    // SAME repeated addition the original loop uses, so the next
+                    // evaluated sample's s is bit-identical to the reference.
+                    const std::size_t skipped = k_last - k;
+                    for (std::size_t j = 0; j < skipped; ++j) {
+                        s += step;
+                    }
+                    k = k_last;
+                    continue;
+                }
+            }
+        }
+        ++samples;
+        if (blocked(dem, nodata, tol, px, py, pz)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// A safety stop against a pathological (or NaN-driven) loop, NOT a geometric
 /// bound. The march's real bound is metric: it stops as soon as the ray climbs
 /// above `dem_max + tol`, at which height occlusion is impossible. How far that
@@ -299,10 +449,92 @@ void SurfaceSample::sample_colour(const Image& image, double scale, std::uint8_t
     sample_rgb(image, u, v, scale, out);
 }
 
+OcclusionMaxPyramid build_occlusion_max_pyramid(const GeoRaster<float>& dem, float nodata) {
+    OcclusionMaxPyramid pyramid;
+    const RasterGrid& grid = dem.grid;
+    if (grid.width <= 0 || grid.height <= 0 || dem.empty()) {
+        return pyramid;
+    }
+    pyramid.width = grid.width;
+    pyramid.height = grid.height;
+
+    // Level 0: the max of the valid heights among the four nodes around each
+    // node position (c0, r0) -- exactly the nodes sample_dem() reads for a query
+    // whose floor()-ed position is (c0, r0). -inf where none is valid.
+    const float neg_inf = -std::numeric_limits<float>::infinity();
+    std::vector<float> level0(static_cast<std::size_t>(grid.width) *
+                                  static_cast<std::size_t>(grid.height),
+                              neg_inf);
+    const auto valid_height = [&](int col, int row, float& out) {
+        if (!grid.contains_pixel(col, row)) {
+            return false;
+        }
+        const float h = dem.at(col, row);
+        if (h == nodata || std::isnan(h)) {
+            return false;
+        }
+        out = h;
+        return true;
+    };
+    for (int r0 = 0; r0 < grid.height; ++r0) {
+        for (int c0 = 0; c0 < grid.width; ++c0) {
+            float best = neg_inf;
+            for (int dr = 0; dr <= 1; ++dr) {
+                for (int dc = 0; dc <= 1; ++dc) {
+                    float h = 0.0F;
+                    if (valid_height(c0 + dc, r0 + dr, h)) {
+                        best = std::max(best, h);
+                    }
+                }
+            }
+            level0[static_cast<std::size_t>(r0) * static_cast<std::size_t>(grid.width) +
+                   static_cast<std::size_t>(c0)] = best;
+        }
+    }
+    pyramid.level_widths.push_back(grid.width);
+    pyramid.level_heights.push_back(grid.height);
+    pyramid.levels.push_back(std::move(level0));
+
+    // Level L: the max over the 2x2 children of level L-1. Block (r, c) at level
+    // L covers node columns [c*2^L, (c+1)*2^L) and rows likewise.
+    while (pyramid.level_widths.back() > 1 || pyramid.level_heights.back() > 1) {
+        const int pw = pyramid.level_widths.back();
+        const int ph = pyramid.level_heights.back();
+        const int w = (pw + 1) / 2;
+        const int h = (ph + 1) / 2;
+        const std::vector<float>& prev = pyramid.levels.back();
+        std::vector<float> next(static_cast<std::size_t>(w) * static_cast<std::size_t>(h),
+                                neg_inf);
+        for (int r = 0; r < h; ++r) {
+            for (int c = 0; c < w; ++c) {
+                float best = neg_inf;
+                for (int dr = 0; dr <= 1; ++dr) {
+                    for (int dc = 0; dc <= 1; ++dc) {
+                        const int cc = 2 * c + dc;
+                        const int rr = 2 * r + dr;
+                        if (cc < pw && rr < ph) {
+                            best = std::max(
+                                best, prev[static_cast<std::size_t>(rr) *
+                                               static_cast<std::size_t>(pw) +
+                                           static_cast<std::size_t>(cc)]);
+                        }
+                    }
+                }
+                next[static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
+                     static_cast<std::size_t>(c)] = best;
+            }
+        }
+        pyramid.level_widths.push_back(w);
+        pyramid.level_heights.push_back(h);
+        pyramid.levels.push_back(std::move(next));
+    }
+    return pyramid;
+}
+
 bool project_surface_point(const GeoRaster<float>& dem, float dem_nodata,
                            const OrthoCamera& camera, double occlusion_tolerance,
                            const Eigen::Vector3d& p, const OrthoSurfaceRange& surface_range,
-                           SurfaceSample& out) {
+                           SurfaceSample& out, const OcclusionMaxPyramid* occlusion) {
     if (dem.empty()) {
         return false;
     }
@@ -349,17 +581,9 @@ bool project_surface_point(const GeoRaster<float>& dem, float dem_nodata,
         }
     }
     std::size_t samples = 0;
-    for (double s = step; s <= march_end && samples < kMaxOcclusionSamplesPerRay; s += step) {
-        ++samples;
-        const double px = p.x() + dir.x() * s / mx;
-        const double py = p.y() + dir.y() * s / my;
-        const double pz = p.z() + dir.z() * s;
-        if (pz > max_height + occlusion_tolerance) {
-            break;  // above every surface sample: cannot be occluded
-        }
-        if (blocked(dem, dem_nodata, occlusion_tolerance, px, py, pz)) {
-            return false;
-        }
+    if (march_occluded(dem, dem_nodata, occlusion_tolerance, p, dir, mx, my, step, march_end,
+                       max_height, occlusion, samples)) {
+        return false;
     }
 
     // -- project ---------------------------------------------------------------
@@ -562,7 +786,8 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
                        const RasterGrid& out_grid, const OrthoCamera& camera,
                        int camera_index, double occlusion_tolerance, bool crop,
                        const OrthoSurfaceRange* surface_range,
-                       const OrthoCellLattice* lattice, const OrthoSupport* support) {
+                       const OrthoCellLattice* lattice, const OrthoSupport* support,
+                       const OcclusionMaxPyramid* occlusion) {
     OrthoTile tile;
     tile.camera = camera_index;
     if (camera.image == nullptr || camera.image->empty() || dem.empty()) {
@@ -748,23 +973,10 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
                     march_end = std::min(march_end, rise / dir.z());
                 }
             }
-            bool occluded = false;
             std::size_t samples = 0;
-            for (double s = step;
-                 s <= march_end && samples < kMaxOcclusionSamplesPerRay; s += step) {
-                ++samples;
-                // Step in metres, then map back to plane units for the DEM read.
-                const double px = P.x() + dir.x() * s / mx;
-                const double py = P.y() + dir.y() * s / my;
-                const double pz = P.z() + dir.z() * s;
-                if (pz > max_height + occlusion_tolerance) {
-                    break;  // above every surface sample: cannot be occluded
-                }
-                if (blocked(dem, dem_nodata, occlusion_tolerance, px, py, pz)) {
-                    occluded = true;
-                    break;
-                }
-            }
+            const bool occluded = march_occluded(dem, dem_nodata, occlusion_tolerance, P, dir,
+                                                 mx, my, step, march_end, max_height, occlusion,
+                                                 samples);
             march_samples += samples;
             if (occluded) {
                 continue;
