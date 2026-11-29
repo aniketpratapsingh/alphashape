@@ -148,6 +148,43 @@ Plane resize(const Plane& in, int dw, int dh) {
     return out;
 }
 
+/// Bilinear resize of a CROP of a plane, using the FULL plane's ratios so the
+/// arithmetic is bit-identical to resizing the whole plane and taking the crop.
+///
+/// `in` is the crop's level-k plane (its origin is `ox >> k`, `oy >> k` in the
+/// full level-k grid). `full_w`/`full_h` are the full level-k plane's size, and
+/// `dw`/`dh` the full level-(k-1) plane's size. Output cell (x, y) is the full
+/// plane's cell (ox >> (k-1) + x, oy >> (k-1) + y); its source is the full
+/// plane's `floor(global * sx)` with the same clamp, mapped back into the crop.
+Plane resize_crop(const Plane& in, int full_w, int full_h, int dw, int dh, int ox, int oy) {
+    Plane out = make_plane(dw, dh);
+    const double sx = static_cast<double>(full_w) / static_cast<double>(dw);
+    const double sy = static_cast<double>(full_h) / static_cast<double>(dh);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+    for (int y = 0; y < dh; ++y) {
+        const double fy = static_cast<double>(oy + y) * sy;
+        const int y0 = static_cast<int>(std::floor(fy));
+        const double ay = fy - static_cast<double>(y0);
+        for (int x = 0; x < dw; ++x) {
+            const double fx = static_cast<double>(ox + x) * sx;
+            const int x0 = static_cast<int>(std::floor(fx));
+            const double ax = fx - static_cast<double>(x0);
+            const int cx0 = std::clamp(x0, 0, full_w - 1) - ox;
+            const int cx1 = std::clamp(x0 + 1, 0, full_w - 1) - ox;
+            const int cy0 = std::clamp(y0, 0, full_h - 1) - oy;
+            const int cy1 = std::clamp(y0 + 1, 0, full_h - 1) - oy;
+            const double top = (1.0 - ax) * static_cast<double>(in.at(cx0, cy0)) +
+                               ax * static_cast<double>(in.at(cx1, cy0));
+            const double bot = (1.0 - ax) * static_cast<double>(in.at(cx0, cy1)) +
+                               ax * static_cast<double>(in.at(cx1, cy1));
+            out.at(x, y) = static_cast<float>((1.0 - ay) * top + ay * bot);
+        }
+    }
+    return out;
+}
+
 /// The cell count the deepest pyramid level must still hold. level_count()
 /// stops before a level would decimate below this, so a grid that can carry
 /// `levels` levels has min(width, height) >= kLevelMinCells << levels.
@@ -199,11 +236,18 @@ std::vector<Plane> weight_pyramid(Plane base, int levels) {
     return pyramid;
 }
 
-/// Laplacian pyramid: L_k = G_k - expand(G_{k+1}), top level is G_top.
-std::vector<Plane> laplacian_pyramid(const std::vector<Plane>& gauss) {
+/// Laplacian pyramid of a CROP of a plane. `gauss` holds the crop's Gaussian
+/// levels (level k is the crop of the full level-k plane at origin
+/// (ox >> k, oy >> k)); `full_w`/`full_h` are the full level-k plane's sizes.
+/// The expand uses resize_crop, so each level's Laplacian is the full plane's
+/// Laplacian over the crop, bit for bit.
+std::vector<Plane> laplacian_pyramid_crop(const std::vector<Plane>& gauss,
+                                          const std::vector<int>& full_w,
+                                          const std::vector<int>& full_h, int ox, int oy) {
     std::vector<Plane> laplacian;
     for (std::size_t k = 0; k + 1 < gauss.size(); ++k) {
-        const Plane up = resize(gauss[k + 1], gauss[k].w, gauss[k].h);
+        const Plane up = resize_crop(gauss[k + 1], full_w[k + 1], full_h[k + 1], gauss[k].w,
+                                     gauss[k].h, ox >> k, oy >> k);
         Plane l = make_plane(gauss[k].w, gauss[k].h);
         for (std::size_t i = 0; i < l.v.size(); ++i) {
             l.v[i] = gauss[k].v[i] - up.v[i];
@@ -699,6 +743,15 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
     // Reused across tiles: the tile's validity over the window, for the flood.
     std::vector<std::uint8_t> tile_mask(cells, 0);
 
+    // The full padded plane's size at every level, so a crop's expand can use
+    // the full plane's ratios (see resize_crop).
+    std::vector<int> full_level_w(static_cast<std::size_t>(levels) + 1);
+    std::vector<int> full_level_h(static_cast<std::size_t>(levels) + 1);
+    for (int k = 0; k <= levels; ++k) {
+        full_level_w[static_cast<std::size_t>(k)] = std::max(1, (pad_w + (1 << k) - 1) >> k);
+        full_level_h[static_cast<std::size_t>(k)] = std::max(1, (pad_h + (1 << k) - 1) >> k);
+    }
+
     for (std::size_t t = 0; t < tiles.size(); ++t) {
         if (used[t] == 0) {
             continue;
@@ -857,7 +910,8 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
             }
             const std::vector<Plane> g_ch =
                 gaussian_pyramid(pad_crop(std::move(cropped)), levels);
-            const std::vector<Plane> lap = laplacian_pyramid(g_ch);
+            const std::vector<Plane> lap =
+                laplacian_pyramid_crop(g_ch, full_level_w, full_level_h, ox, oy);
             for (int k = 0; k <= levels; ++k) {
                 Plane& acc = num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)];
                 const Plane& l = lap[static_cast<std::size_t>(k)];
