@@ -22,6 +22,7 @@
 #include <Eigen/Core>
 
 #include "common/algorithm/elevation/surface_frame.hpp"
+#include "common/algorithm/ortho/orthorectify.hpp"
 #include "common/tasks/task.hpp"
 #include "model/raster/geo_raster.hpp"
 
@@ -169,6 +170,13 @@ struct OrthoBlockPlanInput {
     /// Summed area of every camera's tile crop box over the WHOLE grid (what
     /// predicted_footprint_cells() returns).
     double footprint_cells = 0.0;
+    /// Grid-cell boxes of each camera's predicted footprint on the candidate
+    /// grid (what predicted_footprint_boxes() returns). Empty = unknown, in
+    /// which case the plan falls back to the old "every camera covers the whole
+    /// window" bound. When present, a window's footprint is the sum over the
+    /// cameras of the area of (box ∩ window), which is what the block loop
+    /// actually rectifies.
+    std::vector<ortho::TileBounds> camera_boxes;
     /// Pixels of the largest photograph (3 bytes each when decoded).
     double photo_cells = 0.0;
     int camera_count = 0;
@@ -272,6 +280,19 @@ double estimate_colour_pass_peak_bytes(int camera_count);
 /// process, so there is no second fraction on top: a machine with the RAM does
 /// fewer, bigger blocks, which shrinks the margin overhead quadratically.
 OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input);
+
+/// The largest per-window rectified-tile footprint, in cells, over every block
+/// of a `columns` x `rows` layout of a `grid_width` x `grid_height` grid with
+/// blocks of `block_cells` and `margin_cells` of overlap. A block's window is
+/// the block grown by `margin_cells` on each side and clipped to the grid (the
+/// same window the block loop forms); the window's footprint is the sum over
+/// `camera_boxes` of the area of (box ∩ window). Returns 0 when `camera_boxes`
+/// is empty or the layout is degenerate. This is the exact quantity
+/// plan_ortho_blocks() charges a window when the boxes are known, exposed so a
+/// test can check it against a hand-computed case.
+double max_window_footprint_cells(int grid_width, int grid_height, int block_cells,
+                                  int margin_cells, int columns, int rows,
+                                  const std::vector<ortho::TileBounds>& camera_boxes);
 
 /// Build the chunk's orthomosaic from its DEM (surface_data = "elevation") or
 /// from a DSM derived from Chunk::model() (surface_data = "model").
