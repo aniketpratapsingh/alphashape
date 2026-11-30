@@ -43,7 +43,9 @@ public:
 
         const_iterator() = default;
 
-        std::int32_t operator*() const { return owner_->rows_[row_][run_].label; }
+        std::int32_t operator*() const {
+            return owner_->rows_[static_cast<std::size_t>(row_)][run_].label;
+        }
         const_iterator& operator++() {
             advance();
             return *this;
@@ -73,9 +75,10 @@ public:
                 return;  // already at end()
             }
             ++col_;
-            if (col_ >= static_cast<int>(owner_->rows_[row_][run_].end)) {
+            if (col_ >= static_cast<int>(
+                            owner_->rows_[static_cast<std::size_t>(row_)][run_].end)) {
                 ++run_;
-                if (run_ >= owner_->rows_[row_].size()) {
+                if (run_ >= owner_->rows_[static_cast<std::size_t>(row_)].size()) {
                     ++row_;
                     run_ = 0;
                     col_ = 0;

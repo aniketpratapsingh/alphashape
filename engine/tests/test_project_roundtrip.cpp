@@ -1771,7 +1771,10 @@ TEST_F(TempDir, WritingInconsistentDemThrows) {
 /// Writing an orthomosaic whose labels are the wrong length throws.
 TEST_F(TempDir, WritingInconsistentOrthoLabelsThrows) {
     Document document = build_products_document();
-    document.workspace().chunks().front()->orthomosaic().labels.pop_back();
+    // One column short of the raster grid: the label count no longer matches
+    // width*height, which the writer's validator rejects.
+    document.workspace().chunks().front()->orthomosaic().labels =
+        RunLengthLabels(18, 13, -1);
 
     const std::string psx = path("x.psx");
     EXPECT_THROW(ProjectIO::save(document, psx), ProjectIOError);

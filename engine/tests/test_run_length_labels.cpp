@@ -107,14 +107,14 @@ TEST(RunLengthLabels, ReadRowSegments) {
 TEST(RunLengthLabels, WriteRowSplices) {
     const int w = 20;
     const int h = 3;
-    std::vector<std::int32_t> dense(static_cast<std::size_t>(w) * h, 0);
+    std::vector<std::int32_t> dense(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 0);
     RunLengthLabels labels = RunLengthLabels::from_dense(w, h, dense);
 
     const auto splice = [&](int row, int x0, const std::vector<std::int32_t>& seg) {
         labels.write_row(row, x0, static_cast<int>(seg.size()), seg.data());
         for (std::size_t k = 0; k < seg.size(); ++k) {
-            dense[static_cast<std::size_t>(row) * w + static_cast<std::size_t>(x0) + k] =
-                seg[k];
+            dense[static_cast<std::size_t>(row) * static_cast<std::size_t>(w) +
+                  static_cast<std::size_t>(x0) + k] = seg[k];
         }
         EXPECT_EQ(labels.to_dense(), dense) << "row " << row << " x0 " << x0;
     };
@@ -179,11 +179,11 @@ TEST(RunLengthLabels, BlockyImageIsMuchSmallerThanDense) {
     // A blocky label image: a few dozen runs per row over a wide grid.
     const int w = 4000;
     const int h = 4000;
-    std::vector<std::int32_t> dense(static_cast<std::size_t>(w) * h);
+    std::vector<std::int32_t> dense(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
     for (int r = 0; r < h; ++r) {
         for (int c = 0; c < w; ++c) {
-            dense[static_cast<std::size_t>(r) * w + static_cast<std::size_t>(c)] =
-                static_cast<std::int32_t>((c / 100) % 8);
+            dense[static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
+                  static_cast<std::size_t>(c)] = static_cast<std::int32_t>((c / 100) % 8);
         }
     }
     const RunLengthLabels labels = RunLengthLabels::from_dense(w, h, dense);
