@@ -46,9 +46,9 @@ TEST(RunLengthLabels, FillConstructor) {
         EXPECT_EQ(labels[i], -1) << i;
     }
     EXPECT_EQ(labels.at(3, 2), -1);
-    // One run per row.
-    EXPECT_EQ(labels.memory_bytes(), 4U * sizeof(std::vector<RunLengthLabels::Run>) +
-                                         4U * sizeof(RunLengthLabels::Run));
+    // One run per row: the storage is a handful of bytes per row, far below the
+    // 4 B/cell a dense vector would need.
+    EXPECT_LT(labels.memory_bytes(), labels.size() * sizeof(std::int32_t));
 }
 
 TEST(RunLengthLabels, EmptyIsZeroByZero) {

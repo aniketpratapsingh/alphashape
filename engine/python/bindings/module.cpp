@@ -1325,14 +1325,14 @@ PYBIND11_MODULE(alphashape, m) {
         .def("labels", [](const OrthomosaicView& v) {
             const alphashape::RasterGrid& grid = v.orthomosaic->raster.grid;
             py::list rows;
+            std::vector<std::int32_t> row(static_cast<std::size_t>(grid.width));
             for (int r = 0; r < grid.height; ++r) {
-                py::list row;
+                v.orthomosaic->labels.read_row(r, 0, grid.width, row.data());
+                py::list cells;
                 for (int c = 0; c < grid.width; ++c) {
-                    row.append(py::int_(v.orthomosaic->labels[
-                        static_cast<std::size_t>(r) * static_cast<std::size_t>(grid.width) +
-                        static_cast<std::size_t>(c)]));
+                    cells.append(py::int_(row[static_cast<std::size_t>(c)]));
                 }
-                rows.append(row);
+                rows.append(cells);
             }
             return rows;
         });

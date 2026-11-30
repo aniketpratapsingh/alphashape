@@ -923,7 +923,7 @@ Orthomosaic sample_orthomosaic() {
     ortho.raster.channels = 4;
     ortho.raster.data = {1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 0, 10, 11, 12, 0};
     ortho.set_epsg(32633);
-    ortho.labels = {0, 0, -1, -1};
+    ortho.labels = RunLengthLabels::from_dense(2, 2, {0, 0, -1, -1});
     ortho.surface = "elevation";
     return ortho;
 }
@@ -1107,10 +1107,7 @@ TEST(Undo, AssetPayloadSpillsWhenLarge) {
     for (std::size_t i = 0; i < ortho.raster.data.size(); i += 4093) {
         ortho.raster.data[i] = static_cast<std::uint8_t>(i % 251);
     }
-    ortho.labels.assign(
-        static_cast<std::size_t>(ortho.raster.grid.width) *
-            static_cast<std::size_t>(ortho.raster.grid.height),
-        0);
+    ortho.labels = RunLengthLabels(ortho.raster.grid.width, ortho.raster.grid.height, 0);
     ASSERT_GT(ortho.raster.data.size(), kUndoAssetSpillBytes);
 
     auto add = make_add_asset_command(chunk_id, ortho, "huge");

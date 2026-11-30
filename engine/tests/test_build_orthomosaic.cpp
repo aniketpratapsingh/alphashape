@@ -1944,7 +1944,9 @@ TEST(OrthoBlockPlan, EstimatorOwnerCaseUnderTwoGigabytes) {
 
     // The components add up: fixed (max of window+assembled and the post-loop
     // fill stage) plus the cache, and the fill stage is a real term now.
-    const double assembled = 8.0 * kCells;  // rgba u8 + int32 label per cell
+    // The assembled labels are run-length (0.5 B/cell allowance), not a dense
+    // int32 vector, so the assembled figure is RGBA (4 B) + 0.5 B per cell.
+    const double assembled = 4.5 * kCells;  // rgba u8 + run-length label allowance
     const double staged = small.estimated_window_bytes;
     const double fill = small.estimated_fill_bytes;
     EXPECT_GT(fill, 0.0) << "the assembled-grid fill_holes stage must be in the plan";
@@ -2035,8 +2037,9 @@ TEST(OrthoBlockPlan, OwnerCaseFitsUnderTwoGigabytes) {
     EXPECT_GT(plan.rows, 1);
 
     // The estimate must be the whole story, not the window alone: the assembled
-    // output raster (8 B/cell) and the post-loop fill stage are part of it.
-    const double assembled = 8.0 * 5264.0 * 5264.0;
+    // output raster (RGBA 4 B + run-length label allowance 0.5 B per cell) and
+    // the post-loop fill stage are part of it.
+    const double assembled = 4.5 * 5264.0 * 5264.0;
     EXPECT_GT(plan.estimated_window_bytes, assembled)
         << "the estimate must count the window's own stages";
     EXPECT_GT(plan.estimated_fill_bytes, assembled)

@@ -31,6 +31,7 @@
 
 #include "base/utils/error.hpp"
 #include "common/core/chunk_ops.hpp"
+#include "common/core/run_length_labels.hpp"
 #include "common/core/sensor_film.hpp"
 #include "common/io/sidecars.hpp"
 
@@ -2767,8 +2768,14 @@ struct PayloadCodec<Orthomosaic> {
         std::vector<std::uint8_t> out;
         docxml::sidecar::put_string(out, ortho.surface);
         docxml::sidecar::put_u32(out, static_cast<std::uint32_t>(ortho.labels.size()));
-        for (const std::int32_t label : ortho.labels) {
-            docxml::sidecar::put_i32(out, label);
+        // Decode one row at a time from the run container, so the undo payload
+        // never materialises the whole dense label array.
+        std::vector<std::int32_t> row(static_cast<std::size_t>(ortho.raster.grid.width));
+        for (int r = 0; r < ortho.raster.grid.height; ++r) {
+            ortho.labels.read_row(r, 0, ortho.raster.grid.width, row.data());
+            for (const std::int32_t label : row) {
+                docxml::sidecar::put_i32(out, label);
+            }
         }
         put_blob(out, docxml::sidecar::encode_orthomosaic(ortho));
         return out;
@@ -2777,14 +2784,38 @@ struct PayloadCodec<Orthomosaic> {
         docxml::sidecar::ByteReader reader(in, 0, "undo orthomosaic payload");
         const std::string surface = reader.string();
         const std::uint32_t label_count = reader.u32();
-        std::vector<std::int32_t> labels;
-        labels.reserve(label_count);
-        for (std::uint32_t i = 0; i < label_count; ++i) {
-            labels.push_back(reader.i32());
-        }
+        // The labels precede the ortho blob, but the builder needs the grid
+        // dimensions the blob carries. Read the label bytes as a raw span (a
+        // copy of the region already inside `in`), decode the blob, then stream
+        // the span through the builder so no dense int32 vector is built.
+        std::vector<std::uint8_t> raw_labels;
+        reader.u8s(static_cast<std::uint64_t>(label_count) * 4U, raw_labels);
         Orthomosaic ortho = docxml::sidecar::decode_orthomosaic(get_blob(reader));
+        const std::size_t cells = static_cast<std::size_t>(ortho.raster.grid.width) *
+                                  static_cast<std::size_t>(ortho.raster.grid.height);
+        if (label_count != cells) {
+            throw ProjectIOError("undo orthomosaic payload: label count mismatch");
+        }
+        RunLengthLabelsBuilder builder(ortho.raster.grid.width, ortho.raster.grid.height);
+        constexpr std::size_t kChunk = 64U << 10;
+        std::vector<std::int32_t> chunk;
+        chunk.reserve(kChunk);
+        for (std::size_t at = 0; at < raw_labels.size(); at += 4) {
+            const std::uint32_t v = static_cast<std::uint32_t>(raw_labels[at]) |
+                                    (static_cast<std::uint32_t>(raw_labels[at + 1]) << 8U) |
+                                    (static_cast<std::uint32_t>(raw_labels[at + 2]) << 16U) |
+                                    (static_cast<std::uint32_t>(raw_labels[at + 3]) << 24U);
+            chunk.push_back(static_cast<std::int32_t>(v));
+            if (chunk.size() == kChunk) {
+                builder.push(chunk.data(), chunk.size());
+                chunk.clear();
+            }
+        }
+        if (!chunk.empty()) {
+            builder.push(chunk.data(), chunk.size());
+        }
         ortho.surface = surface;
-        ortho.labels = std::move(labels);
+        ortho.labels = builder.finish();
         return ortho;
     }
 };

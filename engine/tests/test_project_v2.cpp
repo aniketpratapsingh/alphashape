@@ -164,7 +164,7 @@ Orthomosaic make_ortho(std::uint8_t salt) {
     }
     ortho.set_epsg(32633);
     ortho.surface = "elevation";
-    ortho.labels = {0, 1, 1, -1};
+    ortho.labels = RunLengthLabels::from_dense(2, 2, {0, 1, 1, -1});
     return ortho;
 }
 
@@ -1546,14 +1546,16 @@ TEST_F(ProjectV2, LoadsV1M9Project) {
     const std::size_t cells = static_cast<std::size_t>(ortho.raster.grid.width) *
                               static_cast<std::size_t>(ortho.raster.grid.height);
     ortho.raster.data.resize(cells * 4);
-    ortho.labels.resize(cells);
+    std::vector<std::int32_t> dense_labels(cells);
     for (std::size_t i = 0; i < cells; ++i) {
         ortho.raster.data[i * 4 + 0] = static_cast<std::uint8_t>(i % 256);
         ortho.raster.data[i * 4 + 1] = static_cast<std::uint8_t>((i * 3) % 256);
         ortho.raster.data[i * 4 + 2] = static_cast<std::uint8_t>((i * 7) % 256);
         ortho.raster.data[i * 4 + 3] = 255;
-        ortho.labels[i] = static_cast<std::int32_t>(i % 12);
+        dense_labels[i] = static_cast<std::int32_t>(i % 12);
     }
+    ortho.labels = RunLengthLabels::from_dense(ortho.raster.grid.width,
+                                               ortho.raster.grid.height, dense_labels);
     ortho.set_epsg(32633);
     ortho.surface = "elevation";
     chunk.orthomosaic() = ortho;

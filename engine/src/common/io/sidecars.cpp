@@ -969,8 +969,14 @@ std::vector<std::uint8_t> encode_ortho_labels(const Orthomosaic& ortho) {
     put_u32(out, static_cast<std::uint32_t>(ortho.labels.size()));
     put_i32(out, ortho.raster.grid.width);
     put_i32(out, ortho.raster.grid.height);
-    for (const std::int32_t label : ortho.labels) {
-        put_i32(out, label);
+    // Decode one row at a time from the run container, so the writer never
+    // materialises the whole dense label array.
+    std::vector<std::int32_t> row(static_cast<std::size_t>(ortho.raster.grid.width));
+    for (int r = 0; r < ortho.raster.grid.height; ++r) {
+        ortho.labels.read_row(r, 0, ortho.raster.grid.width, row.data());
+        for (const std::int32_t label : row) {
+            put_i32(out, label);
+        }
     }
     return out;
 }
@@ -985,23 +991,31 @@ void encode_ortho_labels_stream(
     sink(header.data(), header.size());
 
     // Emit the labels in chunks of whole i32 values, so the caller never holds
-    // the whole array as bytes.
+    // the whole array as bytes. The run container is decoded one row at a time
+    // into a small staging buffer.
     constexpr std::size_t kLabelsPerChunk = 64U << 10;  // 256 KiB of labels
     std::vector<std::uint8_t> buffer;
     buffer.reserve(kLabelsPerChunk * 4);
+    std::vector<std::int32_t> row(static_cast<std::size_t>(ortho.raster.grid.width));
     std::size_t i = 0;
-    while (i < ortho.labels.size()) {
+    const std::size_t total = ortho.labels.size();
+    while (i < total) {
         buffer.clear();
-        const std::size_t end = std::min(ortho.labels.size(), i + kLabelsPerChunk);
+        const std::size_t end = std::min(total, i + kLabelsPerChunk);
         for (; i < end; ++i) {
-            put_i32(buffer, ortho.labels[i]);
+            const int r = static_cast<int>(i / static_cast<std::size_t>(ortho.raster.grid.width));
+            const int c = static_cast<int>(i % static_cast<std::size_t>(ortho.raster.grid.width));
+            if (c == 0) {
+                ortho.labels.read_row(r, 0, ortho.raster.grid.width, row.data());
+            }
+            put_i32(buffer, row[static_cast<std::size_t>(c)]);
         }
         sink(buffer.data(), buffer.size());
     }
 }
 
 OrthoLabelsStreamDecoder::OrthoLabelsStreamDecoder(int width, int height)
-    : width_(width), height_(height) {}
+    : width_(width), height_(height), builder_(width, height) {}
 
 void OrthoLabelsStreamDecoder::consume(const std::uint8_t* data, std::size_t size) {
     std::size_t at = 0;
@@ -1031,35 +1045,38 @@ void OrthoLabelsStreamDecoder::consume(const std::uint8_t* data, std::size_t siz
             throw ProjectIOError(
                 "orthomosaic labels file: label count does not match width*height");
         }
-        labels_.reserve(static_cast<std::size_t>(expected_));
         header_done_ = true;
     }
 
     // Then whole i32 labels, carrying a partial value across chunk boundaries.
+    // Each completed value is pushed straight into the run builder, so the
+    // dense array is never held.
     while (at < size) {
         const std::size_t need = 4 - pending_.size();
         const std::size_t take = std::min(need, size - at);
         pending_.insert(pending_.end(), data + at, data + at + take);
         at += take;
         if (pending_.size() == 4) {
-            if (labels_.size() >= expected_) {
+            if (received_ >= expected_) {
                 throw ProjectIOError("orthomosaic labels file: trailing bytes");
             }
-            labels_.push_back(static_cast<std::int32_t>(get_u32(pending_, 0)));
+            const std::int32_t label = static_cast<std::int32_t>(get_u32(pending_, 0));
+            builder_.push(&label, 1);
+            ++received_;
             pending_.clear();
         }
     }
 }
 
-std::vector<std::int32_t> OrthoLabelsStreamDecoder::finish() {
+RunLengthLabels OrthoLabelsStreamDecoder::finish() {
     if (!header_done_) {
         throw ProjectIOError("orthomosaic labels file: bad header");
     }
-    if (!pending_.empty() || labels_.size() != expected_) {
+    if (!pending_.empty() || received_ != expected_) {
         throw ProjectIOError(
             "orthomosaic labels file: truncated or trailing label bytes");
     }
-    return std::move(labels_);
+    return builder_.finish();
 }
 
 std::function<std::size_t(std::uint8_t*, std::size_t)> ortho_labels_producer(
@@ -1070,6 +1087,7 @@ std::function<std::size_t(std::uint8_t*, std::size_t)> ortho_labels_producer(
         std::vector<std::uint8_t> header;
         std::size_t header_pos = 0;
         std::size_t label_index = 0;
+        std::vector<std::int32_t> row;  ///< one decoded row of the run container
         std::vector<std::uint8_t> buffer;
     };
     auto state = std::make_shared<State>();
@@ -1077,6 +1095,7 @@ std::function<std::size_t(std::uint8_t*, std::size_t)> ortho_labels_producer(
     put_u32(state->header, static_cast<std::uint32_t>(ortho.labels.size()));
     put_i32(state->header, ortho.raster.grid.width);
     put_i32(state->header, ortho.raster.grid.height);
+    state->row.resize(static_cast<std::size_t>(ortho.raster.grid.width));
     const Orthomosaic* ortho_ptr = &ortho;
     return [state, ortho_ptr](std::uint8_t* buf, std::size_t cap) -> std::size_t {
         std::size_t written = 0;
@@ -1091,11 +1110,18 @@ std::function<std::size_t(std::uint8_t*, std::size_t)> ortho_labels_producer(
         if (written == cap) {
             return written;
         }
-        // Then whole i32 labels, as many as fit.
+        // Then whole i32 labels, as many as fit, decoded one row at a time from
+        // the run container.
         const std::size_t labels = ortho_ptr->labels.size();
+        const std::size_t width = static_cast<std::size_t>(ortho_ptr->raster.grid.width);
         while (state->label_index < labels && written + 4 <= cap) {
-            const std::uint32_t v =
-                static_cast<std::uint32_t>(ortho_ptr->labels[state->label_index]);
+            const std::size_t r = state->label_index / width;
+            const std::size_t c = state->label_index % width;
+            if (c == 0) {
+                ortho_ptr->labels.read_row(static_cast<int>(r), 0,
+                                           ortho_ptr->raster.grid.width, state->row.data());
+            }
+            const std::uint32_t v = static_cast<std::uint32_t>(state->row[c]);
             for (unsigned b = 0; b < 4; ++b) {
                 buf[written + b] = static_cast<std::uint8_t>((v >> (8U * b)) & 0xFFU);
             }

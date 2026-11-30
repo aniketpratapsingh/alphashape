@@ -1506,10 +1506,11 @@ Document build_products_document() {
     ortho.set_epsg(32632);
     ortho.surface = "elevation";
     const std::size_t cells = 19U * 13U;
-    ortho.labels.resize(cells);
+    std::vector<std::int32_t> dense_labels(cells);
     for (std::size_t i = 0; i < cells; ++i) {
-        ortho.labels[i] = (i % 5U == 0) ? -1 : static_cast<std::int32_t>(i % 7U);
+        dense_labels[i] = (i % 5U == 0) ? -1 : static_cast<std::int32_t>(i % 7U);
     }
+    ortho.labels = RunLengthLabels::from_dense(19, 13, dense_labels);
     return document;
 }
 
@@ -1569,10 +1570,11 @@ TEST_F(TempDir, LargeOrthomosaicRoundTripsThroughStreaming) {
     ortho.set_epsg(32632);
     ortho.surface = "elevation";
     const std::size_t cells = static_cast<std::size_t>(kSize) * kSize;
-    ortho.labels.resize(cells);
+    std::vector<std::int32_t> dense_labels(cells);
     for (std::size_t i = 0; i < cells; ++i) {
-        ortho.labels[i] = (i % 5U == 0) ? -1 : static_cast<std::int32_t>(i % 7U);
+        dense_labels[i] = (i % 5U == 0) ? -1 : static_cast<std::int32_t>(i % 7U);
     }
+    ortho.labels = RunLengthLabels::from_dense(kSize, kSize, dense_labels);
 
     const std::string psx = path("big.psx");
     ProjectIO::save(original, psx);
