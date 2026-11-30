@@ -8,6 +8,16 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Changed
 
+- **The orthomosaic block planner charges each window its real camera
+  footprint.** A blocked ortho used to assume every camera covers the whole
+  window, so a 214-camera flight at native resolution (671 M output cells,
+  1152x1152 windows) was charged ~284 M tile cells (~3 GB) per window even
+  though a window actually sees 25-90 cameras each covering only part of it.
+  The planner now sums, per window, the area of each camera's predicted
+  footprint box that falls inside that window (the same boxes the block loop
+  uses to decide which cameras reach it), so a sparse flight plans larger
+  blocks and keeps full resolution on a 16 GB machine. A fully overlapping
+  flight is unchanged: the new figure is capped by the old bound.
 - **The orthomosaic chooses which photograph covers each area at a coarse level
   first, then projects each photograph at full resolution only near its area.**
   A coarse pass over every block camera picks the seams, and each camera is then
