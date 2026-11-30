@@ -8,6 +8,11 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Changed
 
+- **The orthomosaic's occlusion test skips over terrain the ray is already
+  above.** A max-height pyramid of the DEM lets the visibility march jump over
+  stretches of ground the climbing ray has already cleared, instead of sampling
+  every half-cell step. The output is unchanged (byte-identical), and projecting
+  photos is much faster on sites with tall objects or DEM spikes.
 - **The multiband mosaic blend is much faster, with unchanged output.** The
   colour extension that keeps the coarse pyramid levels free of a validity-edge
   step is now a linear-time frontier flood instead of a per-ring rescan of the

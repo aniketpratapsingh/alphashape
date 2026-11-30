@@ -240,6 +240,52 @@ struct OrthoSurfaceRange {
     double highest = 0.0;
 };
 
+/// A max-height pyramid of the DEM: the occlusion march's skip index.
+///
+/// sample_dem returns a convex combination of the VALID heights among the four
+/// nodes around a query point, so its value never exceeds the tallest valid
+/// node there. Level 0 stores exactly that four-node maximum for each node
+/// position (c0, r0) -- `-inf` where none of the four is valid -- and level L
+/// stores the max of its 2x2 children, so block (c, r) at level L covers every
+/// floor()-ed node column in [c*2^L, (c+1)*2^L) and row likewise. A march
+/// sample whose `pz + tolerance` is at least a block's maximum plus a rounding
+/// margin is therefore guaranteed unblocked, and so is every later sample that
+/// stays inside that block (the ray's height only rises when it climbs).
+///
+/// Build it ONCE per DEM with build_occlusion_max_pyramid() and pass it to
+/// every orthorectify()/project_surface_point() over that surface, exactly as
+/// OrthoSurfaceRange is passed. A null pointer disables the skip and gives the
+/// original per-sample march, which is the reference the skip is verified
+/// against byte for byte.
+struct OcclusionMaxPyramid {
+    int width = 0;   ///< the DEM's width (level 0 width)
+    int height = 0;  ///< the DEM's height
+
+    bool empty() const { return levels.empty(); }
+    int level_count() const { return static_cast<int>(levels.size()); }
+
+    int level_width(int level) const {
+        return level_widths[static_cast<std::size_t>(level)];
+    }
+    int level_height(int level) const {
+        return level_heights[static_cast<std::size_t>(level)];
+    }
+    float at(int level, int col, int row) const {
+        return levels[static_cast<std::size_t>(level)]
+                     [static_cast<std::size_t>(row) *
+                          static_cast<std::size_t>(level_width(level)) +
+                      static_cast<std::size_t>(col)];
+    }
+
+    std::vector<int> level_widths;
+    std::vector<int> level_heights;
+    std::vector<std::vector<float>> levels;  ///< levels[L] row-major, wL*hL floats
+};
+
+/// Build the OcclusionMaxPyramid for `dem`. `nodata` is the DEM's missing-value
+/// marker, the same one sample_dem() is given.
+OcclusionMaxPyramid build_occlusion_max_pyramid(const GeoRaster<float>& dem, float nodata);
+
 /// The DEM's per-cell SUPPORT mask, so the ortho is not produced over surface
 /// that was extrapolated beyond the measured area rather than measured or
 /// interpolated inside it.
@@ -286,12 +332,18 @@ struct OrthoSupport {
 /// `support`, when given, gates the output on the DEM's support mask: a cell
 /// whose DEM sample was extrapolated beyond the measured area is left invalid
 /// unless `support->allow_unsupported` is set (see OrthoSupport).
+///
+/// `occlusion`, when given, is the DEM's max-height pyramid (see
+/// OcclusionMaxPyramid): the march then skips over stretches of terrain the
+/// climbing ray is already above instead of sampling every step. The output is
+/// byte-identical to the null-pointer march; only the cost changes.
 OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
                        const RasterGrid& out_grid, const OrthoCamera& camera,
                        int camera_index, double occlusion_tolerance, bool crop = true,
                        const OrthoSurfaceRange* surface_range = nullptr,
                        const OrthoCellLattice* lattice = nullptr,
-                       const OrthoSupport* support = nullptr);
+                       const OrthoSupport* support = nullptr,
+                       const OcclusionMaxPyramid* occlusion = nullptr);
 
 // -- surface-point projection ------------------------------------------------
 //
@@ -319,11 +371,14 @@ struct SurfaceSample {
 /// `occlusion_tolerance` metres (the same march orthorectify() runs).
 ///
 /// `surface_range` bounds the occlusion march; pass the DEM's own valid range
-/// (the value orthorectify() would take from `surface_range`).
+/// (the value orthorectify() would take from `surface_range`). `occlusion`, when
+/// given, is the DEM's max-height pyramid and enables the same skip the
+/// rectifier uses (see OcclusionMaxPyramid); the verdict is unchanged.
 bool project_surface_point(const GeoRaster<float>& dem, float dem_nodata,
                            const OrthoCamera& camera, double occlusion_tolerance,
                            const Eigen::Vector3d& p, const OrthoSurfaceRange& surface_range,
-                           SurfaceSample& out);
+                           SurfaceSample& out,
+                           const OcclusionMaxPyramid* occlusion = nullptr);
 
 // -- test-only cost accounting ----------------------------------------------
 // The occlusion march's cost is invisible in a tile's contents: a 4x-finer
