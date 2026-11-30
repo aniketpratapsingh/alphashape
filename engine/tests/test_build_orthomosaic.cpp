@@ -2128,7 +2128,7 @@ TEST(OrthoBlockPlan, SparseBoxesShrinkTheWindowAndGrowTheBlock) {
     constexpr int kCameras = 200;
     constexpr int kBoxSide = 400;  // each camera sees a 400x400 corner patch
 
-    OrthoBlockPlanInput input = owner_case_input(8ULL * 1024ULL * 1024ULL * 1024ULL);
+    OrthoBlockPlanInput input = owner_case_input(2ULL * 1024ULL * 1024ULL * 1024ULL);
     input.camera_count = kCameras;
     // The old summed footprint: every camera's box is a small patch, so the
     // whole-grid sum is kCameras * kBoxSide^2, not kCameras * grid.
@@ -2146,17 +2146,29 @@ TEST(OrthoBlockPlan, SparseBoxesShrinkTheWindowAndGrowTheBlock) {
         input.camera_boxes.push_back(box);
     }
 
-    OrthoBlockPlanInput no_boxes = input;
-    no_boxes.camera_boxes.clear();
-    const OrthoBlockPlan old_plan = plan_ortho_blocks(no_boxes);
-    const OrthoBlockPlan new_plan = plan_ortho_blocks(input);
-    std::printf("[OrthoBlockPlan.SparseBoxes] old block=%d window=%.0f MB | new block=%d "
-                "window=%.0f MB\n",
-                old_plan.block_cells, old_plan.estimated_window_bytes / 1e6, new_plan.block_cells,
-                new_plan.estimated_window_bytes / 1e6);
-
-    EXPECT_LT(new_plan.estimated_window_bytes, old_plan.estimated_window_bytes)
+    // Pin the block side so the window-footprint comparison is apples-to-apples:
+    // at a fixed side the only difference is the footprint the plan charges.
+    OrthoBlockPlanInput forced_old = input;
+    forced_old.camera_boxes.clear();
+    forced_old.forced_block_cells = 1024;
+    OrthoBlockPlanInput forced_new = input;
+    forced_new.forced_block_cells = 1024;
+    const OrthoBlockPlan old_forced = plan_ortho_blocks(forced_old);
+    const OrthoBlockPlan new_forced = plan_ortho_blocks(forced_new);
+    std::printf("[OrthoBlockPlan.SparseBoxes] side=1024 old window=%.0f MB | new window=%.0f MB\n",
+                old_forced.estimated_window_bytes / 1e6, new_forced.estimated_window_bytes / 1e6);
+    EXPECT_LT(new_forced.estimated_window_bytes, old_forced.estimated_window_bytes)
         << "the real per-window footprint must be smaller than the whole-window bound";
+
+    // Automatic planning under a budget that forces a split: the smaller window
+    // footprint can only let the planner pick a block at least as large.
+    OrthoBlockPlanInput auto_old = input;
+    auto_old.camera_boxes.clear();
+    const OrthoBlockPlan old_plan = plan_ortho_blocks(auto_old);
+    const OrthoBlockPlan new_plan = plan_ortho_blocks(input);
+    std::printf("[OrthoBlockPlan.SparseBoxes] auto old block=%d | new block=%d\n",
+                old_plan.block_cells, new_plan.block_cells);
+    ASSERT_GT(old_plan.block_cells, 0) << "the budget must force a split";
     EXPECT_GE(new_plan.block_cells, old_plan.block_cells)
         << "a smaller window footprint must not force a smaller block";
 }
