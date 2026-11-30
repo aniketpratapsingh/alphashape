@@ -2102,6 +2102,134 @@ TEST(OrthoBlockPlan, MarginCoversTheMosaicPyramidSupport) {
     EXPECT_EQ(block_margin_cells(0, 6), 0);
 }
 
+TEST(OrthoBlockPlan, EmptyCameraBoxesKeepTheOldBound) {
+    // With no per-camera boxes the plan must be byte-for-byte the old one: the
+    // window footprint is the old "every camera covers the whole window" bound.
+    // This is the guarantee that a caller which does not supply boxes (or a
+    // fixture with no height range) sees no change at all.
+    OrthoBlockPlanInput input = owner_case_input(8ULL * 1024ULL * 1024ULL * 1024ULL);
+    ASSERT_TRUE(input.camera_boxes.empty());
+    const OrthoBlockPlan plan = plan_ortho_blocks(input);
+    std::printf("[OrthoBlockPlan.EmptyBoxes] block=%d peak=%.0f MB\n", plan.block_cells,
+                plan.estimated_peak_bytes / 1e6);
+
+    // The same input with an explicitly empty vector is identical.
+    OrthoBlockPlanInput again = input;
+    again.camera_boxes.clear();
+    const OrthoBlockPlan plan2 = plan_ortho_blocks(again);
+    EXPECT_EQ(plan.block_cells, plan2.block_cells);
+    EXPECT_DOUBLE_EQ(plan.estimated_peak_bytes, plan2.estimated_peak_bytes);
+    EXPECT_DOUBLE_EQ(plan.estimated_window_bytes, plan2.estimated_window_bytes);
+}
+
+TEST(OrthoBlockPlan, SparseBoxesShrinkTheWindowAndGrowTheBlock) {
+    // 200 cameras, each covering only a small corner region of the grid. The old
+    // bound charges every camera the whole window; the real footprint is far
+    // smaller, so the window estimate must drop and the planner must be able to
+    // pick a block at least as large as it did with no boxes.
+    constexpr int kSide = 5264;
+    constexpr int kCameras = 200;
+    constexpr int kBoxSide = 400;  // each camera sees a 400x400 corner patch
+
+    OrthoBlockPlanInput input = owner_case_input(2ULL * 1024ULL * 1024ULL * 1024ULL);
+    input.camera_count = kCameras;
+    // The old summed footprint: every camera's box is a small patch, so the
+    // whole-grid sum is kCameras * kBoxSide^2, not kCameras * grid.
+    input.footprint_cells = static_cast<double>(kCameras) * kBoxSide * kBoxSide;
+    input.camera_boxes.clear();
+    // Spread the patches over the grid so no single window sees them all.
+    for (int i = 0; i < kCameras; ++i) {
+        const int gx = (i % 20) * (kSide / 20);
+        const int gy = (i / 20) * (kSide / 10);
+        ortho::TileBounds box;
+        box.x0 = std::min(gx, kSide - kBoxSide);
+        box.y0 = std::min(gy, kSide - kBoxSide);
+        box.width = kBoxSide;
+        box.height = kBoxSide;
+        input.camera_boxes.push_back(box);
+    }
+
+    // Pin the block side so the window-footprint comparison is apples-to-apples:
+    // at a fixed side the only difference is the footprint the plan charges.
+    OrthoBlockPlanInput forced_old = input;
+    forced_old.camera_boxes.clear();
+    forced_old.forced_block_cells = 1024;
+    OrthoBlockPlanInput forced_new = input;
+    forced_new.forced_block_cells = 1024;
+    const OrthoBlockPlan old_forced = plan_ortho_blocks(forced_old);
+    const OrthoBlockPlan new_forced = plan_ortho_blocks(forced_new);
+    std::printf("[OrthoBlockPlan.SparseBoxes] side=1024 old window=%.0f MB | new window=%.0f MB\n",
+                old_forced.estimated_window_bytes / 1e6, new_forced.estimated_window_bytes / 1e6);
+    EXPECT_LT(new_forced.estimated_window_bytes, old_forced.estimated_window_bytes)
+        << "the real per-window footprint must be smaller than the whole-window bound";
+
+    // Automatic planning under a budget that forces a split: the smaller window
+    // footprint can only let the planner pick a block at least as large.
+    OrthoBlockPlanInput auto_old = input;
+    auto_old.camera_boxes.clear();
+    const OrthoBlockPlan old_plan = plan_ortho_blocks(auto_old);
+    const OrthoBlockPlan new_plan = plan_ortho_blocks(input);
+    std::printf("[OrthoBlockPlan.SparseBoxes] auto old block=%d | new block=%d\n",
+                old_plan.block_cells, new_plan.block_cells);
+    ASSERT_GT(old_plan.block_cells, 0) << "the budget must force a split";
+    EXPECT_GE(new_plan.block_cells, old_plan.block_cells)
+        << "a smaller window footprint must not force a smaller block";
+}
+
+TEST(OrthoBlockPlan, WholeGridBoxesMatchTheOldBound) {
+    // Every camera covering the whole grid is exactly the case the old bound
+    // assumed, so the plan must be identical: the new path can only ever lower
+    // the estimate, never raise it.
+    constexpr int kSide = 5264;
+    OrthoBlockPlanInput input = owner_case_input(8ULL * 1024ULL * 1024ULL * 1024ULL);
+    ortho::TileBounds whole;
+    whole.x0 = 0;
+    whole.y0 = 0;
+    whole.width = kSide;
+    whole.height = kSide;
+    input.camera_boxes.assign(static_cast<std::size_t>(input.camera_count), whole);
+
+    OrthoBlockPlanInput no_boxes = input;
+    no_boxes.camera_boxes.clear();
+    const OrthoBlockPlan old_plan = plan_ortho_blocks(no_boxes);
+    const OrthoBlockPlan new_plan = plan_ortho_blocks(input);
+    std::printf("[OrthoBlockPlan.WholeGridBoxes] old block=%d peak=%.0f MB | new block=%d "
+                "peak=%.0f MB\n",
+                old_plan.block_cells, old_plan.estimated_peak_bytes / 1e6, new_plan.block_cells,
+                new_plan.estimated_peak_bytes / 1e6);
+
+    EXPECT_EQ(new_plan.block_cells, old_plan.block_cells);
+    EXPECT_DOUBLE_EQ(new_plan.estimated_window_bytes, old_plan.estimated_window_bytes);
+    EXPECT_DOUBLE_EQ(new_plan.estimated_peak_bytes, old_plan.estimated_peak_bytes);
+}
+
+TEST(OrthoBlockPlan, MaxWindowFootprintHandComputed) {
+    // A 2x2 layout of 10-cell blocks on a 20x20 grid, no margin: each window is
+    // exactly its 10x10 block. Three boxes:
+    //   A: the top-left block (0,0,10,10)  -> only block (0,0) sees it, 100 cells
+    //   B: the bottom-right block (10,10,10,10) -> only block (1,1), 100 cells
+    //   C: a 4x4 patch straddling the centre (8,8,4,4) -> 2x2 in each of the four
+    //      blocks, 4 cells each.
+    // The worst window is a corner block: 100 (its own box) + 4 (C) = 104.
+    std::vector<ortho::TileBounds> boxes;
+    boxes.push_back(ortho::TileBounds{0, 0, 10, 10});
+    boxes.push_back(ortho::TileBounds{10, 10, 10, 10});
+    boxes.push_back(ortho::TileBounds{8, 8, 4, 4});
+    const double worst = max_window_footprint_cells(20, 20, 10, 0, 2, 2, boxes);
+    EXPECT_DOUBLE_EQ(worst, 104.0);
+
+    // With a 2-cell margin the windows overlap their neighbours. Block (0,0)'s
+    // window is (0,0)-(12,12): box A (100) + C (16) + the 2x2 corner of B that
+    // reaches in (4) = 120. Block (1,1)'s window (8,8)-(20,20) is the mirror:
+    // B (100) + C (16) + A's 2x2 corner (4) = 120. The off-diagonal blocks see
+    // only strips (56 each), so the worst is 120.
+    const double worst_margin = max_window_footprint_cells(20, 20, 10, 2, 2, 2, boxes);
+    EXPECT_DOUBLE_EQ(worst_margin, 120.0);
+
+    // No boxes -> 0 (the caller then keeps the old bound).
+    EXPECT_DOUBLE_EQ(max_window_footprint_cells(20, 20, 10, 0, 2, 2, {}), 0.0);
+}
+
 TEST(BuildOrthomosaic, TextureHoleFillRunsOnInteriorHoles) {
     // End-to-end: "texture" must actually complete the holes the smooth pass
     // fills, and touch nothing else. A cell with no camera label but an opaque

@@ -1043,10 +1043,11 @@ HeightRange surface_height_range(const GeoRaster<float>& surface, float surface_
     return range;
 }
 
-/// The footprint area every camera's tile crop box will cover, padded the way
-/// the rectifier pads it (two cells, and the cell rounding on each edge). This
-/// is the same bound orthorectify() allocates against, so the guard's estimate
-/// cannot be smaller than the allocation that follows.
+/// The per-camera tile crop boxes on `grid`, padded the way the rectifier pads
+/// them (two cells, and the cell rounding on each edge). This is the same bound
+/// orthorectify() allocates against, so the guard's estimate cannot be smaller
+/// than the allocation that follows. `predicted_footprint_cells` sums these, so
+/// the two can never disagree.
 ///
 /// It must run BEFORE the plane->local node map is allocated (that map is
 /// itself `cells * 20 B`, the largest single grid-proportional object here), so
@@ -1055,11 +1056,16 @@ HeightRange surface_height_range(const GeoRaster<float>& surface, float surface_
 /// heights for `camera_footprint_bounds`. The node map it stands in for differs
 /// from the exact transform by far less than the footprint's own 1% inflation and
 /// three-cell margin.
-double predicted_footprint_cells(const std::vector<CameraEntry>& cameras,
-                                 const RasterGrid& grid, const HeightRange& heights,
-                                 const elevation::SurfaceFrame& frame) {
+std::vector<ortho::TileBounds> predicted_footprint_boxes(
+    const std::vector<CameraEntry>& cameras, const RasterGrid& grid, const HeightRange& heights,
+    const elevation::SurfaceFrame& frame) {
+    std::vector<ortho::TileBounds> boxes;
+    boxes.reserve(cameras.size());
     if (!heights.valid()) {
-        return static_cast<double>(grid.width) * static_cast<double>(grid.height);
+        // No surface height range: the whole grid is the only honest bound.
+        const ortho::TileBounds whole{0, 0, grid.width, grid.height};
+        boxes.assign(cameras.size(), whole);
+        return boxes;
     }
     const double lowest = heights.lowest;
     const double highest = heights.highest;
@@ -1069,7 +1075,6 @@ double predicted_footprint_cells(const std::vector<CameraEntry>& cameras,
     const bool mapped = !frame.is_local();
     // `frame` is captured by reference; this lambda allocates nothing.
     const auto to_local = [&frame](const Eigen::Vector3d& p) { return frame.to_local(p); };
-    double total = 0.0;
     for (const CameraEntry& entry : cameras) {
         ortho::OrthoCamera camera;
         camera.calibration = entry.calibration;
@@ -1091,8 +1096,20 @@ double predicted_footprint_cells(const std::vector<CameraEntry>& cameras,
             local_low = std::min(lo.z(), hi.z());
             local_high = std::max(lo.z(), hi.z());
         }
-        const ortho::TileBounds bounds =
-            ortho::camera_footprint_bounds(grid, camera, local_low, local_high, 2);
+        boxes.push_back(ortho::camera_footprint_bounds(grid, camera, local_low, local_high, 2));
+    }
+    return boxes;
+}
+
+/// The summed area of every camera's tile crop box over the WHOLE grid. It is
+/// the sum of predicted_footprint_boxes(), so the two can never disagree.
+double predicted_footprint_cells(const std::vector<CameraEntry>& cameras,
+                                 const RasterGrid& grid, const HeightRange& heights,
+                                 const elevation::SurfaceFrame& frame) {
+    const std::vector<ortho::TileBounds> boxes =
+        predicted_footprint_boxes(cameras, grid, heights, frame);
+    double total = 0.0;
+    for (const ortho::TileBounds& bounds : boxes) {
         total += static_cast<double>(bounds.width) * static_cast<double>(bounds.height);
     }
     return total;
@@ -2027,6 +2044,55 @@ double estimate_block_peak_bytes(std::uint64_t window_cells, double window_footp
     return std::max(staged, filled) + static_cast<double>(photo_cache_bytes);
 }
 
+double max_window_footprint_cells(int grid_width, int grid_height, int block_cells,
+                                  int margin_cells, int columns, int rows,
+                                  const std::vector<ortho::TileBounds>& camera_boxes) {
+    if (camera_boxes.empty() || grid_width <= 0 || grid_height <= 0 || columns <= 0 || rows <= 0) {
+        return 0.0;
+    }
+    const int side = std::max(1, block_cells);
+    const int margin = std::max(0, margin_cells);
+    double worst = 0.0;
+    // Every block's window is the block grown by `margin` on each side and
+    // clipped to the grid -- exactly what window_grid_for() forms in the block
+    // loop. The window's footprint is the sum over the cameras of the area of
+    // (box ∩ window): a camera whose box misses the window contributes nothing,
+    // which is what makes a sparse flight cheap.
+    for (int br = 0; br < rows; ++br) {
+        const int by0 = br * side;
+        const int by1 = std::min(grid_height, by0 + side);
+        if (by0 >= by1) {
+            continue;
+        }
+        const int wy0 = std::max(0, by0 - margin);
+        const int wy1 = std::min(grid_height, by1 + margin);
+        for (int bc = 0; bc < columns; ++bc) {
+            const int bx0 = bc * side;
+            const int bx1 = std::min(grid_width, bx0 + side);
+            if (bx0 >= bx1) {
+                continue;
+            }
+            const int wx0 = std::max(0, bx0 - margin);
+            const int wx1 = std::min(grid_width, bx1 + margin);
+            double sum = 0.0;
+            for (const ortho::TileBounds& box : camera_boxes) {
+                if (box.width <= 0 || box.height <= 0) {
+                    continue;
+                }
+                const int ix0 = std::max(box.x0, wx0);
+                const int iy0 = std::max(box.y0, wy0);
+                const int ix1 = std::min(box.x0 + box.width, wx1);
+                const int iy1 = std::min(box.y0 + box.height, wy1);
+                if (ix0 < ix1 && iy0 < iy1) {
+                    sum += static_cast<double>(ix1 - ix0) * static_cast<double>(iy1 - iy0);
+                }
+            }
+            worst = std::max(worst, sum);
+        }
+    }
+    return worst;
+}
+
 OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
     const std::uint64_t width = static_cast<std::uint64_t>(std::max(0, input.grid_width));
     const std::uint64_t height = static_cast<std::uint64_t>(std::max(0, input.grid_height));
@@ -2072,8 +2138,20 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
         const double by_cameras =
             static_cast<double>(std::max(1, input.camera_count)) *
             static_cast<double>(window_cells);
-        const double window_footprint =
+        double window_footprint =
             std::max(1.0, std::min(input.footprint_cells, by_cameras));
+        // When the per-camera boxes are known, charge the window what the block
+        // loop actually rectifies: the sum over the cameras of (box ∩ window),
+        // maximised over every block. It is still capped by the old bound so a
+        // fully overlapping flight is never overstated.
+        if (!input.camera_boxes.empty()) {
+            const double real = max_window_footprint_cells(
+                static_cast<int>(width), static_cast<int>(height), side, out.margin_cells,
+                out.columns, out.rows, input.camera_boxes);
+            if (real > 0.0) {
+                window_footprint = std::max(1.0, std::min(window_footprint, real));
+            }
+        }
 
         // The fixed part: one window's stages plus the assembled raster, and the
         // assembled-grid fill_holes that runs after the last block. Whichever is
@@ -2887,6 +2965,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         input.grid_width = candidate_grid.width;
         input.grid_height = candidate_grid.height;
         input.footprint_cells = predicted_footprint_cells(cameras, candidate_grid, heights, frame);
+        input.camera_boxes = predicted_footprint_boxes(cameras, candidate_grid, heights, frame);
         const int denom =
             ortho::choose_decode_denominator(cell_metres_for(candidate_grid), finest_ground_pixel);
         input.photo_cells = scaled_photo_cells(denom);
@@ -3018,6 +3097,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     plan_input.grid_width = grid.width;
     plan_input.grid_height = grid.height;
     plan_input.footprint_cells = predicted_footprint_cells(cameras, grid, heights, frame);
+    plan_input.camera_boxes = predicted_footprint_boxes(cameras, grid, heights, frame);
     plan_input.photo_cells = scaled_photo_cells(decode_denom);
     plan_input.camera_count = static_cast<int>(cameras.size());
     plan_input.has_node_map = !frame.is_local();
