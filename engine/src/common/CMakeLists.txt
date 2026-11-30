@@ -9,6 +9,7 @@ add_library(alphashape_core STATIC
     core/types.cpp
     core/document.cpp
     core/chunk.cpp
+    core/run_length_labels.cpp
     core/frame.cpp
     core/assets.cpp
     core/chunk_ops.cpp
