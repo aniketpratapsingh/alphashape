@@ -1436,7 +1436,8 @@ std::vector<std::array<double, 3>> estimate_camera_gains(
     const GeoRaster<float>& surface, float surface_nodata,
     const ortho::OrthoSurfaceRange& surface_range, double occlusion_tolerance,
     const RasterGrid& grid, int stride, double fallback_height, PhotoSource& photos,
-    const Progress& progress, const std::string& stage) {
+    const Progress& progress, const std::string& stage,
+    const ortho::OcclusionMaxPyramid* occlusion) {
     std::vector<std::array<double, 3>> identity(
         cameras.size(), std::array<double, 3>{1.0, 1.0, 1.0});
     if (cameras.size() < 2 || grid.width <= 0 || grid.height <= 0 || stride <= 0) {
@@ -1485,7 +1486,7 @@ std::vector<std::array<double, 3>> estimate_camera_gains(
         }
         tiles.push_back(ortho::orthorectify(surface, surface_nodata, coarse, camera,
                                            static_cast<int>(k), occlusion_tolerance, true,
-                                           &surface_range));
+                                           &surface_range, nullptr, nullptr, occlusion));
         progress.update(stage, static_cast<double>(k + 1) / static_cast<double>(cameras.size()));
     }
 
@@ -1647,7 +1648,7 @@ std::vector<ortho::CameraColour> estimate_camera_colours(
     const GeoRaster<float>& surface, float surface_nodata,
     const ortho::OrthoSurfaceRange& surface_range, double occlusion_tolerance,
     const RasterGrid& grid, int stride, PhotoSource& photos, const Progress& progress,
-    const std::string& stage) {
+    const std::string& stage, const ortho::OcclusionMaxPyramid* occlusion) {
     std::vector<ortho::CameraColour> identity(cameras.size());
     if (cameras.size() < 2 || grid.width <= 0 || grid.height <= 0 || stride <= 0 ||
         surface.empty()) {
@@ -1737,7 +1738,7 @@ std::vector<ortho::CameraColour> estimate_camera_colours(
                 ortho::SurfaceSample sample;
                 if (!ortho::project_surface_point(surface, surface_nodata, ortho_cameras[k],
                                                   occlusion_tolerance, p, surface_range,
-                                                  sample)) {
+                                                  sample, occlusion)) {
                     continue;
                 }
                 // A pixel the rectifier would score near zero is at the image
@@ -3044,6 +3045,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     surface_range.lowest = heights.valid() ? heights.lowest : 0.0;
     surface_range.highest = heights.valid() ? heights.highest : 0.0;
 
+    // The DEM's max-height pyramid, built once and handed to every
+    // rectification and surface-point projection: the occlusion march skips over
+    // terrain the climbing ray is already above instead of sampling every step.
+    // The output is byte-identical to the null-pointer march.
+    const ortho::OcclusionMaxPyramid occlusion_pyramid =
+        ortho::build_occlusion_max_pyramid(surface, surface_nodata);
+
     // The ortho grid and the DEM share a plane: in a Geographic frame both are
     // in degrees, so heights divide by degrees. The orthorectifier's occlusion
     // march compares a ray against metre heights and needs the ground metric,
@@ -3139,7 +3147,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         gains = estimate_camera_gains(cameras, frame, surface, surface_nodata,
                                       surface_range, occlusion_tolerance, grid,
                                       kGainSampleStride, fallback_height, photos_source, progress,
-                                      "color_correction");
+                                      "color_correction", &occlusion_pyramid);
         if (Log::enabled(LogLevel::Info)) {
             double lo = 1.0;
             double hi = 1.0;
@@ -3156,7 +3164,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     } else if (options.colour == ColourMode::Affine) {
         colours = estimate_camera_colours(cameras, frame, surface, surface_nodata, surface_range,
                                           occlusion_tolerance, grid, kGainSampleStride, photos_source,
-                                          progress, "color_correction");
+                                          progress, "color_correction", &occlusion_pyramid);
     }
     timing.colour = seconds_between(colour_started, std::chrono::steady_clock::now());
 
@@ -3604,7 +3612,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 const auto rectify_started = std::chrono::steady_clock::now();
                 coarse_tiles[k] = ortho::orthorectify(
                     surface, surface_nodata, coarse, camera, static_cast<int>(k),
-                    occlusion_tolerance, true, &surface_range, nullptr, support);
+                    occlusion_tolerance, true, &surface_range, nullptr, support,
+                    &occlusion_pyramid);
                 t_rectify += seconds_between(rectify_started, std::chrono::steady_clock::now());
                 if (options.colour == ColourMode::Gain) {
                     ortho::apply_gain(coarse_tiles[k], gains[block_cameras[k]]);
@@ -3759,7 +3768,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 sub_lattice.row_offset = wy0 + region.y0;
                 ortho::OrthoTile sub_tile = ortho::orthorectify(
                     surface, surface_nodata, sub, camera, static_cast<int>(k),
-                    occlusion_tolerance, true, &surface_range, &sub_lattice, support);
+                    occlusion_tolerance, true, &surface_range, &sub_lattice, support,
+                    &occlusion_pyramid);
                 // Place the sub-tile into the window tile: its x0/y0 are relative
                 // to the sub-grid, so add the region origin. Intersect with the
                 // tile's own footprint crop (the sub-tile is already cropped to
@@ -3778,7 +3788,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 tiles[k] = ortho::orthorectify(
                     surface, surface_nodata, window, camera, static_cast<int>(k),
                     occlusion_tolerance, true, &surface_range,
-                    plan.block_cells > 0 ? &cell_lattice : nullptr, support);
+                    plan.block_cells > 0 ? &cell_lattice : nullptr, support,
+                    &occlusion_pyramid);
             }
             t_rectify += seconds_between(rectify_started, std::chrono::steady_clock::now());
             // Apply the camera's precomputed correction to the tile just

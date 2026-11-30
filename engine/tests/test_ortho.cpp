@@ -1680,5 +1680,277 @@ TEST(Ortho, PinnedPyramidDepthEqualsTheWholeGridBlend) {
     EXPECT_NE(shallow.rgb, automatic.rgb);
 }
 
+// -- 8. the occlusion skip is byte-identical and cheaper ---------------------
+
+/// A synthetic DEM with the features the skip must not break: a tall wall, a
+/// spike, nodata holes and a slope. `cell` metres per cell, `size` x `size`.
+GeoRaster<float> occlusion_test_dem(int size, double cell, float nodata) {
+    RasterGrid grid;
+    grid.origin_x = -static_cast<double>(size) * cell * 0.5;
+    grid.origin_y = static_cast<double>(size) * cell * 0.5;
+    grid.pixel_size_x = cell;
+    grid.pixel_size_y = cell;
+    grid.width = size;
+    grid.height = size;
+    GeoRaster<float> dem;
+    dem.grid = grid;
+    dem.channels = 1;
+    dem.data.assign(static_cast<std::size_t>(size) * static_cast<std::size_t>(size), 0.0F);
+    for (int row = 0; row < size; ++row) {
+        for (int col = 0; col < size; ++col) {
+            const Eigen::Vector2d c = grid.pixel_center(col, row);
+            double h = 0.02 * c.x() + 0.01 * c.y();  // a gentle slope
+            // A tall wall: a band of columns at a fixed x, 12 m high.
+            if (c.x() > 2.0 && c.x() < 4.0) {
+                h = 12.0;
+            }
+            // A single spike.
+            if (col == size / 3 && row == size / 3) {
+                h = 25.0;
+            }
+            // Nodata holes.
+            if ((col / 7 + row / 5) % 11 == 0) {
+                dem.at(col, row) = nodata;
+                continue;
+            }
+            dem.at(col, row) = static_cast<float>(h);
+        }
+    }
+    return dem;
+}
+
+/// A camera looking down at the grid centre from `height`, optionally tilted so
+/// its optical axis aims at (aim_x, aim_y, 0).
+OrthoCamera occlusion_test_camera(const Image& image, double height, double aim_x,
+                                  double aim_y) {
+    OrthoCamera camera;
+    camera.calibration =
+        Calibration::initial(CameraType::Frame, image.width(), image.height(), 500.0);
+    camera.image = &image;
+    const Eigen::Vector3d centre(0.0, 0.0, height);
+    const Eigen::Vector3d look = Eigen::Vector3d(aim_x, aim_y, -height).normalized();
+    // Build an orthonormal camera frame with z_cam = look.
+    Eigen::Vector3d x_cam = Eigen::Vector3d::UnitZ().cross(look);
+    if (x_cam.norm() < 1e-6) {
+        x_cam = Eigen::Vector3d::UnitX();
+    }
+    x_cam.normalize();
+    const Eigen::Vector3d y_cam = look.cross(x_cam).normalized();
+    Eigen::Matrix3d R;
+    R.row(0) = x_cam;
+    R.row(1) = y_cam;
+    R.row(2) = look;
+    camera.R = R;
+    camera.t = -R * centre;
+    return camera;
+}
+
+TEST(Ortho, OcclusionSkipIsByteIdenticalAndCheaper) {
+    constexpr int kSize = 96;
+    constexpr double kCell = 0.5;
+    const float nodata = -9999.0F;
+    const GeoRaster<float> dem = occlusion_test_dem(kSize, kCell, nodata);
+    const ortho::OcclusionMaxPyramid pyramid =
+        ortho::build_occlusion_max_pyramid(dem, nodata);
+    ASSERT_FALSE(pyramid.empty());
+
+    Image image(480, 360, 3);
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            for (int c = 0; c < 3; ++c) {
+                image.at(x, y, c) = static_cast<std::uint8_t>((x * 7 + y * 3 + c * 11) % 256);
+            }
+        }
+    }
+
+    // Several camera positions: nadir, oblique in x, oblique in y, and a low
+    // oblique that grazes the wall.
+    const std::vector<std::array<double, 3>> poses = {
+        {60.0, 0.0, 0.0}, {45.0, 20.0, 0.0}, {45.0, 0.0, 20.0}, {18.0, 30.0, 10.0}};
+    std::uint64_t total_plain = 0;
+    std::uint64_t total_skip = 0;
+    for (const auto& pose : poses) {
+        const OrthoCamera camera =
+            occlusion_test_camera(image, pose[0], pose[1], pose[2]);
+        ortho::reset_occlusion_sample_count();
+        const OrthoTile plain = orthorectify(dem, nodata, dem.grid, camera, 0, 0.1,
+                                             /*crop=*/false);
+        total_plain += ortho::occlusion_sample_count();
+        ortho::reset_occlusion_sample_count();
+        const OrthoTile skip = orthorectify(dem, nodata, dem.grid, camera, 0, 0.1,
+                                            /*crop=*/false, nullptr, nullptr, nullptr,
+                                            &pyramid);
+        total_skip += ortho::occlusion_sample_count();
+        // Byte-identical: same valid mask, same score, same colour.
+        ASSERT_EQ(plain.valid, skip.valid);
+        ASSERT_EQ(plain.score, skip.score);
+        ASSERT_EQ(plain.rgb, skip.rgb);
+    }
+    std::printf("[Ortho.OcclusionSkip] plain=%llu skip=%llu (%.1f%%)\n",
+                static_cast<unsigned long long>(total_plain),
+                static_cast<unsigned long long>(total_skip),
+                total_plain > 0 ? 100.0 * static_cast<double>(total_skip) /
+                                      static_cast<double>(total_plain)
+                                : 0.0);
+    ASSERT_GT(total_plain, 0U);
+    // The skip must actually skip: far fewer evaluated samples on a scene with a
+    // tall wall and a spike.
+    EXPECT_LT(total_skip, total_plain);
+    EXPECT_LT(static_cast<double>(total_skip), 0.75 * static_cast<double>(total_plain));
+}
+
+TEST(Ortho, OcclusionSkipMatchesOnTheAerialFixture) {
+    // The real fixture (a building, terrain, 12 cameras) must rectify
+    // byte-identically with and without the pyramid, and the pyramid must cut
+    // the evaluated samples.
+    const Scene scene = make_scene();
+    const ortho::OcclusionMaxPyramid pyramid =
+        ortho::build_occlusion_max_pyramid(scene.dem, scene.nodata);
+    ASSERT_FALSE(pyramid.empty());
+    std::uint64_t plain_total = 0;
+    std::uint64_t skip_total = 0;
+    for (std::size_t i = 0; i < scene.cameras.size(); ++i) {
+        ortho::reset_occlusion_sample_count();
+        const OrthoTile plain = orthorectify(scene.dem, scene.nodata, scene.grid,
+                                             scene.cameras[i], static_cast<int>(i), 0.25);
+        plain_total += ortho::occlusion_sample_count();
+        ortho::reset_occlusion_sample_count();
+        const OrthoTile skip = orthorectify(scene.dem, scene.nodata, scene.grid,
+                                            scene.cameras[i], static_cast<int>(i), 0.25,
+                                            true, nullptr, nullptr, nullptr, &pyramid);
+        skip_total += ortho::occlusion_sample_count();
+        ASSERT_EQ(plain.valid, skip.valid) << "camera " << i;
+        ASSERT_EQ(plain.score, skip.score) << "camera " << i;
+        ASSERT_EQ(plain.rgb, skip.rgb) << "camera " << i;
+    }
+    std::printf("[Ortho.OcclusionSkipFixture] plain=%llu skip=%llu\n",
+                static_cast<unsigned long long>(plain_total),
+                static_cast<unsigned long long>(skip_total));
+    EXPECT_LT(skip_total, plain_total);
+}
+
+TEST(Ortho, ProjectSurfacePointSkipIsByteIdentical) {
+    // project_surface_point's march must give the same verdict with and without
+    // the pyramid, over a lattice of surface points and several cameras.
+    constexpr int kSize = 64;
+    constexpr double kCell = 0.5;
+    const float nodata = -9999.0F;
+    const GeoRaster<float> dem = occlusion_test_dem(kSize, kCell, nodata);
+    const ortho::OcclusionMaxPyramid pyramid =
+        ortho::build_occlusion_max_pyramid(dem, nodata);
+    ASSERT_FALSE(pyramid.empty());
+
+    Image image(480, 360, 3);
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            for (int c = 0; c < 3; ++c) {
+                image.at(x, y, c) = 180;
+            }
+        }
+    }
+    ortho::OrthoSurfaceRange range;
+    range.lowest = 0.0;
+    range.highest = 25.0;
+
+    const std::vector<std::array<double, 3>> poses = {
+        {60.0, 0.0, 0.0}, {45.0, 20.0, 0.0}, {18.0, 30.0, 10.0}};
+    std::size_t compared = 0;
+    std::size_t mismatched = 0;
+    for (const auto& pose : poses) {
+        const OrthoCamera camera =
+            occlusion_test_camera(image, pose[0], pose[1], pose[2]);
+        for (int row = 2; row < kSize - 2; row += 3) {
+            for (int col = 2; col < kSize - 2; col += 3) {
+                const float h = dem.at(col, row);
+                if (h == nodata || std::isnan(h)) {
+                    continue;
+                }
+                const Eigen::Vector2d xy = dem.grid.pixel_center(col, row);
+                const Eigen::Vector3d p(xy.x(), xy.y(), static_cast<double>(h));
+                ortho::SurfaceSample plain;
+                ortho::SurfaceSample skip;
+                const bool plain_ok = ortho::project_surface_point(
+                    dem, nodata, camera, 0.1, p, range, plain);
+                const bool skip_ok = ortho::project_surface_point(
+                    dem, nodata, camera, 0.1, p, range, skip, &pyramid);
+                ++compared;
+                if (plain_ok != skip_ok) {
+                    ++mismatched;
+                    continue;
+                }
+                if (plain_ok) {
+                    if (plain.u != skip.u || plain.v != skip.v || plain.score != skip.score) {
+                        ++mismatched;
+                    }
+                }
+            }
+        }
+    }
+    std::printf("[Ortho.ProjectSurfacePointSkip] compared=%zu mismatched=%zu\n", compared,
+                mismatched);
+    EXPECT_GT(compared, 0U);
+    EXPECT_EQ(mismatched, 0U);
+}
+
+TEST(Ortho, OcclusionSkipGeographicMetricMarch) {
+    // A Geographic plane carries degrees in x/y while z is metres; the march is
+    // solved in metres. The skip must still be byte-identical there.
+    constexpr int kSize = 64;
+    constexpr double kCell = 1e-5;  // ~1.1 m of longitude at the equator
+    const float nodata = -9999.0F;
+    RasterGrid grid;
+    grid.origin_x = -static_cast<double>(kSize) * kCell * 0.5;
+    grid.origin_y = static_cast<double>(kSize) * kCell * 0.5;
+    grid.pixel_size_x = kCell;
+    grid.pixel_size_y = kCell;
+    grid.width = kSize;
+    grid.height = kSize;
+    GeoRaster<float> dem;
+    dem.grid = grid;
+    dem.channels = 1;
+    dem.data.assign(static_cast<std::size_t>(kSize) * kSize, 0.0F);
+    for (int row = 0; row < kSize; ++row) {
+        for (int col = 0; col < kSize; ++col) {
+            const Eigen::Vector2d c = grid.pixel_center(col, row);
+            double h = 0.0;
+            if (c.x() > 0.0 && c.x() < 2e-5) {
+                h = 10.0;  // a wall
+            }
+            dem.at(col, row) = static_cast<float>(h);
+        }
+    }
+    const ortho::OcclusionMaxPyramid pyramid =
+        ortho::build_occlusion_max_pyramid(dem, nodata);
+    ASSERT_FALSE(pyramid.empty());
+
+    Image image(480, 360, 3);
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            for (int c = 0; c < 3; ++c) {
+                image.at(x, y, c) = 200;
+            }
+        }
+    }
+    // A camera 50 m up, tilted so it looks obliquely across the wall. The plane
+    // is geographic: metres per degree on each axis.
+    OrthoCamera camera = occlusion_test_camera(image, 50.0, 0.0, 0.0);
+    camera.plane_metres_per_unit = Eigen::Vector2d(111320.0, 111320.0);
+    camera.plane_centre = Eigen::Vector3d(0.0, 0.0, 50.0);
+
+    ortho::reset_occlusion_sample_count();
+    const OrthoTile plain = orthorectify(dem, nodata, grid, camera, 0, 0.1, /*crop=*/false);
+    const std::uint64_t plain_samples = ortho::occlusion_sample_count();
+    ortho::reset_occlusion_sample_count();
+    const OrthoTile skip = orthorectify(dem, nodata, grid, camera, 0, 0.1, /*crop=*/false,
+                                        nullptr, nullptr, nullptr, &pyramid);
+    const std::uint64_t skip_samples = ortho::occlusion_sample_count();
+    std::printf("[Ortho.OcclusionSkipGeographic] plain=%llu skip=%llu\n",
+                static_cast<unsigned long long>(plain_samples),
+                static_cast<unsigned long long>(skip_samples));
+    EXPECT_EQ(plain.valid, skip.valid);
+    EXPECT_EQ(plain.score, skip.score);
+    EXPECT_EQ(plain.rgb, skip.rgb);
+}
+
 }  // namespace
 }  // namespace alphashape
