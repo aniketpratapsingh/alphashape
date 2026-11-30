@@ -17,14 +17,15 @@ namespace alphashape {
 namespace {
 
 std::vector<std::int32_t> random_labels(int width, int height, std::uint32_t seed,
-                                        int max_run) {
+                                        std::uint32_t max_run) {
     std::mt19937 rng(seed);
     std::vector<std::int32_t> out(static_cast<std::size_t>(width) *
                                   static_cast<std::size_t>(height));
     for (int r = 0; r < height; ++r) {
         int col = 0;
         while (col < width) {
-            const int run = std::min(width - col, 1 + static_cast<int>(rng() % max_run));
+            const int run =
+                std::min(width - col, 1 + static_cast<int>(rng() % max_run));
             const std::int32_t label = static_cast<std::int32_t>(rng() % 5U) - 1;
             for (int k = 0; k < run; ++k) {
                 out[static_cast<std::size_t>(r) * static_cast<std::size_t>(width) +
@@ -61,7 +62,7 @@ TEST(RunLengthLabels, EmptyIsZeroByZero) {
 }
 
 TEST(RunLengthLabels, FromDenseRoundTrip) {
-    for (const int max_run : {1, 3, 50}) {
+    for (const std::uint32_t max_run : {1U, 3U, 50U}) {
         const std::vector<std::int32_t> dense = random_labels(37, 11, 1234U, max_run);
         const RunLengthLabels labels = RunLengthLabels::from_dense(37, 11, dense);
         EXPECT_EQ(labels.to_dense(), dense) << "max_run " << max_run;
