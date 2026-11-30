@@ -3638,7 +3638,17 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                                  window.width, window.height, label_first_stride);
             // The fine region of each camera: its coarse label region (upsampled)
             // union its frozen cells, dilated by the blend's reach.
-            const int dilation = 2 * ortho::pyramid_support_cells(plan.levels) + 16 +
+            //
+            // The reach is the depth blend() will actually apply, which is
+            // plan.levels when the plan pins one (every blocked run) and the
+            // window's own level_count() otherwise (the single-piece run, where
+            // plan.levels is -1). Using plan.levels directly would give the
+            // single-piece run a reach of 0 and a smaller region than the same
+            // grid run as one forced block, so the two would not agree.
+            const int blend_levels = plan.levels >= 0
+                                         ? plan.levels
+                                         : ortho::pyramid_level_count(window.width, window.height);
+            const int dilation = 2 * ortho::pyramid_support_cells(blend_levels) + 16 +
                                  2 * label_first_stride;
             for (std::size_t k = 0; k < block_cameras.size(); ++k) {
                 fine_regions[k] = fine_region_for(
@@ -3735,7 +3745,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 // The sub-grid's lattice: the window's lattice shifted by the
                 // region origin, so cell (col, row) of the sub-grid is window
                 // cell (col + region.x0, row + region.y0) and evaluates on the
-                // same parent lattice.
+                // same parent lattice. It is passed ALWAYS, not only for a
+                // blocked run: the sub-grid's own origin is a derived value
+                // (window.origin_x + region.x0 * pixel_size), so its pixel_center
+                // differs from the parent lattice in the last bit. Evaluating on
+                // the parent lattice is what makes a cropped tile byte-identical
+                // to the same cells of a whole-window rectification, which is
+                // the single-piece run's contract.
                 ortho::OrthoCellLattice sub_lattice;
                 sub_lattice.origin_x = grid.origin_x;
                 sub_lattice.origin_y = grid.origin_y;
@@ -3743,8 +3759,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 sub_lattice.row_offset = wy0 + region.y0;
                 ortho::OrthoTile sub_tile = ortho::orthorectify(
                     surface, surface_nodata, sub, camera, static_cast<int>(k),
-                    occlusion_tolerance, true, &surface_range,
-                    plan.block_cells > 0 ? &sub_lattice : nullptr, support);
+                    occlusion_tolerance, true, &surface_range, &sub_lattice, support);
                 // Place the sub-tile into the window tile: its x0/y0 are relative
                 // to the sub-grid, so add the region origin. Intersect with the
                 // tile's own footprint crop (the sub-tile is already cropped to
