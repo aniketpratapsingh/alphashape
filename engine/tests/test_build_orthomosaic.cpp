@@ -2142,6 +2142,72 @@ TEST(BuildOrthomosaic, TextureHoleFillRunsOnInteriorHoles) {
     EXPECT_EQ(touched_outside, 0U) << "texture fill must touch only smooth-filled cells";
 }
 
+TEST(BuildOrthomosaic, CameraLabelledNowhereIsNotRectifiedAtFine) {
+    // Label-first rectifies a camera at full resolution only near the region the
+    // coarse pass chose it for. A camera that reaches the window but is chosen
+    // NOWHERE (and is frozen nowhere) must not be rectified at fine at all.
+    //
+    // The fixture's cameras all win somewhere, so this appends a DUPLICATE of
+    // camera 0: same pose, same photograph, same sensor. It reaches the window
+    // exactly as camera 0 does, but it is appended LAST, so on every cell where
+    // the two tie on score the argmax keeps the earlier camera (camera 0). The
+    // duplicate therefore wins nowhere and must be skipped at fine. The
+    // diagnostic line reports how many of the block's cameras were rectified at
+    // fine; with the duplicate present it must be one fewer than the number of
+    // cameras that reach the window.
+    OrthoSetup& s = setup();
+    Chunk& chunk = *s.document.active_chunk();
+    const std::size_t cameras_before = chunk.cameras().size();
+    const std::size_t frames_before = chunk.frames().size();
+
+    // The duplicate camera: a copy of camera 0's pose and sensor, with its own
+    // id and its own frame pointing at the same photograph.
+    const Camera original = chunk.cameras().front();
+    Camera duplicate = original;
+    duplicate.id = chunk.allocate_id();
+    duplicate.label = original.label + " (duplicate)";
+    chunk.cameras().push_back(duplicate);
+    auto frame = std::make_shared<Frame>(chunk.frames().front()->path(),
+                                         chunk.frames().front()->width(),
+                                         chunk.frames().front()->height());
+    frame->set_id(chunk.allocate_id());
+    frame->set_camera_id(duplicate.id);
+    chunk.frames().push_back(frame);
+
+    ScopedLogCapture capture;
+    const Orthomosaic product = run_ortho(s, block_params("mosaic", 0.125, 0, true, true));
+    const std::string log = capture.text(LogLevel::Info);
+
+    // Restore the chunk before any assertion can throw past it.
+    chunk.cameras().resize(cameras_before);
+    chunk.frames().resize(frames_before);
+
+    ASSERT_FALSE(product.empty());
+    // Parse every "label-first N/M cameras rectified at fine" line.
+    std::size_t lines = 0;
+    std::size_t skipped_any = false;
+    std::size_t from = 0;
+    while ((from = log.find("label-first ", from)) != std::string::npos) {
+        const std::size_t slash = log.find('/', from);
+        if (slash == std::string::npos) {
+            break;
+        }
+        const std::size_t fine = std::strtoul(log.c_str() + from + 12, nullptr, 10);
+        const std::size_t total = std::strtoul(log.c_str() + slash + 1, nullptr, 10);
+        ++lines;
+        // The duplicate reaches the window (it is camera 0's twin), so it is in
+        // `total`; it must not be in `fine`.
+        EXPECT_LT(fine, total)
+            << "the duplicate camera was rectified at fine although it is labelled nowhere";
+        skipped_any = skipped_any || fine < total;
+        from = slash;
+    }
+    std::printf("[BuildOrthomosaic.CameraNowhere] label-first lines=%zu skipped=%d\n", lines,
+                skipped_any ? 1 : 0);
+    ASSERT_GT(lines, 0U) << "no label-first diagnostic line was logged";
+    EXPECT_TRUE(skipped_any) << "no camera was skipped at fine: the duplicate was rectified";
+}
+
 TEST(BuildOrthomosaic, BlockWiseSingleBlockIsByteIdentical) {
     // A block side larger than the grid degenerates to the previous single-piece
     // run: the window is clipped to the whole grid, nothing is pinned, and the
