@@ -1230,4 +1230,67 @@ double energy(int width, int height, const std::vector<OrthoTile>& tiles,
     return total_energy(field, labels, options);
 }
 
+std::vector<std::int32_t> refine_seams(int width, int height,
+                                       const std::vector<OrthoTile>& tiles,
+                                       const std::vector<std::int32_t>& initial,
+                                       const SeamOptions& options,
+                                       const std::vector<std::int32_t>* pinned_labels,
+                                       const std::vector<std::uint8_t>* pinned) {
+    const std::size_t cells =
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    std::vector<std::int32_t> labels(cells, -1);
+    if (tiles.empty()) {
+        return labels;
+    }
+
+    Field fine = fine_field(tiles, width, height);
+    attach_avoid(fine, tiles, options);
+
+    // The pins, resolved exactly as assign_seams() resolves them: a pin only
+    // survives where the pinned tile actually covers the cell.
+    std::vector<std::uint8_t> pin_mask;
+    std::vector<std::int32_t> pin_values;
+    const bool have_pins = pinned != nullptr && pinned_labels != nullptr &&
+                           pinned->size() == cells && pinned_labels->size() == cells;
+    if (have_pins) {
+        pin_mask.assign(cells, 0);
+        pin_values.assign(cells, -1);
+        for (std::size_t cell = 0; cell < cells; ++cell) {
+            const std::int32_t label = (*pinned_labels)[cell];
+            if ((*pinned)[cell] == 0 || !covers(fine, label, cell)) {
+                continue;
+            }
+            pin_mask[cell] = 1;
+            pin_values[cell] = label;
+        }
+    }
+    const bool any_pin = have_pins && std::any_of(pin_mask.begin(), pin_mask.end(),
+                                                  [](std::uint8_t v) { return v != 0; });
+    if (any_pin) {
+        fine.pinned = pin_mask.data();
+        fine.pinned_label = pin_values.data();
+    }
+
+    // Start from `initial`, repairing any label that is not valid at its cell
+    // (the coarse-to-fine upsample can name a camera that does not cover the
+    // fine cell) with the best-score valid tile, or -1. A pinned cell takes its
+    // pinned label instead.
+    labels.assign(cells, -1);
+    for (std::size_t cell = 0; cell < cells; ++cell) {
+        if (any_pin && pin_mask[cell] != 0) {
+            labels[cell] = pin_values[cell];
+            continue;
+        }
+        const std::int32_t label =
+            cell < initial.size() ? initial[cell] : std::int32_t{-1};
+        labels[cell] = covers(fine, label, cell) ? label : argmax_at(fine, cell);
+    }
+
+    // The same full-resolution ICM polish assign_seams() finishes with.
+    for (int iteration = 0; iteration < options.iterations; ++iteration) {
+        icm_sweep(fine, labels, options);
+    }
+    return labels;
+}
+
 }  // namespace alphashape::ortho

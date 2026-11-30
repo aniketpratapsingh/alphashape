@@ -18,6 +18,12 @@ All notable changes to alphashape are recorded here. The format follows
   uses to decide which cameras reach it), so a sparse flight plans larger
   blocks and keeps full resolution on a 16 GB machine. A fully overlapping
   flight is unchanged: the new figure is capped by the old bound.
+- **The orthomosaic chooses which photograph covers each area at a coarse level
+  first, then projects each photograph at full resolution only near its area.**
+  A coarse pass over every block camera picks the seams, and each camera is then
+  rectified at full resolution only over the region it was chosen for (plus the
+  blend's reach), instead of over the whole block window. This is much faster on
+  large flights; seams may sit slightly differently than before.
 - **The orthomosaic's occlusion test skips over terrain the ray is already
   above.** A max-height pyramid of the DEM lets the visibility march jump over
   stretches of ground the climbing ray has already cleared, instead of sampling

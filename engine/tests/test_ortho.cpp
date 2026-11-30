@@ -1343,6 +1343,122 @@ TEST(Seam, BlendRoundTrip) {
 
 // -- 5. timing ---------------------------------------------------------------
 
+TEST(Blend, CroppedTilesWithEqualLabelsBlendByteIdentically) {
+    // The label-first path rectifies each camera only over its own region (its
+    // label region dilated by the blend's reach D) and then blends those
+    // CROPPED tiles. With the labels held equal, the blend output must be
+    // byte-identical to blending the FULL-window tiles: the multiband spline is
+    // local up to its pyramid support, so a tile cropped to its label region
+    // plus that reach carries every cell the blend reads.
+    //
+    // This is the seamlines/blend-level form of the contract. The task-level
+    // form (a whole run) is covered by the block-wise tests; here the tiles and
+    // labels are fixed so the ONLY difference is the crop.
+    const Scene scene = make_scene();
+    const std::vector<OrthoTile> full = rectify_all(scene, 0.25);
+    const int w = scene.grid.width;
+    const int h = scene.grid.height;
+    const std::vector<std::int32_t> labels = assign_seams(w, h, full, SeamOptions{});
+
+    // The blend depth the task uses for this grid, and the reach D the
+    // label-first path dilates by: 2 * support + 16 + 2 * stride (stride 4).
+    const int levels = ortho::pyramid_level_count(w, h);
+    const int dilation = 2 * ortho::pyramid_support_cells(levels) + 16 + 2 * 4;
+
+    // Crop each tile to the bounding box of the cells it is labelled on, grown
+    // by `dilation` and clamped to the grid. A tile labelled nowhere is dropped
+    // to an empty tile (the label-first path does not rectify it at all).
+    std::vector<OrthoTile> cropped(full.size());
+    for (std::size_t t = 0; t < full.size(); ++t) {
+        int min_col = w;
+        int min_row = h;
+        int max_col = -1;
+        int max_row = -1;
+        for (int row = 0; row < h; ++row) {
+            for (int col = 0; col < w; ++col) {
+                const std::size_t cell = static_cast<std::size_t>(row) *
+                                             static_cast<std::size_t>(w) +
+                                         static_cast<std::size_t>(col);
+                if (labels[cell] != static_cast<std::int32_t>(t)) {
+                    continue;
+                }
+                min_col = std::min(min_col, col);
+                max_col = std::max(max_col, col);
+                min_row = std::min(min_row, row);
+                max_row = std::max(max_row, row);
+            }
+        }
+        OrthoTile& out = cropped[t];
+        out.camera = full[t].camera;
+        if (max_col < min_col || max_row < min_row) {
+            continue;  // labelled nowhere: empty tile
+        }
+        const int x0 = std::max(0, min_col - dilation);
+        const int y0 = std::max(0, min_row - dilation);
+        const int x1 = std::min(w, max_col + dilation + 1);
+        const int y1 = std::min(h, max_row + dilation + 1);
+        out.x0 = x0;
+        out.y0 = y0;
+        out.width = x1 - x0;
+        out.height = y1 - y0;
+        out.rgb.assign(static_cast<std::size_t>(out.width) *
+                           static_cast<std::size_t>(out.height) * 3U,
+                       0);
+        out.valid.assign(static_cast<std::size_t>(out.width) *
+                             static_cast<std::size_t>(out.height),
+                         0);
+        out.score.assign(static_cast<std::size_t>(out.width) *
+                             static_cast<std::size_t>(out.height),
+                         0.0F);
+        // Copy the full tile's cells that fall inside the crop box.
+        for (int row = y0; row < y1; ++row) {
+            for (int col = x0; col < x1; ++col) {
+                if (!tile_valid_at(full[t], col, row)) {
+                    continue;
+                }
+                const std::size_t src = full[t].index(col, row);
+                const std::size_t dst = out.index(col, row);
+                for (int c = 0; c < 3; ++c) {
+                    out.rgb[dst * 3 + static_cast<std::size_t>(c)] =
+                        full[t].rgb[src * 3 + static_cast<std::size_t>(c)];
+                }
+                out.valid[dst] = 1;
+                out.score[dst] = full[t].score[src];
+            }
+        }
+    }
+
+    const ortho::OrthoMosaic full_mosaic = ortho::blend(w, h, full, labels, Blending::Mosaic);
+    const ortho::OrthoMosaic crop_mosaic = ortho::blend(w, h, cropped, labels, Blending::Mosaic);
+
+    std::size_t differing = 0;
+    std::size_t covered = 0;
+    for (std::size_t cell = 0; cell < labels.size(); ++cell) {
+        if (full_mosaic.valid[cell] != 0) {
+            ++covered;
+        }
+        if (full_mosaic.valid[cell] != crop_mosaic.valid[cell]) {
+            ++differing;
+            continue;
+        }
+        if (full_mosaic.valid[cell] == 0) {
+            continue;
+        }
+        for (int c = 0; c < 3; ++c) {
+            if (full_mosaic.rgb[cell * 3 + static_cast<std::size_t>(c)] !=
+                crop_mosaic.rgb[cell * 3 + static_cast<std::size_t>(c)]) {
+                ++differing;
+                break;
+            }
+        }
+    }
+    std::printf("[Blend.CroppedEqualLabels] covered=%zu differing=%zu\n", covered, differing);
+    ASSERT_GT(covered, 1000U);
+    EXPECT_EQ(differing, 0U)
+        << "a tile cropped to its label region plus the blend's reach must blend "
+           "byte-identically to the full-window tile";
+}
+
 TEST(Ortho, FullPipelineTiming) {
     const Scene scene = make_scene();
     const auto t0 = std::chrono::steady_clock::now();
@@ -1546,6 +1662,75 @@ TEST(Seam, PinnedLabelThatTheTileSetDoesNotCoverIsIgnored) {
 }
 
 // -- 6b. no darkening at a validity boundary --------------------------------
+
+TEST(Seam, RefineSeamsEqualsAssignSeamsFinePolishFromTheSameStart) {
+    // refine_seams() is the second half of the label-first path: the coarse
+    // level has already chosen the labels, and refine_seams() runs the SAME
+    // full-resolution ICM polish assign_seams() finishes with. Given the same
+    // starting labelling and options, the two must therefore produce the same
+    // result -- refine_seams() is exactly assign_seams()'s fine-level polish,
+    // with no coarse pyramid and no alpha-expansion.
+    const Scene scene = make_scene();
+    const std::vector<OrthoTile> tiles = rectify_all(scene, 0.25);
+    const int w = scene.grid.width;
+    const int h = scene.grid.height;
+
+    // A fixed start: the plain per-cell argmax (iterations = 0). This is a
+    // labelling assign_seams() itself would begin its fine polish from if it
+    // had no coarse levels, so it is the honest common start.
+    SeamOptions argmax_options;
+    argmax_options.iterations = 0;
+    const std::vector<std::int32_t> start = assign_seams(w, h, tiles, argmax_options);
+
+    // assign_seams() with NO coarse levels: its fine polish runs from the
+    // argmax start, which is exactly what refine_seams() does.
+    SeamOptions fine_only;
+    fine_only.coarse_levels = 0;
+    const std::vector<std::int32_t> via_assign = assign_seams(w, h, tiles, fine_only);
+    const std::vector<std::int32_t> via_refine = refine_seams(w, h, tiles, start, fine_only);
+
+    std::size_t differing = 0;
+    for (std::size_t cell = 0; cell < start.size(); ++cell) {
+        differing += via_assign[cell] != via_refine[cell] ? 1U : 0U;
+    }
+    std::printf("[Seam.RefineEqualsAssign] differing=%zu of %zu\n", differing, start.size());
+    EXPECT_EQ(differing, 0U)
+        << "refine_seams() must equal assign_seams()'s fine polish from the same start";
+
+    // And the polish must actually do something: the result differs from the
+    // argmax start it began from (otherwise the equivalence above is vacuous).
+    std::size_t moved = 0;
+    for (std::size_t cell = 0; cell < start.size(); ++cell) {
+        moved += via_refine[cell] != start[cell] ? 1U : 0U;
+    }
+    std::printf("[Seam.RefineEqualsAssign] moved from start=%zu\n", moved);
+    EXPECT_GT(moved, 0U) << "the polish never changed a label: the test proves nothing";
+
+    // Pins are honoured identically: pin the left half to the free labelling
+    // and check both paths keep it.
+    const std::vector<std::int32_t> free = assign_seams(w, h, tiles, SeamOptions{});
+    std::vector<std::int32_t> pinned_labels = free;
+    std::vector<std::uint8_t> pinned(free.size(), 0);
+    for (int row = 0; row < h; ++row) {
+        for (int col = 0; col < w / 2; ++col) {
+            const std::size_t cell = static_cast<std::size_t>(row) * static_cast<std::size_t>(w) +
+                                     static_cast<std::size_t>(col);
+            if (free[cell] >= 0) {
+                pinned[cell] = 1;
+            }
+        }
+    }
+    const std::vector<std::int32_t> assign_pinned =
+        assign_seams(w, h, tiles, fine_only, &pinned_labels, &pinned);
+    const std::vector<std::int32_t> refine_pinned =
+        refine_seams(w, h, tiles, start, fine_only, &pinned_labels, &pinned);
+    std::size_t pin_diff = 0;
+    for (std::size_t cell = 0; cell < free.size(); ++cell) {
+        pin_diff += assign_pinned[cell] != refine_pinned[cell] ? 1U : 0U;
+    }
+    std::printf("[Seam.RefineEqualsAssign] pinned differing=%zu\n", pin_diff);
+    EXPECT_EQ(pin_diff, 0U) << "refine_seams() must honour pins exactly as assign_seams() does";
+}
 
 TEST(Blend, NoDarkeningAtAValidityBoundary) {
     // The reported "dark blurry smudge": a tile whose valid region ends inside

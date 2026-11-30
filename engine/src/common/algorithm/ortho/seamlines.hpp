@@ -131,4 +131,30 @@ std::vector<std::int32_t> assign_seams(
 double energy(int width, int height, const std::vector<OrthoTile>& tiles,
               const std::vector<std::int32_t>& labels, const SeamOptions& options);
 
+/// Polish an EXISTING full-resolution labelling with the same ICM sweeps
+/// assign_seams() runs at its finest level, and nothing else: no coarse
+/// pyramid, no alpha-expansion. This is the second half of the label-first
+/// orthomosaic path, where the coarse level has already chosen which camera
+/// covers each area and the full-resolution tiles exist only near their own
+/// regions.
+///
+/// `initial` is the labelling to start from (normally the coarse labels
+/// upsampled to this grid). Before the first sweep, a cell whose initial label
+/// is not valid there takes the best-score valid tile, or -1; a pinned cell
+/// keeps its pinned label. The sweeps then run `options.iterations` times in
+/// the same checkerboard order and with the same energy as assign_seams(), so
+/// given the same start and options the result is identical to assign_seams()'s
+/// fine-level polish.
+///
+/// `pinned_labels` / `pinned` (both or neither) fix part of the labelling
+/// exactly as assign_seams() does: where `pinned[i]` is non-zero, cell `i`
+/// keeps `pinned_labels[i]` and the sweeps may not change it. A pinned label
+/// that this tile set does not cover is dropped, and the cell is optimised
+/// normally.
+std::vector<std::int32_t> refine_seams(
+    int width, int height, const std::vector<OrthoTile>& tiles,
+    const std::vector<std::int32_t>& initial, const SeamOptions& options,
+    const std::vector<std::int32_t>* pinned_labels = nullptr,
+    const std::vector<std::uint8_t>* pinned = nullptr);
+
 }  // namespace alphashape::ortho
