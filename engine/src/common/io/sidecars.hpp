@@ -191,12 +191,13 @@ std::function<std::size_t(std::uint8_t*, std::size_t)> ortho_labels_producer(
 /// Push-based decoder for the "AOL1" labels entry. Feed it each chunk from
 /// ZipSource::for_each_chunk; it buffers a partial header or partial label
 /// across chunk boundaries. finish() validates the total and returns the
-/// labels.
+/// labels as a run container, built straight from the stream so a large grid is
+/// never materialised as a dense vector.
 class OrthoLabelsStreamDecoder {
 public:
     OrthoLabelsStreamDecoder(int width, int height);
     void consume(const std::uint8_t* data, std::size_t size);
-    std::vector<std::int32_t> finish();
+    RunLengthLabels finish();
 
 private:
     int width_;
@@ -204,7 +205,8 @@ private:
     std::vector<std::uint8_t> header_;
     bool header_done_ = false;
     std::uint64_t expected_ = 0;
-    std::vector<std::int32_t> labels_;
+    RunLengthLabelsBuilder builder_;
+    std::size_t received_ = 0;  ///< whole i32 labels consumed so far
     std::vector<std::uint8_t> pending_;  ///< partial i32 across chunks
 };
 

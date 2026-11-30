@@ -8,6 +8,13 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Changed
 
+- **The orthomosaic's seam labels are stored as runs, so a native-resolution
+  ortho fits in RAM.** The per-cell source-camera labels are piecewise constant
+  over large regions, so each row is kept as a handful of runs instead of one
+  int32 per cell. On a 671 M-cell grid that is a few hundred megabytes instead
+  of 2.7 GB, which lets BuildOrthomosaic keep full resolution on a 16 GB laptop
+  instead of coarsening. The labels' content, the on-disk "AOL1" sidecar and the
+  undo payload are byte-identical to before.
 - **The orthomosaic block planner charges each window its real camera
   footprint.** A blocked ortho used to assume every camera covers the whole
   window, so a 214-camera flight at native resolution (671 M output cells,

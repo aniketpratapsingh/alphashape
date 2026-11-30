@@ -20,6 +20,7 @@
 #include "common/core/marker.hpp"
 #include "common/core/mask.hpp"
 #include "common/core/reference_settings.hpp"
+#include "common/core/run_length_labels.hpp"
 #include "common/core/scalebar.hpp"
 #include "common/core/shapes.hpp"
 #include "common/core/trajectory.hpp"
@@ -283,7 +284,10 @@ struct Orthomosaic {
     GeoRaster<std::uint8_t> raster;   ///< RGBA, 4 channels; alpha 0 = nodata
     /// The CRS the grid is in; the local engineering frame when unreferenced.
     CRS crs;
-    std::vector<std::int32_t> labels; ///< per-cell source camera id, -1 = none
+    /// Per-cell source camera id, -1 = none. Stored as per-row runs: the seam
+    /// labels are piecewise constant over large regions, so a native-resolution
+    /// grid costs a fraction of the 4 B/cell a dense vector would.
+    RunLengthLabels labels;
     std::string surface;              ///< "elevation" | "model"
 
     /// EPSG code of `crs` (0 for the local frame or a custom CRS).

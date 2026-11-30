@@ -7,6 +7,7 @@ add_executable(alphashape_tests
     test_undo_stack.cpp
     test_model_commands.cpp
     test_data_model.cpp
+    test_run_length_labels.cpp
     test_project_roundtrip.cpp
     test_update.cpp
     test_project_v2.cpp

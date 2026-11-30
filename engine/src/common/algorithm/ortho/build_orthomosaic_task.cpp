@@ -793,6 +793,16 @@ std::vector<CameraEntry> collect_cameras(const Document& document, const Chunk& 
 constexpr double kBytesPerCellGridLabels = 4.0;
 constexpr double kBytesPerNodeMap = 20.0;
 
+/// The ASSEMBLED output's seam labels are a RunLengthLabels, not a dense int32
+/// vector: the seam labels are piecewise constant over large regions, so a row
+/// holds a few dozen to a few hundred runs. A run is 8 B (u32 end + i32 label)
+/// plus the per-row vector's overhead; with the 0.30 smoothness cost the seams
+/// give runs of dozens of cells, so the amortised cost is well under 1 B/cell.
+/// 0.5 B/cell is a conservative allowance (16 B per run incl. vector overhead,
+/// i.e. one run per 32 cells). This is used ONLY for the assembled output's
+/// labels; the per-window seam/blend label buffers stay dense at 4 B/cell.
+constexpr double kBytesPerCellAssembledLabels = 0.5;
+
 /// Rectify stage. Tiles are cropped to their footprints, so this stage's cost
 /// is a footprint area plus one decoded photograph; only the grid labels are
 /// full-grid (and they are not allocated yet at that point).
@@ -1969,8 +1979,9 @@ double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_f
         // smooth pass filled, which the texture pass may touch). 2 B per cell.
         texture_window_bytes += cells * 2.0;
     }
-    // The assembled labels (4 B) and RGBA (4 B) are alive through the fill.
-    const double assembled = cells * (kBytesPerCellGridLabels + 4.0 /* result RGBA */);
+    // The assembled labels (run-length, kBytesPerCellAssembledLabels) and RGBA
+    // (4 B) are alive through the fill.
+    const double assembled = cells * (kBytesPerCellAssembledLabels + 4.0 /* result RGBA */);
     // One window covers the whole grid: the global fill runs, exactly as before.
     const double window_side =
         static_cast<double>(ortho::detail::kFillTileCells + 2 * ortho::detail::kFillTileMargin);
@@ -2017,12 +2028,13 @@ double estimate_block_peak_bytes(std::uint64_t window_cells, double window_footp
                                  bool ghosting, bool seam_merge, bool texture_fill) {
     // The window's stages are the estimator the whole-grid path already uses,
     // with the window's (block + margin) cell count and its own footprint. The
-    // assembled output raster (RGBA, 4 B) plus its seam labels (int32, 4 B) is
-    // resident from the first block on and grows to the full output grid.
+    // assembled output raster (RGBA, 4 B) plus its seam labels (run-length,
+    // kBytesPerCellAssembledLabels) is resident from the first block on and
+    // grows to the full output grid.
     const double window = estimate_peak_bytes(window_cells, window_footprint_cells, has_node_map,
                                               photo_cells, ghosting, seam_merge);
     const double assembled = static_cast<double>(output_cells) *
-                             (kBytesPerCellGridLabels + 4.0 /* result RGBA */);
+                             (kBytesPerCellAssembledLabels + 4.0 /* result RGBA */);
     const double staged = window + assembled;
     // fill_holes runs after the last block on the assembled grid, so its own
     // peak is a separate candidate for the run's maximum, not a summand.
@@ -2147,7 +2159,7 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
         const double staged =
             estimate_peak_bytes(window_cells, window_footprint, input.has_node_map,
                                 input.photo_cells, input.ghosting_filter, input.seam_merge) +
-            static_cast<double>(output_cells) * (kBytesPerCellGridLabels + 4.0);
+            static_cast<double>(output_cells) * (kBytesPerCellAssembledLabels + 4.0);
         const double filled = input.fill_holes
                                   ? estimate_fill_holes_peak_bytes(output_cells,
                                                                    input.texture_fill)
@@ -3273,6 +3285,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const int rows = std::max(1, plan.rows);
     const int total_blocks = columns * rows;
     int block_index = 0;
+    // The single-piece path (plan.block_cells == 0) runs one block over the
+    // whole grid; its labels are assembled densely and converted to runs at the
+    // end, so the per-block write_row path is skipped for it.
+    const bool single_piece = plan.block_cells == 0;
+    // The single-piece path's dense label vector, filled by the one block and
+    // converted to runs after the loop.
+    std::vector<std::int32_t> dense_labels;
     // The out-of-crop counter is process-wide (the rectifier is shared), so zero
     // it here: the summary line then reports THIS run's crop misses, not the
     // history of every run in the process.
@@ -3575,10 +3594,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                     const std::size_t wc = static_cast<std::size_t>(row) *
                                                static_cast<std::size_t>(window.width) +
                                            static_cast<std::size_t>(col);
-                    const std::int32_t camera_id =
-                        result.labels[static_cast<std::size_t>(gy) *
-                                          static_cast<std::size_t>(grid.width) +
-                                      static_cast<std::size_t>(gx)];
+                    const std::int32_t camera_id = result.labels.at(gx, gy);
                     // Only a cell an earlier block actually decided is a pin.
                     // An earlier block's own region is always decided (>= -1);
                     // a shared-band cell of this block's own region is decided
@@ -4039,8 +4055,18 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         const auto copy_started = std::chrono::steady_clock::now();
         if (result.raster.data.empty()) {
             result.raster.data.assign(output_cells * 4U, 0);
-            result.labels.assign(output_cells, -1);
+            if (!single_piece) {
+                result.labels = RunLengthLabels(grid.width, grid.height, -1);
+            }
         }
+        // The single-piece path assembles a dense label vector (one block over
+        // the whole grid) and converts it to runs after the loop; the blocked
+        // path writes each block's interior rows straight into the run
+        // container.
+        if (single_piece) {
+            dense_labels.assign(output_cells, -1);
+        }
+        std::vector<std::int32_t> row_labels(static_cast<std::size_t>(bx1 - bx0));
         for (int row = by0; row < by1; ++row) {
             const std::size_t window_row =
                 static_cast<std::size_t>(row - wy0) * static_cast<std::size_t>(window.width);
@@ -4050,14 +4076,22 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 const std::size_t wc = window_row + static_cast<std::size_t>(col - wx0);
                 const std::size_t oc = output_row + static_cast<std::size_t>(col);
                 const std::int32_t label = mosaic.labels[wc];
-                result.labels[oc] =
+                const std::int32_t camera_id =
                     label >= 0 ? cameras[block_cameras[static_cast<std::size_t>(label)]]
                                      .camera_id
                                : -1;
+                if (single_piece) {
+                    dense_labels[oc] = camera_id;
+                } else {
+                    row_labels[static_cast<std::size_t>(col - bx0)] = camera_id;
+                }
                 result.raster.data[oc * 4 + 0] = mosaic.rgb[wc * 3 + 0];
                 result.raster.data[oc * 4 + 1] = mosaic.rgb[wc * 3 + 1];
                 result.raster.data[oc * 4 + 2] = mosaic.rgb[wc * 3 + 2];
                 result.raster.data[oc * 4 + 3] = mosaic.valid[wc] != 0 ? 255 : 0;
+            }
+            if (!single_piece) {
+                result.labels.write_row(row, bx0, bx1 - bx0, row_labels.data());
             }
         }
         t_copy = seconds_between(copy_started, std::chrono::steady_clock::now());
@@ -4098,23 +4132,30 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             // band), so the record always covers the cells that block reads.
             const int record_band =
                 std::max(1, ortho::pyramid_support_cells(plan.levels)) + 2;
-            const auto record = [&](int gx, int gy) {
-                if (gx < 0 || gy < 0 || gx >= grid.width || gy >= grid.height) {
+            // Record one contiguous column span of one output row. The span is
+            // read from the run container, the decided cells overwritten, and
+            // the span written back, so a cell no camera covers keeps its
+            // sentinel and a cell an earlier block recorded keeps that value.
+            std::vector<std::int32_t> span;
+            const auto record_span = [&](int row, int col_begin, int col_end) {
+                if (col_begin >= col_end) {
                     return;
                 }
-                const std::size_t wc =
-                    static_cast<std::size_t>(gy - wy0) *
-                        static_cast<std::size_t>(window.width) +
-                    static_cast<std::size_t>(gx - wx0);
-                const std::int32_t label = mosaic.labels[wc];
-                if (label < 0) {
-                    return;  // nothing decided here; leave the sentinel
+                span.resize(static_cast<std::size_t>(col_end - col_begin));
+                result.labels.read_row(row, col_begin, col_end - col_begin, span.data());
+                for (int col = col_begin; col < col_end; ++col) {
+                    const std::size_t wc =
+                        static_cast<std::size_t>(row - wy0) *
+                            static_cast<std::size_t>(window.width) +
+                        static_cast<std::size_t>(col - wx0);
+                    const std::int32_t label = mosaic.labels[wc];
+                    if (label < 0) {
+                        continue;  // nothing decided here; leave the sentinel
+                    }
+                    span[static_cast<std::size_t>(col - col_begin)] =
+                        cameras[block_cameras[static_cast<std::size_t>(label)]].camera_id;
                 }
-                const std::size_t oc =
-                    static_cast<std::size_t>(gy) * static_cast<std::size_t>(grid.width) +
-                    static_cast<std::size_t>(gx);
-                result.labels[oc] =
-                    cameras[block_cameras[static_cast<std::size_t>(label)]].camera_id;
+                result.labels.write_row(row, col_begin, col_end - col_begin, span.data());
             };
             const bool right_later =
                 bc + 1 < columns && visit_index_of(br, bc + 1) > visit;
@@ -4122,26 +4163,46 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             const bool below_later = br + 1 < rows && visit_index_of(br + 1, bc) > visit;
             if (right_later) {
                 for (int row = by0; row < by1; ++row) {
-                    for (int col = bx1; col < std::min(grid.width, bx1 + record_band);
-                         ++col) {
-                        record(col, row);
-                    }
+                    record_span(row, bx1, std::min(grid.width, bx1 + record_band));
                 }
             }
             if (left_later) {
                 for (int row = by0; row < by1; ++row) {
-                    for (int col = std::max(0, bx0 - record_band); col < bx0; ++col) {
-                        record(col, row);
-                    }
+                    record_span(row, std::max(0, bx0 - record_band), bx0);
                 }
             }
             if (below_later) {
                 for (int row = by1; row < std::min(grid.height, by1 + record_band); ++row) {
-                    for (int col = bx0; col < bx1; ++col) {
-                        record(col, row);
-                    }
+                    record_span(row, bx0, bx1);
                 }
             }
+        }
+    }
+
+    // The single-piece path assembled a dense label vector; convert it to the
+    // run container now that the one block is done, then release the dense copy
+    // so the fill stage's peak matches the planner's run-length allowance.
+    if (single_piece) {
+        result.labels = RunLengthLabels::from_dense(grid.width, grid.height, dense_labels);
+        dense_labels.clear();
+        dense_labels.shrink_to_fit();
+    }
+
+    // Report the assembled labels' actual run-container footprint against the
+    // planner's allowance, so a run whose seams are far more fragmented than the
+    // model assumed is visible (and warns) rather than silently over budget.
+    if (Log::enabled(LogLevel::Info)) {
+        const double allowance =
+            static_cast<double>(output_cells) * kBytesPerCellAssembledLabels;
+        const double actual = static_cast<double>(result.labels.memory_bytes());
+        log(LogLevel::Info) << "BuildOrthomosaic: assembled labels "
+                            << platform::format_gb(actual) << " (run-length, allowance "
+                            << platform::format_gb(allowance) << ")";
+        if (actual > allowance) {
+            log(LogLevel::Warn) << "BuildOrthomosaic: assembled labels used "
+                                << platform::format_gb(actual) << ", above the "
+                                << platform::format_gb(allowance)
+                                << " run-length allowance";
         }
     }
 
