@@ -1547,6 +1547,75 @@ TEST(Seam, PinnedLabelThatTheTileSetDoesNotCoverIsIgnored) {
 
 // -- 6b. no darkening at a validity boundary --------------------------------
 
+TEST(Seam, RefineSeamsEqualsAssignSeamsFinePolishFromTheSameStart) {
+    // refine_seams() is the second half of the label-first path: the coarse
+    // level has already chosen the labels, and refine_seams() runs the SAME
+    // full-resolution ICM polish assign_seams() finishes with. Given the same
+    // starting labelling and options, the two must therefore produce the same
+    // result -- refine_seams() is exactly assign_seams()'s fine-level polish,
+    // with no coarse pyramid and no alpha-expansion.
+    const Scene scene = make_scene();
+    const std::vector<OrthoTile> tiles = rectify_all(scene, 0.25);
+    const int w = scene.grid.width;
+    const int h = scene.grid.height;
+
+    // A fixed start: the plain per-cell argmax (iterations = 0). This is a
+    // labelling assign_seams() itself would begin its fine polish from if it
+    // had no coarse levels, so it is the honest common start.
+    SeamOptions argmax_options;
+    argmax_options.iterations = 0;
+    const std::vector<std::int32_t> start = assign_seams(w, h, tiles, argmax_options);
+
+    // assign_seams() with NO coarse levels: its fine polish runs from the
+    // argmax start, which is exactly what refine_seams() does.
+    SeamOptions fine_only;
+    fine_only.coarse_levels = 0;
+    const std::vector<std::int32_t> via_assign = assign_seams(w, h, tiles, fine_only);
+    const std::vector<std::int32_t> via_refine = refine_seams(w, h, tiles, start, fine_only);
+
+    std::size_t differing = 0;
+    for (std::size_t cell = 0; cell < start.size(); ++cell) {
+        differing += via_assign[cell] != via_refine[cell] ? 1U : 0U;
+    }
+    std::printf("[Seam.RefineEqualsAssign] differing=%zu of %zu\n", differing, start.size());
+    EXPECT_EQ(differing, 0U)
+        << "refine_seams() must equal assign_seams()'s fine polish from the same start";
+
+    // And the polish must actually do something: the result differs from the
+    // argmax start it began from (otherwise the equivalence above is vacuous).
+    std::size_t moved = 0;
+    for (std::size_t cell = 0; cell < start.size(); ++cell) {
+        moved += via_refine[cell] != start[cell] ? 1U : 0U;
+    }
+    std::printf("[Seam.RefineEqualsAssign] moved from start=%zu\n", moved);
+    EXPECT_GT(moved, 0U) << "the polish never changed a label: the test proves nothing";
+
+    // Pins are honoured identically: pin the left half to the free labelling
+    // and check both paths keep it.
+    const std::vector<std::int32_t> free = assign_seams(w, h, tiles, SeamOptions{});
+    std::vector<std::int32_t> pinned_labels = free;
+    std::vector<std::uint8_t> pinned(free.size(), 0);
+    for (int row = 0; row < h; ++row) {
+        for (int col = 0; col < w / 2; ++col) {
+            const std::size_t cell = static_cast<std::size_t>(row) * static_cast<std::size_t>(w) +
+                                     static_cast<std::size_t>(col);
+            if (free[cell] >= 0) {
+                pinned[cell] = 1;
+            }
+        }
+    }
+    const std::vector<std::int32_t> assign_pinned =
+        assign_seams(w, h, tiles, fine_only, &pinned_labels, &pinned);
+    const std::vector<std::int32_t> refine_pinned =
+        refine_seams(w, h, tiles, start, fine_only, &pinned_labels, &pinned);
+    std::size_t pin_diff = 0;
+    for (std::size_t cell = 0; cell < free.size(); ++cell) {
+        pin_diff += assign_pinned[cell] != refine_pinned[cell] ? 1U : 0U;
+    }
+    std::printf("[Seam.RefineEqualsAssign] pinned differing=%zu\n", pin_diff);
+    EXPECT_EQ(pin_diff, 0U) << "refine_seams() must honour pins exactly as assign_seams() does";
+}
+
 TEST(Blend, NoDarkeningAtAValidityBoundary) {
     // The reported "dark blurry smudge": a tile whose valid region ends inside
     // the grid, blended with mosaic. The multiband masks partition only the
