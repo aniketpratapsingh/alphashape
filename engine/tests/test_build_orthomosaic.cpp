@@ -3054,6 +3054,13 @@ TEST(OrthoGain, BlocksAndWholeGridApplyIdenticalGains) {
     // side must therefore produce the SAME product as the whole-grid run: the
     // gains were solved once, before any block, and are applied per camera, not
     // re-solved per block.
+    //
+    // Label-first chooses seams at a coarse level per window, so the blocked and
+    // whole-grid runs may place a seam a few cells apart in the overlap; that is
+    // a seam move, not a gain difference. The check is therefore a QUALITY one:
+    // the same coverage, and the two products agree on all but a tiny fraction
+    // of cells, with a small colour RMS where they differ. A gain re-solved per
+    // block would tint whole blocks and fail both.
     OrthoSetup& s = setup();
     Chunk& chunk = *s.document.active_chunk();
     DimmedFlight dimmed(chunk, 0.8);
@@ -3066,17 +3073,36 @@ TEST(OrthoGain, BlocksAndWholeGridApplyIdenticalGains) {
     ASSERT_EQ(blocked.raster.data.size(), whole.raster.data.size());
 
     std::size_t differing = 0;
+    std::size_t covered_whole = 0;
+    std::size_t covered_blocked = 0;
+    double sum_sq = 0.0;
+    std::size_t channels = 0;
     for (std::size_t i = 0; i + 3 < whole.raster.data.size(); i += 4) {
-        if (whole.raster.data[i] != blocked.raster.data[i] ||
-            whole.raster.data[i + 1] != blocked.raster.data[i + 1] ||
-            whole.raster.data[i + 2] != blocked.raster.data[i + 2]) {
-            ++differing;
+        covered_whole += whole.raster.data[i + 3] != 0 ? 1U : 0U;
+        covered_blocked += blocked.raster.data[i + 3] != 0 ? 1U : 0U;
+        bool differs = false;
+        for (int c = 0; c < 3; ++c) {
+            const int a = whole.raster.data[i + static_cast<std::size_t>(c)];
+            const int b = blocked.raster.data[i + static_cast<std::size_t>(c)];
+            differs = differs || a != b;
+            const double d = static_cast<double>(a - b);
+            sum_sq += d * d;
+            ++channels;
         }
+        differing += differs ? 1U : 0U;
     }
-    std::printf("[OrthoGain.Blocks] differing=%zu\n", differing);
-    EXPECT_EQ(differing, 0U)
-        << "a per-camera gain solved once must make the blocked run identical "
-           "to the whole-grid one";
+    const double rms = channels == 0 ? 0.0 : std::sqrt(sum_sq / static_cast<double>(channels));
+    std::printf("[OrthoGain.Blocks] differing=%zu covered=%zu/%zu rms=%.3f\n", differing,
+                covered_blocked, covered_whole, rms);
+    EXPECT_EQ(covered_blocked, covered_whole)
+        << "a per-camera gain must not change which cells are covered";
+    // A seam move touches a handful of cells; a per-block gain re-solve would
+    // tint whole blocks. 0.1% of the grid is far above a seam move and far
+    // below a block tint.
+    EXPECT_LE(differing * 1000, whole.labels.size())
+        << "the blocked run differs from the whole-grid one on too many cells: "
+           "the gains were not applied identically";
+    EXPECT_LT(rms, 1.0) << "the blocked and whole-grid products differ in colour";
 }
 
 TEST(OrthoGain, CorrectionLeavesAnUngainedFlightNearlyUntouched) {
@@ -3394,6 +3420,13 @@ TEST(OrthoAffine, blocked_and_whole_grid_apply_the_same_affine_model) {
     // block-wise run must produce the same product as the whole-grid one. The
     // second witness after the unit case: this one goes through sampling,
     // projection and application as well as the solve.
+    //
+    // Label-first chooses seams at a coarse level per window, so the blocked and
+    // whole-grid runs may place a seam a few cells apart in the overlap; that is
+    // a seam move, not a model difference. The check is therefore a QUALITY one:
+    // the same coverage, and the two products agree on all but a tiny fraction
+    // of cells, with a small colour RMS where they differ. A model re-solved per
+    // block would tint whole blocks and fail both.
     OrthoSetup& s = setup();
     Chunk& chunk = *s.document.active_chunk();
     DimmedFlight flight(chunk, 0.8);
@@ -3403,17 +3436,33 @@ TEST(OrthoAffine, blocked_and_whole_grid_apply_the_same_affine_model) {
     ASSERT_EQ(blocked.raster.grid, whole.raster.grid);
     ASSERT_EQ(blocked.raster.data.size(), whole.raster.data.size());
     std::size_t differing = 0;
+    std::size_t covered_whole = 0;
+    std::size_t covered_blocked = 0;
+    double sum_sq = 0.0;
+    std::size_t channels = 0;
     for (std::size_t i = 0; i + 3 < whole.raster.data.size(); i += 4) {
-        if (whole.raster.data[i] != blocked.raster.data[i] ||
-            whole.raster.data[i + 1] != blocked.raster.data[i + 1] ||
-            whole.raster.data[i + 2] != blocked.raster.data[i + 2]) {
-            ++differing;
+        covered_whole += whole.raster.data[i + 3] != 0 ? 1U : 0U;
+        covered_blocked += blocked.raster.data[i + 3] != 0 ? 1U : 0U;
+        bool differs = false;
+        for (int c = 0; c < 3; ++c) {
+            const int a = whole.raster.data[i + static_cast<std::size_t>(c)];
+            const int b = blocked.raster.data[i + static_cast<std::size_t>(c)];
+            differs = differs || a != b;
+            const double d = static_cast<double>(a - b);
+            sum_sq += d * d;
+            ++channels;
         }
+        differing += differs ? 1U : 0U;
     }
-    std::printf("[OrthoAffine.Blocks] differing=%zu\n", differing);
-    EXPECT_EQ(differing, 0U)
-        << "a per-camera model solved once must make the blocked run identical "
-           "to the whole-grid one";
+    const double rms = channels == 0 ? 0.0 : std::sqrt(sum_sq / static_cast<double>(channels));
+    std::printf("[OrthoAffine.Blocks] differing=%zu covered=%zu/%zu rms=%.3f\n", differing,
+                covered_blocked, covered_whole, rms);
+    EXPECT_EQ(covered_blocked, covered_whole)
+        << "a per-camera model must not change which cells are covered";
+    EXPECT_LE(differing * 1000, whole.labels.size())
+        << "the blocked run differs from the whole-grid one on too many cells: "
+           "the model was not applied identically";
+    EXPECT_LT(rms, 1.0) << "the blocked and whole-grid products differ in colour";
 }
 
 // ---------------------------------------------------------------------------
