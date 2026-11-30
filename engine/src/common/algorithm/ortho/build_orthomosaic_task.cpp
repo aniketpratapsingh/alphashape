@@ -406,6 +406,12 @@ struct ResolvedOptions {
     /// The requested output CRS (M12 §4.9), as the DTO the parameter produced.
     /// Unset = the DEM's own CRS.
     CRS crs;
+    /// Internal A/B switch for the label-first path (see the block loop). True
+    /// (the default) chooses seams at a coarse level and rectifies each camera
+    /// at full resolution only near its own region; false is the previous
+    /// "rectify every camera over the whole window, then assign_seams" path.
+    /// Not documented to users; tests set it to compare the two.
+    bool label_first = true;
 };
 
 /// Parse the `color_correction` choice. The parameter used to be a Bool; a
@@ -497,7 +503,214 @@ ResolvedOptions resolve_options(const Params& params) {
     } else if (options.projection != 0) {
         options.crs = elevation::parse_crs_param("EPSG:" + std::to_string(options.projection));
     }
+    // Internal A/B switch, not documented to users. Absent means the default
+    // (label-first on); a test sets it to false to run the previous path.
+    if (params.declares("label_first")) {
+        options.label_first = params.get_bool("label_first");
+    }
     return options;
+}
+
+// -- label-first helpers -----------------------------------------------------
+//
+// The label-first path chooses which camera covers each area at a COARSE level
+// first, then rectifies each camera at full resolution only near the area it was
+// chosen for. The previous path rectified every camera touching a block over the
+// whole block window (block + margin), which on a large flight is tens of
+// millions of camera-cells per block for a result that uses one camera per cell.
+//
+// The helpers below are the pieces the block loop composes; they are free
+// functions so the single-piece and blocked paths share exactly one
+// implementation.
+
+/// The coarse grid a block window is labelled on: cell = `stride` x the fine
+/// cell, the same origin as the window, dims ceil(w/stride) x ceil(h/stride).
+/// Coarse cell (c, r) is centred on the centre of the fine SxS group that starts
+/// at fine cell (c*stride, r*stride), so its centre is the fine cell centre of
+/// (c*stride + (stride-1)/2, ...) only when stride is odd; for the even stride
+/// used here the coarse centre is the group's geometric centre, which is what
+/// the coarse rectification samples.
+RasterGrid coarse_grid_for(const RasterGrid& window, int stride) {
+    RasterGrid coarse;
+    coarse.pixel_size_x = window.pixel_size_x * static_cast<double>(stride);
+    coarse.pixel_size_y = window.pixel_size_y * static_cast<double>(stride);
+    coarse.origin_x = window.origin_x;
+    coarse.origin_y = window.origin_y;
+    coarse.width = (window.width + stride - 1) / stride;
+    coarse.height = (window.height + stride - 1) / stride;
+    return coarse;
+}
+
+/// The coarse seed/frozen for a block, built from the fine seed/frozen by taking,
+/// for each coarse cell, the fine value at its centre cell. A coarse cell is
+/// frozen only when its centre fine cell is frozen; its seed is that cell's
+/// label. Empty inputs give empty outputs (the first block has nothing to
+/// inherit).
+void coarse_pins_from_fine(const std::vector<std::int32_t>& fine_seed,
+                           const std::vector<std::uint8_t>& fine_frozen, int fine_width,
+                           int fine_height, int stride, std::vector<std::int32_t>& coarse_seed,
+                           std::vector<std::uint8_t>& coarse_frozen) {
+    coarse_seed.clear();
+    coarse_frozen.clear();
+    if (fine_seed.empty() || fine_frozen.empty()) {
+        return;
+    }
+    const int cw = (fine_width + stride - 1) / stride;
+    const int ch = (fine_height + stride - 1) / stride;
+    coarse_seed.assign(static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch), -1);
+    coarse_frozen.assign(static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch), 0);
+    for (int cr = 0; cr < ch; ++cr) {
+        for (int cc = 0; cc < cw; ++cc) {
+            // The centre fine cell of the coarse cell's SxS group, clamped to the
+            // window (the last group can be short at the right/bottom edge).
+            const int fc = std::min(fine_width - 1, cc * stride + stride / 2);
+            const int fr = std::min(fine_height - 1, cr * stride + stride / 2);
+            const std::size_t fine_cell =
+                static_cast<std::size_t>(fr) * static_cast<std::size_t>(fine_width) +
+                static_cast<std::size_t>(fc);
+            const std::size_t coarse_cell =
+                static_cast<std::size_t>(cr) * static_cast<std::size_t>(cw) +
+                static_cast<std::size_t>(cc);
+            coarse_seed[coarse_cell] = fine_seed[fine_cell];
+            coarse_frozen[coarse_cell] = fine_frozen[fine_cell];
+        }
+    }
+}
+
+/// Upsample coarse labels to the fine window by nearest: fine cell (x, y) takes
+/// coarse (x/stride, y/stride). A coarse label that the fine tile set does not
+/// cover at the fine cell is left as-is here; refine_seams() repairs it.
+std::vector<std::int32_t> upsample_labels(const std::vector<std::int32_t>& coarse, int coarse_w,
+                                          int coarse_h, int fine_width, int fine_height,
+                                          int stride) {
+    std::vector<std::int32_t> fine(static_cast<std::size_t>(fine_width) *
+                                       static_cast<std::size_t>(fine_height),
+                                   -1);
+    if (coarse.empty()) {
+        return fine;
+    }
+    for (int row = 0; row < fine_height; ++row) {
+        const int cr = std::min(coarse_h - 1, row / stride);
+        for (int col = 0; col < fine_width; ++col) {
+            const int cc = std::min(coarse_w - 1, col / stride);
+            fine[static_cast<std::size_t>(row) * static_cast<std::size_t>(fine_width) +
+                 static_cast<std::size_t>(col)] =
+                coarse[static_cast<std::size_t>(cr) * static_cast<std::size_t>(coarse_w) +
+                       static_cast<std::size_t>(cc)];
+        }
+    }
+    return fine;
+}
+
+/// The fine-region bounding box for one camera, in WINDOW cells, or an empty box
+/// when the camera is needed nowhere.
+///
+/// The region is (cells labelled k) union (fine cells frozen to k), dilated by
+/// `dilation` cells, clamped to the window. A camera labelled nowhere and frozen
+/// nowhere is not rectified at fine at all.
+///
+/// WHY THE DILATION. The blend's contribution of a tile reaches
+/// `pyramid_support_cells(levels)` cells beyond its label region (the multiband
+/// spline's 5-tap blurs down the pyramid), and its Laplacian there reads another
+/// support of colour. With the labels fixed, the blend output over the whole
+/// window equals rectifying the whole window, provided every tile that labels a
+/// cell has valid colour out to that reach. The dilation is therefore
+/// 2 * support + 16 (the block margin's own slack) + 2 * stride: the two
+/// supports cover the blend's read and the fill growth, the 16 is the same slack
+/// the block margin carries, and the 2 * stride covers the coarse-to-fine
+/// quantisation (a coarse label can be up to `stride` cells off the fine seam)
+/// and the polish.
+struct FineRegion {
+    int x0 = 0;
+    int y0 = 0;
+    int x1 = 0;  ///< exclusive
+    int y1 = 0;  ///< exclusive
+    bool empty() const { return x1 <= x0 || y1 <= y0; }
+};
+
+FineRegion fine_region_for(int tile_index, std::int32_t camera_id,
+                           const std::vector<std::int32_t>& fine_labels,
+                           const std::vector<std::int32_t>& fine_seed,
+                           const std::vector<std::uint8_t>& fine_frozen, int width, int height,
+                           int dilation) {
+    int min_col = width;
+    int min_row = height;
+    int max_col = -1;
+    int max_row = -1;
+    for (int row = 0; row < height; ++row) {
+        for (int col = 0; col < width; ++col) {
+            const std::size_t cell =
+                static_cast<std::size_t>(row) * static_cast<std::size_t>(width) +
+                static_cast<std::size_t>(col);
+            const bool labelled = fine_labels[cell] == tile_index;
+            // `fine_seed` still carries CAMERA IDS at this point (the tile-index
+            // resolution runs after rectification), so the frozen test compares
+            // against the camera id, not the tile index.
+            const bool frozen =
+                !fine_frozen.empty() && fine_frozen[cell] != 0 && fine_seed[cell] == camera_id;
+            if (!labelled && !frozen) {
+                continue;
+            }
+            min_col = std::min(min_col, col);
+            max_col = std::max(max_col, col);
+            min_row = std::min(min_row, row);
+            max_row = std::max(max_row, row);
+        }
+    }
+    FineRegion region;
+    if (max_col < min_col || max_row < min_row) {
+        return region;  // needed nowhere
+    }
+    region.x0 = std::max(0, min_col - dilation);
+    region.y0 = std::max(0, min_row - dilation);
+    region.x1 = std::min(width, max_col + dilation + 1);
+    region.y1 = std::min(height, max_row + dilation + 1);
+    return region;
+}
+
+/// Resolve a camera-id pin field to tile indices for one tile set, dropping a
+/// pin whose camera is not in `block_cameras` or whose tile does not cover the
+/// cell. `seed` holds camera ids on entry and tile indices on exit; `frozen` is
+/// cleared where a pin is dropped. A camera id of -1 (a decided "no camera"
+/// pin) stays -1. This is the same rule assign_seams() applies to a pinned
+/// label, done here so the caller can decide which cameras to rectify first.
+void resolve_camera_pins(std::vector<std::int32_t>& seed, std::vector<std::uint8_t>& frozen,
+                         const std::vector<std::size_t>& block_cameras,
+                         const std::unordered_map<std::int32_t, std::size_t>& camera_slot,
+                         const std::vector<ortho::OrthoTile>& tiles, int width) {
+    for (std::size_t wc = 0; wc < frozen.size(); ++wc) {
+        if (frozen[wc] == 0) {
+            continue;
+        }
+        const std::int32_t camera_id = seed[wc];
+        if (camera_id < 0) {
+            seed[wc] = -1;  // a decided "no camera" pin stays -1
+            continue;
+        }
+        const auto it = camera_slot.find(camera_id);
+        if (it == camera_slot.end()) {
+            frozen[wc] = 0;
+            seed[wc] = -1;
+            continue;
+        }
+        const auto tile_it = std::find(block_cameras.begin(), block_cameras.end(), it->second);
+        if (tile_it == block_cameras.end()) {
+            frozen[wc] = 0;
+            seed[wc] = -1;
+            continue;
+        }
+        const std::int32_t tile_index =
+            static_cast<std::int32_t>(std::distance(block_cameras.begin(), tile_it));
+        const int col = static_cast<int>(wc % static_cast<std::size_t>(width));
+        const int row = static_cast<int>(wc / static_cast<std::size_t>(width));
+        const ortho::OrthoTile& tile = tiles[static_cast<std::size_t>(tile_index)];
+        if (!tile.contains(col, row) || tile.valid[tile.index(col, row)] == 0) {
+            frozen[wc] = 0;
+            seed[wc] = -1;
+            continue;
+        }
+        seed[wc] = tile_index;
+    }
 }
 
 /// One enabled camera with a pose and a linked photograph. The photograph
@@ -2236,6 +2449,14 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
                          "to bound memory on very large sites."};
     block_size.minimum = std::int64_t{0};
     params.declare(block_size);
+
+    // Internal A/B switch for the label-first path. Not documented to users: it
+    // exists so tests can run the previous "rectify every camera over the whole
+    // window" path and compare the two products.
+    params.declare({"label_first", ParamType::Bool, true,
+                    "Internal: choose seams at a coarse level and rectify each camera only "
+                    "near its region (true, the default) or rectify every camera over the "
+                    "whole window (false). For A/B tests only."});
 }
 
 std::vector<Stage> BuildOrthomosaicTask::stages() const {
@@ -3191,113 +3412,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             }
         }
 
-        std::vector<ortho::OrthoTile> tiles(block_cameras.size());
-        std::size_t rectified = 0;
-        for (const std::size_t k : fetch_order) {
-            if (progress.is_cancelled()) {
-                throw Error("BuildOrthomosaic cancelled");
-            }
-            const CameraEntry& entry = cameras[block_cameras[k]];
-            ortho::OrthoCamera camera;
-            camera.calibration = entry.calibration;
-            camera.R = entry.R;
-            camera.t = entry.t;
-            camera.image_scale = photos_source.image_scale(entry);
-            camera.plane_metres_per_unit = metres_per_unit;
-            if (to_local) {
-                camera.plane_to_local = to_local;
-                camera.local_to_plane = [&frame](const Eigen::Vector3d& p) {
-                    return frame.to_plane(p);
-                };
-                camera.plane_centre = plane_centres[block_cameras[k]];
-            }
-            // The part of the photograph this block can read. With the spill
-            // active the crop box is computed from the window's ground footprint
-            // (the same projection the rectifier uses) and only those tiles are
-            // read; without it the whole frame is handed over, origin 0, exactly
-            // as before. The box is padded past the bilinear support so a pixel
-            // the rectifier reads is always inside it (out-of-crop reads stay 0).
-            // The photo fetch (decode on a miss, or a tile read) is the "decode"
-            // phase the timing line reports.
-            const auto decode_started = std::chrono::steady_clock::now();
-            ortho::ImageCropBox box;
-            if (photos_source.spilled()) {
-                // Decode and spill the frame first, so its decoded size is known
-                // for the box clamp. This is the run's one decode of this photo.
-                if (!photos_source.ensure_spilled(block_cameras[k], entry)) {
-                    throw ValueError("BuildOrthomosaic: camera " +
-                                     std::to_string(entry.camera_id) +
-                                     " has an unreadable image");
-                }
-                // The box projects the window's ground footprint at the DEM's
-                // lowest and highest heights. Those are PLANE heights: the box
-                // builds each ground point in the plane frame and maps it through
-                // plane_to_local itself, exactly as the rectifier does, so the
-                // heights must be in the same frame as the grid's x/y.
-                box = ortho::camera_image_crop_box(
-                    window, camera, photos_source.decoded_width(block_cameras[k]),
-                    photos_source.decoded_height(block_cameras[k]), heights.lowest,
-                    heights.highest, kCropBoxSamples, kCropBoxPadPixels);
-            }
-            const PhotoSource::FrameView view =
-                photos_source.frame(block_cameras[k], entry, box);
-            t_decode += seconds_between(decode_started, std::chrono::steady_clock::now());
-            if (view.image == nullptr || view.image->empty()) {
-                throw ValueError("BuildOrthomosaic: camera " +
-                                 std::to_string(entry.camera_id) +
-                                 " has an unreadable image");
-            }
-            camera.image = view.image;
-            camera.image_origin_x = view.origin_x;
-            camera.image_origin_y = view.origin_y;
-            camera.image_is_crop = view.is_crop;
-            camera.image_frame_width = view.frame_width;
-            camera.image_frame_height = view.frame_height;
-            const auto rectify_started = std::chrono::steady_clock::now();
-            tiles[k] = ortho::orthorectify(
-                surface, surface_nodata, window, camera, static_cast<int>(k),
-                occlusion_tolerance, true, &surface_range,
-                plan.block_cells > 0 ? &cell_lattice : nullptr, support, &occlusion_pyramid);
-            t_rectify += seconds_between(rectify_started, std::chrono::steady_clock::now());
-            // Apply the camera's precomputed correction to the tile just
-            // rectified, BEFORE the seam labeller reads it. The model is a
-            // whole-flight constant (see estimate_camera_gains /
-            // estimate_camera_colours), so a block and the whole grid apply
-            // exactly the same coefficients and no block border disagrees.
-            // Applying here rather than after the blend is what makes the
-            // seam cost see corrected colours, which is the point of the
-            // stage: a seam chosen on uncorrected colour is chosen for the
-            // wrong reason.
-            if (options.colour == ColourMode::Gain) {
-                ortho::apply_gain(tiles[k], gains[block_cameras[k]]);
-            } else if (options.colour == ColourMode::Affine) {
-                ortho::apply_colour(tiles[k], colours[block_cameras[k]]);
-            }
-            ++rectified;
-            progress.update("rectify",
-                            (static_cast<double>(block_index) +
-                             static_cast<double>(rectified) /
-                                 static_cast<double>(block_cameras.size())) /
-                                static_cast<double>(total_blocks));
-        }
-
-        // -- multi-view ghosting filter ----------------------------------
-        // Built AFTER rectification and the colour correction, so the
-        // consensus compares the same corrected colours the seam labeller
-        // and the blender see. The masks live until this block's blend.
-        std::vector<std::vector<std::uint8_t>> deviant_masks;
-        if (options.ghosting_filter) {
-            const ortho::GhostOptions ghost_options;
-            deviant_masks =
-                ortho::detect_ghosts(window.width, window.height, tiles, ghost_options);
-            for (const auto& mask : deviant_masks) {
-                for (const std::uint8_t value : mask) {
-                    ghost_deviant_cells += value != 0 ? 1U : 0U;
-                }
-            }
-        }
-
-        // -- seam continuity ---------------------------------------------
+        // -- seam continuity: the pins -----------------------------------
         // Blocks run in serpentine order, so a cell is already decided when
         // its block was visited earlier in that order. Those labels are
         // pinned: the margin keeps the seam paths continuous across a block
@@ -3313,7 +3428,11 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // decided there is a boundary artefact; leaving it free keeps the
         // optimiser's context intact, and those cells are never written to
         // the output (only this block's own region is copied out).
-        const auto seam_started = std::chrono::steady_clock::now();
+        //
+        // The pins are computed BEFORE rectification because the label-first
+        // path needs them to decide which cameras to rectify at fine at all.
+        // A pin names a camera id; the tile index it maps to is resolved after
+        // the tiles exist (see the pin resolution below).
         std::vector<std::int32_t> seed;
         std::vector<std::uint8_t> frozen;
         // `result.labels` is allocated at the first block's interior copy,
@@ -3407,36 +3526,336 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                     if (!decided) {
                         continue;
                     }
-                    std::int32_t tile_index = -1;
-                    if (camera_id >= 0) {
-                        const auto it = camera_slot.find(camera_id);
-                        if (it == camera_slot.end()) {
-                            continue;
-                        }
-                        const auto tile_it = std::find(block_cameras.begin(),
-                                                       block_cameras.end(), it->second);
-                        if (tile_it == block_cameras.end()) {
-                            continue;
-                        }
-                        tile_index = static_cast<std::int32_t>(
-                            std::distance(block_cameras.begin(), tile_it));
-                        // Only pin a camera that this window's tile actually
-                        // covers the cell with. A decision made on the whole
-                        // window the earlier block had is not automatically
-                        // renderable here (the window clip and the visibility
-                        // test can differ at the very edge), and a pin the
-                        // labeller would drop is better not applied at all.
-                        const ortho::OrthoTile& tile =
-                            tiles[static_cast<std::size_t>(tile_index)];
-                        if (!tile.contains(col, row) ||
-                            tile.valid[tile.index(col, row)] == 0) {
-                            continue;
-                        }
-                    }
-                    seed[wc] = tile_index;
+                    // The seed carries the CAMERA ID here (not a tile index):
+                    // the tile index is resolved after rectification, once the
+                    // label-first path knows which cameras it actually
+                    // rectified. A camera id that this block does not rectify
+                    // is dropped at that point.
+                    seed[wc] = camera_id;
                     frozen[wc] = 1;
                 }
             }
+        }
+
+        // -- label-first: coarse labels, then fine regions -----------------
+        // Decide which cameras to rectify at fine BEFORE rectifying anything.
+        // The coarse pass rectifies every block camera on a 1/S grid (about
+        // 1/S^2 of the fine cost), labels it, and the fine region of each
+        // camera is the coarse label region dilated by the blend's reach. A
+        // camera labelled nowhere and frozen nowhere is not rectified at fine
+        // at all.
+        //
+        // The fallbacks keep the previous path exactly: ghosting needs every
+        // camera at fine (detect_ghosts compares all views), Average blending
+        // averages every valid tile, and a window too small to carry a coarse
+        // grid is not worth the extra pass.
+        constexpr int kLabelFirstStride = 4;
+        const int label_first_stride = kLabelFirstStride;
+        const bool label_first_eligible =
+            options.label_first && !options.ghosting_filter &&
+            options.blending != ortho::Blending::Average &&
+            window.width >= 4 * label_first_stride && window.height >= 4 * label_first_stride;
+
+        // The fine region of each block camera, in WINDOW cells. Empty when the
+        // camera is not needed at fine (or when label-first is not in use, in
+        // which case every camera is rectified over the whole window).
+        std::vector<FineRegion> fine_regions(block_cameras.size());
+        // The coarse labels, upsampled to the fine window, when label-first ran.
+        std::vector<std::int32_t> coarse_labels_fine;
+        bool label_first_used = false;
+        if (label_first_eligible) {
+            const RasterGrid coarse = coarse_grid_for(window, label_first_stride);
+            // The coarse seed/frozen from the fine ones (centre fine cell). The
+            // fine seed still carries CAMERA IDS here (the tile-index resolution
+            // runs after rectification), so the coarse pins are camera ids too;
+            // assign_seams() on the coarse tiles resolves them to coarse tile
+            // indices itself, exactly as it does for the fine pass.
+            std::vector<std::int32_t> coarse_seed;
+            std::vector<std::uint8_t> coarse_frozen;
+            coarse_pins_from_fine(seed, frozen, window.width, window.height, label_first_stride,
+                                  coarse_seed, coarse_frozen);
+            // The coarse grid's own pixel_center is correct (its origin is the
+            // window origin and its cell is S x the fine cell), so no lattice is
+            // passed: the coarse pass only CHOOSES labels, it does not produce
+            // output bytes, so the ulp-level whole-grid reproduction the lattice
+            // exists for is not needed here.
+            std::vector<ortho::OrthoTile> coarse_tiles(block_cameras.size());
+            for (const std::size_t k : fetch_order) {
+                if (progress.is_cancelled()) {
+                    throw Error("BuildOrthomosaic cancelled");
+                }
+                const CameraEntry& entry = cameras[block_cameras[k]];
+                ortho::OrthoCamera camera;
+                camera.calibration = entry.calibration;
+                camera.R = entry.R;
+                camera.t = entry.t;
+                camera.image_scale = photos_source.image_scale(entry);
+                camera.plane_metres_per_unit = metres_per_unit;
+                if (to_local) {
+                    camera.plane_to_local = to_local;
+                    camera.local_to_plane = [&frame](const Eigen::Vector3d& p) {
+                        return frame.to_plane(p);
+                    };
+                    camera.plane_centre = plane_centres[block_cameras[k]];
+                }
+                const auto decode_started = std::chrono::steady_clock::now();
+                ortho::ImageCropBox box;
+                if (photos_source.spilled()) {
+                    if (!photos_source.ensure_spilled(block_cameras[k], entry)) {
+                        throw ValueError("BuildOrthomosaic: camera " +
+                                         std::to_string(entry.camera_id) +
+                                         " has an unreadable image");
+                    }
+                    box = ortho::camera_image_crop_box(
+                        window, camera, photos_source.decoded_width(block_cameras[k]),
+                        photos_source.decoded_height(block_cameras[k]), heights.lowest,
+                        heights.highest, kCropBoxSamples, kCropBoxPadPixels);
+                }
+                const PhotoSource::FrameView view =
+                    photos_source.frame(block_cameras[k], entry, box);
+                t_decode += seconds_between(decode_started, std::chrono::steady_clock::now());
+                if (view.image == nullptr || view.image->empty()) {
+                    throw ValueError("BuildOrthomosaic: camera " +
+                                     std::to_string(entry.camera_id) +
+                                     " has an unreadable image");
+                }
+                camera.image = view.image;
+                camera.image_origin_x = view.origin_x;
+                camera.image_origin_y = view.origin_y;
+                camera.image_is_crop = view.is_crop;
+                camera.image_frame_width = view.frame_width;
+                camera.image_frame_height = view.frame_height;
+                const auto rectify_started = std::chrono::steady_clock::now();
+                coarse_tiles[k] = ortho::orthorectify(
+                    surface, surface_nodata, coarse, camera, static_cast<int>(k),
+                    occlusion_tolerance, true, &surface_range, nullptr, support,
+                    &occlusion_pyramid);
+                t_rectify += seconds_between(rectify_started, std::chrono::steady_clock::now());
+                if (options.colour == ColourMode::Gain) {
+                    ortho::apply_gain(coarse_tiles[k], gains[block_cameras[k]]);
+                } else if (options.colour == ColourMode::Affine) {
+                    ortho::apply_colour(coarse_tiles[k], colours[block_cameras[k]]);
+                }
+            }
+            // Coarse labels: the same seam options, with the pyramid depth
+            // reduced by log2(S) so the overall depth matches today's 2x/4x
+            // levels.
+            ortho::SeamOptions coarse_options;
+            coarse_options.gradient_weight = options.seam_gradient_weight;
+            if (!options.refine_seamlines) {
+                coarse_options.iterations = 0;
+            }
+            int reduce = 0;
+            for (int s = label_first_stride; s > 1; s >>= 1) {
+                ++reduce;
+            }
+            coarse_options.coarse_levels = std::max(0, coarse_options.coarse_levels - reduce);
+            // The coarse pins are camera ids; resolve them to coarse tile
+            // indices against the coarse tiles (a camera the coarse grid does
+            // not cover is dropped, exactly as the fine pass drops one).
+            resolve_camera_pins(coarse_seed, coarse_frozen, block_cameras, camera_slot,
+                                coarse_tiles, coarse.width);
+            const std::vector<std::int32_t> coarse_labels = ortho::assign_seams(
+                coarse.width, coarse.height, coarse_tiles, coarse_options,
+                coarse_frozen.empty() ? nullptr : &coarse_seed,
+                coarse_frozen.empty() ? nullptr : &coarse_frozen);
+            coarse_labels_fine = upsample_labels(coarse_labels, coarse.width, coarse.height,
+                                                 window.width, window.height, label_first_stride);
+            // The fine region of each camera: its coarse label region (upsampled)
+            // union its frozen cells, dilated by the blend's reach.
+            //
+            // The reach is the depth blend() will actually apply, which is
+            // plan.levels when the plan pins one (every blocked run) and the
+            // window's own level_count() otherwise (the single-piece run, where
+            // plan.levels is -1). Using plan.levels directly would give the
+            // single-piece run a reach of 0 and a smaller region than the same
+            // grid run as one forced block, so the two would not agree.
+            const int blend_levels = plan.levels >= 0
+                                         ? plan.levels
+                                         : ortho::pyramid_level_count(window.width, window.height);
+            const int dilation = 2 * ortho::pyramid_support_cells(blend_levels) + 16 +
+                                 2 * label_first_stride;
+            for (std::size_t k = 0; k < block_cameras.size(); ++k) {
+                fine_regions[k] = fine_region_for(
+                    static_cast<int>(k), cameras[block_cameras[k]].camera_id, coarse_labels_fine,
+                    seed, frozen, window.width, window.height, dilation);
+            }
+            label_first_used = true;
+        }
+
+        std::vector<ortho::OrthoTile> tiles(block_cameras.size());
+        std::size_t rectified = 0;
+        for (const std::size_t k : fetch_order) {
+            if (progress.is_cancelled()) {
+                throw Error("BuildOrthomosaic cancelled");
+            }
+            // Label-first: a camera needed nowhere at fine is not rectified at
+            // all; its tile stays empty, so blend and seams skip it.
+            if (label_first_used && fine_regions[k].empty()) {
+                continue;
+            }
+            const CameraEntry& entry = cameras[block_cameras[k]];
+            ortho::OrthoCamera camera;
+            camera.calibration = entry.calibration;
+            camera.R = entry.R;
+            camera.t = entry.t;
+            camera.image_scale = photos_source.image_scale(entry);
+            camera.plane_metres_per_unit = metres_per_unit;
+            if (to_local) {
+                camera.plane_to_local = to_local;
+                camera.local_to_plane = [&frame](const Eigen::Vector3d& p) {
+                    return frame.to_plane(p);
+                };
+                camera.plane_centre = plane_centres[block_cameras[k]];
+            }
+            // The part of the photograph this block can read. With the spill
+            // active the crop box is computed from the window's ground footprint
+            // (the same projection the rectifier uses) and only those tiles are
+            // read; without it the whole frame is handed over, origin 0, exactly
+            // as before. The box is padded past the bilinear support so a pixel
+            // the rectifier reads is always inside it (out-of-crop reads stay 0).
+            // The photo fetch (decode on a miss, or a tile read) is the "decode"
+            // phase the timing line reports.
+            const auto decode_started = std::chrono::steady_clock::now();
+            ortho::ImageCropBox box;
+            if (photos_source.spilled()) {
+                // Decode and spill the frame first, so its decoded size is known
+                // for the box clamp. This is the run's one decode of this photo.
+                if (!photos_source.ensure_spilled(block_cameras[k], entry)) {
+                    throw ValueError("BuildOrthomosaic: camera " +
+                                     std::to_string(entry.camera_id) +
+                                     " has an unreadable image");
+                }
+                // The box projects the window's ground footprint at the DEM's
+                // lowest and highest heights. Those are PLANE heights: the box
+                // builds each ground point in the plane frame and maps it through
+                // plane_to_local itself, exactly as the rectifier does, so the
+                // heights must be in the same frame as the grid's x/y.
+                box = ortho::camera_image_crop_box(
+                    window, camera, photos_source.decoded_width(block_cameras[k]),
+                    photos_source.decoded_height(block_cameras[k]), heights.lowest,
+                    heights.highest, kCropBoxSamples, kCropBoxPadPixels);
+            }
+            const PhotoSource::FrameView view =
+                photos_source.frame(block_cameras[k], entry, box);
+            t_decode += seconds_between(decode_started, std::chrono::steady_clock::now());
+            if (view.image == nullptr || view.image->empty()) {
+                throw ValueError("BuildOrthomosaic: camera " +
+                                 std::to_string(entry.camera_id) +
+                                 " has an unreadable image");
+            }
+            camera.image = view.image;
+            camera.image_origin_x = view.origin_x;
+            camera.image_origin_y = view.origin_y;
+            camera.image_is_crop = view.is_crop;
+            camera.image_frame_width = view.frame_width;
+            camera.image_frame_height = view.frame_height;
+            const auto rectify_started = std::chrono::steady_clock::now();
+            if (label_first_used) {
+                // Rectify only the camera's fine region: a sub-grid of the
+                // window equal to its bbox, on the SAME lattice, so the cells
+                // are identical to the whole-window rectification. The result
+                // is placed into the tile with x0/y0 relative to the WINDOW,
+                // which is what blend and seams expect.
+                const FineRegion& region = fine_regions[k];
+                RasterGrid sub;
+                sub.pixel_size_x = window.pixel_size_x;
+                sub.pixel_size_y = window.pixel_size_y;
+                sub.origin_x = window.origin_x +
+                               static_cast<double>(region.x0) * window.pixel_size_x;
+                sub.origin_y = window.origin_y -
+                               static_cast<double>(region.y0) * window.pixel_size_y;
+                sub.width = region.x1 - region.x0;
+                sub.height = region.y1 - region.y0;
+                // The sub-grid's lattice: the window's lattice shifted by the
+                // region origin, so cell (col, row) of the sub-grid is window
+                // cell (col + region.x0, row + region.y0) and evaluates on the
+                // same parent lattice. It is passed ALWAYS, not only for a
+                // blocked run: the sub-grid's own origin is a derived value
+                // (window.origin_x + region.x0 * pixel_size), so its pixel_center
+                // differs from the parent lattice in the last bit. Evaluating on
+                // the parent lattice is what makes a cropped tile byte-identical
+                // to the same cells of a whole-window rectification, which is
+                // the single-piece run's contract.
+                ortho::OrthoCellLattice sub_lattice;
+                sub_lattice.origin_x = grid.origin_x;
+                sub_lattice.origin_y = grid.origin_y;
+                sub_lattice.col_offset = wx0 + region.x0;
+                sub_lattice.row_offset = wy0 + region.y0;
+                ortho::OrthoTile sub_tile = ortho::orthorectify(
+                    surface, surface_nodata, sub, camera, static_cast<int>(k),
+                    occlusion_tolerance, true, &surface_range, &sub_lattice, support,
+                    &occlusion_pyramid);
+                // Place the sub-tile into the window tile: its x0/y0 are relative
+                // to the sub-grid, so add the region origin. Intersect with the
+                // tile's own footprint crop (the sub-tile is already cropped to
+                // the camera's footprint within the sub-grid, so this is a
+                // straight copy).
+                ortho::OrthoTile& tile = tiles[k];
+                tile.camera = static_cast<int>(k);
+                tile.x0 = sub_tile.x0 + region.x0;
+                tile.y0 = sub_tile.y0 + region.y0;
+                tile.width = sub_tile.width;
+                tile.height = sub_tile.height;
+                tile.rgb = std::move(sub_tile.rgb);
+                tile.valid = std::move(sub_tile.valid);
+                tile.score = std::move(sub_tile.score);
+            } else {
+                tiles[k] = ortho::orthorectify(
+                    surface, surface_nodata, window, camera, static_cast<int>(k),
+                    occlusion_tolerance, true, &surface_range,
+                    plan.block_cells > 0 ? &cell_lattice : nullptr, support,
+                    &occlusion_pyramid);
+            }
+            t_rectify += seconds_between(rectify_started, std::chrono::steady_clock::now());
+            // Apply the camera's precomputed correction to the tile just
+            // rectified, BEFORE the seam labeller reads it. The model is a
+            // whole-flight constant (see estimate_camera_gains /
+            // estimate_camera_colours), so a block and the whole grid apply
+            // exactly the same coefficients and no block border disagrees.
+            // Applying here rather than after the blend is what makes the
+            // seam cost see corrected colours, which is the point of the
+            // stage: a seam chosen on uncorrected colour is chosen for the
+            // wrong reason.
+            if (options.colour == ColourMode::Gain) {
+                ortho::apply_gain(tiles[k], gains[block_cameras[k]]);
+            } else if (options.colour == ColourMode::Affine) {
+                ortho::apply_colour(tiles[k], colours[block_cameras[k]]);
+            }
+            ++rectified;
+            progress.update("rectify",
+                            (static_cast<double>(block_index) +
+                             static_cast<double>(rectified) /
+                                 static_cast<double>(block_cameras.size())) /
+                                static_cast<double>(total_blocks));
+        }
+
+        // -- multi-view ghosting filter ----------------------------------
+        // Built AFTER rectification and the colour correction, so the
+        // consensus compares the same corrected colours the seam labeller
+        // and the blender see. The masks live until this block's blend.
+        std::vector<std::vector<std::uint8_t>> deviant_masks;
+        if (options.ghosting_filter) {
+            const ortho::GhostOptions ghost_options;
+            deviant_masks =
+                ortho::detect_ghosts(window.width, window.height, tiles, ghost_options);
+            for (const auto& mask : deviant_masks) {
+                for (const std::uint8_t value : mask) {
+                    ghost_deviant_cells += value != 0 ? 1U : 0U;
+                }
+            }
+        }
+
+        // -- resolve the pins to tile indices ----------------------------
+        // The pin pass above recorded CAMERA IDS in `seed` (it ran before the
+        // tiles existed, so it could not know which cameras label-first would
+        // rectify). Resolve each to this block's tile index now, dropping a pin
+        // whose camera this block did not rectify or whose tile does not cover
+        // the cell. A dropped pin is not applied at all, so the cell is
+        // optimised normally.
+        const auto seam_started = std::chrono::steady_clock::now();
+        if (!frozen.empty()) {
+            resolve_camera_pins(seed, frozen, block_cameras, camera_slot, tiles, window.width);
         }
 
         std::vector<std::int32_t> labels;
@@ -3448,9 +3867,19 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         if (options.ghosting_filter) {
             seam_options.avoid = &deviant_masks;
         }
-        labels = ortho::assign_seams(window.width, window.height, tiles, seam_options,
-                                    frozen.empty() ? nullptr : &seed,
-                                    frozen.empty() ? nullptr : &frozen);
+        if (label_first_used) {
+            // The coarse level already chose which camera covers each area; the
+            // fine tiles exist only near their own regions. Polish the upsampled
+            // coarse labels with the same full-resolution ICM sweeps
+            // assign_seams() would run, starting from the coarse labelling.
+            labels = ortho::refine_seams(window.width, window.height, tiles, coarse_labels_fine,
+                                         seam_options, frozen.empty() ? nullptr : &seed,
+                                         frozen.empty() ? nullptr : &frozen);
+        } else {
+            labels = ortho::assign_seams(window.width, window.height, tiles, seam_options,
+                                        frozen.empty() ? nullptr : &seed,
+                                        frozen.empty() ? nullptr : &frozen);
+        }
 
         // Blocks run in serpentine order and the overlap is pinned, so every
         // inherited cell must still carry the label the earlier block
@@ -3526,6 +3955,20 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         t_mosaic = seconds_between(mosaic_started, std::chrono::steady_clock::now());
         progress.update("blend", static_cast<double>(block_index + 1) /
                                      static_cast<double>(total_blocks));
+
+        // Label-first diagnostics: how many cameras were rectified at fine out
+        // of those touching the window, and how many fine cells the coarse
+        // labelling left to the polish. One line per block at INFO.
+        if (label_first_used && Log::enabled(LogLevel::Info)) {
+            std::size_t fine_rectified = 0;
+            for (const FineRegion& region : fine_regions) {
+                fine_rectified += region.empty() ? 0U : 1U;
+            }
+            log(LogLevel::Info) << "BuildOrthomosaic: block " << block_index << " label-first "
+                                << fine_rectified << "/" << block_cameras.size()
+                                << " cameras rectified at fine (stride " << label_first_stride
+                                << ")";
+        }
 
         // Copy the interior only: the margin exists to make the seams and
         // the blend continuous, it is not part of this block's output.

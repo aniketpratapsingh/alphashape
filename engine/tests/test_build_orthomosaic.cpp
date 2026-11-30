@@ -2145,6 +2145,72 @@ TEST(BuildOrthomosaic, TextureHoleFillRunsOnInteriorHoles) {
     EXPECT_EQ(touched_outside, 0U) << "texture fill must touch only smooth-filled cells";
 }
 
+TEST(BuildOrthomosaic, CameraLabelledNowhereIsNotRectifiedAtFine) {
+    // Label-first rectifies a camera at full resolution only near the region the
+    // coarse pass chose it for. A camera that reaches the window but is chosen
+    // NOWHERE (and is frozen nowhere) must not be rectified at fine at all.
+    //
+    // The fixture's cameras all win somewhere, so this appends a DUPLICATE of
+    // camera 0: same pose, same photograph, same sensor. It reaches the window
+    // exactly as camera 0 does, but it is appended LAST, so on every cell where
+    // the two tie on score the argmax keeps the earlier camera (camera 0). The
+    // duplicate therefore wins nowhere and must be skipped at fine. The
+    // diagnostic line reports how many of the block's cameras were rectified at
+    // fine; with the duplicate present it must be one fewer than the number of
+    // cameras that reach the window.
+    OrthoSetup& s = setup();
+    Chunk& chunk = *s.document.active_chunk();
+    const std::size_t cameras_before = chunk.cameras().size();
+    const std::size_t frames_before = chunk.frames().size();
+
+    // The duplicate camera: a copy of camera 0's pose and sensor, with its own
+    // id and its own frame pointing at the same photograph.
+    const Camera original = chunk.cameras().front();
+    Camera duplicate = original;
+    duplicate.id = chunk.allocate_id();
+    duplicate.label = original.label + " (duplicate)";
+    chunk.cameras().push_back(duplicate);
+    auto frame = std::make_shared<Frame>(chunk.frames().front()->path(),
+                                         chunk.frames().front()->width(),
+                                         chunk.frames().front()->height());
+    frame->set_id(chunk.allocate_id());
+    frame->set_camera_id(duplicate.id);
+    chunk.frames().push_back(frame);
+
+    ScopedLogCapture capture;
+    const Orthomosaic product = run_ortho(s, block_params("mosaic", 0.125, 0, true, true));
+    const std::string log = capture.text(LogLevel::Info);
+
+    // Restore the chunk before any assertion can throw past it.
+    chunk.cameras().resize(cameras_before);
+    chunk.frames().resize(frames_before);
+
+    ASSERT_FALSE(product.empty());
+    // Parse every "label-first N/M cameras rectified at fine" line.
+    std::size_t lines = 0;
+    std::size_t skipped_any = false;
+    std::size_t from = 0;
+    while ((from = log.find("label-first ", from)) != std::string::npos) {
+        const std::size_t slash = log.find('/', from);
+        if (slash == std::string::npos) {
+            break;
+        }
+        const std::size_t fine = std::strtoul(log.c_str() + from + 12, nullptr, 10);
+        const std::size_t total = std::strtoul(log.c_str() + slash + 1, nullptr, 10);
+        ++lines;
+        // The duplicate reaches the window (it is camera 0's twin), so it is in
+        // `total`; it must not be in `fine`.
+        EXPECT_LT(fine, total)
+            << "the duplicate camera was rectified at fine although it is labelled nowhere";
+        skipped_any = skipped_any || fine < total;
+        from = slash;
+    }
+    std::printf("[BuildOrthomosaic.CameraNowhere] label-first lines=%zu skipped=%d\n", lines,
+                skipped_any ? 1 : 0);
+    ASSERT_GT(lines, 0U) << "no label-first diagnostic line was logged";
+    EXPECT_TRUE(skipped_any) << "no camera was skipped at fine: the duplicate was rectified";
+}
+
 TEST(BuildOrthomosaic, BlockWiseSingleBlockIsByteIdentical) {
     // A block side larger than the grid degenerates to the previous single-piece
     // run: the window is clipped to the whole grid, nothing is pinned, and the
@@ -2991,6 +3057,13 @@ TEST(OrthoGain, BlocksAndWholeGridApplyIdenticalGains) {
     // side must therefore produce the SAME product as the whole-grid run: the
     // gains were solved once, before any block, and are applied per camera, not
     // re-solved per block.
+    //
+    // Label-first chooses seams at a coarse level per window, so the blocked and
+    // whole-grid runs may place a seam a few cells apart in the overlap; that is
+    // a seam move, not a gain difference. The check is therefore a QUALITY one:
+    // the same coverage, and the two products agree on all but a tiny fraction
+    // of cells, with a small colour RMS where they differ. A gain re-solved per
+    // block would tint whole blocks and fail both.
     OrthoSetup& s = setup();
     Chunk& chunk = *s.document.active_chunk();
     DimmedFlight dimmed(chunk, 0.8);
@@ -3003,17 +3076,36 @@ TEST(OrthoGain, BlocksAndWholeGridApplyIdenticalGains) {
     ASSERT_EQ(blocked.raster.data.size(), whole.raster.data.size());
 
     std::size_t differing = 0;
+    std::size_t covered_whole = 0;
+    std::size_t covered_blocked = 0;
+    double sum_sq = 0.0;
+    std::size_t channels = 0;
     for (std::size_t i = 0; i + 3 < whole.raster.data.size(); i += 4) {
-        if (whole.raster.data[i] != blocked.raster.data[i] ||
-            whole.raster.data[i + 1] != blocked.raster.data[i + 1] ||
-            whole.raster.data[i + 2] != blocked.raster.data[i + 2]) {
-            ++differing;
+        covered_whole += whole.raster.data[i + 3] != 0 ? 1U : 0U;
+        covered_blocked += blocked.raster.data[i + 3] != 0 ? 1U : 0U;
+        bool differs = false;
+        for (int c = 0; c < 3; ++c) {
+            const int a = whole.raster.data[i + static_cast<std::size_t>(c)];
+            const int b = blocked.raster.data[i + static_cast<std::size_t>(c)];
+            differs = differs || a != b;
+            const double d = static_cast<double>(a - b);
+            sum_sq += d * d;
+            ++channels;
         }
+        differing += differs ? 1U : 0U;
     }
-    std::printf("[OrthoGain.Blocks] differing=%zu\n", differing);
-    EXPECT_EQ(differing, 0U)
-        << "a per-camera gain solved once must make the blocked run identical "
-           "to the whole-grid one";
+    const double rms = channels == 0 ? 0.0 : std::sqrt(sum_sq / static_cast<double>(channels));
+    std::printf("[OrthoGain.Blocks] differing=%zu covered=%zu/%zu rms=%.3f\n", differing,
+                covered_blocked, covered_whole, rms);
+    EXPECT_EQ(covered_blocked, covered_whole)
+        << "a per-camera gain must not change which cells are covered";
+    // A seam move touches a handful of cells; a per-block gain re-solve would
+    // tint whole blocks. 0.1% of the grid is far above a seam move and far
+    // below a block tint.
+    EXPECT_LE(differing * 1000, whole.labels.size())
+        << "the blocked run differs from the whole-grid one on too many cells: "
+           "the gains were not applied identically";
+    EXPECT_LT(rms, 1.0) << "the blocked and whole-grid products differ in colour";
 }
 
 TEST(OrthoGain, CorrectionLeavesAnUngainedFlightNearlyUntouched) {
@@ -3331,6 +3423,13 @@ TEST(OrthoAffine, blocked_and_whole_grid_apply_the_same_affine_model) {
     // block-wise run must produce the same product as the whole-grid one. The
     // second witness after the unit case: this one goes through sampling,
     // projection and application as well as the solve.
+    //
+    // Label-first chooses seams at a coarse level per window, so the blocked and
+    // whole-grid runs may place a seam a few cells apart in the overlap; that is
+    // a seam move, not a model difference. The check is therefore a QUALITY one:
+    // the same coverage, and the two products agree on all but a tiny fraction
+    // of cells, with a small colour RMS where they differ. A model re-solved per
+    // block would tint whole blocks and fail both.
     OrthoSetup& s = setup();
     Chunk& chunk = *s.document.active_chunk();
     DimmedFlight flight(chunk, 0.8);
@@ -3340,17 +3439,33 @@ TEST(OrthoAffine, blocked_and_whole_grid_apply_the_same_affine_model) {
     ASSERT_EQ(blocked.raster.grid, whole.raster.grid);
     ASSERT_EQ(blocked.raster.data.size(), whole.raster.data.size());
     std::size_t differing = 0;
+    std::size_t covered_whole = 0;
+    std::size_t covered_blocked = 0;
+    double sum_sq = 0.0;
+    std::size_t channels = 0;
     for (std::size_t i = 0; i + 3 < whole.raster.data.size(); i += 4) {
-        if (whole.raster.data[i] != blocked.raster.data[i] ||
-            whole.raster.data[i + 1] != blocked.raster.data[i + 1] ||
-            whole.raster.data[i + 2] != blocked.raster.data[i + 2]) {
-            ++differing;
+        covered_whole += whole.raster.data[i + 3] != 0 ? 1U : 0U;
+        covered_blocked += blocked.raster.data[i + 3] != 0 ? 1U : 0U;
+        bool differs = false;
+        for (int c = 0; c < 3; ++c) {
+            const int a = whole.raster.data[i + static_cast<std::size_t>(c)];
+            const int b = blocked.raster.data[i + static_cast<std::size_t>(c)];
+            differs = differs || a != b;
+            const double d = static_cast<double>(a - b);
+            sum_sq += d * d;
+            ++channels;
         }
+        differing += differs ? 1U : 0U;
     }
-    std::printf("[OrthoAffine.Blocks] differing=%zu\n", differing);
-    EXPECT_EQ(differing, 0U)
-        << "a per-camera model solved once must make the blocked run identical "
-           "to the whole-grid one";
+    const double rms = channels == 0 ? 0.0 : std::sqrt(sum_sq / static_cast<double>(channels));
+    std::printf("[OrthoAffine.Blocks] differing=%zu covered=%zu/%zu rms=%.3f\n", differing,
+                covered_blocked, covered_whole, rms);
+    EXPECT_EQ(covered_blocked, covered_whole)
+        << "a per-camera model must not change which cells are covered";
+    EXPECT_LE(differing * 1000, whole.labels.size())
+        << "the blocked run differs from the whole-grid one on too many cells: "
+           "the model was not applied identically";
+    EXPECT_LT(rms, 1.0) << "the blocked and whole-grid products differ in colour";
 }
 
 // ---------------------------------------------------------------------------
