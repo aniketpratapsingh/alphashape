@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "base/utils/error.hpp"
@@ -193,6 +194,14 @@ inline void flood_from_seeds(int width, int height, const BitGrid& walk,
 /// nearest valid cell (or whose own extent) falls outside every window it
 /// touches is completed from a coarse level instead.
 ///
+/// The exterior nodata (outside the survey) is NEVER a fill target or a scatter
+/// source: each window's region marks only the cells the global fill would
+/// complete, so the huge border-connected nodata of a native-resolution ortho
+/// costs nothing. A window's reach is also capped at `margin`, so a hole deeper
+/// than `margin` is left for the coarse level rather than scattered from a
+/// source whose nearest data lies outside the window (which was never bit-exact
+/// anyway).
+///
 /// `tile`/`margin` are cells; the defaults match the planner's memory model.
 inline void fill_smooth_rgba_holes_tiled(int width, int height,
                                          std::vector<std::uint8_t>& rgba,
@@ -286,13 +295,19 @@ inline void fill_smooth_rgba_holes_tiled(int width, int height,
     }
 
     // Window fill options: the window has no border of its own, so interior_only
-    // must be off (exterior cells in the window get filled too -- discarded).
-    // A region, when given, is cropped to the window so the window's source set
-    // is exactly the global fill's there; the `fillable` gate on the copy-back
-    // still decides which interior cells are kept.
+    // must be off. The region is rebuilt per window below (1 for every cell the
+    // global fill would complete there, 0 elsewhere), so the window's source set
+    // is exactly the global fill's and the exterior nodata is never scattered.
     elevation::HoleFillOptions window_opts = options;
     window_opts.interior_only = false;
     window_opts.region.clear();
+    // Cap the window's reach at the margin. A source whose nearest-data distance
+    // exceeds the margin can read sites outside the window, so it was never
+    // bit-exact anyway; such cells are left for the coarse fallback. The cap
+    // bounds a window's cost to ~pi*margin^2 per source cell instead of
+    // ~pi*r^2 with r up to the whole raster.
+    window_opts.max_distance =
+        std::min(options.max_distance, static_cast<double>(margin));
 
     // Serial over tiles. Each tile writes only its own interior, so an OpenMP
     // loop would also be safe in OUTPUT, but a tile's MARGIN can overlap another
@@ -348,21 +363,25 @@ inline void fill_smooth_rgba_holes_tiled(int width, int height,
                     }
                 }
             }
-            if (has_region) {
-                window_opts.region.assign(static_cast<std::size_t>(ww) *
-                                              static_cast<std::size_t>(wh),
-                                          0U);
-                for (int y = 0; y < wh; ++y) {
-                    const std::size_t gbase = (static_cast<std::size_t>(wy0) +
-                                               static_cast<std::size_t>(y)) *
-                                                  static_cast<std::size_t>(width) +
-                                              static_cast<std::size_t>(wx0);
-                    const std::size_t wbase = static_cast<std::size_t>(y) *
-                                              static_cast<std::size_t>(ww);
-                    for (int x = 0; x < ww; ++x) {
-                        window_opts.region[wbase + static_cast<std::size_t>(x)] =
-                            options.region[gbase + static_cast<std::size_t>(x)];
-                    }
+            // Region: 1 for every window cell the global fill would complete
+            // (fillable handles the region / interior_only / neither cases), 0
+            // elsewhere. This is what keeps the exterior nodata out of the
+            // scatter: without it every nodata cell in the window would be a
+            // source, and a corner window's exterior has r up to the raster size.
+            // assign() reuses the vector's capacity across windows.
+            window_opts.region.assign(static_cast<std::size_t>(ww) *
+                                          static_cast<std::size_t>(wh),
+                                      0U);
+            for (int y = 0; y < wh; ++y) {
+                const std::size_t gbase = (static_cast<std::size_t>(wy0) +
+                                           static_cast<std::size_t>(y)) *
+                                              static_cast<std::size_t>(width) +
+                                          static_cast<std::size_t>(wx0);
+                const std::size_t wbase = static_cast<std::size_t>(y) *
+                                          static_cast<std::size_t>(ww);
+                for (int x = 0; x < ww; ++x) {
+                    window_opts.region[wbase + static_cast<std::size_t>(x)] =
+                        fillable(gbase + static_cast<std::size_t>(x)) ? 1U : 0U;
                 }
             }
             fill_smooth_rgba_holes(ww, wh, window, window_opts);
@@ -423,6 +442,11 @@ inline void fill_smooth_rgba_holes_tiled(int width, int height,
         static_cast<std::uint64_t>(factor));
     const std::size_t ccells = static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch);
     std::vector<std::uint8_t> coarse(ccells * 4U, 0U);
+    // The coarse region: 1 for every coarse cell that still holds a fillable
+    // hole after the tiles, 0 elsewhere. It must outlive the accumulator block
+    // because the coarse fill reads it. Without it the coarse exterior nodata
+    // would be scattered exactly as the windows' was.
+    std::vector<std::uint8_t> coarse_region(ccells, 0U);
     {
         // The downsample accumulators live only in this block: they are freed
         // before the coarse fill allocates its own planes, so the coarse stage's
@@ -439,10 +463,15 @@ inline void fill_smooth_rgba_holes_tiled(int width, int height,
                                      static_cast<std::size_t>(cw);
             for (int x = 0; x < width; ++x) {
                 const std::size_t gi = base + static_cast<std::size_t>(x);
+                const std::size_t ci = crow + static_cast<std::size_t>(x / factor);
+                // Mark the coarse cell BEFORE the orig_hole continue: a hole the
+                // tiles left unfilled is exactly what the coarse level must fill.
+                if (fillable(gi) && rgba[gi * 4U + 3U] == 0) {
+                    coarse_region[ci] = 1U;
+                }
                 if (orig_hole.get(gi)) {
                     continue;  // average only originally-valid cells
                 }
-                const std::size_t ci = crow + static_cast<std::size_t>(x / factor);
                 sum_r[ci] += static_cast<double>(rgba[gi * 4U]);
                 sum_g[ci] += static_cast<double>(rgba[gi * 4U + 1U]);
                 sum_b[ci] += static_cast<double>(rgba[gi * 4U + 2U]);
@@ -462,11 +491,13 @@ inline void fill_smooth_rgba_holes_tiled(int width, int height,
     }
     // The coarse grid is `factor` times smaller, so a distance in fine cells is
     // `factor` times larger in coarse cells: scale max_distance so the same
-    // physical reach applies. (The default is +inf, which stays +inf.) The
-    // region is dropped: it is sized to the fine grid, and the coarse fill only
-    // sources colours for cells the tiles already decided are fillable.
-    elevation::HoleFillOptions coarse_opts = window_opts;
-    coarse_opts.region.clear();
+    // physical reach applies. (The default is +inf, which stays +inf.) Built
+    // from `options`, NOT window_opts, so the window's margin cap does not
+    // apply: the coarse level is what completes holes deeper than the margin.
+    // Its region marks only the coarse cells that still hold a fillable hole.
+    elevation::HoleFillOptions coarse_opts = options;
+    coarse_opts.interior_only = false;
+    coarse_opts.region = std::move(coarse_region);
     if (std::isfinite(coarse_opts.max_distance)) {
         coarse_opts.max_distance = coarse_opts.max_distance / static_cast<double>(factor);
     }
