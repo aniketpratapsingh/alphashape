@@ -585,6 +585,88 @@ TEST(BuildOrthomosaic, TiledFillFillsHoleWiderThanWindow) {
     EXPECT_EQ(unfilled, 0U) << "a hole wider than the window must still be filled";
 }
 
+TEST(BuildOrthomosaic, TiledFillLargeExteriorMatchesGlobal) {
+    // Guards the native-resolution hang: a large border-connected exterior must
+    // never be scattered as a source, so the tiled fill stays fast and matches
+    // the global fill byte for byte.
+    constexpr int kWidth = 3000;
+    constexpr int kHeight = 2600;
+    constexpr int kTile = 1024;
+    constexpr int kMargin = 128;
+    std::vector<std::uint8_t> base(
+        static_cast<std::size_t>(kWidth) * static_cast<std::size_t>(kHeight) * 4U, 0);
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            const std::size_t i =
+                (static_cast<std::size_t>(y) * static_cast<std::size_t>(kWidth) +
+                 static_cast<std::size_t>(x)) * 4U;
+            for (int c = 0; c < 3; ++c) {
+                base[i + static_cast<std::size_t>(c)] = field_colour(x, y, c);
+            }
+            // A big triangle touching the top-left border: border-connected
+            // exterior nodata, far larger than any window.
+            base[i + 3U] = (x + y < 1800) ? 0 : 255;
+        }
+    }
+    // Four small interior holes well inside the data area; one straddles the
+    // x = 2048 tile border.
+    const std::vector<std::array<int, 3>> holes = {
+        {1200, 1200, 20}, {2048, 1500, 18}, {2500, 800, 15}, {1600, 2200, 12}};
+    for (const auto& hole : holes) {
+        const int cx = hole[0];
+        const int cy = hole[1];
+        const int r = hole[2];
+        for (int y = std::max(0, cy - r); y <= std::min(kHeight - 1, cy + r); ++y) {
+            for (int x = std::max(0, cx - r); x <= std::min(kWidth - 1, cx + r); ++x) {
+                const int dx = x - cx;
+                const int dy = y - cy;
+                if (dx * dx + dy * dy <= r * r) {
+                    const std::size_t i =
+                        (static_cast<std::size_t>(y) * static_cast<std::size_t>(kWidth) +
+                         static_cast<std::size_t>(x)) * 4U;
+                    base[i + 3U] = 0;
+                }
+            }
+        }
+    }
+
+    elevation::HoleFillOptions fill;
+    fill.method = elevation::HoleFill::NaturalNeighbour;
+    fill.interior_only = true;
+
+    std::vector<std::uint8_t> global = base;
+    ortho::detail::fill_smooth_rgba_holes(kWidth, kHeight, global, fill);
+
+    std::vector<std::uint8_t> tiled = base;
+    ortho::detail::fill_smooth_rgba_holes_tiled(kWidth, kHeight, tiled, fill, kTile, kMargin);
+
+    std::size_t differing = 0;
+    int max_diff = 0;
+    for (std::size_t i = 0; i < global.size(); ++i) {
+        const int d = std::abs(static_cast<int>(global[i]) - static_cast<int>(tiled[i]));
+        if (d != 0) {
+            ++differing;
+            max_diff = std::max(max_diff, d);
+        }
+    }
+    std::printf("[BuildOrthomosaic.TiledFillLargeExteriorMatchesGlobal] differing=%zu max_diff=%d\n",
+                differing, max_diff);
+    EXPECT_EQ(differing, 0U) << "tiled fill must equal the global fill byte for byte";
+
+    // Every exterior-triangle cell must still be transparent in the tiled result.
+    for (int y = 0; y < kHeight; ++y) {
+        for (int x = 0; x < kWidth; ++x) {
+            if (x + y < 1800) {
+                const std::size_t i =
+                    (static_cast<std::size_t>(y) * static_cast<std::size_t>(kWidth) +
+                     static_cast<std::size_t>(x)) * 4U;
+                ASSERT_EQ(static_cast<int>(tiled[i + 3U]), 0)
+                    << "exterior cell (" << x << "," << y << ") was filled";
+            }
+        }
+    }
+}
+
 TEST(BuildOrthomosaic, TiledFillSmallGridEqualsGlobal) {
     // A grid that fits one window takes the global path inside the tiled
     // function: the output must be byte-identical to fill_smooth_rgba_holes.

@@ -47,6 +47,13 @@ All notable changes to alphashape are recorded here. The format follows
   produced, and loading inflates one entry at a time. The file format is
   unchanged, so existing projects open exactly as before.
 
+### Fixed
+
+- **BuildOrthomosaic: the tiled hole fill no longer scatters the exterior nodata
+  of every window, which made the fill stage of a native-resolution orthomosaic
+  run for hours; holes deeper than the window margin are completed from the
+  coarse level.**
+
 ### Documentation
 
 - **WP-12.12: M12 coordinate-systems close-out.** New `engine/docs/crs-guide.md`,
