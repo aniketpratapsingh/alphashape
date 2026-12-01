@@ -6,6 +6,8 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### Changed
 
 - **The orthomosaic's seam labels are stored as runs, so a native-resolution
@@ -1448,5 +1450,6 @@ without one), and there is no georeferencing, marker editing or tiled-model outp
   0.5th-99.5th percentile core is now clipped to that core plus 3%; an ordinary,
   outlier-free sample set keeps exactly the grid it always had.
 
+[0.3.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.3.0
 [0.2.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.2.0
 [0.1.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.1.0
