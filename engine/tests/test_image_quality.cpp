@@ -19,6 +19,7 @@
 
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
+#include "base/utils/portable_rng.hpp"
 #include "common/algorithm/feature/dog_detector.hpp"
 #include "common/algorithm/photos/analyze_images_task.hpp"
 #include "common/algorithm/photos/image_quality.hpp"
@@ -35,9 +36,11 @@ namespace {
 /// White-noise texture in 0..1 (deterministic for a seed).
 FloatImage make_texture(int width, int height, std::uint32_t seed) {
     std::mt19937 engine(seed);
-    std::uniform_real_distribution<float> dist(0.0F, 1.0F);
     FloatImage image(width, height);
-    for (float& v : image.pixels()) v = dist(engine);
+    for (float& v : image.pixels()) {
+        const double draw = rng::unit_interval(engine);
+        v = static_cast<float>(draw);
+    }
     return image;
 }
 
