@@ -8,6 +8,7 @@
 #include "common/algorithm/calibration/calibrate_camera_task.hpp"
 #include "common/algorithm/calibration/calibrate_fiducials_task.hpp"
 #include "common/algorithm/calibration/detect_fiducials_task.hpp"
+#include "common/algorithm/calibration/estimate_vignetting_task.hpp"
 #include "common/algorithm/calibration/export_stmap_task.hpp"
 #include "common/algorithm/chunk/append_project_task.hpp"
 #include "common/algorithm/chunk/duplicate_chunk_task.hpp"
@@ -27,6 +28,7 @@
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
 #include "common/algorithm/photos/add_photos_task.hpp"
 #include "common/algorithm/photos/analyze_images_task.hpp"
+#include "common/algorithm/photos/convert_images_task.hpp"
 #include "common/algorithm/reference/align_from_reference_task.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
 #include "common/algorithm/reference/export_markers_task.hpp"
@@ -62,6 +64,8 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<DetectFiducialsTask>());
     registry.register_task(std::make_shared<CalibrateFiducialsTask>());
     registry.register_task(std::make_shared<ExportSTMapTask>());
+    registry.register_task(std::make_shared<EstimateVignettingTask>());
+    registry.register_task(std::make_shared<ConvertImagesTask>());
     registry.register_task(std::make_shared<UpdateTransformTask>());
     registry.register_task(std::make_shared<BuildDepthMapsTask>());
     registry.register_task(std::make_shared<BuildPointCloudTask>());

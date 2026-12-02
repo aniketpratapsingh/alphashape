@@ -1043,6 +1043,47 @@ private:
     Antenna previous_;
 };
 
+class SetSensorVignettingCommand : public StagedMutation {
+public:
+    SetSensorVignettingCommand(std::int32_t chunk_id, std::int32_t sensor_index,
+                               Vignetting vignetting)
+        : chunk_id_(chunk_id),
+          sensor_index_(sensor_index),
+          vignetting_(std::move(vignetting)) {}
+
+    std::string name() const override { return "Set Sensor Vignetting"; }
+
+protected:
+    void validate(Document& document) override {
+        (void)require_sensor(document, chunk_id_, sensor_index_, "set sensor vignetting");
+        if (!vignetting_.empty() && !vignetting_.valid()) {
+            throw ValueError("set sensor vignetting: the model is not valid");
+        }
+    }
+
+    void stage(Document& document) override {
+        previous_ = require_sensor(document, chunk_id_, sensor_index_,
+                                   "set sensor vignetting")
+                        .vignetting;
+    }
+
+    void commit(Document& document) override {
+        require_sensor(document, chunk_id_, sensor_index_, "set sensor vignetting")
+            .vignetting = vignetting_;
+    }
+
+    void restore(Document& document) override {
+        require_sensor(document, chunk_id_, sensor_index_, "set sensor vignetting")
+            .vignetting = previous_;
+    }
+
+private:
+    std::int32_t chunk_id_;
+    std::int32_t sensor_index_;
+    Vignetting vignetting_;
+    Vignetting previous_;
+};
+
 /// Replace the coefficient names held fixed during adjustment.
 class SetSensorFixedParamsCommand : public StagedMutation {
 public:
@@ -3791,6 +3832,12 @@ std::unique_ptr<AbstractCommand> make_set_sensor_antenna_command(
     std::int32_t chunk_id, std::int32_t sensor_index, Antenna antenna) {
     return std::make_unique<SetSensorAntennaCommand>(chunk_id, sensor_index,
                                                       std::move(antenna));
+}
+
+std::unique_ptr<AbstractCommand> make_set_sensor_vignetting_command(
+    std::int32_t chunk_id, std::int32_t sensor_index, Vignetting vignetting) {
+    return std::make_unique<SetSensorVignettingCommand>(chunk_id, sensor_index,
+                                                        std::move(vignetting));
 }
 
 std::unique_ptr<AbstractCommand> make_set_sensor_fixed_params_command(

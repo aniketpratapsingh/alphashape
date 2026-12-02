@@ -239,6 +239,38 @@ def _prepared_document(task):
             doc.run_task(task, path=os.path.join(tmp, "stmap.tif"))
         _PREPARED_CACHE[task] = (doc, chunk)
         return doc, chunk
+    if task == "ConvertImages":
+        # Needs a destination directory; the files are discarded afterwards.
+        doc, chunk = make_document_with_images(FIXTURE_A, FIXTURE_B)
+        with tempfile.TemporaryDirectory() as tmp:
+            doc.run_task(task, path=os.path.join(tmp, "converted"), undistort=False)
+        _PREPARED_CACHE[task] = (doc, chunk)
+        return doc, chunk
+    if task == "EstimateVignetting":
+        # Needs at least three photos of one sensor with a recoverable
+        # falloff; write three radially vignetted grey frames (P5 PGM) at
+        # different exposures. The temp files are gone afterwards; only the
+        # recorded parameters matter to the checks below.
+        with tempfile.TemporaryDirectory() as tmp:
+            width, height = 80, 60
+            paths = []
+            for index, level in enumerate((140.0, 170.0, 200.0)):
+                data = bytearray()
+                for y in range(height):
+                    for x in range(width):
+                        dx = (x + 0.5 - width / 2.0) / 50.0
+                        dy = (y + 0.5 - height / 2.0) / 50.0
+                        r2 = dx * dx + dy * dy
+                        data.append(int(round(level * (1.0 - 0.45 * r2))))
+                path = os.path.join(tmp, "vignette_{}.pgm".format(index))
+                with open(path, "wb") as handle:
+                    handle.write("P5\n{} {}\n255\n".format(width, height).encode("ascii"))
+                    handle.write(bytes(data))
+                paths.append(path)
+            doc, chunk = make_document_with_images(*paths)
+            doc.run_task(task)
+        _PREPARED_CACHE[task] = (doc, chunk)
+        return doc, chunk
     if task == "CalibrateCamera":
         # Needs a detectable board in at least three views; the generic
         # fixtures are unrelated photographs. The task records the same

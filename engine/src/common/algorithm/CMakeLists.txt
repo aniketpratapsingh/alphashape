@@ -13,6 +13,8 @@ add_library(alphashape_algorithms STATIC
     photos/camera_groups.cpp
     photos/analyze_images_task.cpp
     photos/image_quality.cpp
+    photos/undistort_map.cpp
+    photos/convert_images_task.cpp
     reference/xmp_reference.cpp
     reference/reference_orientation.cpp
     reference/align_from_reference_task.cpp
@@ -47,6 +49,7 @@ add_library(alphashape_algorithms STATIC
     calibration/calibration_report.cpp
     calibration/export_stmap_task.cpp
     calibration/stmap.cpp
+    calibration/estimate_vignetting_task.cpp
     calibration/calibration_io.cpp
     sfm/five_point.cpp
     sfm/essential.cpp

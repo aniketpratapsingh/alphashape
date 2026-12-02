@@ -1657,6 +1657,20 @@ close-out (WP-12.12). The engine guide is
   without camera RTK priors. See the real-block section of
   `docs/m13-validation.md`.
 
+## M15 — vignetting (WP-15.11)
+
+- **Only ConvertImages applies vignetting so far.** `ConvertImages` with
+  `calibrate_colors` multiplies the photo by the gain; texture baking does not
+  use it yet.
+- **The model has degree 3 at most.** The task fits a rotationally symmetric
+  polynomial in the normalised radius (degree 2 or 3). A lens whose falloff is
+  not symmetric about the principal point needs the bivariate model, which is
+  available through the C++ API but not selectable from the task.
+- **Estimation assumes the scene brightness is unrelated to image position.**
+  It averages the falloff over varied photos, so a set where one side is always
+  brighter (the sun at the same side in every frame) is read as vignetting. A
+  uniform surface or an overcast sky gives the most reliable result.
+
 ## M15 — Masks (WP-15.1)
 
 - **Masks have an editing core but no producer yet.** A mask carries `kind`,
@@ -1695,3 +1709,12 @@ close-out (WP-12.12). The engine guide is
   it ends; queue engine work with `alphashape.application().enqueue_task(...)`. Edits a script
   makes directly on the document clear the undo history, and panes refresh only on the next
   task or document event.
+
+## M15 — ConvertImages (WP-15.12)
+
+- **`exr` output is refused.** The build has no OpenEXR; `image_format` accepts
+  tif, png, jpg, bmp and tga, all 8-bit. 16-bit and float output, and the other
+  formats listed under EF-01, are later work.
+- **`calibrate_colors` applies the vignetting gain only.** The reflectance gain
+  arrives with WP-15.13; the parameter will pick it up then.
+- **JPEG cannot carry the mask.** `save_alpha` with `jpg` is an error.

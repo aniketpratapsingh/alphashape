@@ -21,6 +21,21 @@ All notable changes to alphashape are recorded here. The format follows
   the console of the open window. A build without Python (or without an
   embeddable interpreter, or on Windows for now) shows the Python tab disabled
   with the reason.
+- **ConvertImages: undistorted and colour-corrected copies.** Writes each
+  photo as `{stem}.{ext}` in a destination directory (`tif`, `png`, `jpg`,
+  `bmp` or `tga`; `exr` is refused with a clear message), resampled through the
+  sensor's calibration (`undistort`, new focal length found by bisection so no
+  corner falls outside the source), optionally flattened by the vignetting gain
+  (`calibrate_colors`), with the mask stored as alpha (`save_alpha`), scaled
+  (`resolution`) and logged in `convert.log`. Python: `chunk.convertImages(path=...)`.
+
+- **Vignetting estimation (`EstimateVignetting`).** Fits a sensor's lens
+  falloff from three or more of its photos (radial polynomial up to degree 3,
+  or a bivariate polynomial for decentred lenses through the C++ API), stores it
+  on the sensor in the project file and exposes it read-only as
+  `Sensor.vignetting`. A correction hook, `apply_vignetting`, exists but no
+  output applies it yet.
+
 - **Mask editing core.** Masks now record how they were made (`kind`, `source`),
   a cached `coverage` fraction and an edit `revision`, all persisted in the
   project (older projects load with defaults). New mask primitives
@@ -42,6 +57,13 @@ All notable changes to alphashape are recorded here. The format follows
   The result is bit-identical for any thread count. Available as
   `Chunk.analyzeImages(cameras=None)`, in the Workflow menu, and as a tooltip
   line in the Photos pane.
+
+### Fixed
+
+- **ConvertImages undistortion no longer leaves black slivers.** The focal
+  length search now checks the whole border of the undistorted frame, not only
+  its four corners, so pincushion lenses and off-centre principal points keep
+  every edge pixel inside the source.
 
 ## [0.3.0] - 2026-12-02
 
