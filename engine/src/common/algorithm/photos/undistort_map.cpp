@@ -1,5 +1,6 @@
 #include "common/algorithm/photos/undistort_map.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 
@@ -16,12 +17,31 @@ bool projects_inside(const Calibration& calibration, double x, double y) {
            p.y() <= static_cast<double>(calibration.height);
 }
 
-/// Whether all four corners of a W x H frame at focal length `f` fall inside.
-bool corners_inside(const Calibration& calibration, double f) {
-    const double hx = 0.5 * static_cast<double>(calibration.width) / f;
-    const double hy = 0.5 * static_cast<double>(calibration.height) / f;
-    return projects_inside(calibration, -hx, -hy) && projects_inside(calibration, hx, -hy) &&
-           projects_inside(calibration, -hx, hy) && projects_inside(calibration, hx, hy);
+/// Whether the whole border of a W x H frame at focal length `f` falls inside
+/// the source: the four corners plus a point every N pixels along each edge,
+/// N = max(1, min(W, H) / 64). Pincushion distortion or a decentred principal
+/// point can push the middle of an edge out while the corners stay in.
+bool border_inside(const Calibration& calibration, double f) {
+    const double w = static_cast<double>(calibration.width);
+    const double h = static_cast<double>(calibration.height);
+    const double hx = 0.5 * w / f;
+    const double hy = 0.5 * h / f;
+    const int step = std::max(1, std::min(calibration.width, calibration.height) / 64);
+    const int nx = std::max(1, (calibration.width + step - 1) / step);
+    const int ny = std::max(1, (calibration.height + step - 1) / step);
+    for (int i = 0; i <= nx; ++i) {
+        const double x = (-0.5 + static_cast<double>(i) / static_cast<double>(nx)) * 2.0 * hx;
+        if (!projects_inside(calibration, x, -hy) || !projects_inside(calibration, x, hy)) {
+            return false;
+        }
+    }
+    for (int j = 0; j <= ny; ++j) {
+        const double y = (-0.5 + static_cast<double>(j) / static_cast<double>(ny)) * 2.0 * hy;
+        if (!projects_inside(calibration, -hx, y) || !projects_inside(calibration, hx, y)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace
@@ -39,18 +59,18 @@ UndistortMap undistort_map(const Calibration& calibration, int width, int height
         throw ValueError("undistort_map: the destination size must be positive");
     }
 
-    // Smallest focal length (in source pixels) whose corners all land inside.
+    // Smallest focal length (in source pixels) whose whole border lands inside.
     double lo = calibration.f / 20.0;
     double hi = calibration.f * 20.0;
     double f_new = lo;
-    if (!corners_inside(calibration, lo)) {
-        if (!corners_inside(calibration, hi)) {
+    if (!border_inside(calibration, lo)) {
+        if (!border_inside(calibration, hi)) {
             throw ValueError(
-                "undistort_map: no focal length keeps the image corners inside the source");
+                "undistort_map: no focal length keeps the image border inside the source");
         }
         for (int i = 0; i < 60; ++i) {
             const double mid = 0.5 * (lo + hi);
-            if (corners_inside(calibration, mid)) {
+            if (border_inside(calibration, mid)) {
                 hi = mid;
             } else {
                 lo = mid;

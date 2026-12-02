@@ -179,6 +179,28 @@ TEST(ConvertImages, UndistortRoundTrip) {
     }
 }
 
+TEST(ConvertImages, UndistortBorderInsideForPincushion) {
+    Calibration calibration = Calibration::initial(CameraType::Frame, kWidth, kHeight, 140.0);
+    calibration.cx = 4.0;
+    calibration.k1 = 0.25;  // strong pincushion
+    const UndistortMap map = undistort_map(calibration);
+    auto inside = [&](int col, int row) {
+        const Eigen::Vector2f p = map.source[static_cast<std::size_t>(row * kWidth + col)];
+        return p.x() >= 0.0F && p.x() <= static_cast<float>(kWidth) && p.y() >= 0.0F &&
+               p.y() <= static_cast<float>(kHeight);
+    };
+    int outside = 0;
+    for (int x = 0; x < kWidth; ++x) {
+        outside += inside(x, 0) ? 0 : 1;
+        outside += inside(x, kHeight - 1) ? 0 : 1;
+    }
+    for (int y = 0; y < kHeight; ++y) {
+        outside += inside(0, y) ? 0 : 1;
+        outside += inside(kWidth - 1, y) ? 0 : 1;
+    }
+    EXPECT_EQ(outside, 0);
+}
+
 TEST(ConvertImages, NoStrayFiles) {
     Scene scene;
     for (int i = 0; i < 3; ++i) scene.add_camera("cam" + std::to_string(i), flat_image(100 + i));

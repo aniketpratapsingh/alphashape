@@ -30,14 +30,18 @@
 /// ## Choosing f'
 ///
 /// f' trades field of view against border: a small f' sees a wide angle and
-/// its corners fall outside the source, a large f' crops. We take the smallest
-/// f' whose four destination corners, (0, 0), (width, 0), (0, height) and
-/// (width, height), all project inside the source rectangle, found by bisection
-/// on [f / 20, 20 f] (60 halvings; the predicate "all four corners inside" is
-/// monotone in f' for the usual barrel and pincushion lenses). If the whole
-/// bracket's lower end already satisfies it, f / 20 is used. The result has no
-/// invalid border at the corners and keeps as much of the field of view as
-/// that allows. This is this project's own derivation, not a port of any other
+/// its border falls outside the source, a large f' crops. We take the smallest
+/// f' for which the whole border of the destination frame projects inside the
+/// source rectangle. The border is tested at the four corners and at a point
+/// every N pixels along each edge, N = max(1, min(W, H) / 64), because
+/// pincushion distortion or a decentred principal point can push the middle of
+/// an edge outside while all four corners stay inside. f' is found by
+/// bisection on [f / 20, 20 f] (60 halvings; the predicate "border inside" is
+/// monotone in f' for the usual barrel and pincushion lenses). If the bracket's
+/// lower end already satisfies it, f / 20 is used. The result has no invalid
+/// sliver along the edges (to the sampling step N) and keeps as much of the
+/// field of view as that allows. This is this project's own derivation, not a
+/// port of any other
 /// tool's undistortion routine.
 ///
 /// The returned Calibration describes the undistorted raster: Frame type, size
@@ -68,7 +72,7 @@ struct UndistortMap {
 /// `width` x `height` (0 for either means the calibration's own size). Throws
 /// ValueError for a calibration with a non-positive size or focal length, a
 /// non-positive destination size, or a lens for which no f' keeps all four
-/// corners inside the source.
+/// border inside the source.
 UndistortMap undistort_map(const Calibration& calibration, int width = 0, int height = 0);
 
 }  // namespace alphashape
