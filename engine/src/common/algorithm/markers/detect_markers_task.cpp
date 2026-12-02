@@ -720,14 +720,8 @@ const Mask* mask_of_camera(const Chunk& chunk, std::int32_t camera_id) {
 }
 
 bool mask_allows(const Mask& mask, const Eigen::Vector2d& centre) {
-    const int x = static_cast<int>(std::floor(centre.x()));
-    const int y = static_cast<int>(std::floor(centre.y()));
-    if (x < 0 || y < 0 || x >= mask.width || y >= mask.height) {
-        return true;
-    }
-    const std::uint8_t value =
-        mask.data[static_cast<std::size_t>(y * mask.width + x)];
-    return mask.invert ? value == 0 : value != 0;
+    return mask.uses_pixel(static_cast<int>(std::floor(centre.x())),
+                           static_cast<int>(std::floor(centre.y())));
 }
 
 bool contains(const std::vector<std::string>& list, const std::string& value) {

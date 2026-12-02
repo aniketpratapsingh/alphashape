@@ -36,6 +36,8 @@ add_library(alphashape_algorithms STATIC
     markers/refine_markers_task.cpp
     markers/track_markers_task.cpp
     markers/marker_sheet.cpp
+    mask/mask_ops.cpp
+    mask/mask_ops_task.cpp
     calibration/board_detector.cpp
     calibration/fiducials.cpp
     calibration/calibrate.cpp

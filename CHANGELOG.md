@@ -8,6 +8,15 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Added
 
+- **Mask editing core.** Masks now record how they were made (`kind`, `source`),
+  a cached `coverage` fraction and an edit `revision`, all persisted in the
+  project (older projects load with defaults). New mask primitives
+  (`combine`, `invert`, `dilate`, `erode`, `blur`, `relax_coverage`,
+  `point_is_masked`), the `Chunk::find_mask` / `set_mask` / `remove_mask`
+  helpers, and the undoable `InvertMasks` and `ResetMasks` tasks (`cameras`
+  list, empty = all). `Chunk.masks` in Python exposes the new fields.
+
+
 - **Version-less installer downloads.** Every release also attaches
   `alphashape-macos-arm64.dmg`, `alphashape-windows-x86_64.exe`,
   `alphashape-linux-x86_64.AppImage` and `alphashape-linux-amd64.deb`, so

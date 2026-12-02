@@ -1656,3 +1656,28 @@ close-out (WP-12.12). The engine guide is
   correlated (r = −0.96). For a survey that needs vertical accuracy, use the GCPs
   without camera RTK priors. See the real-block section of
   `docs/m13-validation.md`.
+
+## M15 — Masks (WP-15.1)
+
+- **Masks have an editing core but no producer yet.** A mask carries `kind`,
+  `source`, a cached `coverage` and an edit `revision`; `Chunk::set_mask`
+  keeps the container sorted and bumps both, and `mask::combine`, `invert`,
+  `dilate`, `erode`, `blur`, `relax_coverage` and `point_is_masked` exist, with
+  the `InvertMasks` and `ResetMasks` tasks. Nothing generates masks from alpha,
+  a file, the background or a model, no GUI draws them, and neither matching
+  nor depth maps read them yet (those are WP-15.2 – 15.5); only DetectMarkers'
+  `filter_mask` consumes one.
+- **One "set" rule.** A mask byte is set when it is >= 128 (`mask_byte_set`);
+  coverage, the algebra, `point_is_masked` and DetectMarkers' `filter_mask` all
+  use it, so a grey-level mask value such as 64 is not set anywhere. Masks
+  written before this rule with small non-zero bytes (e.g. 1) now read as unset.
+- **`relax_coverage` closes with a fixed radius.** It is a morphological
+  closing with a chamfer 3-4 disc of the caller's radius (default 64), not a
+  radius derived from the mask's coverage gradient; gaps wider than about
+  twice the radius stay open.
+- **Morphology borders.** Outside the bitmap counts as unset for `dilate` and
+  as set for `erode`, so a region touching the image edge is not eroded from
+  that side.
+- **Old masks get a recomputed coverage.** A project saved before the
+  `coverage` attribute existed loads with `kind` generated, no source,
+  revision 0 and coverage recomputed from the pixels (not left at 0).
