@@ -1656,3 +1656,18 @@ close-out (WP-12.12). The engine guide is
   correlated (r = −0.96). For a survey that needs vertical accuracy, use the GCPs
   without camera RTK priors. See the real-block section of
   `docs/m13-validation.md`.
+
+## M15 — vignetting (WP-15.11)
+
+- **Vignetting is estimated and stored, but nothing corrects images with it
+  yet.** `EstimateVignetting` fits a falloff model per sensor and the
+  `apply_vignetting` hook exists, but no output (ConvertImages, texture baking)
+  calls it until later work packages wire it in.
+- **The model has degree 3 at most.** The task fits a rotationally symmetric
+  polynomial in the normalised radius (degree 2 or 3). A lens whose falloff is
+  not symmetric about the principal point needs the bivariate model, which is
+  available through the C++ API but not selectable from the task.
+- **Estimation assumes the scene brightness is unrelated to image position.**
+  It averages the falloff over varied photos, so a set where one side is always
+  brighter (the sun at the same side in every frame) is read as vignetting. A
+  uniform surface or an overcast sky gives the most reliable result.

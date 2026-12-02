@@ -27,6 +27,7 @@
 #include "model/camera/antenna.hpp"
 #include "model/camera/calibration.hpp"
 #include "model/camera/film.hpp"
+#include "model/camera/vignetting.hpp"
 #include "model/crs/coordinate_system.hpp"
 
 namespace alphashape {
@@ -139,6 +140,12 @@ struct Sensor {
     /// GNSS antenna mounting (WP-13.19). Its offset moves a measured
     /// reference from the antenna phase centre to the projection centre.
     Antenna antenna;
+
+    /// Lens falloff model (WP-15.11), empty when none was estimated. Not part
+    /// of `calibration`: it does not affect geometry, so calibration identity
+    /// (`Calibration::same_model`, bundle-adjustment change detection) ignores
+    /// it. Persisted as the optional `<vignetting>` child of `<sensor>`.
+    Vignetting vignetting;
 
     bool operator==(const Sensor& other) const;
 };

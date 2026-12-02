@@ -390,6 +390,16 @@ void write_sensors(const Chunk& chunk, XmlNode& node) {
                 set_attr(antenna, "boresight", vec3(*s.antenna.boresight_deg));
             }
         }
+        // Optional lens falloff model (WP-15.11); absent when none exists.
+        if (!s.vignetting.empty()) {
+            XmlNode& vig = add_child(e, "vignetting");
+            set_attr(vig, "model",
+                     s.vignetting.model == Vignetting::Model::Radial ? "radial"
+                                                                      : "bivariate");
+            set_attr(vig, "degree", std::to_string(s.vignetting.degree));
+            set_attr(vig, "coeffs",
+                     join(s.vignetting.coeffs.data(), s.vignetting.coeffs.size()));
+        }
     }
 }
 
@@ -1254,6 +1264,24 @@ void read_sensors(const XmlNode& node, Chunk& chunk, ReadReport* report) {
                     throw ProjectIOError("doc.xml: antenna boresight is not finite");
                 }
                 s.antenna.boresight_deg = angles;
+            }
+        }
+        if (const XmlNode* vig = find_child(e, "vignetting")) {
+            warn_unknown_attrs(*vig, {"model", "degree", "coeffs"}, report);
+            const std::string model_name = require_attr(*vig, "model");
+            if (model_name == "radial") {
+                s.vignetting.model = Vignetting::Model::Radial;
+            } else if (model_name == "bivariate") {
+                s.vignetting.model = Vignetting::Model::Bivariate;
+            } else {
+                throw ProjectIOError("doc.xml: unknown vignetting model '" +
+                                     model_name + "'");
+            }
+            s.vignetting.degree = parse_int(require_attr(*vig, "degree"));
+            s.vignetting.coeffs = parse_doubles(require_attr(*vig, "coeffs"));
+            if (!s.vignetting.valid()) {
+                throw ProjectIOError(
+                    "doc.xml: vignetting degree or coefficients are invalid");
             }
         }
         validate_fixed_params(s.label, s.fixed_params);

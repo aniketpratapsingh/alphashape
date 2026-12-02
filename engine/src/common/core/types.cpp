@@ -128,7 +128,7 @@ bool Sensor::operator==(const Sensor& other) const {
            calibration == other.calibration &&
            fixed_params == other.fixed_params &&
            master_sensor_id == other.master_sensor_id && film == other.film &&
-           antenna == other.antenna;
+           antenna == other.antenna && vignetting == other.vignetting;
 }
 
 void validate_sensor_masters(const std::vector<Sensor>& sensors) {

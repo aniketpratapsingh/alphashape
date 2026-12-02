@@ -459,6 +459,9 @@ Document build_vocabulary_document() {
     }
     sensor.antenna.offset_m = Eigen::Vector3d(0.1, 0.2, 0.3);
     sensor.antenna.boresight_deg = Eigen::Vector3d(1.0, 2.0, 3.0);
+    sensor.vignetting.model = Vignetting::Model::Radial;
+    sensor.vignetting.degree = 3;
+    sensor.vignetting.coeffs = {-0.1, -0.5, 0.2};
 
     // A slave sensor shares its master's geometry. Its optional film and
     // antenna state is cleared so the copy carries no unsaved state.
@@ -468,6 +471,7 @@ Document build_vocabulary_document() {
     slave.master_sensor_id = 0;
     slave.film = FilmSettings{};
     slave.antenna = Antenna{};
+    slave.vignetting = Vignetting{};
     chunk.sensors().push_back(slave);
 
     Camera& first = chunk.cameras().front();
@@ -707,7 +711,7 @@ const std::set<std::string>& expected_elements() {
         "document",     "global_crs",   "vertical",     "meta",
         "property",     "chunks",       "chunk",        "sensors",
         "sensor",       "calibration",  "covariance",   "film",
-        "fiducial",     "antenna",      "cameras",      "camera",
+        "fiducial",     "antenna",      "vignetting",   "cameras",      "camera",
         "reference",    "film_transform", "camera_groups", "group",
         "frames",       "frame",        "markers",      "marker",
         "projection",   "marker_groups", "scalebars",   "scalebar",
@@ -751,6 +755,7 @@ const std::set<std::string>& expected_attributes() {
         "fiducial@label", "fiducial@x", "fiducial@y",
         "fiducial@index", "fiducial@u", "fiducial@v",
         "antenna@offset", "antenna@boresight",
+        "vignetting@model", "vignetting@degree", "vignetting@coeffs",
         // Cameras and camera groups.
         "camera@id", "camera@sensor_id", "camera@label", "camera@enabled",
         "camera@selected", "camera@orientation", "camera@transform",

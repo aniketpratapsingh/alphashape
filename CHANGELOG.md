@@ -6,6 +6,15 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Vignetting estimation (`EstimateVignetting`).** Fits a sensor's lens
+  falloff from three or more of its photos (radial polynomial up to degree 3,
+  or a bivariate polynomial for decentred lenses through the C++ API), stores it
+  on the sensor in the project file and exposes it read-only as
+  `Sensor.vignetting`. A correction hook, `apply_vignetting`, exists but no
+  output applies it yet.
+
 ## [0.3.0] - 2026-12-02
 
 ### Changed

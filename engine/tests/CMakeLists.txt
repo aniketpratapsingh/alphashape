@@ -104,6 +104,7 @@ add_executable(alphashape_tests
     make_film_frame.cpp
     test_calibrate_camera.cpp
     test_stmap.cpp
+    test_vignetting.cpp
     test_calibration_report.cpp
     test_calibration_io.cpp
     test_marker_sheet.cpp
