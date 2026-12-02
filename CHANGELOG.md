@@ -15,6 +15,20 @@ All notable changes to alphashape are recorded here. The format follows
   `Sensor.vignetting`. A correction hook, `apply_vignetting`, exists but no
   output applies it yet.
 
+- **Mask editing core.** Masks now record how they were made (`kind`, `source`),
+  a cached `coverage` fraction and an edit `revision`, all persisted in the
+  project (older projects load with defaults). New mask primitives
+  (`combine`, `invert`, `dilate`, `erode`, `blur`, `relax_coverage`,
+  `point_is_masked`), the `Chunk::find_mask` / `set_mask` / `remove_mask`
+  helpers, and the undoable `InvertMasks` and `ResetMasks` tasks (`cameras`
+  list, empty = all). `Chunk.masks` in Python exposes the new fields.
+
+
+- **Version-less installer downloads.** Every release also attaches
+  `alphashape-macos-arm64.dmg`, `alphashape-windows-x86_64.exe`,
+  `alphashape-linux-x86_64.AppImage` and `alphashape-linux-amd64.deb`, so
+  `releases/latest/download/<name>` always fetches the newest installer; the
+  README's download buttons use them.
 - **`AnalyzeImages` estimates per-photo image quality.** For each camera
   (`cameras` labels, empty = every camera with an image) it measures sharpness
   as the variance of the Laplacian over the variance of the luminance on a

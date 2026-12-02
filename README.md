@@ -9,13 +9,20 @@
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15791/badge)](https://www.bestpractices.dev/projects/15791)
 [![License: GPL v3+](https://img.shields.io/badge/License-GPLv3%2B-blue.svg)](LICENSE)
 
+[![Download for macOS](https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-black?logo=apple&style=for-the-badge)](https://github.com/aniketpratapsingh/alphashape/releases/latest/download/alphashape-macos-arm64.dmg)
+[![Download for Windows](https://img.shields.io/badge/Download-Windows%20(x86--64)-0078D4?logo=windows&style=for-the-badge)](https://github.com/aniketpratapsingh/alphashape/releases/latest/download/alphashape-windows-x86_64.exe)
+[![Download for Linux](https://img.shields.io/badge/Download-Linux%20(AppImage)-FCC624?logo=linux&logoColor=black&style=for-the-badge)](https://github.com/aniketpratapsingh/alphashape/releases/latest/download/alphashape-linux-x86_64.AppImage)
+
+Linux also has a [.deb package](https://github.com/aniketpratapsingh/alphashape/releases/latest/download/alphashape-linux-amd64.deb) for Ubuntu 24.04.
+All downloads, checksums and release notes: [latest release](https://github.com/aniketpratapsingh/alphashape/releases/latest).
+
 alphashape turns overlapping photographs into camera poses, dense point clouds, textured
 meshes, digital elevation models (DEMs) and orthomosaics. It has a desktop application, a
 command-line tool and a Python module, all driving the same processing tasks, and it uses
 Vulkan compute on GPUs that support it. The engine is C++20; the desktop application is
 Qt 6.
 
-> **Status: early development (0.1.x).** The whole pipeline runs end to end, but formats,
+> **Status: early development (0.3.x).** The whole pipeline runs end to end, but formats,
 > APIs and results still change between versions. Not yet suitable for production
 > surveys. Known gaps are listed in [`engine/LIMITATIONS.md`](engine/LIMITATIONS.md).
 >
@@ -59,8 +66,11 @@ It is not affiliated with, endorsed by or derived from Agisoft or Metashape.
 
 ## Install
 
-Download the package for your platform from the
-[latest release](https://github.com/aniketpratapsingh/alphashape/releases/latest):
+Use the download buttons at the top, or pick the package for your platform from the
+[latest release](https://github.com/aniketpratapsingh/alphashape/releases/latest). The
+newest installer is always attached under a version-less name too
+(`alphashape-macos-arm64.dmg`, `alphashape-windows-x86_64.exe`,
+`alphashape-linux-x86_64.AppImage`, `alphashape-linux-amd64.deb`):
 
 | Platform | File | What it installs |
 |---|---|---|

@@ -888,6 +888,16 @@ void write_masks(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
         if (mask.invert) {
             set_attr(e, "invert", "true");
         }
+        if (mask.kind != MaskKind::Generated) {
+            set_attr(e, "kind", mask_kind_name(mask.kind));
+        }
+        if (!mask.source.empty()) {
+            set_attr(e, "source", mask.source);
+        }
+        set_attr(e, "coverage", fmt(mask.coverage));
+        if (mask.revision != 0) {
+            set_attr(e, "revision", std::to_string(mask.revision));
+        }
         set_attr(e, "path", entry);
     }
 }
@@ -1654,7 +1664,8 @@ void read_masks(const XmlNode& node, Chunk& chunk, const ZipSource& source,
         return;
     }
     for (const XmlNode& e : masks->children) {
-        warn_unknown_attrs(e, {"camera_id", "width", "height", "invert", "path"}, report);
+        warn_unknown_attrs(e, {"camera_id", "width", "height", "invert", "kind", "source", "coverage",
+                           "revision", "path"}, report);
         Mask mask = sidecar::decode_mask(require_entry(source, require_attr(e, "path")));
         if (mask.camera_id != parse_int(require_attr(e, "camera_id")) ||
             mask.width != parse_int(require_attr(e, "width")) ||
@@ -1664,6 +1675,23 @@ void read_masks(const XmlNode& node, Chunk& chunk, const ZipSource& source,
         if (attr_or(e, "invert", "false") == "true") {
             mask.invert = true;
         }
+        // Absent attributes (projects written before M15) take the defaults;
+        // the cached coverage is recomputed so it is never stale.
+        if (const std::string kind = attr_or(e, "kind", "generated");
+            !parse_mask_kind(kind, mask.kind)) {
+            throw ProjectIOError("doc.xml: <mask> has unknown kind '" + kind + "'");
+        }
+        mask.source = attr_or(e, "source", "");
+        if (const std::string* coverage = find_attr(e, "coverage")) {
+            mask.coverage = parse_double(*coverage);
+        } else {
+            mask.coverage = mask_set_fraction(mask);
+        }
+        const long long revision = parse_ll(attr_or(e, "revision", "0"));
+        if (revision < 0) {
+            throw ProjectIOError("doc.xml: <mask> has a negative revision");
+        }
+        mask.revision = static_cast<std::uint64_t>(revision);
         chunk.masks().push_back(std::move(mask));
     }
 }

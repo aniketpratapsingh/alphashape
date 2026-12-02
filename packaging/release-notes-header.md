@@ -15,6 +15,11 @@ and only then was it published — so the downloads here are the ones that were 
 | Windows (x86-64) | `alphashape-@VERSION@-windows-x86_64.exe` | Installer for the desktop app, the CLI and the Python module |
 | Command-line archives | `alphashape-@VERSION@-linux-x86_64.tar.gz`, `alphashape-@VERSION@-windows-x86_64.zip` | Unpack and run `alphashape-cli`; no GUI, no install |
 
+Each installer is also attached without the version in its name
+(`alphashape-macos-arm64.dmg`, `alphashape-windows-x86_64.exe`,
+`alphashape-linux-x86_64.AppImage`, `alphashape-linux-amd64.deb`): the same bytes, so
+`releases/latest/download/<name>` always fetches the newest one.
+
 ### Verify the download
 
 `SHA256SUMS` lists every asset in this release:
