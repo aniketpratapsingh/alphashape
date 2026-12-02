@@ -28,6 +28,8 @@
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
 #include "common/algorithm/photos/add_photos_task.hpp"
 #include "common/algorithm/photos/analyze_images_task.hpp"
+#include "common/algorithm/photos/calibrate_reflectance_task.hpp"
+#include "common/algorithm/photos/locate_panels_task.hpp"
 #include "common/algorithm/photos/convert_images_task.hpp"
 #include "common/algorithm/reference/align_from_reference_task.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
@@ -66,6 +68,8 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<ExportSTMapTask>());
     registry.register_task(std::make_shared<EstimateVignettingTask>());
     registry.register_task(std::make_shared<ConvertImagesTask>());
+    registry.register_task(std::make_shared<LocateReflectancePanelsTask>());
+    registry.register_task(std::make_shared<CalibrateReflectanceTask>());
     registry.register_task(std::make_shared<UpdateTransformTask>());
     registry.register_task(std::make_shared<BuildDepthMapsTask>());
     registry.register_task(std::make_shared<BuildPointCloudTask>());

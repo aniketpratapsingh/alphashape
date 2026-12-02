@@ -11,6 +11,7 @@ add_library(alphashape_core STATIC
     core/chunk.cpp
     core/run_length_labels.cpp
     core/frame.cpp
+    core/reflectance_panel.cpp
     core/assets.cpp
     core/chunk_ops.cpp
     core/chunk_geometry.cpp

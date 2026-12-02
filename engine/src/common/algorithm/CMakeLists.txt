@@ -15,6 +15,9 @@ add_library(alphashape_algorithms STATIC
     photos/image_quality.cpp
     photos/undistort_map.cpp
     photos/convert_images_task.cpp
+    photos/reflectance.cpp
+    photos/locate_panels_task.cpp
+    photos/calibrate_reflectance_task.cpp
     reference/xmp_reference.cpp
     reference/reference_orientation.cpp
     reference/align_from_reference_task.cpp

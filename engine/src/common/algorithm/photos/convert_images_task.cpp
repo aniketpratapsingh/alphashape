@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/utils/error.hpp"
+#include "common/algorithm/photos/reflectance.hpp"
 #include "common/algorithm/photos/undistort_map.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
@@ -103,7 +104,8 @@ void ConvertImagesTask::declare_params(Params& params) const {
                     "Resample through the sensor's calibration so the copy has no lens "
                     "distortion."});
     params.declare({"calibrate_colors", ParamType::Bool, false,
-                    "Apply the sensor's vignetting gain to the pixel values."});
+                    "Apply the sensor's vignetting gain and the camera's reflectance gain (when "
+                    "CalibrateReflectance set one) to the pixel values."});
     params.declare({"save_alpha", ParamType::Bool, false,
                     "Store the camera mask as the alpha channel (not available for jpg)."});
     ParamSpec resolution{"resolution", ParamType::Float, 0.0,
@@ -205,6 +207,20 @@ void ConvertImagesTask::apply(Document& document, Params& params, const Progress
         }
         if (calibrate_colors && sensor != nullptr && !sensor->vignetting.empty()) {
             apply_vignetting(image, sensor->vignetting, calibration);
+        }
+        if (calibrate_colors) {
+            // Per-channel reflectance gain from CalibrateReflectance (WP-15.13).
+            const std::string* gain_text = camera->meta.find(kMetaReflectanceGain);
+            if (gain_text != nullptr) {
+                const std::vector<double> gains = parse_channel_values(*gain_text);
+                if (!gains.empty()) {
+                    const std::string* black_text = camera->meta.find(kMetaReflectanceBlack);
+                    const std::vector<double> black =
+                        black_text != nullptr ? parse_channel_values(*black_text)
+                                              : std::vector<double>{};
+                    apply_reflectance_gains(image, gains, black.empty() ? 0.0 : black.front());
+                }
+            }
         }
 
         std::vector<std::uint8_t> alpha = mask_alpha(*chunk, *camera, image.width(), image.height());
