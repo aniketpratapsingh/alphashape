@@ -1,6 +1,8 @@
 #include "apps/gui/photos_model.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <utility>
 
@@ -285,6 +287,13 @@ void PhotosModel::rebuild() {
             row.label = QString::fromStdString(camera.label);
             row.aligned = is_aligned(camera);
             row.enabled = camera.enabled;
+            if (const std::string* quality = camera.meta.find("analyze/quality")) {
+                char* end = nullptr;
+                const double parsed = std::strtod(quality->c_str(), &end);
+                if (end != quality->c_str() && std::isfinite(parsed) && parsed >= 0.0) {
+                    row.quality = parsed;
+                }
+            }
             for (const auto& frame : chunk->frames()) {
                 if (frame && frame->camera_id() == camera.id) {
                     row.path =
@@ -315,7 +324,8 @@ void PhotosModel::rebuild() {
         }
         if (same_identity) {
             for (std::size_t i = 0; i < rows.size(); ++i) {
-                if (rows[i].aligned == rows_[i].aligned && rows[i].enabled == rows_[i].enabled) {
+                if (rows[i].aligned == rows_[i].aligned && rows[i].enabled == rows_[i].enabled &&
+                    rows[i].quality == rows_[i].quality) {
                     continue;
                 }
                 rows_[i] = rows[i];
@@ -326,7 +336,7 @@ void PhotosModel::rebuild() {
                     const QModelIndex changed = index(static_cast<int>(v), 0);
                     Q_EMIT dataChanged(changed, changed,
                                        {Qt::ToolTipRole, Qt::ForegroundRole, AlignedRole,
-                                        EnabledRole, BadgesRole, BadgeKindsRole});
+                                        EnabledRole, BadgesRole, BadgeKindsRole, QualityRole});
                 }
             }
             return;
@@ -541,6 +551,9 @@ QVariant PhotosModel::data(const QModelIndex& index, int role) const {
             if (!row->aligned) {
                 parts << tr("not aligned");
             }
+            if (row->quality >= 0.0) {
+                parts << tr("quality %1").arg(row->quality, 0, 'f', 2);
+            }
             return parts.join(QLatin1Char('\n'));
         }
         case Qt::ForegroundRole:
@@ -558,6 +571,8 @@ QVariant PhotosModel::data(const QModelIndex& index, int role) const {
             return row->aligned;
         case EnabledRole:
             return row->enabled;
+        case QualityRole:
+            return row->quality >= 0.0 ? QVariant(row->quality) : QVariant();
         case BadgesRole: {
             QStringList badges;
             if (!row->aligned) {

@@ -26,6 +26,7 @@
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
 #include "common/algorithm/photos/add_photos_task.hpp"
+#include "common/algorithm/photos/analyze_images_task.hpp"
 #include "common/algorithm/reference/align_from_reference_task.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
 #include "common/algorithm/reference/export_markers_task.hpp"
@@ -50,6 +51,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
         return;  // already registered: calling twice is a no-op
     }
     registry.register_task(std::make_shared<AddPhotosTask>());
+    registry.register_task(std::make_shared<AnalyzeImagesTask>());
     registry.register_task(std::make_shared<DetectFeaturesTask>());
     registry.register_task(std::make_shared<MatchPhotosTask>());
     registry.register_task(std::make_shared<AlignCamerasTask>());

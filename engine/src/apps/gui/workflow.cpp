@@ -110,7 +110,7 @@ QString missing_input(const std::string& task, const ChunkSurvey& chunk) {
     if (task == "AddPhotos") {
         return none;  // any active chunk takes photos
     }
-    if (task == "MatchPhotos") {
+    if (task == "MatchPhotos" || task == "AnalyzeImages") {
         return chunk.has_cameras ? none : QObject::tr("Add photos first.");
     }
     if (task == "AlignCameras") {
@@ -213,6 +213,8 @@ std::vector<WorkflowStep> WorkflowController::steps() {
     return {
         {"AddPhotos", QObject::tr("Add &Photos..."), QStringLiteral("action.workflow.add_photos"),
          false},
+        {"AnalyzeImages", QObject::tr("Anal&yze Images..."),
+         QStringLiteral("action.workflow.analyze_images"), false},
         {"MatchPhotos", QObject::tr("&Match Photos..."),
          QStringLiteral("action.workflow.match_photos"), false},
         {"AlignCameras", QObject::tr("&Align Cameras..."),

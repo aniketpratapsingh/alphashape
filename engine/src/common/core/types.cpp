@@ -234,7 +234,7 @@ bool Camera::operator==(const Camera& other) const {
            location_covariance == other.location_covariance &&
            rotation_covariance == other.rotation_covariance &&
            fiducial_pixels == other.fiducial_pixels &&
-           film_transform == other.film_transform;
+           film_transform == other.film_transform && meta == other.meta;
 }
 
 bool KeypointSet::operator==(const KeypointSet& other) const {

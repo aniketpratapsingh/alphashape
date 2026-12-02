@@ -3425,6 +3425,13 @@ PYBIND11_MODULE(alphashape, m) {
         .def("exportMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ExportMarkers", std::move(kwargs));
         })
+        // Image quality estimation (WP-15.10); cameras=None means all.
+        .def("analyzeImages", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("cameras") && kwargs["cameras"].is_none()) {
+                kwargs.attr("pop")(py::str("cameras"));
+            }
+            run_chunk_task(self, "AnalyzeImages", std::move(kwargs));
+        })
         // Automatic target detection (WP-13.8), the same run_task call.
         .def("detectMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "DetectMarkers", std::move(kwargs));
