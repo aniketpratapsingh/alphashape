@@ -73,7 +73,7 @@ an element that appears in more than one context lists every parent.
 | `document` | — | Archive root. |
 | `chunks` | `document` | Holds every `<chunk>`. Always written. |
 | `global_crs` | `document` | Document-wide CRS. Always written, even when unset (0 / empty). |
-| `meta` | `document`, `chunk`, asset slots, `marker` | Metadata container; omitted on an asset only when it has no properties. |
+| `meta` | `document`, `chunk`, `camera`, asset slots, `marker` | Metadata container; omitted on an asset only when it has no properties. |
 | `property` | `meta` | One metadata entry; written in sorted key order. |
 | `chunk` | `chunks` | One chunk; `id` and `label` always. Children are emitted in a fixed order. |
 | `crs` | `chunk` | Chunk CRS. |

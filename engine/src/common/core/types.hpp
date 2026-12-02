@@ -253,6 +253,11 @@ struct Camera {
     /// `<film_transform values="9 numbers"/>` child.
     std::optional<Eigen::Matrix3d> film_transform;
 
+    /// Per-camera free-form metadata (analysis results such as
+    /// `analyze/quality`). Persisted as an optional `<meta>` child of
+    /// `<camera>`, written only when it has properties.
+    Meta meta;
+
     bool operator==(const Camera& other) const;
 };
 
