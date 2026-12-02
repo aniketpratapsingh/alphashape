@@ -96,6 +96,7 @@ add_executable(alphashape_tests
     test_apriltag.cpp
     test_detect_markers.cpp
     test_mask_ops.cpp
+    test_image_quality.cpp
     test_refine_markers.cpp
     test_track_markers.cpp
     test_board_detector.cpp

@@ -215,7 +215,8 @@ TEST_F(WorkflowTest, ActionsExistInPipelineOrder) {
         }
     }
     const QStringList expected = {
-        "action.workflow.add_photos",       "action.workflow.match_photos",
+        "action.workflow.add_photos",       "action.workflow.analyze_images",
+        "action.workflow.match_photos",
         "action.workflow.align_cameras",    "action.workflow.optimize_cameras",
         "action.workflow.build_depth_maps", "action.workflow.build_point_cloud",
         "action.workflow.build_model",      "action.workflow.build_uv",

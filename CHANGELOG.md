@@ -16,6 +16,16 @@ All notable changes to alphashape are recorded here. The format follows
   helpers, and the undoable `InvertMasks` and `ResetMasks` tasks (`cameras`
   list, empty = all). `Chunk.masks` in Python exposes the new fields.
 
+- **`AnalyzeImages` estimates per-photo image quality.** For each camera
+  (`cameras` labels, empty = every camera with an image) it measures sharpness
+  as the variance of the Laplacian over the variance of the luminance on a
+  working copy of at most 2048 px, then ranks the analysed photos to 0..1. The
+  raw value and the rank are stored in the camera's meta as `analyze/sharpness`
+  and `analyze/quality`; doc.xml gains an optional `<meta>` child on `<camera>`.
+  The result is bit-identical for any thread count. Available as
+  `Chunk.analyzeImages(cameras=None)`, in the Workflow menu, and as a tooltip
+  line in the Photos pane.
+
 ## [0.3.0] - 2026-12-02
 
 ### Changed

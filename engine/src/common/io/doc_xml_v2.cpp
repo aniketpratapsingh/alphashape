@@ -499,6 +499,11 @@ void write_cameras(const Chunk& chunk, XmlNode& node) {
             set_attr(mark, "u", fmt(pixel.x()));
             set_attr(mark, "v", fmt(pixel.y()));
         }
+        // Per-camera metadata (WP-15.10): only when present, so a project
+        // without analysis results keeps the older byte layout.
+        if (!c.meta.items.empty()) {
+            write_meta(c.meta, e);
+        }
     }
 }
 
@@ -1403,6 +1408,7 @@ void read_cameras(const XmlNode& node, Chunk& chunk, ReadReport* report) {
                 Eigen::Vector2d(parse_film_value(mark, "u"),
                                 parse_film_value(mark, "v"));
         }
+        read_meta(find_child(e, "meta"), c.meta);
         chunk.cameras().push_back(std::move(c));
     }
 }
