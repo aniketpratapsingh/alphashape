@@ -89,6 +89,11 @@ Release release_with_assets() {
     release.tag_name = "v0.3.0";
     release.version = v("0.3.0");
     release.assets = {
+        // The version-less copies come first on purpose: they must never be chosen.
+        {"alphashape-macos-arm64.dmg", "https://github.com/latest.dmg"},
+        {"alphashape-windows-x86_64.exe", "https://github.com/latest.exe"},
+        {"alphashape-linux-x86_64.AppImage", "https://github.com/latest.AppImage"},
+        {"alphashape-linux-amd64.deb", "https://github.com/latest.deb"},
         {"alphashape-v0.3.0-macos-arm64.dmg", "https://github.com/a.dmg"},
         {"alphashape-v0.3.0-windows-x86_64.exe", "https://github.com/a.exe"},
         {"alphashape-v0.3.0-linux-x86_64.AppImage", "https://github.com/a.AppImage"},

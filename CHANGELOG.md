@@ -8,6 +8,11 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Added
 
+- **Version-less installer downloads.** Every release also attaches
+  `alphashape-macos-arm64.dmg`, `alphashape-windows-x86_64.exe`,
+  `alphashape-linux-x86_64.AppImage` and `alphashape-linux-amd64.deb`, so
+  `releases/latest/download/<name>` always fetches the newest installer; the
+  README's download buttons use them.
 - **`AnalyzeImages` estimates per-photo image quality.** For each camera
   (`cameras` labels, empty = every camera with an image) it measures sharpness
   as the variance of the Laplacian over the variance of the luminance on a
