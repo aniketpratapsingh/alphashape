@@ -1659,10 +1659,9 @@ close-out (WP-12.12). The engine guide is
 
 ## M15 — vignetting (WP-15.11)
 
-- **Vignetting is estimated and stored, but nothing corrects images with it
-  yet.** `EstimateVignetting` fits a falloff model per sensor and the
-  `apply_vignetting` hook exists, but no output (ConvertImages, texture baking)
-  calls it until later work packages wire it in.
+- **Only ConvertImages applies vignetting so far.** `ConvertImages` with
+  `calibrate_colors` multiplies the photo by the gain; texture baking does not
+  use it yet.
 - **The model has degree 3 at most.** The task fits a rotationally symmetric
   polynomial in the normalised radius (degree 2 or 3). A lens whose falloff is
   not symmetric about the principal point needs the bivariate model, which is
@@ -1696,3 +1695,16 @@ close-out (WP-12.12). The engine guide is
 - **Old masks get a recomputed coverage.** A project saved before the
   `coverage` attribute existed loads with `kind` generated, no source,
   revision 0 and coverage recomputed from the pixels (not left at 0).
+
+## M15 — ConvertImages (WP-15.12)
+
+- **`exr` output is refused.** The build has no OpenEXR; `image_format` accepts
+  tif, png, jpg, bmp and tga, all 8-bit. 16-bit and float output, and the other
+  formats listed under EF-01, are later work.
+- **`calibrate_colors` applies the vignetting gain only.** The reflectance gain
+  arrives with WP-15.13; the parameter will pick it up then.
+- **JPEG cannot carry the mask.** `save_alpha` with `jpg` is an error.
+- **Undistortion keeps the whole corner-to-corner view.** The new focal length
+  is the smallest that puts the four corners inside the source; for strong
+  pincushion lenses the edge midpoints can still map slightly outside, and those
+  pixels are written black (alpha 0 when `save_alpha` is on).

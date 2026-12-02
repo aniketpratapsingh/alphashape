@@ -246,18 +246,18 @@ struct EncodeState {
 
 }  // namespace
 
-std::vector<std::uint8_t> png_encode(const Image& image) {
-    if (image.empty()) {
+std::vector<std::uint8_t> png_encode_raw(int width, int height, int channels,
+                                         const std::uint8_t* pixels) {
+    if (width <= 0 || height <= 0 || pixels == nullptr) {
         throw ValueError("PNG: cannot encode an empty image");
     }
-    const int channels = image.channels();
     if (channels != 1 && channels != 3 && channels != 4) {
         throw ValueError("PNG: can only encode 1, 3 or 4 channel images");
     }
     // The PNG format itself caps a side at 2^31-1; staying under the decoder's
     // own kMaxDimension keeps every file we write one we can also read back.
-    if (static_cast<std::uint64_t>(image.width()) > kMaxDimension ||
-        static_cast<std::uint64_t>(image.height()) > kMaxDimension) {
+    if (static_cast<std::uint64_t>(width) > kMaxDimension ||
+        static_cast<std::uint64_t>(height) > kMaxDimension) {
         throw ValueError("PNG: image dimensions exceed the supported maximum");
     }
 
@@ -280,25 +280,29 @@ std::vector<std::uint8_t> png_encode(const Image& image) {
     const int colour_type = channels == 1   ? PNG_COLOR_TYPE_GRAY
                             : channels == 3 ? PNG_COLOR_TYPE_RGB
                                             : PNG_COLOR_TYPE_RGB_ALPHA;
-    png_set_IHDR(state->png, state->info, static_cast<png_uint_32>(image.width()),
-                 static_cast<png_uint_32>(image.height()), 8, colour_type,
+    png_set_IHDR(state->png, state->info, static_cast<png_uint_32>(width),
+                 static_cast<png_uint_32>(height), 8, colour_type,
                  PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
     png_write_info(state->png, state->info);
 
     // Rows are already tightly packed in the Image, so the row pointers hand
     // libpng the source buffer directly with no per-row copy.
     const std::size_t row_bytes =
-        static_cast<std::size_t>(image.width()) * static_cast<std::size_t>(channels);
-    state->rows.resize(static_cast<std::size_t>(image.height()));
-    for (int y = 0; y < image.height(); ++y) {
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(channels);
+    state->rows.resize(static_cast<std::size_t>(height));
+    for (int y = 0; y < height; ++y) {
         state->rows[static_cast<std::size_t>(y)] =
-            const_cast<png_bytep>(image.data()) + static_cast<std::size_t>(y) * row_bytes;
+            const_cast<png_bytep>(pixels) + static_cast<std::size_t>(y) * row_bytes;
     }
     png_write_image(state->png, state->rows.data());
     png_write_end(state->png, nullptr);
 
     // libpng can no longer longjmp past this point.
     return std::move(state->out);
+}
+
+std::vector<std::uint8_t> png_encode(const Image& image) {
+    return png_encode_raw(image.width(), image.height(), image.channels(), image.data());
 }
 
 }  // namespace alphashape::image_detail

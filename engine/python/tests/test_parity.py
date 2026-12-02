@@ -239,6 +239,13 @@ def _prepared_document(task):
             doc.run_task(task, path=os.path.join(tmp, "stmap.tif"))
         _PREPARED_CACHE[task] = (doc, chunk)
         return doc, chunk
+    if task == "ConvertImages":
+        # Needs a destination directory; the files are discarded afterwards.
+        doc, chunk = make_document_with_images(FIXTURE_A, FIXTURE_B)
+        with tempfile.TemporaryDirectory() as tmp:
+            doc.run_task(task, path=os.path.join(tmp, "converted"), undistort=False)
+        _PREPARED_CACHE[task] = (doc, chunk)
+        return doc, chunk
     if task == "EstimateVignetting":
         # Needs at least three photos of one sensor with a recoverable
         # falloff; write three radially vignetted grey frames (P5 PGM) at

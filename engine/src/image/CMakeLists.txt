@@ -10,6 +10,7 @@ add_library(alphashape_image STATIC
     io/jpeg_codec.cpp
     io/png_codec.cpp
     io/tiff_codec.cpp
+    io/write_formats.cpp
     io/image_io.cpp
     io/exif.cpp
 )

@@ -3478,6 +3478,10 @@ PYBIND11_MODULE(alphashape, m) {
         .def("estimateVignetting", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "EstimateVignetting", std::move(kwargs));
         })
+        // Undistorted / colour-corrected image copies (WP-15.12).
+        .def("convertImages", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ConvertImages", std::move(kwargs));
+        })
         // Multi-view consensus refinement (WP-13.9), the same run_task call.
         .def("refineMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "RefineMarkers", std::move(kwargs));
