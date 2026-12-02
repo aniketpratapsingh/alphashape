@@ -298,6 +298,12 @@ std::unique_ptr<AbstractCommand> make_set_sensor_film_command(
 std::unique_ptr<AbstractCommand> make_set_sensor_antenna_command(
     std::int32_t chunk_id, std::int32_t sensor_index, Antenna antenna);
 
+/// Replace one sensor's vignetting model (WP-15.11); an empty model clears it.
+/// Undo restores the previous model. Throws ValueError for an unknown sensor
+/// or a non-empty model that is not valid().
+std::unique_ptr<AbstractCommand> make_set_sensor_vignetting_command(
+    std::int32_t chunk_id, std::int32_t sensor_index, Vignetting vignetting);
+
 /// Replace one sensor's "held fixed during adjustment" coefficient names.
 /// Every name must be a calibration parameter (kCalibrationParamNames) and no
 /// name may repeat. Undo restores the previous list.

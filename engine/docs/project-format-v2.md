@@ -88,6 +88,7 @@ an element that appears in more than one context lists every parent.
 | `film` | `sensor` | Analogue film layout. |
 | `fiducial` | `film`, `camera` | One film mark (`film`) or one measured fiducial pixel (`camera`). |
 | `antenna` | `sensor` | GNSS antenna mount. |
+| `vignetting` | `sensor` | Lens falloff model. |
 | `cameras` | `chunk` | Always written. |
 | `camera` | `cameras` | One image. |
 | `reference` | `chunk`, `camera` | Chunk-level observation weights (`chunk`) or measured GNSS position/attitude (`camera`). |
@@ -210,6 +211,9 @@ element; a payload attribute is only emitted when the slot holds a payload.
 | `fiducial` | `v` | float | always, for a measured fiducial | pixels |
 | `antenna` | `offset` | v3 | only when an offset is non-zero | metres |
 | `antenna` | `boresight` | v3 | only when a boresight is recorded | degrees |
+| `vignetting` | `model` | string | only when a model exists | `radial`/`bivariate` |
+| `vignetting` | `degree` | int | only when a model exists | polynomial degree, 1 to 3 |
+| `vignetting` | `coeffs` | list | only when a model exists | polynomial coefficients; layout in `model/camera/vignetting.hpp` |
 
 | `camera` | `id` | int | always | camera id |
 | `camera` | `sensor_id` | int | always | owning sensor id |

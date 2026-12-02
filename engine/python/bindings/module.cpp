@@ -1532,6 +1532,24 @@ PYBIND11_MODULE(alphashape, m) {
             out.append(s.antenna.boresight_deg->y());
             out.append(s.antenna.boresight_deg->z());
             return py::object(out);
+        })
+        // Lens falloff model from EstimateVignetting (read-only): None when
+        // the sensor has none, else {"model", "degree", "coefficients"}.
+        .def_property_readonly("vignetting", [](const alphashape::Sensor& s) {
+            if (s.vignetting.empty()) {
+                return py::object(py::none());
+            }
+            py::dict out;
+            out["model"] = s.vignetting.model == alphashape::Vignetting::Model::Radial
+                               ? "radial"
+                               : "bivariate";
+            out["degree"] = s.vignetting.degree;
+            py::list coefficients;
+            for (double c : s.vignetting.coeffs) {
+                coefficients.append(c);
+            }
+            out["coefficients"] = coefficients;
+            return py::object(out);
         });
 
     // Frames are held by shared_ptr in Chunk, so the Python object co-owns
@@ -3455,6 +3473,10 @@ PYBIND11_MODULE(alphashape, m) {
         })
         .def("exportStmap", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ExportSTMap", std::move(kwargs));
+        })
+        // Lens falloff estimation (WP-15.11), the same run_task call.
+        .def("estimateVignetting", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "EstimateVignetting", std::move(kwargs));
         })
         // Multi-view consensus refinement (WP-13.9), the same run_task call.
         .def("refineMarkers", [](py::object self, py::kwargs kwargs) {
