@@ -12,10 +12,17 @@ name: Publish release
 #   alphashape-<tag>-windows-x86_64.exe     NSIS installer
 #   alphashape-<tag>-linux-x86_64.tar.gz    CLI + Python module, no install
 #   alphashape-<tag>-windows-x86_64.zip     CLI + Python module, no install
+#   alphashape-macos-arm64.dmg              byte-identical copies of the four installers above
+#   alphashape-windows-x86_64.exe           without the version in the name, so that
+#   alphashape-linux-x86_64.AppImage        releases/latest/download/<name> (the README's
+#   alphashape-linux-amd64.deb              download buttons) always fetches the newest one
 #   NOTICE.txt                              third-party notices, from packaging/licenses/deps.yaml
 #   LICENSE                                 the GPL text NOTICE.txt refers to
 #   sbom.spdx.json                          SPDX 2.3, the same component list
 #   SHA256SUMS                              every file above except itself
+#
+# Every consumer of the published files must therefore pick the versioned installer by its
+# full name (alphashape-<tag>-...), never by a bare *.dmg / *.exe glob: there are two of each.
 #
 # The two command-line archives stay: they are built already, they are what a script or a
 # headless host wants, and dropping them would break download links users have today. Nothing
@@ -118,6 +125,23 @@ jobs:
           done
           [ "$fail" = 0 ] || { ls -l dist; exit 1; }
 
+      # Version-less copies of the four installers, for releases/latest/download/<name>. Each
+      # source must exist exactly once. They are copied before SHA256SUMS, so they are listed
+      # there, and the verify job checks them against the versioned files.
+      - name: Version-less installer copies
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          for suffix in macos-arm64.dmg windows-x86_64.exe linux-x86_64.AppImage linux-amd64.deb; do
+            src="dist/alphashape-${TAG}-${suffix}"
+            matches=$(compgen -G "$src" | wc -l)
+            [ "$matches" = 1 ] || { echo "::error::expected exactly one $src, found $matches"; ls -l dist; exit 1; }
+            cp -- "$src" "dist/alphashape-${suffix}"
+            cmp -- "$src" "dist/alphashape-${suffix}"
+          done
+          ls -l dist
+
       # NOTICE.txt and sbom.spdx.json are generated from the same list, so they cannot disagree
       # about which components this release contains. LICENSE is copied verbatim: NOTICE.txt
       # points at it ("the LICENSE file beside this one"), and every installer already carries
@@ -205,7 +229,7 @@ jobs:
           echo "url=$url" >> "$GITHUB_OUTPUT"
           echo "created draft $url"
 
-  # Provenance for the four installer files, computed from the bytes that were just published
+  # Provenance for the four installers and their version-less copies (eight files), computed from the bytes that were just published
   # (downloaded back from the release), so the attestation is about the downloads and not about
   # a working directory that happened to have the same names.
   attest:
@@ -290,6 +314,23 @@ jobs:
           done
           ls -l dist
 
+      # Two files per installer type: the versioned one and its version-less copy. They must
+      # exist under their exact names and be the same bytes.
+      - name: Version-less installers match the versioned ones
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          for suffix in macos-arm64.dmg windows-x86_64.exe linux-x86_64.AppImage linux-amd64.deb; do
+            versioned="dist/alphashape-${TAG}-${suffix}"
+            plain="dist/alphashape-${suffix}"
+            for f in "$versioned" "$plain"; do
+              [ -f "$f" ] || { echo "::error::$f is missing from the release"; ls -l dist; exit 1; }
+            done
+            cmp -- "$versioned" "$plain" || { echo "::error::$plain differs from $versioned"; exit 1; }
+          done
+          echo "all four version-less installers are byte-identical to the versioned ones"
+
       - name: Check the checksums (Linux)
         if: runner.os == 'Linux'
         working-directory: dist
@@ -316,7 +357,7 @@ jobs:
             if ($actual -ne $expected) { throw "$name is corrupt: $actual, SHA256SUMS says $expected" }
             $checked++
           }
-          if ($checked -lt 8) { throw "only $checked assets checked; the release is incomplete" }
+          if ($checked -lt 13) { throw "only $checked assets checked; the release is incomplete" }
           "checked $checked assets"
 
       # The notice and the SBOM must describe the release, not just exist. One platform runs
@@ -358,15 +399,19 @@ jobs:
 
       - name: Install and run the .deb (Linux)
         if: runner.os == 'Linux'
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          docker run --rm -v "$PWD:/w:ro" ubuntu:24.04 \
-            bash -c 'bash /w/packaging/linux/smoke-deb.sh /w/dist/*.deb /w/engine/data'
+          docker run --rm -v "$PWD:/w:ro" -e TAG ubuntu:24.04 \
+            bash -c 'bash /w/packaging/linux/smoke-deb.sh "/w/dist/alphashape-${TAG}-linux-amd64.deb" /w/engine/data'
 
       - name: Run the AppImage (Linux)
         if: runner.os == 'Linux'
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          docker run --rm -v "$PWD:/w:ro" ubuntu:24.04 \
-            bash -c 'bash /w/packaging/linux/smoke-appimage.sh /w/dist/*.AppImage /w/engine/data'
+          docker run --rm -v "$PWD:/w:ro" -e TAG ubuntu:24.04 \
+            bash -c 'bash /w/packaging/linux/smoke-appimage.sh "/w/dist/alphashape-${TAG}-linux-x86_64.AppImage" /w/engine/data'
 
       - name: The DMG is an Apple silicon build
         if: runner.os == 'macOS'
@@ -376,9 +421,11 @@ jobs:
       - name: Python version the published module was built for (macOS)
         if: runner.os == 'macOS'
         id: py
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
           mnt="$(mktemp -d)"
-          hdiutil attach dist/*.dmg -mountpoint "$mnt" -nobrowse -readonly
+          hdiutil attach "dist/alphashape-${TAG}-macos-arm64.dmg" -mountpoint "$mnt" -nobrowse -readonly
           so="$(ls "$mnt"/alphashape.app/Contents/Resources/python/*.so)"
           hdiutil detach "$mnt"
           echo "version=$(basename "$so" | sed -E 's/.*cpython-3([0-9]+)-darwin.*/3.\1/')" >> "$GITHUB_OUTPUT"
@@ -395,7 +442,9 @@ jobs:
 
       - name: Install and run from the DMG (macOS)
         if: runner.os == 'macOS'
-        run: packaging/macos/smoke-app.sh dist/*.dmg engine/data
+        env:
+          TAG: ${{ inputs.tag }}
+        run: packaging/macos/smoke-app.sh "dist/alphashape-${TAG}-macos-arm64.dmg" engine/data
 
       # The Python ABI the module was built for is read out of the installer's own payload
       # rather than from a build artifact, so the check follows the published file.
@@ -403,6 +452,8 @@ jobs:
         if: runner.os == 'Windows'
         id: abi
         shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
           $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
           if (-not $sevenZip) {
@@ -415,7 +466,7 @@ jobs:
           # -slt prints one "Path = ..." line per payload entry, relative to the install root.
           # 7-Zip emits the platform separator there, so the backslashes are normalised before
           # matching -- the same normalisation the build job's payload audit does.
-          $installer = (Get-ChildItem dist -Filter *.exe | Select-Object -First 1).FullName
+          $installer = (Resolve-Path "dist/alphashape-$env:TAG-windows-x86_64.exe").Path
           $paths = & $sevenZip l -slt $installer | ForEach-Object {
             if ($_ -match '^Path = (.*)$') { $Matches[1].Replace('\', '/') }
           }
@@ -438,8 +489,10 @@ jobs:
       - name: Install, run and uninstall (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
         run: |
-          $installer = (Get-ChildItem dist -Filter *.exe | Select-Object -First 1).FullName
+          $installer = (Resolve-Path "dist/alphashape-$env:TAG-windows-x86_64.exe").Path
           packaging/windows/smoke.ps1 -Installer $installer -PythonVersion "${{ steps.abi.outputs.minor }}"
 
   # The draft becomes a published release only after every verify job has passed, so the

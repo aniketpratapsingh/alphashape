@@ -141,9 +141,13 @@ Target host_target() {
 }
 
 const Asset* choose_asset(const Release& release, const Target& target) {
+    // Releases also carry version-less copies ("alphashape-macos-arm64.dmg", for the
+    // releases/latest/download links). They end in the same suffix, so they are skipped:
+    // the updater always takes the versioned asset.
     auto pick = [&release](std::string_view suffix) -> const Asset* {
+        const std::string versionless = "alphashape" + std::string(suffix);
         for (const Asset& asset : release.assets) {
-            if (ends_with(asset.name, suffix)) {
+            if (ends_with(asset.name, suffix) && asset.name != versionless) {
                 return &asset;
             }
         }
