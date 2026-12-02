@@ -19,6 +19,12 @@ All notable changes to alphashape are recorded here. The format follows
   rebuilds the affected maps. New `mask::depth_mask_removal` is the meshing
   hook that drops a camera's depth samples for voxels seen through masked
   pixels.
+- **Vignetting estimation (`EstimateVignetting`).** Fits a sensor's lens
+  falloff from three or more of its photos (radial polynomial up to degree 3,
+  or a bivariate polynomial for decentred lenses through the C++ API), stores it
+  on the sensor in the project file and exposes it read-only as
+  `Sensor.vignetting`. A correction hook, `apply_vignetting`, exists but no
+  output applies it yet.
 
 - **Mask editing core.** Masks now record how they were made (`kind`, `source`),
   a cached `coverage` fraction and an edit `revision`, all persisted in the
