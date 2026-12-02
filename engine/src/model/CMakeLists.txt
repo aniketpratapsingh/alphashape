@@ -6,6 +6,7 @@ add_library(alphashape_model STATIC
     camera/calibration.cpp
     camera/film.cpp
     camera/film_geometry.cpp
+    camera/vignetting.cpp
     geo/geodesy.cpp
     mesh/marching_tetrahedra.cpp
     mesh/mesh_ops.cpp
