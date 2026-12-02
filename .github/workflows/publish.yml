@@ -169,6 +169,14 @@ jobs:
           cat SHA256SUMS
           echo "checksummed $(wc -l < SHA256SUMS) assets"
 
+      - name: No unassembled changelog fragments
+        run: |
+          python3 -I tools/release/assemble_changelog.py --check
+          if [ -n "$(find changelog.d -maxdepth 1 -name '*.md' ! -iname README.md)" ]; then
+            echo "::error::changelog.d/ still has fragments; run tools/release/assemble_changelog.py before tagging"
+            exit 1
+          fi
+
       - name: Release notes
         env:
           TAG: ${{ inputs.tag }}

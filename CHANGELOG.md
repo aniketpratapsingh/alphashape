@@ -8,17 +8,13 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Added
 
-- **Mask generation (`GenerateMasks`).** Builds per-camera masks from a photo's
-  alpha channel (`alpha`), a mask file per photo (`file`, with `{filename}`,
-  `{camera_label}` and `{index}` in the template, bilinear resample, threshold
-  128), the backdrop colour (`background`, corner median or a given colour, with
-  a Euclidean `tolerance`) or the silhouette and depth band of a model
-  (`model`). `operation` replaces, unions, intersects or subtracts from the
-  existing masks and `fix_coverage` closes small holes. Adds the alpha-preserving
-  `read_image_rgba` decode, a perspective z-buffer (`render_depth` and
-  `render_mask`) and a Workflow menu entry. The `ai` and `defocus` modes are not
-  available yet.
-
+- **Masks in feature detection and matching.** `MatchPhotos` and
+  `DetectFeatures` take `apply_masks` (default true): keypoints on masked-out
+  pixels are dropped before descriptors are built, a camera that is at least
+  99 % masked is skipped and one at 90 % or more logs a warning. `MatchPhotos`
+  also takes `filter_mask` (default false), which drops matches whose keypoint
+  lies within 2 px of a mask boundary. Per-stage switches are read from chunk
+  meta `masks/apply/<stage>` (`MaskApplication`).
 - **ConvertImages: undistorted and colour-corrected copies.** Writes each
   photo as `{stem}.{ext}` in a destination directory (`tif`, `png`, `jpg`,
   `bmp` or `tga`; `exr` is refused with a clear message), resampled through the
@@ -57,6 +53,13 @@ All notable changes to alphashape are recorded here. The format follows
   The result is bit-identical for any thread count. Available as
   `Chunk.analyzeImages(cameras=None)`, in the Workflow menu, and as a tooltip
   line in the Photos pane.
+
+### Fixed
+
+- **ConvertImages undistortion no longer leaves black slivers.** The focal
+  length search now checks the whole border of the undistorted frame, not only
+  its four corners, so pincushion lenses and off-centre principal points keep
+  every edge pixel inside the source.
 
 ## [0.3.0] - 2026-12-02
 
