@@ -411,3 +411,5 @@ The reader is strict about elements inside `<chunk>`: an unknown element is a
 warning in `ReadReport`. Every element the writer emits is understood by the
 reader (the vocabulary tests load the fixture back and require a warning-free
 round-trip), so there is no write-only element.
+
+Chunk meta keys `masks/apply/matching`, `masks/apply/depth_maps`, `masks/apply/mesh`, `masks/apply/texture` and `masks/apply/ortho` ("1"/"0") say which stages honour the chunk's masks; an absent key takes the stage default (all on except `mesh`). They are ordinary `property` entries, so no element or attribute is added.

@@ -23,9 +23,16 @@ Thanks for your interest. Bug reports, test datasets, fixes and features are all
 1. Fork, create a branch, make focused commits (`Area: summary`, imperative mood, no emojis).
 2. Build and test locally (see `README.md` / `engine/TESTING.md`), then run
    `tools/check_repo_hygiene.sh`.
-3. Open a pull request against `main`. CI must be green (the single required check is **CI OK**).
-4. Sign off your commits (`git commit -s`) to certify the
+3. Add a changelog fragment, `changelog.d/<short-slug>.md` (format in `changelog.d/README.md`), for any
+   user-visible change. Do **not** edit `CHANGELOG.md` directly; fragments keep concurrent pull
+   requests from conflicting.
+4. Open a pull request against `main`. CI must be green (the single required check is **CI OK**).
+5. Sign off your commits (`git commit -s`) to certify the
    [Developer Certificate of Origin](https://developercertificate.org/).
+
+Release prep: run `python3 -I tools/release/assemble_changelog.py` before dating the
+`## [Unreleased]` section of `CHANGELOG.md`. It folds the fragments in and deletes them; the
+release workflow refuses a tag while fragments remain.
 
 Never commit datasets, build trees, SDKs (`tools/` except scripts) or project files (`*.psx`, `*.files/`).
 
