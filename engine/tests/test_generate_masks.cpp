@@ -252,7 +252,10 @@ Mesh make_sphere(const Eigen::Vector3d& centre, double radius, int subdivisions)
         const Eigen::Vector3d& a = mesh.vertices[static_cast<std::size_t>(f[0])];
         const Eigen::Vector3d& b = mesh.vertices[static_cast<std::size_t>(f[1])];
         const Eigen::Vector3d& c = mesh.vertices[static_cast<std::size_t>(f[2])];
-        if ((b - a).cross(c - a).dot(a + b + c) < 0.0) std::swap(f[1], f[2]);
+        const Eigen::Vector3d e1 = b - a;
+        const Eigen::Vector3d e2 = c - a;
+        const Eigen::Vector3d centroid = a + b + c;
+        if (e1.cross(e2).dot(centroid) < 0.0) std::swap(f[1], f[2]);
     }
     for (auto& v : mesh.vertices) v = centre + radius * v;
     mesh.faces = std::move(faces);

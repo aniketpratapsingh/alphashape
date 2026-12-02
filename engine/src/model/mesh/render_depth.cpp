@@ -132,7 +132,9 @@ GeoRaster<float> render_depth(const Mesh& mesh, const Calibration& calibration,
         const Eigen::Vector3d& a = cam[i0];
         const Eigen::Vector3d& b = cam[i1];
         const Eigen::Vector3d& c = cam[i2];
-        const Eigen::Vector3d normal = (b - a).cross(c - a);
+        const Eigen::Vector3d edge1 = b - a;
+        const Eigen::Vector3d edge2 = c - a;
+        const Eigen::Vector3d normal = edge1.cross(edge2);
         // The normal points out of the surface; the camera sees the face when it
         // points toward the origin.
         if (normal.dot(a) >= 0.0) {
