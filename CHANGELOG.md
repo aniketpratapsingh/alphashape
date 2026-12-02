@@ -19,6 +19,13 @@ All notable changes to alphashape are recorded here. The format follows
   rebuilds the affected maps. New `mask::depth_mask_removal` is the meshing
   hook that drops a camera's depth samples for voxels seen through masked
   pixels.
+- **Masks in feature detection and matching.** `MatchPhotos` and
+  `DetectFeatures` take `apply_masks` (default true): keypoints on masked-out
+  pixels are dropped before descriptors are built, a camera that is at least
+  99 % masked is skipped and one at 90 % or more logs a warning. `MatchPhotos`
+  also takes `filter_mask` (default false), which drops matches whose keypoint
+  lies within 2 px of a mask boundary. Per-stage switches are read from chunk
+  meta `masks/apply/<stage>` (`MaskApplication`).
 - **ConvertImages: undistorted and colour-corrected copies.** Writes each
   photo as `{stem}.{ext}` in a destination directory (`tif`, `png`, `jpg`,
   `bmp` or `tga`; `exr` is refused with a clear message), resampled through the
