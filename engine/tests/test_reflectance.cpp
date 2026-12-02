@@ -226,7 +226,9 @@ TEST(Reflectance, SunSensorUnsupportedIsHonest) {
 
 TEST(ConvertImages, ReflectanceGainApplied) {
     Scene scene;
-    const Sheet sheet = make_sheet({100, 80, 60}, 0, 1U);
+    // The same sheet LocateOnSyntheticSheet detects (a little sensor noise on
+    // the panel, as in any real photo).
+    const Sheet sheet = make_sheet({100, 80, 60}, 3, 11U);
     scene.add_camera("sheet", sheet.image);
     const std::string csv = (scene.dir / "panel.csv").string();
     saveReflectancePanelCalibration(csv, three_band_panel());
