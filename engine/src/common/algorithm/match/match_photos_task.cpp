@@ -18,7 +18,9 @@
 #endif
 
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"
+#include "common/algorithm/mask/mask_application.hpp"
 #include "common/algorithm/match/hamming_matcher.hpp"
 #include "common/algorithm/match/preselection.hpp"
 #include "common/algorithm/match/tracks.hpp"
@@ -96,6 +98,11 @@ void MatchPhotosTask::declare_params(Params& params) const {
                     "'source' = GPS neighbours, 'sequential' = capture order."});
     params.declare({"reference_preselection_neighbors", ParamType::Int, std::int64_t{20},
                     "Neighbours per camera for reference preselection (ours: 20). Must be >= 1."});
+    params.declare({"apply_masks", ParamType::Bool, true,
+                    "Drop keypoints on masked-out pixels and skip cameras that are almost "
+                    "entirely masked (needs masks/apply/matching on)."});
+    params.declare({"filter_mask", ParamType::Bool, false,
+                    "Drop matches whose keypoint lies within 2 px of a mask boundary."});
     params.declare({"reset_matches", ParamType::Bool, false,
                     "Discard existing matches and recompute everything from scratch."});
 }
@@ -134,6 +141,8 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     const std::string mode = params.get_string("reference_preselection_mode");
     const std::int64_t neighbors = params.get_int("reference_preselection_neighbors");
     const bool reset_matches = params.get_bool("reset_matches");
+    const bool apply_masks = params.get_bool("apply_masks");
+    const bool filter_mask = params.get_bool("filter_mask");
 
     if (keypoint_limit < 0 || keypoint_limit_per_mpx < 0) {
         throw ValueError("keypoint limits must be non-negative");
@@ -180,6 +189,23 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
             throw ValueError("camera " + std::to_string(camera.id) +
                              " has a non-positive focal length");
         }
+        // A camera that is (almost) entirely masked cannot contribute: skip it.
+        if (const Mask* mask = mask::matching_mask(*chunk, camera.id, apply_masks)) {
+            const double masked = mask::masked_fraction(*mask);
+            if (masked >= mask::kSkipMaskedFraction) {
+                if (Log::enabled(LogLevel::Warn)) {
+                    log(LogLevel::Warn) << "MatchPhotos: camera " << camera.id << " ('"
+                                        << camera.label << "') is " << masked * 100.0
+                                        << " % masked; skipped";
+                }
+                continue;
+            }
+            if (masked >= mask::kWarnMaskedFraction && Log::enabled(LogLevel::Warn)) {
+                log(LogLevel::Warn) << "MatchPhotos: camera " << camera.id << " ('"
+                                    << camera.label << "') is " << masked * 100.0
+                                    << " % masked";
+            }
+        }
         camera_ids.push_back(camera.id);
         sensor_of[camera.id] = &sensor;
         camera_by_id[camera.id] = &camera;
@@ -224,7 +250,8 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                 try {
                     results[static_cast<std::size_t>(i)] = detect_keypoints_for_frame(
                         document, *chunk, *frame_of.at(id), keypoint_limit,
-                        keypoint_limit_per_mpx);
+                        keypoint_limit_per_mpx, 0.0,
+                        mask::matching_mask(*chunk, id, apply_masks));
                 } catch (const std::exception& e) {
                     errors[static_cast<std::size_t>(i)] =
                         "camera " + std::to_string(id) + ": " + e.what();
@@ -347,13 +374,41 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         continue;
                     }
 
+                    // filter_mask: a keypoint within 2 px of a mask edge is
+                    // unreliable (the edge itself is a strong, view-dependent
+                    // feature), so either end of a match there drops it.
+                    const Mask* mask_a =
+                        filter_mask ? mask::matching_mask(*chunk, pair.a, apply_masks) : nullptr;
+                    const Mask* mask_b =
+                        filter_mask ? mask::matching_mask(*chunk, pair.b, apply_masks) : nullptr;
+                    const Frame& frame_a = *frame_of.at(pair.a);
+                    const Frame& frame_b = *frame_of.at(pair.b);
+
                     PairMatches result;
                     result.camera_a = pair.a;
                     result.camera_b = pair.b;
                     for (std::size_t k = 0; k < putative.size(); ++k) {
-                        if (essential.inliers[k] != 0) {
-                            result.matches.push_back(putative[k]);
+                        if (essential.inliers[k] == 0) {
+                            continue;
                         }
+                        if (mask_a != nullptr) {
+                            const Keypoint& kp = set_a.keypoints[putative[k].index_a];
+                            if (mask::keypoint_near_mask_boundary(
+                                    *mask_a, kp.x, kp.y, frame_a.width(), frame_a.height())) {
+                                continue;
+                            }
+                        }
+                        if (mask_b != nullptr) {
+                            const Keypoint& kp = set_b.keypoints[putative[k].index_b];
+                            if (mask::keypoint_near_mask_boundary(
+                                    *mask_b, kp.x, kp.y, frame_b.width(), frame_b.height())) {
+                                continue;
+                            }
+                        }
+                        result.matches.push_back(putative[k]);
+                    }
+                    if (result.matches.size() < kMinPairInliers) {
+                        continue;
                     }
                     sort_pairs_matches(result.matches);  // sorted by index_a
                     matched[index] = std::move(result);

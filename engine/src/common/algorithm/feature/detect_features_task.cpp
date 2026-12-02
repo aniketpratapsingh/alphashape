@@ -16,6 +16,7 @@
 #include "base/utils/error.hpp"
 #include "common/algorithm/feature/dog_detector.hpp"
 #include "common/algorithm/feature/mldb_descriptor.hpp"
+#include "common/algorithm/mask/mask_application.hpp"
 #include "common/algorithm/match/tracks.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/frame.hpp"
@@ -37,6 +38,8 @@ void DetectFeaturesTask::declare_params(Params& params) const {
     params.declare({"fiducial_exclusion_mm", ParamType::Float, 5.0,
                     "Drop keypoints this close to a fiducial mark or to the "
                     "normalised image border on scanned-film cameras."});
+    params.declare({"apply_masks", ParamType::Bool, true,
+                    "Drop keypoints on masked-out pixels (needs masks/apply/matching on)."});
 }
 
 std::vector<Stage> DetectFeaturesTask::stages() const {
@@ -96,7 +99,8 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
                                        const Frame& frame,
                                        std::int64_t keypoint_limit,
                                        std::int64_t keypoint_limit_per_mpx,
-                                       double fiducial_exclusion_mm) {
+                                       double fiducial_exclusion_mm,
+                                       const Mask* mask) {
     if (frame.camera_id() < 0) {
         throw Error("frame '" + frame.path() + "' is not linked to a camera");
     }
@@ -169,6 +173,19 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
                 std::remove_if(detections.begin(), detections.end(), excluded),
                 detections.end());
         }
+    }
+
+    // Masked-out keypoints go before the cap, so the cap is spent on usable
+    // ones, and before the descriptors, which are only built for survivors.
+    if (mask != nullptr) {
+        detections.erase(
+            std::remove_if(detections.begin(), detections.end(),
+                           [&](const Detection& detection) {
+                               return mask::keypoint_is_masked(*mask, detection.keypoint.x,
+                                                               detection.keypoint.y, width,
+                                                               height);
+                           }),
+            detections.end());
     }
 
     // Strongest first; ties broken by position so output is deterministic
@@ -244,7 +261,9 @@ void DetectFeaturesTask::apply(Document& document, Params& params, const Progres
                     document, *chunk, *frames[idx],
                     params.get_int("keypoint_limit"),
                     params.get_int("keypoint_limit_per_mpx"),
-                    params.get_float("fiducial_exclusion_mm"));
+                    params.get_float("fiducial_exclusion_mm"),
+                    mask::matching_mask(*chunk, frames[idx]->camera_id(),
+                                        params.get_bool("apply_masks")));
             } catch (const std::exception& e) {
                 errors[idx] = "frame '" + frames[idx]->path() + "': " + e.what();
             }
