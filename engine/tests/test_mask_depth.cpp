@@ -216,11 +216,11 @@ TEST(Masks, ZNCCNormalisedByUnmaskedSamples) {
                 continue;
             }
             ++valid;
-            cheap += result.cost[p] < 0.1F ? 1 : 0;
+            cheap += result.cost[p] < 0.1F ? 1U : 0U;
             const double expected = expected_depth(fixture->scene, x, y);
             accurate += std::abs(static_cast<double>(result.depth[p]) - expected) / expected < 0.01
-                            ? 1
-                            : 0;
+                            ? 1U
+                            : 0U;
         }
     }
     ASSERT_GT(considered, 0U);
@@ -287,7 +287,7 @@ TEST(Masks, MaskedSupportFraction) {
             const std::size_t p = index_of(160, x, y);
             if (result.depth[p] > 0.0F) {
                 ++counted;
-                clean += fraction[p] < 0.5F ? 1 : 0;
+                clean += fraction[p] < 0.5F ? 1U : 0U;
             }
         }
     }
@@ -362,14 +362,14 @@ TEST(Masks, AffectsDepthMaps) {
                 const bool va = a.depths[p] > 0.0F;
                 const bool vb = b.depths[p] > 0.0F;
                 if (x < half) {
-                    excluded_changed += (va && !vb) ? 1 : 0;
-                    excluded_valid_with += vb ? 1 : 0;
+                    excluded_changed += (va && !vb) ? 1U : 0U;
+                    excluded_valid_with += vb ? 1U : 0U;
                 } else if (x >= half + 12 && va && vb) {
                     ++kept_both;
                     const double rel = std::abs(static_cast<double>(a.depths[p]) -
                                                 static_cast<double>(b.depths[p])) /
                                        static_cast<double>(a.depths[p]);
-                    kept_agree += rel < 0.02 ? 1 : 0;
+                    kept_agree += rel < 0.02 ? 1U : 0U;
                 }
             }
         }
@@ -390,7 +390,7 @@ TEST(Masks, AffectsDepthMaps) {
     // apply_masks off is the unmasked run, whatever masks the chunk holds.
     std::size_t differs = 0;
     for (std::size_t m = 0; m < plain.size(); ++m) {
-        differs += plain[m].depths == without[m].depths ? 0 : 1;
+        differs += plain[m].depths == without[m].depths ? 0U : 1U;
     }
     EXPECT_EQ(differs, 0U);
 
@@ -401,8 +401,8 @@ TEST(Masks, AffectsDepthMaps) {
     std::size_t valid_filtered = 0;
     for (std::size_t m = 0; m < with.size(); ++m) {
         for (std::size_t p = 0; p < with[m].depths.size(); ++p) {
-            valid_with += with[m].depths[p] > 0.0F ? 1 : 0;
-            valid_filtered += filtered[m].depths[p] > 0.0F ? 1 : 0;
+            valid_with += with[m].depths[p] > 0.0F ? 1U : 0U;
+            valid_filtered += filtered[m].depths[p] > 0.0F ? 1U : 0U;
             if (!(with[m].depths[p] > 0.0F)) {
                 EXPECT_FALSE(filtered[m].depths[p] > 0.0F);
             }
@@ -446,7 +446,7 @@ TEST(Masks, GpuMatchesCpuWithMask) {
         const double relative = std::abs(static_cast<double>(gpu_result.depth[p]) -
                                          static_cast<double>(cpu_result.depth[p])) /
                                 static_cast<double>(cpu_result.depth[p]);
-        within += relative < 0.01 ? 1 : 0;
+        within += relative < 0.01 ? 1U : 0U;
     }
     ASSERT_GT(both, 0U);
     std::printf("[masks gpu] jointly valid %zu, within 1%%: %.2f%%\n", both,
