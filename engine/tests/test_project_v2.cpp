@@ -349,6 +349,13 @@ Document build_full_document() {
         mask.height = 2;
         mask.invert = camera_id == 1;
         mask.data = {0, 0, 1, 1, 0, 0};
+        if (camera_id == 1) {
+            // Populate the M15 provenance attributes so the vocabulary test
+            // sees every optional one.
+            mask.kind = MaskKind::Drawn;
+            mask.source = "file";
+            mask.revision = 3;
+        }
         chunk.masks().push_back(mask);
     }
 
@@ -778,6 +785,7 @@ const std::set<std::string>& expected_attributes() {
         "matches@pairs", "matches@path",
         "tracks@count", "tracks@path", "tracks@covariance_path",
         "mask@camera_id", "mask@width", "mask@height", "mask@invert", "mask@path",
+        "mask@kind", "mask@source", "mask@coverage", "mask@revision",
         // Assets.
         "depth_maps@id", "depth_maps@label", "depth_maps@group",
         "depth_maps@enabled", "depth_maps@active", "depth_maps@count",

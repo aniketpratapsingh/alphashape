@@ -287,6 +287,10 @@ element; a payload attribute is only emitted when the slot holds a payload.
 | `mask` | `height` | int | always | mask height |
 | `mask` | `path` | string | always | mask entry |
 | `mask` | `invert` | bool | only when true | mask polarity is inverted |
+| `mask` | `kind` | string | only when not `generated` | provenance: `generated`, `imported`, `drawn` or `ai` |
+| `mask` | `source` | string | only when non-empty | generator tag (`alpha`, `file`, `background`, `model`, `ai:<model>`) |
+| `mask` | `coverage` | double | always | cached fraction of pixels with a byte >= 128; recomputed from the data when absent (older files) |
+| `mask` | `revision` | int | only when non-zero | edit counter, bumped by every mask edit |
 
 | `depth_maps` | `id` | int | always | asset id |
 | `depth_maps` | `label` | string | always | asset label |
