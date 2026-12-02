@@ -11,6 +11,7 @@ add_library(alphashape_image STATIC
     io/png_codec.cpp
     io/tiff_codec.cpp
     io/image_io.cpp
+    io/image_io_rgba.cpp
     io/exif.cpp
 )
 

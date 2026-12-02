@@ -247,7 +247,11 @@ ImageInfo tiff_info(const std::string& path) {
     return info;
 }
 
-Image tiff_decode(const std::string& path) {
+namespace {
+
+/// Shared decode. When `alpha_out` is non-null and the file stores an alpha
+/// sample, it receives width * height 8-bit alpha values (left empty otherwise).
+Image tiff_decode_impl(const std::string& path, std::vector<std::uint8_t>* alpha_out) {
     TiffOpener opener;
     TIFF* tif = opener.open(path);
     struct Close {
@@ -285,6 +289,16 @@ Image tiff_decode(const std::string& path) {
     // A TIFF colour map always holds 1 << bits_per_sample entries.
     const std::uint32_t palette_entries = 1U << layout.bits_per_sample;
 
+    const bool has_alpha =
+        (layout.model == TiffLayout::Model::Grey && layout.samples_per_pixel == 2) ||
+        (layout.model == TiffLayout::Model::Rgb && layout.samples_per_pixel == 4);
+    if (alpha_out != nullptr) {
+        alpha_out->clear();
+        if (has_alpha) {
+            alpha_out->resize(static_cast<std::size_t>(layout.width) *
+                              static_cast<std::size_t>(layout.height));
+        }
+    }
     Image image(static_cast<int>(layout.width), static_cast<int>(layout.height), out_components);
     for (std::uint32_t y = 0; y < layout.height; ++y) {
         const std::uint8_t* row =
@@ -295,6 +309,14 @@ Image tiff_decode(const std::string& path) {
             const auto sample = [&](int c) {
                 return load_sample(pixel + static_cast<std::size_t>(c) * sample_bytes, sixteen);
             };
+            if (alpha_out != nullptr && has_alpha) {
+                std::uint32_t a = sample(out_components);
+                if (sixteen) {
+                    a = (a * 255U + 32767U) / 65535U;
+                }
+                (*alpha_out)[static_cast<std::size_t>(y) * static_cast<std::size_t>(layout.width) +
+                             static_cast<std::size_t>(x)] = static_cast<std::uint8_t>(a);
+            }
             std::uint16_t out[3] = {0, 0, 0};
             if (layout.model == TiffLayout::Model::Palette) {
                 const std::uint16_t index = sample(0);
@@ -329,6 +351,14 @@ Image tiff_decode(const std::string& path) {
         }
     }
     return image;
+}
+
+}  // namespace
+
+Image tiff_decode(const std::string& path) { return tiff_decode_impl(path, nullptr); }
+
+Image tiff_decode_with_alpha(const std::string& path, std::vector<std::uint8_t>& alpha) {
+    return tiff_decode_impl(path, &alpha);
 }
 
 }  // namespace alphashape::image_detail
