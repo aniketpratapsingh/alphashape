@@ -6,6 +6,8 @@
 #include <limits>
 #include <vector>
 
+#include <Eigen/Geometry>
+
 #include "base/utils/error.hpp"
 
 namespace alphashape {
