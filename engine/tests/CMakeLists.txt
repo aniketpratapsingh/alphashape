@@ -108,6 +108,7 @@ add_executable(alphashape_tests
     test_calibrate_camera.cpp
     test_stmap.cpp
     test_vignetting.cpp
+    test_convert_images.cpp
     test_calibration_report.cpp
     test_calibration_io.cpp
     test_marker_sheet.cpp

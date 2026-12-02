@@ -67,6 +67,12 @@ Image png_decode(const std::uint8_t* data, std::size_t size);
 /// Error on an unsupported channel count or a libpng failure.
 std::vector<std::uint8_t> png_encode(const Image& image);
 
+/// As png_encode, from a tightly packed interleaved 8-bit buffer of `channels`
+/// (1, 3 or 4) samples per pixel. This is how an RGB image plus an alpha plane
+/// reaches the encoder: an Image never holds 4 channels.
+std::vector<std::uint8_t> png_encode_raw(int width, int height, int channels,
+                                         const std::uint8_t* pixels);
+
 ImageInfo tiff_info(const std::string& path);
 Image tiff_decode(const std::string& path);
 

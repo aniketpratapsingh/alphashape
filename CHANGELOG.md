@@ -19,6 +19,14 @@ All notable changes to alphashape are recorded here. The format follows
   rebuilds the affected maps. New `mask::depth_mask_removal` is the meshing
   hook that drops a camera's depth samples for voxels seen through masked
   pixels.
+- **ConvertImages: undistorted and colour-corrected copies.** Writes each
+  photo as `{stem}.{ext}` in a destination directory (`tif`, `png`, `jpg`,
+  `bmp` or `tga`; `exr` is refused with a clear message), resampled through the
+  sensor's calibration (`undistort`, new focal length found by bisection so no
+  corner falls outside the source), optionally flattened by the vignetting gain
+  (`calibrate_colors`), with the mask stored as alpha (`save_alpha`), scaled
+  (`resolution`) and logged in `convert.log`. Python: `chunk.convertImages(path=...)`.
+
 - **Vignetting estimation (`EstimateVignetting`).** Fits a sensor's lens
   falloff from three or more of its photos (radial polynomial up to degree 3,
   or a bivariate polynomial for decentred lenses through the C++ API), stores it
@@ -49,6 +57,13 @@ All notable changes to alphashape are recorded here. The format follows
   The result is bit-identical for any thread count. Available as
   `Chunk.analyzeImages(cameras=None)`, in the Workflow menu, and as a tooltip
   line in the Photos pane.
+
+### Fixed
+
+- **ConvertImages undistortion no longer leaves black slivers.** The focal
+  length search now checks the whole border of the undistorted frame, not only
+  its four corners, so pincushion lenses and off-centre principal points keep
+  every edge pixel inside the source.
 
 ## [0.3.0] - 2026-12-02
 
