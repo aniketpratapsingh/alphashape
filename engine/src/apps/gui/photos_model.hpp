@@ -122,6 +122,7 @@ public:
         BadgesRole,                       ///< QStringList: the badge texts, in BadgeKindsRole order
         BadgeKindsRole,                   ///< QVariantList of int(Badge)
         ThumbnailStateRole,               ///< int(ThumbnailState)
+        QualityRole,                      ///< double 0..1 (AnalyzeImages rank), invalid when not analysed
     };
 
     /// What the thumbnail for a row is doing.
@@ -188,6 +189,7 @@ private:
         QString path;
         bool aligned = false;
         bool enabled = false;
+        double quality = -1.0;  ///< camera meta analyze/quality; negative when absent
 
         bool operator==(const Row&) const = default;
     };
