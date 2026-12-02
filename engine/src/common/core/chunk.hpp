@@ -441,6 +441,17 @@ public:
     std::vector<Mask>& masks() { return masks_; }
     const std::vector<Mask>& masks() const { return masks_; }
 
+    /// The mask of `camera_id`, or nullptr.
+    const Mask* find_mask(std::int32_t camera_id) const;
+    Mask* find_mask(std::int32_t camera_id);
+    /// Insert or replace the mask of `mask.camera_id`, keeping `masks()` sorted.
+    /// Recomputes `coverage` and sets `revision` to one more than the larger of
+    /// the stored and the incoming revision. Throws ValueError on an invalid
+    /// bitmap.
+    void set_mask(Mask mask);
+    /// Remove a camera's mask; false when it had none.
+    bool remove_mask(std::int32_t camera_id);
+
     Shapes& shapes() { return shapes_; }
     const Shapes& shapes() const { return shapes_; }
 

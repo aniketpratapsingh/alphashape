@@ -5,8 +5,10 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "base/utils/error.hpp"
 #include "common/core/frame.hpp"
 #include "model/camera/film_geometry.hpp"
 
@@ -629,6 +631,46 @@ void Chunk::set_coordinate_system(const crs::CoordinateSystem& cs) {
     static_cast<void>(cs);
     throw Error("coordinate systems need a build with PROJ (ALPHASHAPE_USE_PROJ=ON)");
 #endif
+}
+
+const Mask* Chunk::find_mask(std::int32_t camera_id) const {
+    const auto it = std::lower_bound(
+        masks_.begin(), masks_.end(), camera_id,
+        [](const Mask& entry, std::int32_t wanted) { return entry.camera_id < wanted; });
+    return it != masks_.end() && it->camera_id == camera_id ? &*it : nullptr;
+}
+
+Mask* Chunk::find_mask(std::int32_t camera_id) {
+    return const_cast<Mask*>(std::as_const(*this).find_mask(camera_id));
+}
+
+void Chunk::set_mask(Mask mask) {
+    if (!mask.is_valid()) {
+        throw ValueError("set_mask: mask for camera " + std::to_string(mask.camera_id) +
+                         " has inconsistent dimensions");
+    }
+    mask.coverage = mask_set_fraction(mask);
+    const auto it = std::lower_bound(
+        masks_.begin(), masks_.end(), mask.camera_id,
+        [](const Mask& entry, std::int32_t wanted) { return entry.camera_id < wanted; });
+    if (it != masks_.end() && it->camera_id == mask.camera_id) {
+        mask.revision = std::max(it->revision, mask.revision) + 1;
+        *it = std::move(mask);
+    } else {
+        mask.revision += 1;
+        masks_.insert(it, std::move(mask));
+    }
+}
+
+bool Chunk::remove_mask(std::int32_t camera_id) {
+    const auto it = std::lower_bound(
+        masks_.begin(), masks_.end(), camera_id,
+        [](const Mask& entry, std::int32_t wanted) { return entry.camera_id < wanted; });
+    if (it == masks_.end() || it->camera_id != camera_id) {
+        return false;
+    }
+    masks_.erase(it);
+    return true;
 }
 
 }  // namespace alphashape

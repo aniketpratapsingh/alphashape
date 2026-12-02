@@ -904,6 +904,10 @@ py::dict mask_dict(const alphashape::Mask& mask) {
     entry[py::str("width")] = py::int_(mask.width);
     entry[py::str("height")] = py::int_(mask.height);
     entry[py::str("invert")] = py::bool_(mask.invert);
+    entry[py::str("kind")] = py::str(alphashape::mask_kind_name(mask.kind));
+    entry[py::str("source")] = py::str(mask.source);
+    entry[py::str("coverage")] = py::float_(mask.coverage);
+    entry[py::str("revision")] = py::int_(mask.revision);
     entry[py::str("data")] = py::bytes(
         reinterpret_cast<const char*>(mask.data.data()), mask.data.size());
     return entry;
