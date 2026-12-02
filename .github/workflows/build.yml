@@ -273,7 +273,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          brew install ninja ccache eigen ceres-solver proj libtiff libpng jpeg-turbo googletest \
+          brew install ninja ccache eigen ceres-solver tbb proj libtiff libpng jpeg-turbo googletest \
             pybind11 sqlite libomp molten-vk vulkan-loader vulkan-headers vulkan-tools shaderc \
             spirv-tools vulkan-validationlayers
           prefix="$(brew --prefix)"
@@ -1008,7 +1008,7 @@ jobs:
 
       - name: Install runtime dependencies
         run: |
-          brew install eigen ceres-solver proj libtiff libpng jpeg-turbo pybind11 sqlite libomp \
+          brew install eigen ceres-solver tbb proj libtiff libpng jpeg-turbo pybind11 sqlite libomp \
             molten-vk vulkan-loader vulkan-headers vulkan-tools vulkan-validationlayers
 
       # Same pin as the build job: the ctest entries run a Python that must match
