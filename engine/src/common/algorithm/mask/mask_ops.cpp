@@ -288,11 +288,22 @@ Mask relax_coverage(const Mask& mask, int max_radius_pixels) {
         unset_after[i] = static_cast<std::uint8_t>(to_set[i] > limit ? 1 : 0);
     }
     // Erode the dilation: keep a pixel only when no unset pixel lies within
-    // the radius. The bitmap border is not a source, so it never erodes.
+    // the radius. Outside the bitmap counts as unset (a standard closing on a
+    // zero-padded image), so a dilation that reaches the border, or covers the
+    // whole bitmap, is eroded back instead of filling to the edge. Set pixels
+    // are always kept, so a subject touching the border is never cut.
     const std::vector<std::int32_t> to_unset = chamfer_distance(unset_after, width, height);
-    for (std::size_t i = 0; i < set.size(); ++i) {
-        const bool closed = to_unset[i] > limit;
-        result.data[i] = static_cast<std::uint8_t>((set[i] != 0 || closed) ? 255 : 0);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+                                  static_cast<std::size_t>(x);
+            // Chamfer distance to the nearest pixel outside the bitmap: an
+            // axis-aligned path is never longer than a diagonal one.
+            const std::int32_t to_outside =
+                3 * std::min(std::min(x + 1, width - x), std::min(y + 1, height - y));
+            const bool closed = std::min(to_unset[i], to_outside) > limit;
+            result.data[i] = static_cast<std::uint8_t>((set[i] != 0 || closed) ? 255 : 0);
+        }
     }
     return result;
 }

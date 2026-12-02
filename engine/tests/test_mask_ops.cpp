@@ -280,6 +280,29 @@ TEST(MaskOps, RelaxClosesHoles) {
     EXPECT_THROW(mask::relax_coverage(big_gap, -2), ValueError);
 }
 
+TEST(MaskOps, RelaxCoverageDoesNotFloodToTheBorder) {
+    // A blob in a bitmap smaller than the closing radius: the dilation covers
+    // everything, and only the padded outside erodes it back.
+    Mask small = make_mask(0, 40, 30);
+    for (int y = 10; y < 20; ++y) {
+        for (int x = 5; x < 15; ++x) {
+            small.data[static_cast<std::size_t>(y) * 40U + static_cast<std::size_t>(x)] = 255;
+        }
+    }
+    EXPECT_EQ(mask::relax_coverage(small).data, small.data);
+    // A blob near one edge of a large bitmap is not joined to that edge.
+    Mask edge = make_mask(0, 200, 200);
+    for (int y = 90; y < 110; ++y) {
+        for (int x = 20; x < 40; ++x) {
+            edge.data[static_cast<std::size_t>(y) * 200U + static_cast<std::size_t>(x)] = 255;
+        }
+    }
+    const Mask closed = mask::relax_coverage(edge, 16);
+    for (std::size_t x = 0; x < 20; ++x) {
+        EXPECT_EQ(closed.data[100U * 200U + x], 0) << "x " << x;
+    }
+}
+
 TEST(MaskOps, PerfTwentyMegapixel) {
     if (!test::perf_asserts_enabled()) {
         GTEST_SKIP() << "ALPHASHAPE_PERF_ASSERTS=0";
