@@ -272,8 +272,9 @@ PythonHost::~PythonHost() = default;
 bool PythonHost::compiled_in() { return false; }
 
 std::string PythonHost::unavailable_reason() {
-    return "Python scripting is not available in this build: it was built without the Python "
-           "bindings (ALPHASHAPE_BUILD_PYTHON=OFF) or no embeddable Python was found.";
+    return "This build has no embedded Python. Packaged releases leave it out so the app does not "
+           "depend on a Python installation; build from source with "
+           "-DALPHASHAPE_GUI_EMBED_PYTHON=ON to use the console.";
 }
 
 bool PythonHost::started() const { return false; }

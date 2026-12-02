@@ -53,8 +53,14 @@ target_link_libraries(alphashape_gui_lib
 # pybind11; without them (or with -DALPHASHAPE_BUILD_PYTHON=OFF) the host compiles to a stub and
 # the Python tab shows why it is disabled. Windows is left out for now: an embedded interpreter
 # makes the executable depend on the python3 DLL being present at start-up.
+#
+# ALPHASHAPE_GUI_EMBED_PYTHON is ON for development and CI builds (so the Console and Scripting
+# tests run) and OFF for every packaged build: an embedded interpreter makes the GUI depend on
+# the build machine's libpython, and a release must start on a machine with a different Python
+# or none. The packaging configure steps in .github/workflows/build.yml set it OFF.
+option(ALPHASHAPE_GUI_EMBED_PYTHON "Embed a Python interpreter in the GUI (console, -r/--gui)" ON)
 set(ALPHASHAPE_GUI_HAS_PYTHON OFF)
-if(ALPHASHAPE_BUILD_PYTHON AND NOT WIN32)
+if(ALPHASHAPE_GUI_EMBED_PYTHON AND ALPHASHAPE_BUILD_PYTHON AND NOT WIN32)
     set(PYBIND11_FINDPYTHON ON)
     find_package(Python3 COMPONENTS Interpreter Development.Module Development.Embed QUIET)
     if(Python3_Development.Embed_FOUND)
@@ -77,7 +83,7 @@ if(ALPHASHAPE_GUI_HAS_PYTHON)
     target_link_libraries(alphashape_gui_lib PUBLIC alphashape_python_bindings pybind11::embed)
     message(STATUS "  gui python ........ embedded Python ${Python3_VERSION}")
 else()
-    message(STATUS "  gui python ........ off (console shows a disabled Python tab)")
+    message(STATUS "  gui python ........ off (ALPHASHAPE_GUI_EMBED_PYTHON / ALPHASHAPE_BUILD_PYTHON off, Windows, or no embeddable Python)")
 endif()
 
 # The Reference pane renders the reference table, which is built only with the

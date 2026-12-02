@@ -1681,3 +1681,17 @@ close-out (WP-12.12). The engine guide is
 - **Old masks get a recomputed coverage.** A project saved before the
   `coverage` attribute existed loads with `kind` generated, no source,
   revision 0 and coverage recomputed from the pixels (not left at 0).
+
+## M14 — Python console (WP-14.19)
+
+- **Packaged builds have no Python console.** The console and `-r` / `--gui` need an
+  interpreter embedded in `alphashape-gui`, which would make the app depend on the build
+  machine's libpython. Every packaged build (DMG, AppImage, .deb, Windows installer) is
+  configured with `-DALPHASHAPE_GUI_EMBED_PYTHON=OFF`, so the Python tab is disabled with the
+  reason "This build has no embedded Python". Development builds default to ON. Windows
+  builds never embed Python for now. The `alphashape` module for an installed Python is
+  unaffected.
+- Scripts and console commands run on the GUI thread, so a long loop freezes the window until
+  it ends; queue engine work with `alphashape.application().enqueue_task(...)`. Edits a script
+  makes directly on the document clear the undo history, and panes refresh only on the next
+  task or document event.
