@@ -148,3 +148,15 @@ target_sources(alphashape_algorithms PRIVATE
     reference/markers_io.cpp
     reference/import_markers_task.cpp
     reference/export_markers_task.cpp)
+
+# WP-15.6: ONNX Runtime is loaded at run time (dlopen / LoadLibrary), never linked,
+# so this adds no dependency: a machine without the library simply reports the AI
+# features as unavailable. The tools/onnxruntime tree is one of the places the
+# loader looks for a private copy.
+if(ALPHASHAPE_BUILD_ML)
+    target_sources(alphashape_algorithms PRIVATE
+        ml/onnx_loader.cpp
+        ml/onnx_session.cpp)
+    target_compile_definitions(alphashape_algorithms PRIVATE
+        "ALPHASHAPE_ML_TOOLS_DIR=\"${PROJECT_SOURCE_DIR}/../tools/onnxruntime\"")
+endif()

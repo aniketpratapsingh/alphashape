@@ -114,6 +114,12 @@ add_executable(alphashape_tests
     test_gpu.cpp
 )
 
+# WP-15.6: the ONNX Runtime wrapper tests (the library itself is dlopen'd, so they
+# build everywhere and skip the model test when it is absent).
+if(ALPHASHAPE_BUILD_ML)
+    target_sources(alphashape_tests PRIVATE test_onnx_session.cpp)
+endif()
+
 # M12: the PROJ-backed CRS suites only exist when PROJ is enabled (the CMake
 # option gates the library, so the tests would have nothing to link).
 if(ALPHASHAPE_USE_PROJ)
