@@ -21,6 +21,7 @@ namespace alphashape {
 
 class Chunk;
 class Frame;
+struct Mask;
 
 class DetectFeaturesTask : public AbstractTask {
 public:
@@ -44,11 +45,17 @@ public:
 /// layout fiducial or of the normalised image border are dropped: fiducial
 /// marks sit at identical positions in every frame and would otherwise match
 /// with zero parallax and poison the adjustment.
+///
+/// `mask`, when non-null, drops every keypoint on a masked-out pixel before the
+/// cap and before descriptors are computed (WP-15.2): the image is decoded once
+/// and masked descriptors are never built. The caller resolves whether masks
+/// apply (see mask::matching_mask).
 KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& chunk,
                                        const Frame& frame,
                                        std::int64_t keypoint_limit,
                                        std::int64_t keypoint_limit_per_mpx,
-                                       double fiducial_exclusion_mm = 0.0);
+                                       double fiducial_exclusion_mm = 0.0,
+                                       const Mask* mask = nullptr);
 
 /// Peak bytes one image's detection holds per image pixel, from the buffers
 /// detect_keypoints_for_frame keeps alive at once: the float luminance (4), the
