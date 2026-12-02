@@ -47,6 +47,13 @@ All notable changes to alphashape are recorded here. The format follows
   `Chunk.analyzeImages(cameras=None)`, in the Workflow menu, and as a tooltip
   line in the Photos pane.
 
+### Fixed
+
+- **ConvertImages undistortion no longer leaves black slivers.** The focal
+  length search now checks the whole border of the undistorted frame, not only
+  its four corners, so pincushion lenses and off-centre principal points keep
+  every edge pixel inside the source.
+
 ## [0.3.0] - 2026-12-02
 
 ### Changed
