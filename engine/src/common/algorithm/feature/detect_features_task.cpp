@@ -181,8 +181,8 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
         detections.erase(
             std::remove_if(detections.begin(), detections.end(),
                            [&](const Detection& detection) {
-                               return mask::keypoint_is_masked(*mask, detection.keypoint.x,
-                                                               detection.keypoint.y, width,
+                               return mask::keypoint_is_masked(*mask, static_cast<double>(detection.keypoint.x),
+                                                               static_cast<double>(detection.keypoint.y), width,
                                                                height);
                            }),
             detections.end());

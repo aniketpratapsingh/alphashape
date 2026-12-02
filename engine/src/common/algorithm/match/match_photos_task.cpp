@@ -394,14 +394,14 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         if (mask_a != nullptr) {
                             const Keypoint& kp = set_a.keypoints[putative[k].index_a];
                             if (mask::keypoint_near_mask_boundary(
-                                    *mask_a, kp.x, kp.y, frame_a.width(), frame_a.height())) {
+                                    *mask_a, static_cast<double>(kp.x), static_cast<double>(kp.y), frame_a.width(), frame_a.height())) {
                                 continue;
                             }
                         }
                         if (mask_b != nullptr) {
                             const Keypoint& kp = set_b.keypoints[putative[k].index_b];
                             if (mask::keypoint_near_mask_boundary(
-                                    *mask_b, kp.x, kp.y, frame_b.width(), frame_b.height())) {
+                                    *mask_b, static_cast<double>(kp.x), static_cast<double>(kp.y), frame_b.width(), frame_b.height())) {
                                 continue;
                             }
                         }

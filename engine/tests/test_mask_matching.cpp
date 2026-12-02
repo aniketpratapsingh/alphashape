@@ -103,7 +103,7 @@ TEST(Masks, AffectsMatching) {
         ASSERT_NE(mask, nullptr);
         for (const Keypoint& kp : set.keypoints) {
             ++retained;
-            if (!mask::keypoint_is_masked(*mask, kp.x, kp.y, kWidth, kHeight)) ++inside;
+            if (!mask::keypoint_is_masked(*mask, static_cast<double>(kp.x), static_cast<double>(kp.y), kWidth, kHeight)) ++inside;
         }
     }
     ASSERT_GT(retained, 0U);
@@ -175,10 +175,10 @@ TEST(Masks, FlagsRespected) {
         for (const KeypointMatch& m : pair.matches) {
             const Keypoint& ka = set_a.keypoints[m.index_a];
             const Keypoint& kb = set_b.keypoints[m.index_b];
-            EXPECT_FALSE(mask::keypoint_near_mask_boundary(*chunk.find_mask(pair.camera_a), ka.x,
-                                                           ka.y, kWidth, kHeight));
-            EXPECT_FALSE(mask::keypoint_near_mask_boundary(*chunk.find_mask(pair.camera_b), kb.x,
-                                                           kb.y, kWidth, kHeight));
+            EXPECT_FALSE(mask::keypoint_near_mask_boundary(*chunk.find_mask(pair.camera_a), static_cast<double>(ka.x),
+                                                           static_cast<double>(ka.y), kWidth, kHeight));
+            EXPECT_FALSE(mask::keypoint_near_mask_boundary(*chunk.find_mask(pair.camera_b), static_cast<double>(kb.x),
+                                                           static_cast<double>(kb.y), kWidth, kHeight));
         }
     }
 }
