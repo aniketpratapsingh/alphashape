@@ -30,6 +30,7 @@ struct CheckResult;
 class ExportController;
 class GuiApp;
 class LogPane;
+class ConsolePane;
 class PhotoView;
 class PhotosPane;
 class PropertiesPane;
@@ -121,6 +122,9 @@ public:
     void reset_layout();
 
     QDockWidget* dock(const QString& object_name) const;
+
+    /// The Console dock's pane (the Python prompt). `--gui -r script.py` runs its script here.
+    ConsolePane* console_pane() const { return console_pane_; }
     /// The Workflow menu's controller (task actions and their hooks).
     WorkflowController& workflow() { return *workflow_; }
     /// The File > Export submenu's controller.
@@ -225,6 +229,7 @@ private:
 #endif
     QDockWidget* photos_dock_ = nullptr;
     QDockWidget* log_dock_ = nullptr;
+    QDockWidget* console_dock_ = nullptr;
     QStackedWidget* stack_ = nullptr;   ///< central area: viewport / start screen
     QTabWidget* central_tabs_ = nullptr;  ///< page 0 of the stack: Model / Photo
     ViewportWidget* viewport_ = nullptr;
@@ -238,6 +243,7 @@ private:
 #endif
     PhotosPane* photos_pane_ = nullptr;
     LogPane* log_pane_ = nullptr;
+    ConsolePane* console_pane_ = nullptr;
     WorkflowController* workflow_ = nullptr;
     ExportController* export_controller_ = nullptr;
     QLabel* jobs_label_ = nullptr;          ///< stage / idle text ("status.jobs")

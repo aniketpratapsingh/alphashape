@@ -40,6 +40,7 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include "app_backend.hpp"
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/calibration/calibration_io.hpp"
@@ -375,21 +376,15 @@ void clear_document_history(py::object document) {
 }  // namespace
 std::shared_ptr<alphashape::UndoStack> document_undo_stack(py::object document);
 
-/// Run a task by name with keyword arguments bound against its declared schema.
-/// Shared by Document.run_task and the Chunk convenience methods (buildDem,
-/// buildOrthomosaic, ...) so the two cannot drift.
-void run_task_kwargs(py::object document, const std::string& name, py::kwargs kwargs) {
-    alphashape::Document& d = document.cast<alphashape::Document&>();
-    alphashape::TaskRegistry& registry = alphashape::builtin_registry();
-    // Throws UnsupportedTaskError (mapped) for an unknown task.
-    const alphashape::TaskEntry& entry = registry.require(name);
+/// Bind Python keyword arguments by NAME against the declared schema of task `name`. Throws
+/// UnsupportedTaskError (mapped) for an unknown task and InvalidArgumentError for an unknown
+/// keyword. All Python objects are touched here, with the GIL held.
+alphashape::Params bind_task_params(const std::string& name, const py::kwargs& kwargs) {
+    const alphashape::TaskEntry& entry = alphashape::builtin_registry().require(name);
     alphashape::Params params = alphashape::make_params(entry);
     // Hold the schema copy for the whole binding loop: the ParamSpec pointers
     // below point into it.
     const std::vector<alphashape::ParamSpec> specs = entry.schema.specs();
-
-    // Bind every keyword by NAME against the declared schema. All Python
-    // objects are touched here, with the GIL held.
     for (auto item : kwargs) {
         const std::string key = py::cast<std::string>(item.first);
         const alphashape::ParamSpec* spec = find_spec(specs, key);
@@ -398,6 +393,16 @@ void run_task_kwargs(py::object document, const std::string& name, py::kwargs kw
         }
         params.set(key, to_param_value(*spec, item.second));
     }
+    return params;
+}
+
+/// Run a task by name with keyword arguments bound against its declared schema.
+/// Shared by Document.run_task and the Chunk convenience methods (buildDem,
+/// buildOrthomosaic, ...) so the two cannot drift.
+void run_task_kwargs(py::object document, const std::string& name, py::kwargs kwargs) {
+    alphashape::Document& d = document.cast<alphashape::Document&>();
+    alphashape::TaskRegistry& registry = alphashape::builtin_registry();
+    alphashape::Params params = bind_task_params(name, kwargs);
 
     // Release the GIL: the task computes in C++ and may parallelise across
     // frames. The empty Progress guarantees no worker thread ever calls back
@@ -1067,7 +1072,7 @@ alphashape::crs::CoordinateSystem coordinate_system_from_name(const std::string&
 
 }  // namespace
 
-PYBIND11_MODULE(alphashape, m) {
+void alphashape_python_bind_module(py::module_& m) {
     m.doc() = "Python bindings for the alphashape photogrammetry engine.";
 
     // -- exception types -----------------------------------------------------
@@ -1086,6 +1091,92 @@ PYBIND11_MODULE(alphashape, m) {
     g_project = py_project.ptr();
 
     py::register_exception_translator(&translate_alphashape);
+
+    // -- Application ---------------------------------------------------------
+    // The running front end, as scripts see it: `alphashape.application()`. The handle itself is
+    // stateless; everything but `version` goes through the ApplicationBackend the GUI registers
+    // while its window exists (app_backend.hpp), and raises alphashape.Error without one.
+    struct ApplicationHandle {};
+    auto require_backend = [](const char* what) -> alphashape::python::ApplicationBackend& {
+        alphashape::python::ApplicationBackend* backend = alphashape::python::application_backend();
+        if (backend == nullptr) {
+            throw alphashape::Error(std::string("Application.") + what +
+                                    " needs the alphashape GUI, and no GUI is running");
+        }
+        return *backend;
+    };
+    py::class_<ApplicationHandle>(m, "Application",
+                                  "The running alphashape application (see alphashape.application()). "
+                                  "Only `version` and `gui_running` work outside the GUI; every other "
+                                  "member raises alphashape.Error when no GUI is running.")
+        .def_property_readonly("version",
+                               [](const ApplicationHandle&) {
+                                   alphashape::python::ApplicationBackend* backend =
+                                       alphashape::python::application_backend();
+                                   return backend != nullptr ? backend->version()
+                                                             : alphashape::python::module_version();
+                               })
+        .def_property_readonly("gui_running",
+                               [](const ApplicationHandle&) {
+                                   return alphashape::python::application_backend() != nullptr;
+                               })
+        .def_property_readonly(
+            "document",
+            [require_backend](const ApplicationHandle&) {
+                return require_backend("document").document();
+            },
+            "The project the GUI has open (the same Document the windows edit).")
+        .def_property_readonly(
+            "chunk",
+            [require_backend](const ApplicationHandle&) -> py::object {
+                std::shared_ptr<Document> doc = require_backend("chunk").document();
+                Chunk* active = doc->active_chunk();
+                if (active == nullptr) {
+                    return py::none();
+                }
+                for (auto& candidate : doc->workspace().chunks()) {
+                    if (candidate.get() == active) {
+                        return attach_document(py::cast(doc), candidate);
+                    }
+                }
+                return py::none();
+            },
+            "The active chunk of the open project, or None.")
+        .def(
+            "enqueue_task",
+            [require_backend](const ApplicationHandle&, const std::string& name,
+                              py::kwargs kwargs) {
+                alphashape::python::ApplicationBackend& backend = require_backend("enqueue_task");
+                // Bound with the GIL held, exactly as Document.run_task binds its keywords.
+                alphashape::Params params = bind_task_params(name, kwargs);
+                std::int32_t chunk_id = -1;
+                return backend.enqueue_task(name, std::move(params), chunk_id);
+            },
+            py::arg("name"),
+            "Queue a task on the GUI's job manager and return its job id. Keyword arguments are the "
+            "task's parameters. Returns at once; use wait_idle() to wait for the queue to drain.")
+        .def(
+            "wait_idle",
+            [require_backend](const ApplicationHandle&, int timeout_ms) {
+                alphashape::python::ApplicationBackend& backend = require_backend("wait_idle");
+                bool idle = false;
+                {
+                    // The wait pumps the GUI's event loop; the GIL stays held so no other Python
+                    // thread can run in the meantime, but no Python code can re-enter either.
+                    idle = backend.wait_idle(timeout_ms);
+                }
+                return idle;
+            },
+            py::arg("timeout_ms") = 600000,
+            "Process GUI events until no queued task is pending or running; True if idle.")
+        .def_property_readonly("busy", [require_backend](const ApplicationHandle&) {
+            return require_backend("busy").busy();
+        });
+    m.def(
+        "application", []() { return ApplicationHandle{}; },
+        "The running application (an Application). Safe to call anywhere; its GUI-only members "
+        "raise when no GUI is running.");
+    m.attr("app") = py::cast(ApplicationHandle{});
 
 #if defined(ALPHASHAPE_USE_PROJ)
     // -- CoordinateSystem (WP-12.11) -----------------------------------------

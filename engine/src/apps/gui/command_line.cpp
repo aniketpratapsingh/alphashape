@@ -17,6 +17,10 @@ constexpr const char* kUsage =
     "  --reset-settings     discard stored settings before starting\n"
     "  --no-update-check    never contact GitHub to check for updates\n"
     "  --log-level <lvl>    trace, debug, info, warn, error or off (default info)\n"
+    "  -r, --run-script <file.py>\n"
+    "                       run a Python script and exit (no window); the exit status is the\n"
+    "                       script's (0 on success, 1 when it raised)\n"
+    "  --gui                with -r: open the window and run the script in its console\n"
     "  --offscreen-smoke    build the window headlessly, print \"gui ready\" and exit\n"
     "  --version            print the version and exit\n"
     "  --help               print this text and exit\n";
@@ -121,6 +125,20 @@ ParseResult parse_command_line(const std::vector<std::string>& args) {
                 return fail("--offscreen-smoke takes no value");
             }
             opts.offscreen_smoke = true;
+        } else if (arg == "-r" || arg == "--run-script") {
+            const auto value = take_value();
+            if (!value || value->empty()) {
+                return fail("-r needs a script path");
+            }
+            if (opts.run_script) {
+                return fail("more than one script to run");
+            }
+            opts.run_script = *value;
+        } else if (arg == "--gui") {
+            if (inline_value) {
+                return fail("--gui takes no value");
+            }
+            opts.gui = true;
         } else if (arg == "--self-test-tls") {
             // Deliberately undocumented: a packaging diagnostic, not a user
             // option (see the smoke scripts).

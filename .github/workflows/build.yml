@@ -152,6 +152,7 @@ jobs:
             -DALPHASHAPE_WARNINGS_AS_ERRORS=ON \
             "-DALPHASHAPE_VERSION_LABEL=$VERSION_LABEL" \
             -DALPHASHAPE_BUILD_GUI=ON -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            "-DALPHASHAPE_GUI_EMBED_PYTHON=${{ inputs.package && 'OFF' || 'ON' }}" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           # A missing Vulkan tool silently turns the GPU layer off; refuse that in CI.
           grep -q 'ALPHASHAPE_GPU_HAS_VULKAN 1' build/src/gpu/generated/gpu/gpu_config.hpp
@@ -325,6 +326,7 @@ jobs:
             -DALPHASHAPE_WARNINGS_AS_ERRORS=ON -DALPHASHAPE_GPU=ON \
             "-DALPHASHAPE_VERSION_LABEL=$VERSION_LABEL" \
             -DALPHASHAPE_BUILD_GUI=ON -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
+            "-DALPHASHAPE_GUI_EMBED_PYTHON=${{ inputs.package && 'OFF' || 'ON' }}" \
             "-DPython3_ROOT_DIR=$pythonLocation" -DPython3_FIND_STRATEGY=LOCATION \
             "-DPython3_EXECUTABLE=$pythonLocation/python" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -642,6 +644,7 @@ jobs:
           & $python -c "import sys; print('packaging with Python ' + sys.version.split()[0])"
           cmake -S engine -B build `
             -DALPHASHAPE_BUILD_PYTHON=ON -DALPHASHAPE_BUILD_INSTALLER=ON `
+            -DALPHASHAPE_GUI_EMBED_PYTHON=OFF `
             -DALPHASHAPE_PACKAGE_VERSION="${{ inputs.version }}" `
             "-DPython3_ROOT_DIR=$env:pythonLocation" `
             -DPython3_FIND_STRATEGY=LOCATION -DPython3_FIND_REGISTRY=NEVER `

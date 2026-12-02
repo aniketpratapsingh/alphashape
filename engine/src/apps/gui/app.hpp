@@ -4,7 +4,8 @@
 // Document that the windows edit, the UndoStack bound to that document, and the Theme.
 // The JobManager runs engine tasks on a worker thread; while it is busy, everything that would
 // replace, save or edit the document throws (the window disables those actions up front).
-// (The Python host and action host arrive with the WPs that need them.)
+// The PythonHost (the console's embedded interpreter) is created with the app but starts its
+// interpreter only on first use. (The action host arrives with the WP that needs it.)
 //
 // A QApplication must exist before a GuiApp is constructed.
 
@@ -21,6 +22,7 @@
 
 #include "apps/gui/command_line.hpp"
 #include "apps/gui/job_manager.hpp"
+#include "apps/gui/python_host.hpp"
 #include "apps/gui/theme/theme.hpp"
 #include "base/utils/log.hpp"
 #include "common/commands/command.hpp"
@@ -49,6 +51,7 @@ public:
     Document& document() { return *document_; }
     UndoStack& undo_stack() { return undo_stack_; }
     JobManager& jobs() { return jobs_; }
+    PythonHost& python_host() { return *python_host_; }
 
     /// Held exclusively by a running task; readers that run alongside jobs take it shared.
     /// Rule for GUI panes: refresh from the document only when no job is active, i.e. on
@@ -168,6 +171,7 @@ private:
     std::size_t clean_position_ = 0;
     bool force_dirty_ = false;
     bool last_dirty_ = false;
+    std::unique_ptr<PythonHost> python_host_;
 
     QStringList recent_;  ///< authoritative copy of the persisted recent-files list
     /// The command line named a project (--open, or --new with or without a path).

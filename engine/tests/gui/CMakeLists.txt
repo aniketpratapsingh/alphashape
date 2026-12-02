@@ -1,6 +1,6 @@
 # GUI tests: Theme.*, GuiShell.*, GuiApp.*, CommandLine.*, Jobs.*, TaskDialog.*, Workflow.*,
 # StartScreen.*, ExportMenu.*, MainWindow.*, WorkspaceTree.*, PhotosPane.*, PhotoView.*,
-# LogPane.*, Undo.*, ViewerCamera.* and ViewerScene.* (MainWindow on the harness in
+# LogPane.*, Console.*, Scripting.*, Undo.*, ViewerCamera.* and ViewerScene.* (MainWindow on the harness in
 # harness.hpp), plus two binaries
 # of their own: the viewport's renderer (ViewerRender.*, see below) and the Phase 1 exit check
 # (GuiPipelineEndToEnd.*, also below). Registered with ctest like the engine suite, so they run
@@ -33,6 +33,8 @@ add_executable(alphashape_gui_tests
     test_shell.cpp
     test_workspace.cpp
     test_photos_log.cpp
+    test_console.cpp
+    test_scripting.cpp
     test_photo_view.cpp
     test_viewer_camera.cpp
     test_viewer_scene.cpp)

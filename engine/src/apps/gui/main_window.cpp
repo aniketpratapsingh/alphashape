@@ -33,6 +33,7 @@
 #include "apps/gui/app.hpp"
 #include "apps/gui/drop_paths.hpp"
 #include "apps/gui/export_controller.hpp"
+#include "apps/gui/docks/console_pane.hpp"
 #include "apps/gui/log_pane.hpp"
 #include "apps/gui/marker_tools_dialogs.hpp"
 #include "apps/gui/modal_hooks.hpp"
@@ -67,7 +68,7 @@ namespace {
 constexpr const char* kGeometryKey = "window/geometry";
 constexpr const char* kStateKey = "window/state";
 /// Bump when the set of docks changes, so an old saved layout is ignored instead of misapplied.
-constexpr int kLayoutVersion = 1;
+constexpr int kLayoutVersion = 2;
 constexpr const char* kRepositoryUrl = "https://github.com/aniketpratapsingh/alphashape";
 constexpr const char* kProjectFilter = "alphashape projects (*.psx);;All files (*)";
 
@@ -305,6 +306,7 @@ void MainWindow::create_docks() {
 #endif
     photos_dock_ = make_dock(this, QStringLiteral("dock.photos"), tr("Photos"), tr("Photos"));
     log_dock_ = make_dock(this, QStringLiteral("dock.log"), tr("Log"), tr("Log"));
+    console_dock_ = make_dock(this, QStringLiteral("dock.console"), tr("Console"), tr("Console"));
 
     // The four panes replace their placeholders. The selection object is shared by all of them:
     // the tree publishes what is selected, the Properties sheet describes it, and the Photos
@@ -318,6 +320,7 @@ void MainWindow::create_docks() {
 #endif
     photos_pane_ = new PhotosPane(app_, *selection_, photos_dock_);
     log_pane_ = new LogPane(app_, log_dock_);
+    console_pane_ = new ConsolePane(app_, console_dock_);
 
     // Each pane replaces its placeholder widget (which existed so the dock had the right
     // minimum size before the pane landed).
@@ -333,6 +336,7 @@ void MainWindow::create_docks() {
 #endif
         {photos_dock_, photos_pane_},
         {log_dock_, log_pane_},
+        {console_dock_, console_pane_},
     };
     for (const Pane& pane : panes) {
         delete pane.dock->widget();
@@ -352,6 +356,7 @@ void MainWindow::apply_default_layout() {
 #endif
         {photos_dock_, Qt::BottomDockWidgetArea},
         {log_dock_, Qt::BottomDockWidgetArea},
+        {console_dock_, Qt::BottomDockWidgetArea},
     };
     for (const auto& item : placement) {
         item.dock->setFloating(false);
@@ -363,6 +368,7 @@ void MainWindow::apply_default_layout() {
 #endif
     properties_dock_->raise();
     tabifyDockWidget(photos_dock_, log_dock_);
+    tabifyDockWidget(log_dock_, console_dock_);
     photos_dock_->raise();
     resizeDocks({workspace_dock_, properties_dock_}, {268, 320}, Qt::Horizontal);
     resizeDocks({photos_dock_}, {160}, Qt::Vertical);
@@ -551,6 +557,7 @@ void MainWindow::create_actions() {
 #endif
         {photos_dock_, QStringLiteral("photos")},
         {log_dock_, QStringLiteral("log")},
+        {console_dock_, QStringLiteral("console")},
     };
     for (const auto& toggle : toggles) {
         toggle.first->toggleViewAction()->setObjectName(
@@ -606,7 +613,7 @@ void MainWindow::create_menus() {
 #if defined(ALPHASHAPE_USE_PROJ)
     docked.append(reference_dock_);
 #endif
-    docked << photos_dock_ << log_dock_;
+    docked << photos_dock_ << log_dock_ << console_dock_;
     for (QDockWidget* pane : docked) {
         view->addAction(pane->toggleViewAction());
     }
