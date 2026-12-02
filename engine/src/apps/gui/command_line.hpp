@@ -34,6 +34,12 @@ struct Options {
     /// Hidden: report the Qt TLS backends this build can load and exit. Used by
     /// the packaging smoke tests to prove that HTTPS works in the packaged app.
     bool self_test_tls = false;
+    /// -r / --run-script <path>: run a Python script. Without --gui this is headless (no window,
+    /// the process exits with the script's status); with --gui it runs in the console pane once
+    /// the window is up.
+    std::optional<std::string> run_script;
+    /// --gui: start the window (with the script, if -r was given).
+    bool gui = false;
 };
 
 struct ParseResult {

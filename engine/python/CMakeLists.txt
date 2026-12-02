@@ -13,9 +13,25 @@ set(PYBIND11_FINDPYTHON ON)
 find_package(Python3 COMPONENTS Interpreter Development.Module REQUIRED)
 find_package(pybind11 CONFIG REQUIRED)
 
-pybind11_add_module(alphashape_python bindings/module.cpp)
+# The module body is a static library so the GUI's embedded interpreter can register exactly the
+# same module (src/apps/gui/python_host.cpp). The extension module below is a thin entry point.
+add_library(alphashape_python_bindings STATIC
+    bindings/module.cpp
+    bindings/app_backend.cpp)
+target_include_directories(alphashape_python_bindings PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/bindings)
+target_link_libraries(alphashape_python_bindings
+    PUBLIC pybind11::pybind11 alphashape_algorithms alphashape_core alphashape_image)
+target_compile_definitions(alphashape_python_bindings PRIVATE
+    ALPHASHAPE_PYTHON_VERSION="${ALPHASHAPE_DISPLAY_VERSION}")
+set_target_properties(alphashape_python_bindings PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON)
+
+pybind11_add_module(alphashape_python bindings/module_entry.cpp)
 
 target_link_libraries(alphashape_python PRIVATE
+    alphashape_python_bindings
     alphashape_algorithms
     alphashape_core
     alphashape_image)

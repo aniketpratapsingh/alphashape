@@ -20,6 +20,7 @@
 
 #include "apps/gui/app.hpp"
 #include "apps/gui/command_line.hpp"
+#include "apps/gui/docks/console_pane.hpp"
 #include "apps/gui/main_window.hpp"
 #include "base/platform/console.hpp"
 #include "base/platform/env.hpp"
@@ -44,12 +45,21 @@ int main(int argc, char** argv) {
     // The smoke run must work on a machine with no display server. Only the literal flags are
     // looked for here; the real parse happens below, once Qt has removed its own options.
     bool wants_smoke = false;
+    bool wants_script = false;
+    bool wants_gui = false;
     for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        wants_script = wants_script || arg == "-r" || arg == "--run-script" ||
+                       arg.rfind("--run-script=", 0) == 0;
+        wants_gui = wants_gui || arg == "--gui";
         if (std::string_view(argv[i]) == "--offscreen-smoke" ||
             std::string_view(argv[i]) == "--self-test-tls") {
             wants_smoke = true;
         }
     }
+    // `-r script.py` without --gui is a command-line run: it never shows a window, so it needs no
+    // display server either.
+    wants_smoke = wants_smoke || (wants_script && !wants_gui);
     bool headless = false;
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
     headless = qEnvironmentVariableIsEmpty("DISPLAY") && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY");
@@ -133,8 +143,24 @@ int main(int argc, char** argv) {
 
     try {
         GuiApp app(options);
+        if (options.run_script && !options.gui) {
+            // Headless: no window, so no Application backend either (GUI-only calls raise).
+            PythonHost& host = app.python_host();
+            if (!host.available()) {
+                std::fprintf(stderr, "alphashape-gui: %s\n", PythonHost::unavailable_reason().c_str());
+                return 1;
+            }
+            const PythonHost::Output result = host.run_script(*options.run_script);
+            std::fputs(result.out.c_str(), stdout);
+            std::fflush(stdout);
+            std::fputs(result.err.c_str(), stderr);
+            return result.ok ? 0 : 1;
+        }
         MainWindow window(app);
         window.show();
+        if (options.run_script) {
+            window.console_pane()->run_script(QString::fromStdString(*options.run_script));
+        }
         if (options.offscreen_smoke) {
             QApplication::processEvents();
             std::puts("gui ready");

@@ -63,7 +63,8 @@ GuiApp::GuiApp(const Options& options, QObject* parent)
       document_(std::make_shared<Document>()),
       undo_stack_(document_.get()),
       theme_(this),
-      jobs_(*this) {
+      jobs_(*this),
+      python_host_(std::make_unique<PythonHost>(*this)) {
     qRegisterMetaType<alphashape::LogLevel>("alphashape::LogLevel");
     if (options.reset_settings) {
         settings_->clear();

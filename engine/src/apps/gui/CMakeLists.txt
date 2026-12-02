@@ -35,6 +35,8 @@ add_library(alphashape_gui_lib STATIC
     photo_view.cpp
     properties_pane.cpp
     log_pane.cpp
+    docks/console_pane.cpp
+    python_host.cpp
     viewer/camera_controller.cpp
     viewer/region_gizmo.cpp
     viewer/scene.cpp
@@ -45,6 +47,38 @@ target_include_directories(alphashape_gui_lib PUBLIC ${ALPHASHAPE_INCLUDE_DIR})
 target_link_libraries(alphashape_gui_lib
     PUBLIC Qt6::Widgets Qt6::Network alphashape_algorithms alphashape_core alphashape_update
     PRIVATE alphashape_warnings Qt6::GuiPrivate)
+
+# The console embeds a Python interpreter running the very module the extension build ships
+# (python/CMakeLists.txt: alphashape_python_bindings). It needs an embeddable libpython and
+# pybind11; without them (or with -DALPHASHAPE_BUILD_PYTHON=OFF) the host compiles to a stub and
+# the Python tab shows why it is disabled. Windows is left out for now: an embedded interpreter
+# makes the executable depend on the python3 DLL being present at start-up.
+set(ALPHASHAPE_GUI_HAS_PYTHON OFF)
+if(ALPHASHAPE_BUILD_PYTHON AND NOT WIN32)
+    set(PYBIND11_FINDPYTHON ON)
+    find_package(Python3 COMPONENTS Interpreter Development.Module Development.Embed QUIET)
+    if(Python3_Development.Embed_FOUND)
+        find_package(pybind11 CONFIG QUIET)
+    endif()
+    if(Python3_Development.Embed_FOUND AND pybind11_FOUND)
+        set(ALPHASHAPE_GUI_HAS_PYTHON ON)
+    endif()
+endif()
+if(ALPHASHAPE_GUI_HAS_PYTHON)
+    execute_process(
+        COMMAND ${Python3_EXECUTABLE} -c "import sys; print(sys.base_prefix)"
+        OUTPUT_VARIABLE _alphashape_python_prefix OUTPUT_STRIP_TRAILING_WHITESPACE)
+    target_sources(alphashape_gui_lib PRIVATE application_api.cpp)
+    target_compile_definitions(alphashape_gui_lib PUBLIC ALPHASHAPE_GUI_PYTHON=1)
+    if(_alphashape_python_prefix)
+        target_compile_definitions(alphashape_gui_lib PRIVATE
+            ALPHASHAPE_PYTHON_BUILD_PREFIX="${_alphashape_python_prefix}")
+    endif()
+    target_link_libraries(alphashape_gui_lib PUBLIC alphashape_python_bindings pybind11::embed)
+    message(STATUS "  gui python ........ embedded Python ${Python3_VERSION}")
+else()
+    message(STATUS "  gui python ........ off (console shows a disabled Python tab)")
+endif()
 
 # The Reference pane renders the reference table, which is built only with the
 # PROJ-backed coordinate engine. A -DALPHASHAPE_USE_PROJ=OFF build leaves the
