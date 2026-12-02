@@ -56,6 +56,12 @@ jobs:
         # select-proj-data.py decides what goes into the bundle and writes the manifest that
         # the DMG smoke test checks against; its budget and determinism must hold without macOS.
         run: python3 packaging/tests/test_select_proj_data.py
+      - name: Changelog fragments
+        # Every PR adds a changelog.d/ fragment instead of editing CHANGELOG.md; a malformed one
+        # must fail here and not at release time.
+        run: |
+          python3 -I tools/release/assemble_changelog.py --self-test
+          python3 -I tools/release/assemble_changelog.py --check
       - name: No reverse-engineering material
         run: |
           if grep -rInE 'research/[0-9]|studied (product|implementation)|decompil|ghidra' \
