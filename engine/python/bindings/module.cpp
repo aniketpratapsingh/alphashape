@@ -402,7 +402,7 @@ alphashape::Params bind_task_params(const std::string& name, const py::kwargs& k
 void run_task_kwargs(py::object document, const std::string& name, py::kwargs kwargs) {
     alphashape::Document& d = document.cast<alphashape::Document&>();
     alphashape::TaskRegistry& registry = alphashape::builtin_registry();
-    const alphashape::Params params = bind_task_params(name, kwargs);
+    alphashape::Params params = bind_task_params(name, kwargs);
 
     // Release the GIL: the task computes in C++ and may parallelise across
     // frames. The empty Progress guarantees no worker thread ever calls back
