@@ -50,6 +50,13 @@ struct PMView {
     Calibration calibration;             // matches image resolution (scaled_calibration)
     Eigen::Matrix3d R = Eigen::Matrix3d::Identity();  // world->camera
     Eigen::Vector3d t = Eigen::Vector3d::Zero();
+    /// Optional per-pixel exclusion flags at the image's resolution (WP-15.3):
+    /// width * height bytes, non-zero = masked. A masked reference pixel gets no
+    /// depth (depth -1, cost 2.0) and is never a propagation source; a masked
+    /// window sample, on either side, leaves the ZNCC sums and the sums are
+    /// normalised by the samples that remain. Null (the default) masks nothing
+    /// and the search is bit-identical to a run that never had masks.
+    const std::vector<std::uint8_t>* masked = nullptr;
 };
 
 /// Called at the end of every refinement sweep with the fraction of the search
@@ -153,6 +160,18 @@ struct PatchMatchResult {
     std::vector<float> normals;  // 3*N, camera frame of the reference
     std::vector<float> cost;     // N
 };
+
+/// Fraction, in [0, 1], of the window samples supporting pixel (x, y) of a
+/// finished map that were masked (WP-15.3, `filter_mask`). The support of a
+/// pixel is every reference window sample paired with every neighbour whose
+/// image the sample projects into, on the final plane (depth, normal); a pair is
+/// masked when the reference sample or the neighbour sample it lands on is
+/// flagged by PMView::masked. A pixel without a plane (depth <= 0) or without
+/// any support returns 0. `result` must be at the reference's resolution.
+std::vector<float> masked_support_fraction(const PMView& reference,
+                                           const std::vector<PMView>& neighbours,
+                                           const PatchMatchResult& result,
+                                           const PatchMatchOptions& options);
 
 PatchMatchResult run_patch_match(const PMView& reference, const std::vector<PMView>& neighbours,
                                  const PatchMatchOptions& options);

@@ -82,6 +82,15 @@ std::uint64_t pyramid_level_seed(std::uint64_t seed, int level_from_finest);
 /// a further reduction of the original.
 FloatImage pyramid_downsample(const FloatImage& src);
 
+/// The exclusion flags of a view after `halvings` pyramid halvings (WP-15.3).
+/// `flags` is width * height bytes (non-zero = masked); the result is sized like
+/// the image `pyramid_downsample` produces after the same number of halvings
+/// (each side floored per halving), and a reduced pixel is masked when ANY of
+/// its 2x2 source pixels is, so a coarse window never samples a pixel the
+/// full-resolution search would have excluded. Zero halvings returns a copy.
+std::vector<std::uint8_t> pyramid_downsample_mask(const std::vector<std::uint8_t>& flags,
+                                                  int width, int height, int halvings);
+
 /// The reference image and calibration at every level of a pyramid, coarsest
 /// first. Level 0 is the coarsest; `levels() - 1` is the reference resolution,
 /// whose image is the caller's own (never copied).

@@ -58,7 +58,8 @@ constexpr int kMaxNeighbours = 32;    // matches PM_MAX_NEIGHBOURS
 constexpr int kTileX = 8;
 constexpr int kTileY = 16;
 constexpr int kViewStride = 26;       // fcx(3) b(2) radial(4) tang(4) M(9) c(3) pad(1)
-constexpr int kViewIntStride = 4;     // width, height, type, image offset
+constexpr int kViewIntStride = 5;     // width, height, type, image offset, mask byte base
+constexpr std::uint32_t kNoMask = 0xFFFFFFFFU;
 constexpr std::uint32_t kNoIteration = 0xFFFFFFFFU;
 
 /// PatchMatch keeps its working set on host-visible memory. Every pixel is
@@ -104,9 +105,11 @@ struct PmParams {
     /// Q2 adaptive min+margin width on the selected cost's interval; 0 = the
     /// plain mean of the best k (bit-identical to the pre-Q2 kernel).
     float cost_margin;
+    /// Bit 0: the reference carries a mask (WP-15.3); 0 = an unmasked run.
+    std::uint32_t mask_flags;
 };
 
-static_assert(sizeof(PmParams) == 88, "PmParams must match the GLSL push-constant size");
+static_assert(sizeof(PmParams) == 92, "PmParams must match the GLSL push-constant size");
 static_assert(offsetof(PmParams, depth_min) == 32, "PmParams layout drifted");
 static_assert(offsetof(PmParams, radius) == 60, "PmParams layout drifted");
 static_assert(offsetof(PmParams, seed_lo) == 64, "PmParams layout drifted");
@@ -114,6 +117,7 @@ static_assert(offsetof(PmParams, touch) == 72, "PmParams layout drifted");
 static_assert(offsetof(PmParams, row_offset) == 76, "PmParams layout drifted");
 static_assert(offsetof(PmParams, seed_mode) == 80, "PmParams layout drifted");
 static_assert(offsetof(PmParams, cost_margin) == 84, "PmParams layout drifted");
+static_assert(offsetof(PmParams, mask_flags) == 88, "PmParams layout drifted");
 
 /// Largest pixel count one half-sweep dispatch should cover. A pm_init or
 /// pm_refine over a whole large image is a single multi-second dispatch, which
@@ -180,6 +184,11 @@ void validate_inputs(const PMView& reference, const std::vector<PMView>& neighbo
     if (reference.image == nullptr) {
         throw ValueError("stereo::run_patch_match: reference image is null");
     }
+    if (reference.masked != nullptr &&
+        reference.masked->size() != static_cast<std::size_t>(reference.image->width()) *
+                                        static_cast<std::size_t>(reference.image->height())) {
+        throw ValueError("stereo::run_patch_match: reference mask size does not match the image");
+    }
     if (reference.image->width() != reference.calibration.width ||
         reference.image->height() != reference.calibration.height) {
         throw ValueError("stereo::run_patch_match: reference calibration does not match image size");
@@ -190,6 +199,12 @@ void validate_inputs(const PMView& reference, const std::vector<PMView>& neighbo
     for (std::size_t i = 0; i < neighbours.size(); ++i) {
         if (neighbours[i].image == nullptr) {
             throw ValueError("stereo::run_patch_match: neighbour image is null");
+        }
+        if (neighbours[i].masked != nullptr &&
+            neighbours[i].masked->size() !=
+                static_cast<std::size_t>(neighbours[i].image->width()) *
+                    static_cast<std::size_t>(neighbours[i].image->height())) {
+            throw ValueError("stereo::run_patch_match: neighbour mask size does not match the image");
         }
         if (neighbours[i].image->width() != neighbours[i].calibration.width ||
             neighbours[i].image->height() != neighbours[i].calibration.height) {
@@ -358,6 +373,13 @@ PatchMatchResult run_gpu_level(const std::shared_ptr<g::Context>& context, const
     std::vector<std::uint32_t> view_ints(static_cast<std::size_t>(n_neighbours) * kViewIntStride, 0);
     std::vector<float> neighbour_images;
     std::vector<float> image_scratch;
+    // Exclusion flags (WP-15.3), one byte per pixel: the reference's first when
+    // it has any, then each masked neighbour's at the base its view record holds.
+    std::vector<std::uint8_t> mask_bytes;
+    const bool reference_masked = reference.masked != nullptr;
+    if (reference_masked) {
+        mask_bytes.assign(reference.masked->begin(), reference.masked->end());
+    }
     const Eigen::Matrix3d rref_t = reference.R.transpose();
     for (int j = 0; j < n_neighbours; ++j) {
         const PMView& view = neighbours[static_cast<std::size_t>(j)];
@@ -393,12 +415,17 @@ PatchMatchResult run_gpu_level(const std::shared_ptr<g::Context>& context, const
         view_ints[vbase + 1] = static_cast<std::uint32_t>(c.height);
         view_ints[vbase + 2] = c.type == CameraType::Fisheye ? 1U : 0U;
         view_ints[vbase + 3] = static_cast<std::uint32_t>(neighbour_images.size());
+        view_ints[vbase + 4] = kNoMask;
+        if (view.masked != nullptr) {
+            view_ints[vbase + 4] = static_cast<std::uint32_t>(mask_bytes.size());
+            mask_bytes.insert(mask_bytes.end(), view.masked->begin(), view.masked->end());
+        }
         neighbour_images.insert(neighbour_images.end(), view.image->pixels().begin(),
                                 view.image->pixels().end());
     }
 
     // -- device buffers ------------------------------------------------------
-    // All 14 bindings are declared in every kernel (keep_bindings_alive), so
+    // All 15 bindings are declared in every kernel (keep_bindings_alive), so
     // one buffer list serves every dispatch. The state buffers start at the
     // CPU's initial values (depth -1, normal zero, cost 2.0, inactive): a pixel
     // the texture mask rejects is never written and must read as "no depth".
@@ -413,6 +440,14 @@ PatchMatchResult run_gpu_level(const std::shared_ptr<g::Context>& context, const
     const g::MemoryKind kind = working_memory();
     g::Buffer g_ref = g::Buffer::of(*context, ref_image.pixels(), kind);
     g::Buffer g_nb = g::Buffer::of(*context, neighbour_images, kind);
+    // The mask bytes packed little-endian into words; a run with no masks binds a
+    // one-word dummy so the binding list never changes.
+    std::vector<std::uint32_t> mask_words((mask_bytes.size() + 3) / 4 + 1, 0U);
+    for (std::size_t i = 0; i < mask_bytes.size(); ++i) {
+        mask_words[i / 4] |= static_cast<std::uint32_t>(mask_bytes[i] != 0 ? 1U : 0U)
+                             << (8U * static_cast<unsigned>(i % 4));
+    }
+    g::Buffer g_masks = g::Buffer::of(*context, mask_words, kind);
     g::Buffer g_views = g::Buffer::of(*context, view_params, kind);
     g::Buffer g_view_ints = g::Buffer::of(*context, view_ints, kind);
     g::Buffer g_offsets = g::Buffer::of(*context, offsets, kind);
@@ -423,6 +458,19 @@ PatchMatchResult run_gpu_level(const std::shared_ptr<g::Context>& context, const
         initial_normal = level.warm->normals;
         initial_depth.resize(count, -1.0F);
         initial_normal.resize(count * 3, 0.0F);
+    }
+    if (reference_masked) {
+        // A masked pixel carries no plane, whatever the coarser level inherited:
+        // the CPU leaves it at depth -1, and an inherited plane would otherwise
+        // be propagated to its neighbours.
+        for (std::size_t p = 0; p < count; ++p) {
+            if ((*reference.masked)[p] != 0) {
+                initial_depth[p] = -1.0F;
+                initial_normal[p * 3 + 0] = 0.0F;
+                initial_normal[p * 3 + 1] = 0.0F;
+                initial_normal[p * 3 + 2] = 0.0F;
+            }
+        }
     }
     const std::vector<float> initial_cost(count, 2.0F);
     const std::vector<std::uint32_t> initial_active(count, 0U);
@@ -439,7 +487,7 @@ PatchMatchResult run_gpu_level(const std::shared_ptr<g::Context>& context, const
     std::vector<const g::Buffer*> buffers = {
         &g_ref,   &g_nb,       &g_views,      &g_view_ints,   &g_offsets,
         &g_depth, &g_normal,   &g_cost,       &g_active,      &g_ref_windows,
-        &g_bearings, &g_out_depth, &g_out_normals, &g_out_cost};
+        &g_bearings, &g_out_depth, &g_out_normals, &g_out_cost, &g_masks};
 
     const int best_k = std::clamp(
         options.best_k == 0 ? (n_neighbours + 1) / 2 : options.best_k, 1, n_neighbours);
@@ -469,6 +517,7 @@ PatchMatchResult run_gpu_level(const std::shared_ptr<g::Context>& context, const
     params.max_cost = static_cast<float>(options.max_cost);
     params.radius = radius;
     params.touch = 0;
+    params.mask_flags = reference_masked ? 1U : 0U;
     params.seed_mode = level.warm != nullptr ? 1U : 0U;
 
     const std::array<std::uint32_t, 3> groups{
@@ -686,11 +735,29 @@ PatchMatchResult run_gpu(const PMView& reference, const std::vector<PMView>& nei
             }
         }
 
+        // Exclusion flags reduced to this level (a reduced pixel is masked when
+        // any of its source pixels is), exactly as the CPU path derives them.
+        std::vector<std::uint8_t> reference_mask;
+        std::vector<std::vector<std::uint8_t>> neighbour_masks(neighbours.size());
+        if (reference.masked != nullptr && from_finest > 0) {
+            reference_mask = pyramid_downsample_mask(*reference.masked, width, height, from_finest);
+        }
+        for (std::size_t i = 0; i < neighbours.size(); ++i) {
+            if (neighbours[i].masked != nullptr && from_finest > 0) {
+                neighbour_masks[i] =
+                    pyramid_downsample_mask(*neighbours[i].masked, neighbours[i].image->width(),
+                                            neighbours[i].image->height(), from_finest);
+            }
+        }
+
         PMView level_reference;
         level_reference.calibration = pyramid.calibration_from_finest(from_finest);
         level_reference.R = reference.R;
         level_reference.t = reference.t;
         level_reference.image = &pyramid.image(level);
+        if (reference.masked != nullptr) {
+            level_reference.masked = from_finest == 0 ? reference.masked : &reference_mask;
+        }
 
         std::vector<PMView> level_neighbours;
         level_neighbours.reserve(neighbours.size());
@@ -701,6 +768,9 @@ PatchMatchResult run_gpu(const PMView& reference, const std::vector<PMView>& nei
             view.R = neighbours[i].R;
             view.t = neighbours[i].t;
             view.image = from_finest == 0 ? neighbours[i].image : &reduced_neighbours[i];
+            if (neighbours[i].masked != nullptr) {
+                view.masked = from_finest == 0 ? neighbours[i].masked : &neighbour_masks[i];
+            }
             level_neighbours.push_back(std::move(view));
         }
 

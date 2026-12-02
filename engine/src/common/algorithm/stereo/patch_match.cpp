@@ -188,7 +188,21 @@ struct NeighbourView {
     double params[kCalibrationParamCount] = {};
     Eigen::Matrix3d M = Eigen::Matrix3d::Identity();
     Eigen::Vector3d c = Eigen::Vector3d::Zero();
+    /// Optional exclusion flags (non-zero = masked), width * height bytes at the
+    /// view's own resolution; null when this view is unmasked.
+    const std::uint8_t* mask = nullptr;
 };
+
+/// Index of the pixel a bilinear sample position (integer-centred, as passed to
+/// sample_image) falls in: the nearest pixel centre, clamped into the image.
+/// The GLSL kernels use the same rule, so both paths exclude the same samples.
+inline std::size_t mask_pixel_index(int width, int height, float x, float y) {
+    int ix = static_cast<int>(std::floor(x + 0.5F));
+    int iy = static_cast<int>(std::floor(y + 0.5F));
+    ix = ix < 0 ? 0 : (ix > width - 1 ? width - 1 : ix);
+    iy = iy < 0 ? 0 : (iy > height - 1 ? height - 1 : iy);
+    return si(iy) * si(width) + si(ix);
+}
 
 /// Bilinear sample at integer-centred coordinates. Identical, operation for
 /// operation, to FloatImage::sample() but on a raw pointer: the two lower
@@ -238,6 +252,8 @@ struct CostContext {
     /// Adaptive min+margin width on the selected cost's interval; 0 = plain
     /// mean of the best k (the historical path, bit-identical).
     double cost_margin = 0.0;
+    /// Reference exclusion flags (width * height, non-zero = masked), or null.
+    const std::uint8_t* ref_mask = nullptr;
 };
 
 /// Per-pixel window state, reused by every candidate evaluation of one pixel
@@ -253,6 +269,12 @@ struct WindowCache {
     std::vector<float> ref_store;           // n
     std::vector<Eigen::Vector3d> mb_store;  // n_neighbours * n
     std::vector<double> dq;                 // n, candidate-level plane depths
+    /// Reference window samples that are NOT masked (1) / masked (0), and how
+    /// many survive. Only meaningful when `has_ref_mask`; otherwise every sample
+    /// is live and n_live == n.
+    std::vector<std::uint8_t> ref_live;
+    int n_live = 0;
+    bool has_ref_mask = false;
 };
 
 /// Plane depth at every window sample for the current candidate: depth_q =
@@ -271,6 +293,10 @@ void prepare_candidate(const WindowCache& wc, double rho, const Eigen::Vector3d&
     const double n2 = n.z();
     int valid = 0;
     for (int k = 0; k < wc.n; ++k) {
+        if (wc.has_ref_mask && wc.ref_live[si(k)] == 0) {
+            dq[si(k)] = 0.0;  // masked reference sample: out of the sample set
+            continue;
+        }
         const Eigen::Vector3d& bk = b[si(k)];
         const double nb = n0 * bk.x() + n1 * bk.y() + n2 * bk.z();
         double d = 0.0;
@@ -297,11 +323,21 @@ void prepare_candidate(const WindowCache& wc, double rho, const Eigen::Vector3d&
 /// only the former is a vote. In a wide-baseline block — a nadir grid, where two
 /// cameras 22-24 m apart at 60 m altitude share only part of their footprint —
 /// most neighbour views fall into the latter class, so the distinction matters.
+///
+/// Masks (WP-15.3). A window sample whose projection lands on a masked pixel of
+/// `view` leaves the sums like an out-of-bounds sample does, but it is not
+/// counted against the neighbour: the quorum of such a view is 75% of the
+/// samples that were NOT masked (and never fewer than 3), and the ZNCC is
+/// normalised by the samples that remain. `n_base` is the number of live
+/// reference samples the caller's `min_valid` was derived from. `voted_out` is
+/// whether the view reached its quorum; for an unmasked view that is exactly
+/// valid >= min_valid, as before.
 double neighbour_cost(const NeighbourView& view, const float* ref, const double* dq,
-                      const Eigen::Vector3d* mb, int n_samples, int min_valid,
-                      int& valid_out) {
+                      const Eigen::Vector3d* mb, int n_samples, int n_base, int min_valid,
+                      int& valid_out, bool& voted_out) {
     double ref_sum = 0.0, ref_sq = 0.0, nb_sum = 0.0, nb_sq = 0.0, cross = 0.0;
     int valid_count = 0;
+    int masked_count = 0;
 
     for (int k = 0; k < n_samples; ++k) {
         const double depth_q = dq[si(k)];
@@ -310,8 +346,9 @@ double neighbour_cost(const NeighbourView& view, const float* ref, const double*
         }
         // Even if every remaining sample were valid, a window that has already
         // lost too many cannot reach the 75% quorum: stop early.
-        if (valid_count + (n_samples - k) < min_valid) {
+        if (view.mask == nullptr && valid_count + (n_samples - k) < min_valid) {
             valid_out = valid_count;
+            voted_out = false;
             return kNoMatchCost;
         }
         // X_n = M * (depth_q * b_q) + c = depth_q * (M b_q) + c.
@@ -337,6 +374,11 @@ double neighbour_cost(const NeighbourView& view, const float* ref, const double*
         if (sx < -0.5F || sy < -0.5F || sx > view.max_x + 0.5F || sy > view.max_y + 0.5F) {
             continue;  // out-of-bounds sample is invalid
         }
+        if (view.mask != nullptr &&
+            view.mask[mask_pixel_index(view.width, view.height, sx, sy)] != 0) {
+            ++masked_count;
+            continue;  // masked neighbour sample: excluded from the sums
+        }
         const double r = static_cast<double>(ref[si(k)]);
         const double m = static_cast<double>(
             sample_image(view.data, view.width, view.height, sx, sy));
@@ -349,7 +391,12 @@ double neighbour_cost(const NeighbourView& view, const float* ref, const double*
     }
 
     valid_out = valid_count;
-    if (valid_count < min_valid) {
+    int need = min_valid;
+    if (view.mask != nullptr) {
+        need = std::max(3, (3 * (n_base - masked_count) + 3) / 4);
+    }
+    voted_out = valid_count >= need;
+    if (!voted_out) {
         return kNoMatchCost;
     }
 
@@ -380,10 +427,17 @@ void fill_window_cache(const CostContext& ctx, WindowCache& wc, int px, int py) 
     // at the offset pixels p + off_k, are gathered.
     const std::size_t p = si(py) * si(ctx.width) + si(px);
     const float* const window = ctx.ref_values + p * si(wc.n);
+    wc.has_ref_mask = ctx.ref_mask != nullptr;
+    wc.n_live = wc.n;
     for (int k = 0; k < wc.n; ++k) {
         const Eigen::Vector2i off = ctx.offsets[si(k)];
         b[si(k)] = ctx.bearings[p + si(off.y()) * si(ctx.width) + si(off.x())];
         ref[si(k)] = window[si(k)];
+        if (wc.has_ref_mask) {
+            const bool live = ctx.ref_mask[p + si(off.y()) * si(ctx.width) + si(off.x())] == 0;
+            wc.ref_live[si(k)] = live ? 1 : 0;
+            wc.n_live -= live ? 0 : 1;
+        }
     }
     Eigen::Vector3d* const mb = wc.mb_store.data();
     for (int j = 0; j < wc.n_neighbours; ++j) {
@@ -420,14 +474,15 @@ void fill_window_cache(const CostContext& ctx, WindowCache& wc, int px, int py) 
 double multiview_cost(const CostContext& ctx, WindowCache& wc, double rho,
                       const Eigen::Vector3d& n) {
     const int nn = wc.n_neighbours;
-    const int min_valid = (3 * wc.n + 3) / 4;  // ceil(0.75 * n_samples)
+    // ceil(0.75 * live samples); every sample is live without a reference mask.
+    const int min_valid = (3 * wc.n_live + 3) / 4;
     // The sentinel, on the selected cost's own interval: 2.0 for intensity, 1.0
     // for census. It must sit at the top of that interval so no real cost of the
     // same type can exceed a rejection.
     const double no_match = kNoMatchCost * ctx.cost_scale;
     int candidate_valid = 0;
     prepare_candidate(wc, rho, n, wc.dq, candidate_valid);
-    if (candidate_valid < min_valid) {
+    if (wc.n_live == 0 || candidate_valid < min_valid) {
         return no_match;  // not even the whole plane covers 75% of the window
     }
 
@@ -450,15 +505,16 @@ double multiview_cost(const CostContext& ctx, WindowCache& wc, double rho,
 
     for (int j = 0; j < nn; ++j) {
         int valid = 0;
+        bool voted = false;
         const NeighbourView& view = ctx.neighbours[si(j)];
         const Eigen::Vector3d* const mb = wc.mb_store.data() + si(j) * si(wc.n);
         // (1 - ZNCC), scaled onto the selected cost's interval. A neighbour whose
         // cells are cut by the sentinel still contributes 2.0 * scale, i.e. the
         // worst possible value on that interval.
         const double c = neighbour_cost(view, wc.ref_store.data(), wc.dq.data(), mb, wc.n,
-                                        min_valid, valid) *
+                                        wc.n_live, min_valid, valid, voted) *
                          ctx.cost_scale;
-        if (valid < min_valid) {
+        if (!voted) {
             continue;  // this neighbour cannot see the window: not a vote
         }
         ++votes;
@@ -711,6 +767,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
         nv.params[12] = c.p4;
         nv.M = view.R * rref_t;
         nv.c = view.t - nv.M * reference.t;
+        nv.mask = view.masked != nullptr ? view.masked->data() : nullptr;
         neighbour_views.push_back(nv);
     }
 
@@ -767,6 +824,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
         ctx.best_k = std::clamp(k, 1, n_neighbours);
     }
     ctx.cost_margin = options.cost_margin;
+    ctx.ref_mask = reference.masked != nullptr ? reference.masked->data() : nullptr;
 
     const double depth_min = options.depth_min;
     const double depth_max = options.depth_max;
@@ -798,6 +856,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
         local.ref_store.resize(si(n_samples));
         local.mb_store.resize(si(n_neighbours) * si(n_samples));
         local.dq.resize(si(n_samples));
+        local.ref_live.assign(si(n_samples), 1);
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #pragma omp for schedule(static)
@@ -806,6 +865,9 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
             Best best;
             for (int x = interior_x0; x <= interior_x1; ++x) {
                 const std::size_t p = si(y) * si(width) + si(x);
+                if (ctx.ref_mask != nullptr && ctx.ref_mask[p] != 0) {
+                    continue;  // masked reference pixel: no depth, cost stays 2.0
+                }
                 fill_window_cache(ctx, local, x, y);
                 // Reference window mean / stddev over the sampled offsets, of the
                 // INTENSITY window (see gate_pixels above), for both cost types.
@@ -905,6 +967,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
                 local.ref_store.resize(si(n_samples));
                 local.mb_store.resize(si(n_neighbours) * si(n_samples));
                 local.dq.resize(si(n_samples));
+                local.ref_live.assign(si(n_samples), 1);
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #pragma omp for schedule(dynamic, 4)
@@ -1013,6 +1076,16 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
         plan.on_sweeps(1, 1);
     }
     for (std::size_t p = 0; p < count; ++p) {
+        if (ctx.ref_mask != nullptr && ctx.ref_mask[p] != 0) {
+            // The sentinel the spec fixes for a masked pixel, on either cost's
+            // scale: depth -1, cost 2.0.
+            result.depth[p] = -1.0F;
+            result.cost[p] = 2.0F;
+            result.normals[p * 3 + 0] = 0.0F;
+            result.normals[p * 3 + 1] = 0.0F;
+            result.normals[p * 3 + 2] = 0.0F;
+            continue;
+        }
         if (result.depth[p] <= 0.0F || static_cast<double>(result.cost[p]) > options.max_cost) {
             result.depth[p] = -1.0F;
             result.normals[p * 3 + 0] = 0.0F;
@@ -1039,9 +1112,18 @@ void validate_run(const PMView& reference, const std::vector<PMView>& neighbours
     if (neighbours.empty()) {
         throw ValueError("stereo::run_patch_match: no neighbour views");
     }
+    if (reference.masked != nullptr &&
+        reference.masked->size() != si(reference.image->width()) * si(reference.image->height())) {
+        throw ValueError("stereo::run_patch_match: reference mask size does not match the image");
+    }
     for (std::size_t i = 0; i < neighbours.size(); ++i) {
         if (neighbours[i].image == nullptr) {
             throw ValueError("stereo::run_patch_match: neighbour image is null");
+        }
+        if (neighbours[i].masked != nullptr &&
+            neighbours[i].masked->size() !=
+                si(neighbours[i].image->width()) * si(neighbours[i].image->height())) {
+            throw ValueError("stereo::run_patch_match: neighbour mask size does not match the image");
         }
         if (neighbours[i].image->width() != neighbours[i].calibration.width ||
             neighbours[i].image->height() != neighbours[i].calibration.height) {
@@ -1121,6 +1203,149 @@ double patch_match_default_max_cost(CostType type) {
     return type == CostType::Census ? 0.6 : 0.5;
 }
 
+std::vector<float> masked_support_fraction(const PMView& reference,
+                                           const std::vector<PMView>& neighbours,
+                                           const PatchMatchResult& result,
+                                           const PatchMatchOptions& options) {
+    validate_run(reference, neighbours, options);
+    const int width = reference.image->width();
+    const int height = reference.image->height();
+    const std::size_t count = si(width) * si(height);
+    if (result.width != width || result.height != height || result.depth.size() != count ||
+        result.normals.size() != count * 3) {
+        throw ValueError("stereo::masked_support_fraction: result does not match the reference");
+    }
+    std::vector<float> fraction(count, 0.0F);
+    if (reference.masked == nullptr) {
+        bool any = false;
+        for (const PMView& view : neighbours) {
+            any = any || view.masked != nullptr;
+        }
+        if (!any) {
+            return fraction;
+        }
+    }
+
+    // Window offsets, as the search builds them.
+    const int r = options.window_radius;
+    std::vector<Eigen::Vector2i> offsets;
+    {
+        std::vector<int> axis;
+        for (int v = -r; v <= r; v += options.window_step) {
+            axis.push_back(v);
+        }
+        if (axis.empty() || axis.back() != r) {
+            axis.push_back(r);
+        }
+        if (std::find(axis.begin(), axis.end(), 0) == axis.end()) {
+            axis.push_back(0);
+            std::sort(axis.begin(), axis.end());
+        }
+        for (int dy : axis) {
+            for (int dx : axis) {
+                offsets.emplace_back(dx, dy);
+            }
+        }
+    }
+
+    const Eigen::Matrix3d rref_t = reference.R.transpose();
+    std::vector<NeighbourView> views;
+    views.reserve(neighbours.size());
+    for (const PMView& pm : neighbours) {
+        NeighbourView nv;
+        const Calibration& c = pm.calibration;
+        nv.data = pm.image->pixels().data();
+        nv.width = c.width;
+        nv.height = c.height;
+        nv.max_x = static_cast<float>(c.width - 1);
+        nv.max_y = static_cast<float>(c.height - 1);
+        nv.type = c.type;
+        nv.params[0] = c.f;
+        nv.params[1] = c.cx;
+        nv.params[2] = c.cy;
+        nv.params[3] = c.b1;
+        nv.params[4] = c.b2;
+        nv.params[5] = c.k1;
+        nv.params[6] = c.k2;
+        nv.params[7] = c.k3;
+        nv.params[8] = c.k4;
+        nv.params[9] = c.p1;
+        nv.params[10] = c.p2;
+        nv.params[11] = c.p3;
+        nv.params[12] = c.p4;
+        nv.M = pm.R * rref_t;
+        nv.c = pm.t - nv.M * reference.t;
+        nv.mask = pm.masked != nullptr ? pm.masked->data() : nullptr;
+        views.push_back(nv);
+    }
+
+    const std::uint8_t* const ref_mask =
+        reference.masked != nullptr ? reference.masked->data() : nullptr;
+    const auto bearing_at = [&](int x, int y) {
+        return reference.calibration.unproject(
+            Eigen::Vector2d(static_cast<double>(x) + 0.5, static_cast<double>(y) + 0.5));
+    };
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t p = si(y) * si(width) + si(x);
+            const double depth = static_cast<double>(result.depth[p]);
+            if (!(depth > 0.0)) {
+                continue;
+            }
+            const Eigen::Vector3d n(static_cast<double>(result.normals[p * 3 + 0]),
+                                    static_cast<double>(result.normals[p * 3 + 1]),
+                                    static_cast<double>(result.normals[p * 3 + 2]));
+            const double rho = depth * n.dot(bearing_at(x, y));
+            long total = 0;
+            long masked = 0;
+            for (const Eigen::Vector2i& off : offsets) {
+                const int sx0 = x + off.x();
+                const int sy0 = y + off.y();
+                if (sx0 < 0 || sy0 < 0 || sx0 >= width || sy0 >= height) {
+                    continue;
+                }
+                const bool ref_masked = ref_mask != nullptr && ref_mask[si(sy0) * si(width) + si(sx0)] != 0;
+                const Eigen::Vector3d b = bearing_at(sx0, sy0);
+                const double nb = n.dot(b);
+                if (!(nb < -kFacingEps) || !(rho / nb > 0.0)) {
+                    continue;
+                }
+                const double depth_q = rho / nb;
+                for (const NeighbourView& view : views) {
+                    const Eigen::Vector3d x_n = depth_q * (view.M * b) + view.c;
+                    if (!(x_n.z() > kCameraZEps)) {
+                        continue;
+                    }
+                    double pixel[2] = {0.0, 0.0};
+                    const double p_cam[3] = {x_n.x(), x_n.y(), x_n.z()};
+                    if (!try_project_point<double>(view.type, view.width, view.height, view.params,
+                                                   p_cam, pixel)) {
+                        continue;
+                    }
+                    const float sx = static_cast<float>(pixel[0] - 0.5);
+                    const float sy = static_cast<float>(pixel[1] - 0.5);
+                    if (sx < -0.5F || sy < -0.5F || sx > view.max_x + 0.5F ||
+                        sy > view.max_y + 0.5F) {
+                        continue;
+                    }
+                    ++total;
+                    if (ref_masked || (view.mask != nullptr &&
+                                       view.mask[mask_pixel_index(view.width, view.height, sx,
+                                                                  sy)] != 0)) {
+                        ++masked;
+                    }
+                }
+            }
+            if (total > 0) {
+                fraction[p] = static_cast<float>(static_cast<double>(masked) /
+                                                 static_cast<double>(total));
+            }
+        }
+    }
+    return fraction;
+}
+
 PatchMatchResult run_patch_match(const PMView& reference, const std::vector<PMView>& neighbours,
                                  const PatchMatchOptions& options) {
     validate_run(reference, neighbours, options);
@@ -1183,11 +1408,29 @@ PatchMatchResult run_patch_match(const PMView& reference, const std::vector<PMVi
             }
         }
 
+        // Exclusion flags reduced to this level (any masked source pixel masks
+        // its reduced pixel); empty vectors when the view carries no mask.
+        std::vector<std::uint8_t> reference_mask;
+        std::vector<std::vector<std::uint8_t>> neighbour_masks(neighbours.size());
+        if (reference.masked != nullptr && from_finest > 0) {
+            reference_mask = pyramid_downsample_mask(*reference.masked, width, height, from_finest);
+        }
+        for (std::size_t i = 0; i < neighbours.size(); ++i) {
+            if (neighbours[i].masked != nullptr && from_finest > 0) {
+                neighbour_masks[i] =
+                    pyramid_downsample_mask(*neighbours[i].masked, neighbours[i].image->width(),
+                                            neighbours[i].image->height(), from_finest);
+            }
+        }
+
         PMView level_reference;
         level_reference.calibration = pyramid.calibration_from_finest(from_finest);
         level_reference.R = reference.R;
         level_reference.t = reference.t;
         level_reference.image = &pyramid.image(level);
+        if (reference.masked != nullptr) {
+            level_reference.masked = from_finest == 0 ? reference.masked : &reference_mask;
+        }
 
         std::vector<PMView> level_neighbours;
         level_neighbours.reserve(neighbours.size());
@@ -1198,6 +1441,9 @@ PatchMatchResult run_patch_match(const PMView& reference, const std::vector<PMVi
             view.R = neighbours[i].R;
             view.t = neighbours[i].t;
             view.image = from_finest == 0 ? neighbours[i].image : &reduced_neighbours[i];
+            if (neighbours[i].masked != nullptr) {
+                view.masked = from_finest == 0 ? neighbours[i].masked : &neighbour_masks[i];
+            }
             level_neighbours.push_back(std::move(view));
         }
 

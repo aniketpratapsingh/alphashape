@@ -95,6 +95,7 @@ add_executable(alphashape_tests
     test_circular_decoder.cpp
     test_apriltag.cpp
     test_detect_markers.cpp
+    test_mask_depth.cpp
     test_mask_ops.cpp
     test_mask_matching.cpp
     test_image_quality.cpp

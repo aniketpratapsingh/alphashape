@@ -88,6 +88,7 @@ layout(push_constant) uniform PmParams {
     uint row_offset;    // first output row of this dispatch's row band
     uint seed_mode;     // 0 = random initial planes, 1 = seed from the state buffers
     float cost_margin;  // Q2 adaptive min+margin width on the cost's interval; 0 = off
+    uint mask_flags;    // bit 0: the reference carries a mask (WP-15.3); 0 = unmasked run
 } pc;
 
 layout(binding = 0) buffer RefImage { float ref_img[]; };
@@ -103,6 +104,17 @@ layout(binding = 10) buffer Bearings { float bearings[]; };
 layout(binding = 11) buffer OutDepth { float out_depth[]; };
 layout(binding = 12) buffer OutNormals { float out_normals[]; };
 layout(binding = 13) buffer OutCost { float out_cost[]; };
+// Exclusion flags (WP-15.3): one byte per pixel (0 = used, non-zero = masked),
+// packed four to a word, little-endian. The reference's bytes start at byte 0
+// when mask_flags bit 0 is set; each neighbour that carries a mask has its own
+// byte base in its view record (PM_VIEW_MASK_BASE, 0xFFFFFFFF = none). A run
+// with no masks binds a one-word dummy.
+layout(binding = 14) buffer MaskBytes { uint mask_words[]; };
+
+bool mask_byte_set_at(uint base, int index) {
+    uint i = base + uint(index);
+    return ((mask_words[i >> 2u] >> ((i & 3u) * 8u)) & 0xFFu) != 0u;
+}
 
 // The search kernels do not write the outputs, and glslc -O removes unused
 // interface variables, which would make the binding count differ per kernel.
@@ -119,7 +131,7 @@ void keep_bindings_alive() {
     if (pc.touch != 0u) {
         float keep = ref_img[0] + nb_img[0] + views[0] + view_ints[0] + offsets[0] +
                      state_depth[0] + state_normal[0] + state_cost[0] + state_active[0] +
-                     ref_windows[0] + bearings[0];
+                     ref_windows[0] + bearings[0] + float(mask_words[0]);
         out_depth[0] = keep;
         out_normals[0] = keep;
         out_normals[1] = keep;
@@ -133,7 +145,8 @@ const int PM_VIEW_PARAMS = 0;    // 13 floats: f, cx, cy, b1, b2, k1..k4, p1..p4
 const int PM_VIEW_AFFINE = 13;   // 9 floats: M, row-major
 const int PM_VIEW_CENTRE = 22;   // 3 floats: c
 const int PM_VIEW_STRIDE = 26;
-const int PM_VIEW_INT_STRIDE = 4;  // width, height, type, image pixel offset
+const int PM_VIEW_INT_STRIDE = 5;  // width, height, type, image pixel offset, mask byte base
+const int PM_VIEW_MASK_BASE = 4;
 
 // ---------------------------------------------------------------------------
 // Randomness: the CPU's stateless splitmix64 stream (patch_match.cpp's

@@ -87,7 +87,19 @@ bool window_is_textured(int pixel) {
 // Plane depth at window sample k for a candidate plane (rho, n), with the
 // CPU's validity rule: a sample is skipped when the plane is edge-on or behind
 // the reference camera.
+// True when reference window sample k of pixel (x, y) is masked (WP-15.3).
+bool ref_sample_masked(int x, int y, int k) {
+    if ((pc.mask_flags & 1u) == 0u) {
+        return false;
+    }
+    ivec2 off = s_offsets[k];
+    return mask_byte_set_at(0u, (y + off.y) * int(pc.width) + (x + off.x));
+}
+
 float candidate_depth(int x, int y, int k, float rho, vec3 n) {
+    if (ref_sample_masked(x, y, k)) {
+        return 0.0;  // masked reference sample: out of the sample set
+    }
     ivec2 off = s_offsets[k];
     int b = ((y + off.y) * int(pc.width) + (x + off.x)) * 3;
     vec3 bearing = vec3(bearings[b + 0], bearings[b + 1], bearings[b + 2]);
@@ -112,6 +124,7 @@ struct ViewData {
     int vh;
     int type;
     int image_base;
+    int mask_base;  // byte base of this view's mask, -1 = unmasked
     float max_x;
     float max_y;
 };
@@ -124,6 +137,7 @@ ViewData load_view(int view) {
     v.vh = int(s_view_ints[vint + 1]);
     v.type = int(s_view_ints[vint + 2]);
     v.image_base = int(s_view_ints[vint + 3]);
+    v.mask_base = int(s_view_ints[vint + PM_VIEW_MASK_BASE]);
     v.fcx = vec3(s_views[vpar + 0], s_views[vpar + 1], s_views[vpar + 2]);
     v.b = vec2(s_views[vpar + 3], s_views[vpar + 4]);
     v.radial = vec4(s_views[vpar + 5], s_views[vpar + 6], s_views[vpar + 7], s_views[vpar + 8]);
@@ -138,13 +152,14 @@ ViewData load_view(int view) {
     return v;
 }
 
-float neighbour_cost(int x, int y, int min_valid, float dq[PM_MAX_SAMPLES], ViewData v,
-                     out int valid_out) {
+float neighbour_cost(int x, int y, int n_base, int min_valid, float dq[PM_MAX_SAMPLES],
+                     ViewData v, out int valid_out, out bool voted_out) {
     int n = int(pc.n_samples);
     int window_base = (y * int(pc.width) + x) * n;
 
     precise float ref_sum = 0.0, ref_sq = 0.0, nb_sum = 0.0, nb_sq = 0.0, cross_sum = 0.0;
     int valid = 0;
+    int masked_count = 0;
     // Sums are accumulated about the first valid sample so the variance and
     // covariance below do not cancel catastrophically; contracted multiply-adds
     // (NVIDIA fuses them) otherwise change the result near ties.
@@ -159,8 +174,9 @@ float neighbour_cost(int x, int y, int min_valid, float dq[PM_MAX_SAMPLES], View
         // Apart from skipping work for views that cannot see the pixel (most of
         // a nadir grid), this shortens the loop the optimiser has to reason
         // about, which matters when it is building the module at -O.
-        if (valid + (n - k) < min_valid) {
+        if (v.mask_base < 0 && valid + (n - k) < min_valid) {
             valid_out = valid;
+            voted_out = false;
             return PM_NO_MATCH_COST;
         }
         ivec2 off = s_offsets[k];
@@ -186,6 +202,16 @@ float neighbour_cost(int x, int y, int min_valid, float dq[PM_MAX_SAMPLES], View
         if (sx < -0.5 || sy < -0.5 || sx > v.max_x + 0.5 || sy > v.max_y + 0.5) {
             continue;
         }
+        if (v.mask_base >= 0) {
+            // A masked neighbour sample leaves the sums (WP-15.3); the nearest
+            // pixel is the CPU's rule.
+            int mx = clamp(int(floor(sx + 0.5)), 0, v.vw - 1);
+            int my = clamp(int(floor(sy + 0.5)), 0, v.vh - 1);
+            if (mask_byte_set_at(uint(v.mask_base), my * v.vw + mx)) {
+                ++masked_count;
+                continue;
+            }
+        }
         float r = ref_windows[window_base + k];
         float m = sample_image(v.image_base, v.vw, v.vh, sx, sy);
         if (valid == 0) {
@@ -202,7 +228,12 @@ float neighbour_cost(int x, int y, int min_valid, float dq[PM_MAX_SAMPLES], View
         ++valid;
     }
     valid_out = valid;
-    if (valid < min_valid) {
+    int need = min_valid;
+    if (v.mask_base >= 0) {
+        need = max(3, (3 * (n_base - masked_count) + 3) / 4);
+    }
+    voted_out = valid >= need;
+    if (!voted_out) {
         return PM_NO_MATCH_COST;
     }
     float inv = 1.0 / float(valid);
@@ -225,7 +256,16 @@ float neighbour_cost(int x, int y, int min_valid, float dq[PM_MAX_SAMPLES], View
 // averaged, so a half-occluded voting neighbour cannot dilute the mean.
 float multiview_cost(int x, int y, float rho, vec3 plane_normal) {
     int n_samples = int(pc.n_samples);
-    int min_valid = (3 * n_samples + 3) / 4;  // ceil(0.75 * n_samples)
+    // Live reference samples: all of them unless the reference is masked.
+    int n_live = n_samples;
+    if ((pc.mask_flags & 1u) != 0u) {
+        for (int k = 0; k < n_samples; ++k) {
+            if (ref_sample_masked(x, y, k)) {
+                --n_live;
+            }
+        }
+    }
+    int min_valid = (3 * n_live + 3) / 4;  // ceil(0.75 * live samples)
     // Candidate-level plane depths, computed once and shared by every
     // neighbour (the CPU's prepare_candidate), and the validity bound the
     // quorum is judged against.
@@ -237,7 +277,7 @@ float multiview_cost(int x, int y, float rho, vec3 plane_normal) {
             ++candidate_valid;
         }
     }
-    if (candidate_valid < min_valid) {
+    if (n_live == 0 || candidate_valid < min_valid) {
         return PM_NO_MATCH_COST;
     }
     const int want = int(pc.best_k);
@@ -251,8 +291,9 @@ float multiview_cost(int x, int y, float rho, vec3 plane_normal) {
     int nn = int(pc.n_neighbours);
     for (int j = 0; j < nn; ++j) {
         int valid = 0;
-        float cost = neighbour_cost(x, y, min_valid, dq, load_view(j), valid);
-        if (valid < min_valid) {
+        bool voted = false;
+        float cost = neighbour_cost(x, y, n_live, min_valid, dq, load_view(j), valid, voted);
+        if (!voted) {
             continue;
         }
         ++votes;

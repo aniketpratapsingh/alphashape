@@ -61,6 +61,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/mask/depth_mask.hpp"
 #include "common/algorithm/stereo/depth_filter.hpp"
 #include "common/algorithm/stereo/depth_repair.hpp"
 #include "common/algorithm/stereo/patch_match.hpp"
@@ -111,6 +112,9 @@ std::uint64_t seed_for_camera(std::int32_t camera_id) {
 struct LoadedImage {
     FloatImage image;         ///< luminance, downsampled by the task's factor
     Calibration calibration;  ///< scaled_calibration(sensor, downscale)
+    /// Exclusion flags at the working resolution (1 = masked) when masks apply
+    /// and this camera's mask excludes anything; empty otherwise.
+    std::vector<std::uint8_t> masked;
 };
 
 std::size_t valid_count(const DepthMap& map) {
@@ -336,6 +340,18 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
     min_texture_stddev.minimum = 0.0;
     min_texture_stddev.maximum = 1.0;
     params.declare(min_texture_stddev);
+
+    // Masks (DP-13). On by default: a chunk without masks is unaffected, and one
+    // with masks should honour them.
+    params.declare({"apply_masks", ParamType::Bool, true,
+                    "Honour the cameras' masks: a masked pixel gets no depth (depth -1, cost "
+                    "2.0), masked samples are left out of the matching cost (which is "
+                    "normalised by the samples that remain) and are never used as support "
+                    "by other views. Has no effect on cameras without a mask."});
+    params.declare({"filter_mask", ParamType::Bool, false,
+                    "Also reject a depth pixel when at least half of the samples that "
+                    "supported it fell on masked pixels. Needs apply_masks; with it off this "
+                    "has no effect."});
 }
 
 std::vector<Stage> BuildDepthMapsTask::stages() const {
@@ -358,6 +374,8 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     const std::int64_t best_k_value = params.get_int("best_k");
     const double cost_margin_value = params.get_float("cost_margin");
     const double min_texture_stddev_value = params.get_float("min_texture_stddev");
+    const bool apply_masks = params.get_bool("apply_masks");
+    const bool filter_mask = params.get_bool("filter_mask");
 
     if (downscale_value <= 0) {
         throw ValueError("Downscale must be positive");
@@ -619,6 +637,37 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             fingerprint = depth_map_fingerprint_fold_string(fingerprint, "repair_holes");
             fingerprint = depth_map_fingerprint_fold_int(fingerprint, repair_max_area);
         }
+        // Masks (DP-13) change the map exactly when they are applied and one of
+        // the cameras involved has a mask, so the fold is conditional: an
+        // unmasked project, and a run with apply_masks off, keep the historic
+        // fingerprint and stay reusable.
+        if (apply_masks) {
+            std::vector<std::int32_t> ids;
+            ids.push_back(camera_id);
+            const auto hood = hood_of.find(camera_id);
+            if (hood != hood_of.end()) {
+                std::vector<std::int32_t> sorted = hood->second->neighbours;
+                std::sort(sorted.begin(), sorted.end());
+                ids.insert(ids.end(), sorted.begin(), sorted.end());
+            }
+            bool any = false;
+            for (const std::int32_t id : ids) {
+                const Mask* id_mask = chunk->find_mask(id);
+                const std::uint64_t hash = id_mask != nullptr ? mask::content_hash(*id_mask) : 0;
+                if (hash != 0) {
+                    if (!any) {
+                        fingerprint = depth_map_fingerprint_fold_string(fingerprint, "masks");
+                        any = true;
+                    }
+                    fingerprint = depth_map_fingerprint_fold_int(fingerprint, id);
+                    fingerprint = depth_map_fingerprint_fold_int(
+                        fingerprint, static_cast<std::int64_t>(hash));
+                }
+            }
+            if (any && filter_mask) {
+                fingerprint = depth_map_fingerprint_fold_string(fingerprint, "filter_mask");
+            }
+        }
         return fingerprint;
     };
 
@@ -709,6 +758,16 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         loaded->calibration = scaled_calibration(
             sensor_pipeline_calibration(effective_sensor(*chunk, camera)),
             downscale);
+        if (apply_masks) {
+            const Mask* camera_mask = chunk->find_mask(camera_id);
+            if (camera_mask != nullptr) {
+                std::vector<std::uint8_t> flags = mask::exclusion_flags(
+                    *camera_mask, loaded->image.width(), loaded->image.height());
+                if (mask::any_excluded(flags)) {
+                    loaded->masked = std::move(flags);
+                }
+            }
+        }
         cache.emplace(camera_id, loaded);
         return *loaded;
     };
@@ -728,6 +787,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             stereo::PMView view;
             view.image = &loaded.image;
             view.calibration = loaded.calibration;
+            view.masked = loaded.masked.empty() ? nullptr : &loaded.masked;
             view.R = pose_R(camera.pose);
             view.t = pose_t(camera.pose);
             out.views.push_back(std::move(view));
@@ -899,6 +959,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             stereo::PMView reference;
             reference.image = &reference_image.image;
             reference.calibration = reference_image.calibration;
+            reference.masked = reference_image.masked.empty() ? nullptr : &reference_image.masked;
             reference.R = pose_R(camera_by_id.at(hood.camera_id)->pose);
             reference.t = pose_t(camera_by_id.at(hood.camera_id)->pose);
 
@@ -925,7 +986,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             const bool gpu_path =
                 stereo::patch_match_gpu_would_run(reference, neighbours.views, options);
             g_search_count.fetch_add(1);
-            const stereo::PatchMatchResult result =
+            stereo::PatchMatchResult result =
                 stereo::run_patch_match_device(reference, neighbours.views, options);
             const double seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
@@ -934,6 +995,28 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                 const stereo::PatchMatchResult cpu_result =
                     stereo::run_patch_match(reference, neighbours.views, options);
                 log_self_check(result, cpu_result);
+            }
+
+            if (filter_mask) {
+                // Reject a pixel when at least half of the samples that supported
+                // its plane were masked (DP-13). Needs the views' flags, so it is
+                // a no-op for a run in which nothing is masked.
+                bool any_mask = reference.masked != nullptr;
+                for (const stereo::PMView& view : neighbours.views) {
+                    any_mask = any_mask || view.masked != nullptr;
+                }
+                if (any_mask) {
+                    const std::vector<float> fraction = stereo::masked_support_fraction(
+                        reference, neighbours.views, result, options);
+                    for (std::size_t p = 0; p < fraction.size(); ++p) {
+                        if (result.depth[p] > 0.0F && fraction[p] >= 0.5F) {
+                            result.depth[p] = -1.0F;
+                            result.normals[p * 3 + 0] = 0.0F;
+                            result.normals[p * 3 + 1] = 0.0F;
+                            result.normals[p * 3 + 2] = 0.0F;
+                        }
+                    }
+                }
             }
 
             DepthMap map;
