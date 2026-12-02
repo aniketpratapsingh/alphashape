@@ -245,8 +245,9 @@ Vignetting fit_vignetting(const std::vector<VignettingGrid>& grids,
         }
         target(r) = weight * std::exp(log_sum[cell_index] / static_cast<double>(counts[cell_index]));
     }
-    const Eigen::VectorXd solution =
-        design.bdcSvd(Eigen::ComputeThinU | Eigen::ComputeThinV).solve(target);
+    const Eigen::JacobiSVD<Eigen::MatrixXd> svd(
+        design, Eigen::ComputeThinU | Eigen::ComputeThinV);
+    const Eigen::VectorXd solution = svd.solve(target);
     const double k = solution(0);
     if (!(k > 0.0) || !std::isfinite(k)) {
         throw ValueError("vignetting: the fit has no positive overall level");

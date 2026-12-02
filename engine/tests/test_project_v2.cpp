@@ -838,7 +838,7 @@ TEST_F(ProjectV2, ElementVocabulary) {
     std::set<std::string> attributes;
     collect_vocabulary(root, elements, attributes);
 
-    EXPECT_EQ(expected_elements().size(), 61U);
+    EXPECT_EQ(expected_elements().size(), 62U);
     expect_same_vocabulary(elements, expected_elements(),
                            "doc.xml element vocabulary");
     expect_reader_understands(document, archive);
@@ -858,7 +858,7 @@ TEST_F(ProjectV2, AttributeVocabulary) {
 
     expect_same_vocabulary(attributes, expected_attributes(),
                            "doc.xml attribute vocabulary");
-    EXPECT_EQ(expected_attributes().size(), 234U);
+    EXPECT_EQ(expected_attributes().size(), 237U);
     expect_reader_understands(document, archive);
 }
 
