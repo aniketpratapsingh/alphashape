@@ -14,8 +14,6 @@
 namespace alphashape::mask {
 namespace {
 
-constexpr std::uint8_t kSetThreshold = 128;
-
 void require_valid(const Mask& mask, const char* what) {
     if (!mask.is_valid()) {
         throw ValueError(std::string(what) + ": mask has inconsistent dimensions");
@@ -86,7 +84,7 @@ Mask morph(const Mask& mask, int radius, const char* what) {
     const int height = mask.height;
     std::vector<std::uint8_t> binary(mask.data.size());
     for (std::size_t i = 0; i < binary.size(); ++i) {
-        binary[i] = static_cast<std::uint8_t>(mask.data[i] >= kSetThreshold ? 255 : 0);
+        binary[i] = static_cast<std::uint8_t>(mask_byte_set(mask.data[i]) ? 255 : 0);
     }
     if (radius == 0) {
         result.data = std::move(binary);
@@ -173,8 +171,8 @@ void combine(Mask& destination, const Mask& source, Op op) {
     }
     const bool flip = destination.invert != source.invert;
     for (std::size_t i = 0; i < destination.data.size(); ++i) {
-        const bool d = destination.data[i] >= kSetThreshold;
-        const bool s = (source.data[i] >= kSetThreshold) != flip;
+        const bool d = mask_byte_set(destination.data[i]);
+        const bool s = (mask_byte_set(source.data[i])) != flip;
         bool r = false;
         switch (op) {
             case Op::Replace: r = s; break;
@@ -268,7 +266,7 @@ bool point_is_masked(const Mask& mask, double u, double v) {
     }
     const std::size_t index = static_cast<std::size_t>(fy) * static_cast<std::size_t>(mask.width) +
                               static_cast<std::size_t>(fx);
-    const bool set = mask.data[index] >= kSetThreshold;
+    const bool set = mask_byte_set(mask.data[index]);
     return !(set != mask.invert);
 }
 
@@ -279,7 +277,7 @@ Mask relax_coverage(const Mask& mask, int max_radius_pixels) {
     const int height = mask.height;
     std::vector<std::uint8_t> set(mask.data.size());
     for (std::size_t i = 0; i < set.size(); ++i) {
-        set[i] = static_cast<std::uint8_t>(mask.data[i] >= kSetThreshold ? 1 : 0);
+        set[i] = static_cast<std::uint8_t>(mask_byte_set(mask.data[i]) ? 1 : 0);
     }
     Mask result = mask;
     const std::int32_t limit = 3 * max_radius_pixels;

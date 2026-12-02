@@ -198,6 +198,43 @@ TEST(MaskOps, BlurPointAndCoverage) {
     EXPECT_FALSE(mask::point_is_masked(m, 2.0, 4.0));
 }
 
+// One definition of "set": a grey-level 64 is NOT set anywhere.
+TEST(MaskOps, GreyLevelIsNotSetEverywhere) {
+    Mask m = make_mask(0, 4, 4);
+    px(m, 0, 0) = 64;   // not set
+    px(m, 1, 0) = 128;  // set
+    px(m, 2, 0) = 127;  // not set
+    px(m, 3, 0) = 255;  // set
+    EXPECT_DOUBLE_EQ(mask::coverage(m), 2.0 / 16.0);
+    EXPECT_DOUBLE_EQ(m.coverage, 0.0);  // cached value only changes via set_mask
+    EXPECT_TRUE(mask::point_is_masked(m, 0.5, 0.5));
+    EXPECT_FALSE(mask::point_is_masked(m, 1.5, 0.5));
+    EXPECT_TRUE(mask::point_is_masked(m, 2.5, 0.5));
+    // uses_pixel (what DetectMarkers' filter_mask calls) agrees, both polarities.
+    for (int x = 0; x < 4; ++x) {
+        EXPECT_EQ(m.uses_pixel(x, 0), !mask::point_is_masked(m, x + 0.5, 0.5)) << x;
+    }
+    EXPECT_TRUE(m.uses_pixel(-1, 0));  // outside is never masked
+    Mask inv = m;
+    inv.invert = true;
+    for (int x = 0; x < 4; ++x) {
+        EXPECT_EQ(inv.uses_pixel(x, 0), !m.uses_pixel(x, 0)) << x;
+        EXPECT_EQ(inv.uses_pixel(x, 0), !mask::point_is_masked(inv, x + 0.5, 0.5)) << x;
+    }
+    // Algebra and morphology binarise with the same rule.
+    EXPECT_EQ(mask::dilate(m, 0).data[0], 0);
+    EXPECT_EQ(mask::dilate(m, 0).data[1], 255);
+    Mask all = make_mask(0, 4, 4, 255);
+    mask::combine(all, m, mask::Op::Intersection);
+    EXPECT_EQ(all.data[0], 0);
+    EXPECT_EQ(all.data[3], 255);
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("c");
+    add_cameras(chunk, 1);
+    chunk.set_mask(m);
+    EXPECT_DOUBLE_EQ(chunk.find_mask(0)->coverage, 2.0 / 16.0);
+}
+
 namespace {
 /// A square ring (thickness 3) centred in a 128x128 mask, with `gap` pixels
 /// removed from the middle of its top edge.
