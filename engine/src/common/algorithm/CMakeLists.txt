@@ -11,6 +11,8 @@ add_library(alphashape_algorithms STATIC
     chunk/merge_chunks_task.cpp
     photos/add_photos_task.cpp
     photos/camera_groups.cpp
+    photos/analyze_images_task.cpp
+    photos/image_quality.cpp
     reference/xmp_reference.cpp
     reference/reference_orientation.cpp
     reference/align_from_reference_task.cpp
