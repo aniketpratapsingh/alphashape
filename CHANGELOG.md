@@ -15,6 +15,13 @@ All notable changes to alphashape are recorded here. The format follows
   also takes `filter_mask` (default false), which drops matches whose keypoint
   lies within 2 px of a mask boundary. Per-stage switches are read from chunk
   meta `masks/apply/<stage>` (`MaskApplication`).
+- **ConvertImages: undistorted and colour-corrected copies.** Writes each
+  photo as `{stem}.{ext}` in a destination directory (`tif`, `png`, `jpg`,
+  `bmp` or `tga`; `exr` is refused with a clear message), resampled through the
+  sensor's calibration (`undistort`, new focal length found by bisection so no
+  corner falls outside the source), optionally flattened by the vignetting gain
+  (`calibrate_colors`), with the mask stored as alpha (`save_alpha`), scaled
+  (`resolution`) and logged in `convert.log`. Python: `chunk.convertImages(path=...)`.
 
 - **Vignetting estimation (`EstimateVignetting`).** Fits a sensor's lens
   falloff from three or more of its photos (radial polynomial up to degree 3,
