@@ -25,6 +25,12 @@ void main() {
         return;
     }
     int pixel = y * w + x;
+    if ((pc.mask_flags & 1u) != 0u && mask_byte_set_at(0u, pixel)) {
+        // Masked reference pixel (WP-15.3): never active, so it keeps depth -1
+        // and cost 2.0 and is never a propagation source.
+        state_active[pixel] = 0u;
+        return;
+    }
     if (!window_is_textured(pixel)) {
         state_active[pixel] = 0u;
         return;

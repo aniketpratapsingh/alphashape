@@ -8,6 +8,18 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Added
 
+- **Masks in depth maps.** `BuildDepthMaps` gains `apply_masks` (default on)
+  and `filter_mask` (default off). A masked reference pixel gets no depth
+  (depth -1, cost 2.0); masked samples, in the reference window or on a
+  neighbour, leave the matching cost, which is normalised by the samples that
+  remain; `filter_mask` also drops a pixel when at least half of the samples
+  supporting it were masked. The GPU PatchMatch kernels take the mask as a
+  packed one-byte-per-pixel buffer and follow the same path as the CPU. Depth
+  maps built with masks get their own reuse fingerprint, so editing a mask
+  rebuilds the affected maps. New `mask::depth_mask_removal` is the meshing
+  hook that drops a camera's depth samples for voxels seen through masked
+  pixels.
+
 - **Mask editing core.** Masks now record how they were made (`kind`, `source`),
   a cached `coverage` fraction and an edit `revision`, all persisted in the
   project (older projects load with defaults). New mask primitives

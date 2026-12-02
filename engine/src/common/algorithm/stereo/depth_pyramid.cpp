@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <utility>
 #include <vector>
 
 #include "base/utils/error.hpp"
@@ -157,6 +158,38 @@ FloatImage pyramid_downsample(const FloatImage& src) {
         }
     }
     return out;
+}
+
+std::vector<std::uint8_t> pyramid_downsample_mask(const std::vector<std::uint8_t>& flags,
+                                                  int width, int height, int halvings) {
+    std::vector<std::uint8_t> current = flags;
+    for (int level = 0; level < halvings; ++level) {
+        if (width < 2 || height < 2) {
+            throw ValueError("stereo::pyramid_downsample_mask: mask is smaller than one 2x2 block");
+        }
+        const int out_w = width / 2;
+        const int out_h = height / 2;
+        std::vector<std::uint8_t> next(static_cast<std::size_t>(out_w) *
+                                       static_cast<std::size_t>(out_h));
+        for (int oy = 0; oy < out_h; ++oy) {
+            for (int ox = 0; ox < out_w; ++ox) {
+                const std::size_t a = static_cast<std::size_t>(2 * oy) *
+                                          static_cast<std::size_t>(width) +
+                                      static_cast<std::size_t>(2 * ox);
+                const std::size_t b = a + static_cast<std::size_t>(width);
+                next[static_cast<std::size_t>(oy) * static_cast<std::size_t>(out_w) +
+                     static_cast<std::size_t>(ox)] =
+                    (current[a] != 0 || current[a + 1] != 0 || current[b] != 0 ||
+                     current[b + 1] != 0)
+                        ? 1
+                        : 0;
+            }
+        }
+        current = std::move(next);
+        width = out_w;
+        height = out_h;
+    }
+    return current;
 }
 
 DepthPyramid build_depth_pyramid(const FloatImage& reference, const Calibration& calibration,
