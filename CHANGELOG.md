@@ -8,19 +8,6 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Added
 
-- **Python console and scripting in the GUI (WP-14.19).** A Console dock (tabbed
-  beside Log) holds a Python prompt on an interpreter embedded in
-  `alphashape-gui`: it starts on first use, shares its `__main__` namespace with
-  scripts, continues unfinished blocks, prints tracebacks without ending the
-  session, recalls history with Up/Down and shows engine log lines as they are
-  written. `alphashape.application()` returns the new `Application` object
-  (`version`, `gui_running`, `document`, `chunk`, `busy`, `enqueue_task(name,
-  **params)`, `wait_idle()`); the GUI-only members raise `alphashape.Error` when
-  no GUI is running. `alphashape-gui -r script.py` runs a script without a
-  window (exit status 0, or 1 when it raised) and `--gui -r script.py` runs it in
-  the console of the open window. A build without Python (or without an
-  embeddable interpreter, or on Windows for now) shows the Python tab disabled
-  with the reason.
 - **Masks in feature detection and matching.** `MatchPhotos` and
   `DetectFeatures` take `apply_masks` (default true): keypoints on masked-out
   pixels are dropped before descriptors are built, a camera that is at least
@@ -50,6 +37,8 @@ All notable changes to alphashape are recorded here. The format follows
   `point_is_masked`), the `Chunk::find_mask` / `set_mask` / `remove_mask`
   helpers, and the undoable `InvertMasks` and `ResetMasks` tasks (`cameras`
   list, empty = all). `Chunk.masks` in Python exposes the new fields.
+
+
 - **Version-less installer downloads.** Every release also attaches
   `alphashape-macos-arm64.dmg`, `alphashape-windows-x86_64.exe`,
   `alphashape-linux-x86_64.AppImage` and `alphashape-linux-amd64.deb`, so
