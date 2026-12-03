@@ -1718,3 +1718,40 @@ close-out (WP-12.12). The engine guide is
 - **`calibrate_colors` applies the vignetting gain only.** The reflectance gain
   arrives with WP-15.13; the parameter will pick it up then.
 - **JPEG cannot carry the mask.** `save_alpha` with `jpg` is an error.
+
+## M15 — close-out (WP-15.16)
+
+- **AI masking is U2-Net only.** Other architectures are not wired in. Any ONNX
+  model with a single 3-channel input and a single saliency output works once it is added to
+  the model index.
+- **The u2net model release is not published yet.** The bundled index entry has no pinned
+  SHA-256 (all zeros), so the model manager refuses to fetch or load it, and AI masks need a
+  manually placed, verified model (the file must still match the digest the index pins once
+  it is published). `masking_mode=ai` fails up front with a message naming what is missing:
+  ONNX Runtime, the model file, or the accepted licence.
+- **The downloader has no HTTPS.** `http://` and `file://` work (the latter is how a local
+  mirror and the tests fetch models); an `https://` URL fails until a TLS client lands
+  (libcurl, M27). Until then use the manual model directory (`ALPHASHAPE_MODEL_DIR`).
+- **Defocus masks also flag textureless regions.** The detector measures local contrast, so
+  a sharp but uniform area (a clear sky, a blank wall) looks the same as a blurred one and is
+  masked. `fix_coverage` closes small holes only; review the mask before using it.
+- **LightGBM files are our own implementation of the text format.** The point classifier
+  parses and evaluates the documented text model itself and needs no LightGBM library. A model
+  we write is meant to load in the upstream library and the reverse, but that
+  compatibility has not been verified against the upstream library.
+- **The point classifier is trained on ISPRS Vaihingen only.** Classes with no training
+  examples (wires, bridge deck, cars in aerial data) are weak. `Chunk.classifyPoints` takes a
+  model path; no trained model is distributed yet. `resetClassification` sets points to
+  Created (class 0), matching M18's reset.
+- **Point-class edits from Python bypass the undo history.** `assignClass`,
+  `resetClassification` and `classifyPoints` edit the active point cloud in place and clear
+  the document's history. The undoable `AssignClass` task belongs to M18.
+- **Sun-sensor reflectance compensation is not implemented.** It needs the sun position (M23);
+  `CalibrateReflectance(sun_sensor=True)` is refused.
+- **Vignetting is a bivariate polynomial up to degree 3.** Strongly non-radial falloff is
+  approximated.
+- **Intelligent scissors runs on a downscaled pyramid level,** so its edge is not pixel-exact.
+- **Mask application to texture, orthomosaic and panorama is a flag plus helper only.** The
+  consumers land with their milestones.
+- **`apply_masks` does not edit an existing tie-point set.** Already detected keypoints are not
+  masked in place; re-run `MatchPhotos` to apply masks.

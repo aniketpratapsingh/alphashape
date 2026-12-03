@@ -144,6 +144,32 @@ class TestMaskEdits(unittest.TestCase):
             chunk.resetMasks()
             self.assertEqual(chunk.masks, [])
 
+    def test_defocus_mode_writes_masks_with_its_source(self):
+        doc = alphashape.Document()
+        chunk = doc.addChunk("Chunk 1")
+        doc.active_chunk = chunk
+        doc.run_task("AddPhotos", filenames=list(PHOTOS))
+        chunk.generateMasks(masking_mode="defocus", blur_threshold=0.35,
+                            cameras=[chunk.cameras[0]])
+        self.assertEqual(len(chunk.masks), 1)
+        view = chunk.cameras[0].mask
+        self.assertIsNotNone(view)
+        self.assertEqual(view.source, "defocus")
+        self.assertEqual(len(view.data), view.width * view.height)
+        self.assertGreaterEqual(view.coverage, 0.0)
+        self.assertLessEqual(view.coverage, 1.0)
+        self.assertIsNone(chunk.cameras[1].mask)
+
+    def test_cameras_accept_ids_and_labels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, chunk = masked_document(tmp)
+            before = [digest(view) for view in chunk.masks]
+            chunk.invertMasks(cameras=[chunk.cameras[1].label])
+            chunk.invertMasks(cameras=[chunk.cameras[1].id])
+            self.assertEqual([digest(view) for view in chunk.masks], before)
+            with self.assertRaises(TypeError):
+                chunk.invertMasks(cameras=[1.5])
+
     def test_unknown_keyword_is_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             doc, chunk = masked_document(tmp)
