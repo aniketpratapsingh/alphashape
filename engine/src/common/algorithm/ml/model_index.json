@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "models": [
+    {
+      "name": "u2net",
+      "task": "background_masking",
+      "arch": "u2net",
+      "file": "u2net.onnx",
+      "bytes": 176549881,
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "url": "https://github.com/aniketpratapsingh/alphashape/releases/download/models-v1/u2net.onnx",
+      "licence": "Apache-2.0",
+      "source_page": "https://github.com/xuebinqin/U-2-Net",
+      "notes": "U^2-Net salient object detection, pretrained on DUTS. The digest is not pinned yet: it is filled in when the mirror release of the upstream weights is created, and until then the model manager refuses to fetch or load this entry."
+    }
+  ]
+}

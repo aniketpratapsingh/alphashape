@@ -25,6 +25,7 @@
 #include "common/algorithm/match/match_photos_task.hpp"
 #include "common/algorithm/mesh/build_model_task.hpp"
 #include "common/algorithm/mesh/export_tasks.hpp"
+#include "common/algorithm/ml/download_models_task.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
 #include "common/algorithm/photos/add_photos_task.hpp"
@@ -99,6 +100,8 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<GenerateMasksTask>());
     registry.register_task(std::make_shared<InvertMasksTask>());
     registry.register_task(std::make_shared<ResetMasksTask>());
+    // WP-15.7: model download, always built (no ONNX Runtime needed).
+    registry.register_task(std::make_shared<DownloadModelsTask>());
 #if defined(ALPHASHAPE_USE_PROJ)
     // WP-13.2: reference import/export depends on the CRS engine, so the tasks
     // exist only in a PROJ build (the sources are compiled in the same guard).
