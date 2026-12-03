@@ -17,7 +17,15 @@ add_library(alphashape_gui_lib STATIC
     jobs/estimate_model.cpp
     task_dialog.cpp
     calibration_dialog.cpp
+    preferences.cpp
     preferences_dialog.cpp
+    translations.cpp
+    shortcuts_editor.cpp
+    run_script_dialog.cpp
+    crash_handler.cpp
+    crash_dialog.cpp
+    about_dialog.cpp
+    help_browser.cpp
     transform_dialog.cpp
     marker_tools_dialogs.cpp
     workflow.cpp
@@ -46,6 +54,7 @@ add_library(alphashape_gui_lib STATIC
 target_include_directories(alphashape_gui_lib PUBLIC ${ALPHASHAPE_INCLUDE_DIR})
 target_link_libraries(alphashape_gui_lib
     PUBLIC Qt6::Widgets Qt6::Network alphashape_algorithms alphashape_core alphashape_update
+           alphashape_gpu
     PRIVATE alphashape_warnings Qt6::GuiPrivate)
 
 # The console embeds a Python interpreter running the very module the extension build ships

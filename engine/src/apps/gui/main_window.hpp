@@ -29,6 +29,7 @@ namespace alphashape::gui {
 struct CheckResult;
 class ExportController;
 class GuiApp;
+class HelpBrowser;
 class LogPane;
 class ConsolePane;
 class PhotoView;
@@ -151,6 +152,9 @@ public:
     /// Text of the About box (version and licence).
     QString about_text() const;
 
+    /// Help > Contents: the documentation window, created on first use.
+    HelpBrowser* help_browser();
+
 protected:
     void closeEvent(QCloseEvent* event) override;
 
@@ -184,6 +188,11 @@ private:
     void on_job_finished(int state, const QString& message, bool export_note, bool export_task);
     void show_about();
     void show_preferences();
+    void show_shortcuts();
+    void show_help();
+    void show_run_script();
+    /// Preference values that live in widgets (icon size) follow GuiApp::preferences().
+    void apply_preferences_to_ui();
     /// `manual` checks bypass the throttle and always report a result through
     /// on_update_result(); an automatic check is silent when nothing is new.
     void check_for_updates(bool manual);
@@ -258,6 +267,7 @@ private:
     UpdateResultHandler update_result_handler_;
     std::optional<update::Release> pending_update_;
 
+    HelpBrowser* help_browser_ = nullptr;
     QMenu* recent_menu_ = nullptr;
     QMenu* export_menu_ = nullptr;
     /// True while the start screen is the intended central page (no project open). Explicit

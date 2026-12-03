@@ -88,7 +88,17 @@ void UndoStack::push_applied(std::unique_ptr<AbstractCommand> command) {
 
     // Depth cap: drop oldest entries. Every dropped entry is below the
     // position, so position_ stays the count of applied commands.
-    while (commands_.size() > kMaxUndoDepth) {
+    while (commands_.size() > max_depth_) {
+        commands_.erase(commands_.begin());
+        --position_;
+        ++dropped_count_;
+    }
+}
+
+void UndoStack::set_max_depth(std::size_t depth) {
+    max_depth_ = depth == 0 ? 1 : depth;
+    // Only applied entries can be dropped from the bottom; a redo tail stays.
+    while (commands_.size() > max_depth_ && position_ > 0) {
         commands_.erase(commands_.begin());
         --position_;
         ++dropped_count_;

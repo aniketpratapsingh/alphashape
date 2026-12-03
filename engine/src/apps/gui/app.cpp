@@ -1,10 +1,12 @@
 #include "apps/gui/app.hpp"
 
+#include <cmath>
 #include <filesystem>
 #include <iostream>
 #include <memory>
 
 #include <QApplication>
+#include <QCoreApplication>
 #include <QByteArray>
 #include <QMetaObject>
 #include <QDir>
@@ -13,9 +15,12 @@
 #include <QSettings>
 #include <QtGlobal>
 
+#include "apps/gui/crash_handler.hpp"
+#include "apps/gui/translations.hpp"
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
 #include "common/io/project_io.hpp"
+#include "gpu/gpu.hpp"
 
 namespace alphashape::gui {
 
@@ -73,6 +78,12 @@ GuiApp::GuiApp(const Options& options, QObject* parent)
 
     recent_ = settings_->value(kRecentKey).toStringList();
 
+    // Preferences first: the GPU mask and the language must be in place before anything uses
+    // the GPU layer or builds a window. A damaged settings file yields defaults here.
+    log_level_from_command_line_ = options.log_level.has_value();
+    preferences_ = Preferences::load(*settings_);
+    install_language();
+
     Theme::load_bundled_fonts();
     // Fusion honours the whole QPalette on every platform, so widgets the style sheet does not
     // cover still follow the theme instead of the OS look.
@@ -86,6 +97,7 @@ GuiApp::GuiApp(const Options& options, QObject* parent)
         mode = *stored;
     }
     theme_.apply(mode);
+    put_preferences_in_effect(preferences_);
 
     if (options.open_path) {
         open_document(*options.open_path);
@@ -97,6 +109,7 @@ GuiApp::GuiApp(const Options& options, QObject* parent)
     // Engine log lines may come from the worker thread; hand them to the GUI thread.
     g_log_owner = this;
     Log::set_sink([this](LogLevel level, const std::string& message) {
+        CrashLog::note(QStringLiteral("[engine] ") + QString::fromStdString(message));
         // Keep warnings and errors on the console too, so CI logs still show them.
         if (level >= LogLevel::Warn && level != LogLevel::Off) {
             std::cerr << '[' << (level == LogLevel::Warn ? "warn" : "error") << "] " << message
@@ -140,6 +153,78 @@ void GuiApp::set_theme(ThemeMode mode) {
     settings_->setValue(kThemeKey, QString::fromLatin1(theme_name(mode)));
 }
 
+void GuiApp::install_language() {
+    Translations::install(preferences_.language);
+}
+
+std::string GuiApp::undo_cache_dir() const {
+    if (!preferences_.cache_dir.isEmpty()) {
+        const QFileInfo info(preferences_.cache_dir);
+        if (info.isDir() && info.isWritable()) {
+            return QDir::cleanPath(info.absoluteFilePath()).toStdString();
+        }
+    }
+    return document_ ? document_->cache_dir() : std::string();
+}
+
+void GuiApp::apply_preferences(const Preferences& prefs) {
+    prefs.store(*settings_);
+    settings_->sync();
+    put_preferences_in_effect(prefs);
+}
+
+void GuiApp::put_preferences_in_effect(const Preferences& prefs) {
+    preferences_ = prefs;
+
+    undo_stack_.set_max_depth(static_cast<std::size_t>(prefs.undo_depth));
+    undo_stack_.set_cache_dir(undo_cache_dir());
+
+    if (recent_.size() > prefs.recent_count) {
+        while (recent_.size() > prefs.recent_count) {
+            recent_.removeLast();
+        }
+        store_recent_files();
+        Q_EMIT recent_files_changed();
+    }
+
+    gpu::set_device_mask(prefs.gpu_mask);
+    // Read when a GPU context is created, so it applies to every context from now on.
+    platform::set_env("ALPHASHAPE_GPU_VALIDATION", prefs.vulkan_validation ? "1" : "");
+
+    if (!log_level_from_command_line_ && !prefs.log_level.isEmpty()) {
+        const QString name = prefs.log_level;
+        LogLevel level = LogLevel::Info;
+        if (name == QLatin1String("trace")) {
+            level = LogLevel::Trace;
+        } else if (name == QLatin1String("debug")) {
+            level = LogLevel::Debug;
+        } else if (name == QLatin1String("warn")) {
+            level = LogLevel::Warn;
+        } else if (name == QLatin1String("error")) {
+            level = LogLevel::Error;
+        } else if (name == QLatin1String("off")) {
+            level = LogLevel::Off;
+        }
+        Log::set_level(level);
+    }
+
+    const bool unscaled = std::abs(prefs.font_scale - 1.0) < 1e-9;
+    if (auto* application = qobject_cast<QApplication*>(QCoreApplication::instance());
+        application != nullptr && (base_font_captured_ || !unscaled)) {
+        if (!base_font_captured_) {
+            base_font_ = QApplication::font();
+            base_font_captured_ = true;
+        }
+        QFont scaled = base_font_;
+        const double base_points = base_font_.pointSizeF();
+        if (base_points > 0.0) {
+            scaled.setPointSizeF(base_points * prefs.font_scale);
+            application->setFont(scaled);
+        }
+    }
+    Q_EMIT preferences_changed();
+}
+
 void GuiApp::new_document(const std::string& path) {
     require_idle("replace the project");
     project_lock_.release();
@@ -148,7 +233,7 @@ void GuiApp::new_document(const std::string& path) {
     opened_read_only_ = false;
     document_ = path.empty() ? std::make_shared<Document>() : std::make_shared<Document>(path);
     undo_stack_.bind(document_.get());
-    undo_stack_.set_cache_dir(document_->cache_dir());
+    undo_stack_.set_cache_dir(undo_cache_dir());
     reset_dirty_tracking();
     Q_EMIT document_replaced();
     Q_EMIT undo_changed();
@@ -185,7 +270,7 @@ void GuiApp::open_document(const std::string& path) {
     pinned_caches_.clear();
     document_ = std::move(loaded);
     undo_stack_.bind(document_.get());
-    undo_stack_.set_cache_dir(document_->cache_dir());
+    undo_stack_.set_cache_dir(undo_cache_dir());
     reset_dirty_tracking();
     add_recent_file(QString::fromStdString(path));
     Q_EMIT document_replaced();
@@ -223,7 +308,7 @@ void GuiApp::save_document_as(const std::string& path) {
     // the new project's cache.
     pinned_caches_.push_back(document_->pin_cache_directory());
     document_->set_path(path);
-    undo_stack_.set_cache_dir(document_->cache_dir());
+    undo_stack_.set_cache_dir(undo_cache_dir());
     project_lock_ = std::move(acquired);
     opened_read_only_ = false;
     reset_dirty_tracking();
@@ -342,7 +427,7 @@ void GuiApp::add_recent_file(const QString& path) {
     const QString absolute = recent_key(path);
     remove_path(recent_, absolute);
     recent_.prepend(absolute);
-    while (recent_.size() > kMaxRecentFiles) {
+    while (recent_.size() > preferences_.recent_count) {
         recent_.removeLast();
     }
     store_recent_files();

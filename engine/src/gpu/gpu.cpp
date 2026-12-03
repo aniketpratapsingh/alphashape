@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,6 +30,8 @@ std::once_flag g_default_once;
 // particular) may already have run its own static teardown, so destroying the
 // device from our static destructors crashes. The OS reclaims it instead.
 std::shared_ptr<Context>& g_default_context = *new std::shared_ptr<Context>();
+
+std::atomic<std::uint64_t> g_device_mask{kAllDevicesMask};
 
 std::mutex g_state_mutex;
 std::string g_reason;
@@ -73,7 +76,21 @@ std::shared_ptr<Context> init_default_context() {
         return nullptr;
     }
     try {
-        return create_context(ContextOptions{});
+        ContextOptions options;
+        options.validation = platform::get_env("ALPHASHAPE_GPU_VALIDATION") == "1";
+        const std::uint64_t mask = g_device_mask.load();
+        if (mask != kAllDevicesMask) {
+            const std::vector<DeviceInfo> devices = enumerate_devices();
+            if (!devices.empty()) {
+                const std::optional<int> chosen = pick_device_for_mask(devices, mask);
+                if (!chosen) {
+                    record_reason("every GPU device is switched off in the device mask");
+                    return nullptr;
+                }
+                options.device_index = *chosen;
+            }
+        }
+        return create_context(options);
     } catch (const std::exception& error) {
         record_reason(error.what());
         return nullptr;
@@ -237,6 +254,35 @@ std::vector<DeviceInfo> enumerate_devices() {
         return {};
     }
     return devices;
+}
+
+void set_device_mask(std::uint64_t mask) { g_device_mask.store(mask); }
+
+std::uint64_t device_mask() { return g_device_mask.load(); }
+
+std::optional<int> pick_device_for_mask(const std::vector<DeviceInfo>& devices,
+                                        std::uint64_t mask) {
+    const auto rank = [](const DeviceInfo& device) {
+        if (device.software) {
+            return 0;
+        }
+        return device.integrated ? 1 : 2;
+    };
+    std::optional<std::size_t> best;
+    for (std::size_t i = 0; i < devices.size() && i < 64; ++i) {
+        if (((mask >> i) & std::uint64_t{1}) == 0) {
+            continue;
+        }
+        if (!best || rank(devices[i]) > rank(devices[*best]) ||
+            (rank(devices[i]) == rank(devices[*best]) &&
+             devices[i].memory_bytes > devices[*best].memory_bytes)) {
+            best = i;
+        }
+    }
+    if (!best) {
+        return std::nullopt;
+    }
+    return static_cast<int>(*best);
 }
 
 bool is_software_device(const DeviceInfo& info) {

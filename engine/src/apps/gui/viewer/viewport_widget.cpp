@@ -566,8 +566,17 @@ void ViewportWidget::handle_mouse_move(const QPoint& position, Qt::MouseButtons 
     if (delta.isNull()) {
         return;
     }
-    const bool pan = drag_button_ == Qt::RightButton || drag_button_ == Qt::MiddleButton ||
-                     (buttons & Qt::MiddleButton) != 0;
+    // Defaults: left orbits, right and middle pan. The navigation preferences move the
+    // bindings: terrain bindings give left to pan and right to orbit, and swapping the left
+    // button flips whatever it does.
+    const Preferences& prefs = app_.preferences();
+    const bool left_pans = prefs.terrain_bindings != prefs.swap_left_button;
+    bool pan = drag_button_ == Qt::MiddleButton || (buttons & Qt::MiddleButton) != 0;
+    if (drag_button_ == Qt::RightButton) {
+        pan = !prefs.terrain_bindings;
+    } else if (drag_button_ == Qt::LeftButton) {
+        pan = left_pans;
+    }
     if (pan) {
         camera_.pan(static_cast<double>(delta.x()), static_cast<double>(delta.y()),
                     canvas_height());
@@ -582,7 +591,7 @@ void ViewportWidget::handle_wheel(int angle_delta) {
         return;  // the projection stays fixed for the whole drag
     }
     // One wheel notch (120 units) is one dolly step; a trackpad sends fractions of that.
-    camera_.dolly(static_cast<double>(angle_delta) / 120.0);
+    camera_.dolly(static_cast<double>(angle_delta) / 120.0 * app_.preferences().wheel_step);
     request_frame();
 }
 

@@ -246,6 +246,11 @@ public:
     void undo();
     void redo();
 
+    /// Cap on retained entries (default kMaxUndoDepth; at least 1). Lowering it drops the
+    /// oldest applied entries at once and counts them in dropped_count().
+    void set_max_depth(std::size_t depth);
+    std::size_t max_depth() const { return max_depth_; }
+
     std::size_t size() const { return commands_.size(); }
     std::size_t position() const { return position_; }
 
@@ -261,6 +266,7 @@ private:
     std::vector<std::unique_ptr<AbstractCommand>> commands_;
     std::size_t position_ = 0;   ///< number of commands currently applied
     std::size_t dropped_count_ = 0;
+    std::size_t max_depth_ = kMaxUndoDepth;
     std::vector<std::unique_ptr<CommandTransaction>> macro_frames_;
 };
 

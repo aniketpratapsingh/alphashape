@@ -16,12 +16,14 @@
 #include <utility>
 #include <vector>
 
+#include <QFont>
 #include <QObject>
 #include <QSettings>
 #include <QStringList>
 
 #include "apps/gui/command_line.hpp"
 #include "apps/gui/job_manager.hpp"
+#include "apps/gui/preferences.hpp"
 #include "apps/gui/python_host.hpp"
 #include "apps/gui/theme/theme.hpp"
 #include "base/utils/log.hpp"
@@ -135,7 +137,24 @@ public:
     void remove_recent_file(const QString& path);
     void clear_recent_files();
 
+    // --- Preferences (WP-14.20) ---
+
+    /// What the user has chosen, as last loaded or applied.
+    const Preferences& preferences() const { return preferences_; }
+    /// Store `prefs` and put into effect everything that acts on the process: undo depth, the
+    /// recent-files limit, the GPU device mask, the Vulkan validation switch, the log level,
+    /// the undo spill directory and the font scale. Emits preferences_changed(). The language
+    /// is applied by install_language() (new windows only; an open one keeps its text).
+    void apply_preferences(const Preferences& prefs);
+    /// Install the interface language the preferences name (or the system one).
+    void install_language();
+    /// Where the undo history spills large entries: the cache directory preference when it
+    /// names a folder, else the open project's own cache.
+    std::string undo_cache_dir() const;
+
 Q_SIGNALS:
+    /// Emitted by apply_preferences() after the new values are in effect.
+    void preferences_changed();
     /// One line for the Log pane: engine log lines, and job start / stage / end notes. Always
     /// emitted on the GUI thread.
     void log_message(alphashape::LogLevel level, const QString& text);
@@ -174,9 +193,16 @@ private:
     std::unique_ptr<PythonHost> python_host_;
 
     QStringList recent_;  ///< authoritative copy of the persisted recent-files list
+    Preferences preferences_;
+    /// --log-level was given on the command line, which then outranks the preference.
+    bool log_level_from_command_line_ = false;
+    /// The application font before any font-scale preference touched it.
+    QFont base_font_;
+    bool base_font_captured_ = false;
     /// The command line named a project (--open, or --new with or without a path).
     bool project_requested_ = false;
     void store_recent_files();
+    void put_preferences_in_effect(const Preferences& prefs);
     void require_idle(const char* what) const;
     void reset_dirty_tracking();
     void publish_dirty();
