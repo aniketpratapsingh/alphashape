@@ -37,6 +37,7 @@ namespace fs = std::filesystem;
 constexpr int kCanvasW = 300;
 constexpr int kCanvasH = 420;
 constexpr int kTagId = 7;
+constexpr int kQuietZone = 16;
 
 ReflectancePanel three_band_panel() {
     ReflectancePanel panel;
@@ -69,9 +70,12 @@ Sheet make_sheet(const std::array<int, 3>& dn, int noise, std::uint32_t seed) {
             for (int c = 0; c < 3; ++c) sheet.image.at(x, y, c) = level;
         }
     }
-    // Border square is x 102..198, y 82..178; the panel is the square below.
+    // Border square is x 102..198, y 82..178; the panel is the square below,
+    // after a white quiet zone as on a real panel sheet. A grey panel touching
+    // the black border merges with it in the tag detector's threshold, so the
+    // border is no longer a quad and the tag is not found.
     std::mt19937 engine(seed);
-    for (int y = 178; y < 274; ++y) {
+    for (int y = 178 + kQuietZone; y < 274 + kQuietZone; ++y) {
         for (int x = 102; x < 198; ++x) {
             for (int c = 0; c < 3; ++c) {
                 const double jitter =
