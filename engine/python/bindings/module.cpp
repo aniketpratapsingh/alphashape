@@ -1717,9 +1717,6 @@ void alphashape_python_bind_module(py::module_& m) {
         return py::iter(self.attr("keys")());
     };
 
-    // Camera is a proxy: it addresses a camera inside Chunk::cameras() by id
-    // and re-resolves on every access, so it stays correct across mutations
-    // and never holds a pointer into a vector.
     // The mask view (WP-15.5): a value snapshot of one camera's mask.
     py::class_<MaskView>(m, "MaskView")
         .def_property_readonly("camera_id", [](const MaskView& v) { return v.mask.camera_id; })
@@ -1753,6 +1750,9 @@ void alphashape_python_bind_module(py::module_& m) {
                    " coverage=" + std::to_string(v.mask.coverage) + ">";
         });
 
+    // Camera is a proxy: it addresses a camera inside Chunk::cameras() by id
+    // and re-resolves on every access, so it stays correct across mutations
+    // and never holds a pointer into a vector.
     py::class_<CameraRef> camera_class(m, "Camera");
     camera_class.def_property_readonly("id", [](const CameraRef& r) { return r.id; })
         .def_property_readonly("sensor_id",
