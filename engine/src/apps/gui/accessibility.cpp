@@ -280,9 +280,11 @@ bool AccessibilityController::needs_name(const QWidget* widget) {
     if (widget == nullptr) {
         return false;
     }
-    // Tab bars are always named, including the ones Qt creates itself.
-    if (qobject_cast<const QTabBar*>(widget) != nullptr) {
-        return true;
+    // Qt's accessible tab bar reads its name from the current tab (accessibleTabName, else the
+    // tab text), never from accessibleName. A bar without tabs is a spare QMainWindowLayout
+    // keeps hidden; assistive technology is not shown it, so it needs no name.
+    if (const auto* bar = qobject_cast<const QTabBar*>(widget)) {
+        return bar->count() > 0;
     }
     if (widget->objectName().startsWith(QStringLiteral("qt_"))) {
         return false;
@@ -329,14 +331,6 @@ void AccessibilityController::schedule_refresh() {
 
 bool AccessibilityController::eventFilter(QObject* watched, QEvent* event) {
     const QEvent::Type type = event->type();
-    if (type == QEvent::Show && watched->isWidgetType()) {
-        // A tab bar Qt creates for tabified docks: name it the moment it shows, without waiting
-        // for the coalesced pass.
-        auto* bar = qobject_cast<QTabBar*>(static_cast<QWidget*>(watched));
-        if (bar != nullptr && bar->window() == &window_ && bar->accessibleName().isEmpty()) {
-            bar->setAccessibleName(tr("Docked pane tabs"));
-        }
-    }
     if (type == QEvent::ChildAdded || type == QEvent::LayoutRequest || type == QEvent::Show) {
         if (watched == &window_) {
             schedule_refresh();
@@ -396,11 +390,13 @@ void AccessibilityController::apply_names() {
         }
     }
 
-    // Tab bars Qt creates itself (tabified docks) are named whatever the interface reports.
+    // A tab bar is announced by its current tab's name, so every tab needs one: the dock tab
+    // bars show the dock titles; fill any tab whose text is empty.
     for (QTabBar* bar : window_.findChildren<QTabBar*>()) {
-        if (bar->accessibleName().isEmpty() &&
-            qobject_cast<QMainWindow*>(bar->parentWidget()) != nullptr) {
-            bar->setAccessibleName(tr("Docked pane tabs"));
+        for (int i = 0; i < bar->count(); ++i) {
+            if (bar->tabText(i).trimmed().isEmpty() && bar->accessibleTabName(i).isEmpty()) {
+                bar->setAccessibleTabName(i, tr("Tab %1").arg(i + 1));
+            }
         }
     }
 
@@ -416,11 +412,6 @@ void AccessibilityController::apply_names() {
                                       : QString();
             widget->setAccessibleName(owner.isEmpty() ? tr("Header")
                                                       : tr("%1 header").arg(owner));
-            continue;
-        }
-        if (qobject_cast<QTabBar*>(widget) != nullptr &&
-            qobject_cast<QMainWindow*>(widget->parentWidget()) != nullptr) {
-            widget->setAccessibleName(tr("Docked pane tabs"));
             continue;
         }
         if (auto* tabs = qobject_cast<QTabBar*>(widget)) {
@@ -579,6 +570,9 @@ QWidget* AccessibilityController::cycle_pane(bool forward) {
     }
     last_pane_ = next;
     QWidget* target = ring.at(next);
+    while (target->focusProxy() != nullptr) {
+        target = target->focusProxy();
+    }
     target->setFocus(Qt::TabFocusReason);
     return target;
 }

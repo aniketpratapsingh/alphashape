@@ -489,13 +489,21 @@ TEST_F(Accessibility, F6CyclesPanesBothWays) {
     EXPECT_EQ(ring.last(), window().statusBar());
     EXPECT_TRUE(ring.contains(window().central_tabs()->currentWidget()));
 
+    // Make the window the active one the way a user would, so focus changes are not deferred
+    // by the platform (Windows activates asynchronously).
+    window().activateWindow();
+    pump(50);
+
     const int n = static_cast<int>(ring.size());
     // Forward: n steps visit every pane once, in ring order, starting wherever focus was.
     QList<QWidget*> visited;
     for (int i = 0; i < n; ++i) {
         QWidget* target = a11y.cycle_pane(true);
         ASSERT_NE(target, nullptr);
-        EXPECT_EQ(window().focusWidget(), target) << "step " << i;
+        // Focus lands on the target or, if the target hands it on, a widget inside it.
+        QWidget* focused = window().focusWidget();
+        EXPECT_TRUE(focused == target || (focused != nullptr && target->isAncestorOf(focused)))
+            << "step " << i;
         visited.append(target);
     }
     const int start = static_cast<int>(ring.indexOf(visited.first()));
