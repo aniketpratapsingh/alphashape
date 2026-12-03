@@ -1671,16 +1671,8 @@ close-out (WP-12.12). The engine guide is
   brighter (the sun at the same side in every frame) is read as vignetting. A
   uniform surface or an overcast sky gives the most reliable result.
 
-## M15 — Masks (WP-15.1)
+## M15 — Mask core (WP-15.1)
 
-- **Masks have an editing core but no producer yet.** A mask carries `kind`,
-  `source`, a cached `coverage` and an edit `revision`; `Chunk::set_mask`
-  keeps the container sorted and bumps both, and `mask::combine`, `invert`,
-  `dilate`, `erode`, `blur`, `relax_coverage` and `point_is_masked` exist, with
-  the `InvertMasks` and `ResetMasks` tasks. Nothing generates masks from alpha,
-  a file, the background or a model, no GUI draws them, and neither matching
-  nor depth maps read them yet (those are WP-15.2 – 15.5); only DetectMarkers'
-  `filter_mask` consumes one.
 - **One "set" rule.** A mask byte is set when it is >= 128 (`mask_byte_set`);
   coverage, the algebra, `point_is_masked` and DetectMarkers' `filter_mask` all
   use it, so a grey-level mask value such as 64 is not set anywhere. Masks
@@ -1715,8 +1707,6 @@ close-out (WP-12.12). The engine guide is
 - **`exr` output is refused.** The build has no OpenEXR; `image_format` accepts
   tif, png, jpg, bmp and tga, all 8-bit. 16-bit and float output, and the other
   formats listed under EF-01, are later work.
-- **`calibrate_colors` applies the vignetting gain only.** The reflectance gain
-  arrives with WP-15.13; the parameter will pick it up then.
 - **JPEG cannot carry the mask.** `save_alpha` with `jpg` is an error.
 
 ## M15 — close-out (WP-15.16)
@@ -1748,9 +1738,9 @@ close-out (WP-12.12). The engine guide is
   the document's history. The undoable `AssignClass` task belongs to M18.
 - **Sun-sensor reflectance compensation is not implemented.** It needs the sun position (M23);
   `CalibrateReflectance(sun_sensor=True)` is refused.
-- **Vignetting is a bivariate polynomial up to degree 3.** Strongly non-radial falloff is
-  approximated.
 - **Intelligent scissors runs on a downscaled pyramid level,** so its edge is not pixel-exact.
+- **EstimateVignetting has no menu item.** Run it from the Python console or
+  `alphashape-cli`; ConvertImages then applies the estimated gain.
 - **Mask application to texture, orthomosaic and panorama is a flag plus helper only.** The
   consumers land with their milestones.
 - **`apply_masks` does not edit an existing tie-point set.** Already detected keypoints are not
