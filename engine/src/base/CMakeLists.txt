@@ -8,6 +8,7 @@ add_subdirectory(platform)
 add_library(alphashape_base STATIC
     utils/log.cpp
     utils/error.cpp
+    utils/http.cpp
     io/zip.cpp
     io/geotiff_tags.cpp
     io/pdf.cpp

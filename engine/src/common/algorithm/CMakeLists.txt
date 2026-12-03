@@ -166,3 +166,17 @@ if(ALPHASHAPE_BUILD_ML)
     target_compile_definitions(alphashape_algorithms PRIVATE
         "ALPHASHAPE_ML_TOOLS_DIR=\"${PROJECT_SOURCE_DIR}/../tools/onnxruntime\"")
 endif()
+
+# WP-15.7: the model manager (index, download, SHA-256 verification, licence gate) has no
+# ONNX Runtime dependency, so it is always built; DownloadModels is registered
+# unconditionally. The bundled index is compiled in from ml/model_index.json.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ml/model_index.json" ALPHASHAPE_MODEL_INDEX_JSON)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/ml/model_index.json")
+configure_file(ml/model_index_data.cpp.in
+    "${CMAKE_CURRENT_BINARY_DIR}/ml_generated/model_index_data.cpp" @ONLY)
+target_sources(alphashape_algorithms PRIVATE
+    ml/sha256.cpp
+    ml/model_manager.cpp
+    ml/download_models_task.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/ml_generated/model_index_data.cpp")
