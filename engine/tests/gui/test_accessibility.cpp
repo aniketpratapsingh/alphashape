@@ -23,6 +23,7 @@
 #include <string>
 
 #include <QAbstractButton>
+#include <QApplication>
 #include <QAccessible>
 #include <QAccessibleInterface>
 #include <QAction>
@@ -491,9 +492,21 @@ TEST_F(Accessibility, F6CyclesPanesBothWays) {
 
     // Make the window the active one the way a user would, so focus changes are not deferred
     // by the platform (Windows activates asynchronously).
+    window().raise();
     window().activateWindow();
+    pump_until([&]() { return window().isActiveWindow(); }, 3000);
     pump(50);
+#if defined(Q_OS_WIN)
+    if (!window().isActiveWindow()) {
+        GTEST_SKIP() << "window cannot be activated on this runner";
+    }
+#endif
 
+    const auto describe = [](const QWidget* w) {
+        return w == nullptr ? std::string("null")
+                            : std::string(w->metaObject()->className()) + " '" +
+                                  w->objectName().toStdString() + "'";
+    };
     const int n = static_cast<int>(ring.size());
     // Forward: n steps visit every pane once, in ring order, starting wherever focus was.
     QList<QWidget*> visited;
@@ -503,7 +516,9 @@ TEST_F(Accessibility, F6CyclesPanesBothWays) {
         // Focus lands on the target or, if the target hands it on, a widget inside it.
         QWidget* focused = window().focusWidget();
         EXPECT_TRUE(focused == target || (focused != nullptr && target->isAncestorOf(focused)))
-            << "step " << i;
+            << "step " << i << ": target " << describe(target) << ", window focus "
+            << describe(focused) << ", app focus " << describe(QApplication::focusWidget())
+            << ", active window " << describe(QApplication::activeWindow()) << ", ring size " << n;
         visited.append(target);
     }
     const int start = static_cast<int>(ring.indexOf(visited.first()));

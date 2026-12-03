@@ -168,7 +168,8 @@ bool takes_tab_focus(const QWidget* widget, const QWidget* window, const QWidget
 }
 
 void collect_focusable(QWidget* root, const QWidget* window, QList<QWidget*>& out) {
-    if (root == nullptr || !root->isVisibleTo(window)) {
+    if (root == nullptr || !root->isVisibleTo(window) ||
+        (window->isVisible() && !root->isVisible())) {
         return;
     }
     if (takes_tab_focus(root, window, root)) {
@@ -510,7 +511,12 @@ QList<QWidget*> AccessibilityController::pane_ring() const {
     const QWidget* window = &window_;
     const auto add_dock = [&](const char* name) {
         QDockWidget* dock = window_.dock(QString::fromLatin1(name));
-        if (dock != nullptr && dock->isVisibleTo(&window_) && dock->widget() != nullptr) {
+        // Once the window is shown, "showing" means really visible: a dock hidden behind
+        // another tab may still count as visible-to-the-window on some platforms, and focus
+        // cannot land in it.
+        const bool showing = dock != nullptr && (window_.isVisible() ? dock->isVisible()
+                                                                      : dock->isVisibleTo(&window_));
+        if (showing && dock->widget() != nullptr) {
             if (QWidget* target = preferred_target(dock->widget(), window)) {
                 ring.append(target);
             }
