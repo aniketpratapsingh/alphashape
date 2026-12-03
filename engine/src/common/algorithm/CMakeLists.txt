@@ -162,7 +162,8 @@ target_sources(alphashape_algorithms PRIVATE
 if(ALPHASHAPE_BUILD_ML)
     target_sources(alphashape_algorithms PRIVATE
         ml/onnx_loader.cpp
-        ml/onnx_session.cpp)
+        ml/onnx_session.cpp
+        ml/u2net.cpp)
     target_compile_definitions(alphashape_algorithms PRIVATE
         "ALPHASHAPE_ML_TOOLS_DIR=\"${PROJECT_SOURCE_DIR}/../tools/onnxruntime\"")
 endif()
