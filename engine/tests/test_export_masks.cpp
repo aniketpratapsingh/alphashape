@@ -129,6 +129,7 @@ TEST_F(ExportMasksTest, RoundTripsThroughFileMode) {
     params.set("masking_mode", std::string("file"));
     params.set("path", out.string());
     params.set("fix_coverage", false);
+    params.set("cameras", std::vector<std::string>{"a", "b"});
     run_task(builtin_registry(), document_, "GenerateMasks", params);
     const Mask* got0 = chunk().find_mask(0);
     const Mask* got1 = chunk().find_mask(1);
