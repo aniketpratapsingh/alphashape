@@ -517,7 +517,10 @@ QList<QWidget*> AccessibilityController::pane_ring() const {
         const bool showing = dock != nullptr && (window_.isVisible() ? dock->isVisible()
                                                                       : dock->isVisibleTo(&window_));
         if (showing && dock->widget() != nullptr) {
-            if (QWidget* target = preferred_target(dock->widget(), window)) {
+            QWidget* target = preferred_target(dock->widget(), window);
+            // The target itself must be showing too: on Windows a dock tabbed behind another
+            // reports isVisible() while its contents do not, and setFocus() then does nothing.
+            if (target != nullptr && (!window_.isVisible() || target->isVisible())) {
                 ring.append(target);
             }
         }

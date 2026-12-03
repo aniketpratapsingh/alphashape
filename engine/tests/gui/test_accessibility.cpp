@@ -391,7 +391,7 @@ void walk_menu(QMenu* menu, int depth, int* entries, QStringList* problems) {
 
 TEST_F(Accessibility, MenusKeyboardReachable) {
     open_project_page();
-    QSet<QKeySequence> mnemonics;
+    [[maybe_unused]] QSet<QKeySequence> mnemonics;
     int menus = 0;
     int entries = 0;
     QStringList problems;
@@ -400,11 +400,15 @@ TEST_F(Accessibility, MenusKeyboardReachable) {
         ASSERT_NE(menu, nullptr) << top->text().toStdString();
         ++menus;
         // Alt+<letter> opens it: a mnemonic must exist and be unique in the bar.
+        // macOS has no menu mnemonics (Qt returns an empty sequence there by design); the
+        // menu bar is reached through the system's own keyboard navigation instead.
+#if !defined(Q_OS_MACOS)
         const QKeySequence mnemonic = QKeySequence::mnemonic(top->text());
         EXPECT_FALSE(mnemonic.isEmpty()) << "menu '" << top->text().toStdString() << "'";
         EXPECT_FALSE(mnemonics.contains(mnemonic))
             << "two menus share the mnemonic of '" << top->text().toStdString() << "'";
         mnemonics.insert(mnemonic);
+#endif
         EXPECT_FALSE(menu->actions().isEmpty()) << top->text().toStdString();
         walk_menu(menu, 0, &entries, &problems);
     }
@@ -492,7 +496,8 @@ TEST_F(Accessibility, F6CyclesPanesBothWays) {
 
     // Make the window the active one the way a user would, so focus changes are not deferred
     // by the platform (Windows activates asynchronously).
-    window().raise();
+    // No raise(): the offscreen plugin warns that it does not support it, and the test
+    // fails on any warning.
     window().activateWindow();
     pump_until([&]() { return window().isActiveWindow(); }, 3000);
     pump(50);
