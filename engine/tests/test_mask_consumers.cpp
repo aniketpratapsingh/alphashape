@@ -130,14 +130,14 @@ void run_pipeline_tail(Document& document) {
     Params match = make_params(builtin_registry().require("MatchPhotos"));
     match.set("keypoint_limit_per_mpx", std::int64_t{10000});
     run_task(builtin_registry(), document, "MatchPhotos", match);
-    run_task(builtin_registry(), document, "AlignCameras",
-             make_params(builtin_registry().require("AlignCameras")));
+    Params align = make_params(builtin_registry().require("AlignCameras"));
+    run_task(builtin_registry(), document, "AlignCameras", align);
     Params depth = make_params(builtin_registry().require("BuildDepthMaps"));
     depth.set("downscale", std::int64_t{4});
     depth.set("filter_mode", std::string("mild"));
     run_task(builtin_registry(), document, "BuildDepthMaps", depth);
-    run_task(builtin_registry(), document, "BuildPointCloud",
-             make_params(builtin_registry().require("BuildPointCloud")));
+    Params cloud = make_params(builtin_registry().require("BuildPointCloud"));
+    run_task(builtin_registry(), document, "BuildPointCloud", cloud);
 }
 
 struct Coverage {
