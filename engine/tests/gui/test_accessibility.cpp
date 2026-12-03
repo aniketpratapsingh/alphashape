@@ -597,6 +597,9 @@ TEST_F(Accessibility, JobStateIsAnnounced) {
     QStringList heard;
     QObject::connect(&a11y, &AccessibilityController::announced,
                      [&heard](const QString& text) { heard.append(text); });
+    // A failed job would otherwise open a modal error box, which never closes offscreen.
+    int errors = 0;
+    window().set_error_handler([&errors](const QString&, const QString&) { ++errors; });
 
     TaskRegistry registry;
     auto gate = std::make_shared<Gate>();
@@ -624,6 +627,7 @@ TEST_F(Accessibility, JobStateIsAnnounced) {
     ASSERT_FALSE(heard.isEmpty());
     EXPECT_TRUE(a11y.last_announcement().startsWith(QStringLiteral("NoSuchTask: failed")))
         << a11y.last_announcement().toStdString();
+    EXPECT_EQ(errors, 1);
     app().jobs().set_registry(&builtin_registry());
     EXPECT_TRUE(warnings().empty()) << warnings().text();
 }
