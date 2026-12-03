@@ -1721,7 +1721,7 @@ close-out (WP-12.12). The engine guide is
 
 ## M15 — close-out (WP-15.16)
 
-- **AI masking is U2-Net only.** The studied product can swap architectures. Any ONNX
+- **AI masking is U2-Net only.** Other architectures are not wired in. Any ONNX
   model with a single 3-channel input and a single saliency output works once it is added to
   the model index.
 - **The u2net model release is not published yet.** The bundled index entry has no pinned
