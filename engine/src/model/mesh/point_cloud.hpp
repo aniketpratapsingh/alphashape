@@ -25,10 +25,14 @@ struct PointCloud {
     std::vector<std::uint8_t> colours;
     /// Empty, or one confidence value per point.
     std::vector<float> confidence;
+    /// Empty, or one class value per point (PointClass indices, see
+    /// model/cloud/point_attributes.hpp). In memory only until M18 persists it.
+    std::vector<std::uint8_t> classes;
 
     bool operator==(const PointCloud& other) const {
         return points == other.points && normals == other.normals &&
-               colours == other.colours && confidence == other.confidence;
+               colours == other.colours && confidence == other.confidence &&
+               classes == other.classes;
     }
 };
 
