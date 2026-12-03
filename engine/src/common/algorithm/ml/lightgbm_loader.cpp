@@ -74,10 +74,10 @@ double parse_double(const std::string& token) {
     return value;
 }
 
-long parse_long(const std::string& token) {
+long long parse_long(const std::string& token) {
     std::istringstream in(token);
     in.imbue(std::locale::classic());
-    long value = 0;
+    long long value = 0;
     in >> value;
     if (in.fail()) {
         fail("bad integer '" + token + "'");
@@ -86,7 +86,7 @@ long parse_long(const std::string& token) {
 }
 
 int parse_int(const std::string& token) {
-    const long v = parse_long(token);
+    const long long v = parse_long(token);
     if (v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) {
         fail("integer out of range '" + token + "'");
     }
@@ -202,8 +202,9 @@ LightGbmTree parse_tree(const KeyValues& kv, std::size_t index) {
     if (kv.count("num_cat") != 0 && parse_int(kv.at("num_cat")) > 0) {
         tree.cat_boundaries = ints_of(require(kv, "cat_boundaries", where));
         for (const std::string& t : split_tokens(require(kv, "cat_threshold", where))) {
-            const long v = parse_long(t);
-            if (v < 0 || v > static_cast<long>(std::numeric_limits<std::uint32_t>::max())) {
+            // long long: `long` is 32 bits on Windows and cannot hold UINT32_MAX.
+            const long long v = parse_long(t);
+            if (v < 0 || v > static_cast<long long>(std::numeric_limits<std::uint32_t>::max())) {
                 fail(where + " cat_threshold out of range");
             }
             tree.cat_threshold.push_back(static_cast<std::uint32_t>(v));
