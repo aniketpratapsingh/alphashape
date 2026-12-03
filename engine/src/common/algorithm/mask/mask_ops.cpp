@@ -273,36 +273,47 @@ bool point_is_masked(const Mask& mask, double u, double v) {
 Mask relax_coverage(const Mask& mask, int max_radius_pixels) {
     require_valid(mask, "relax_coverage");
     require_radius(max_radius_pixels, "relax_coverage");
+    // A morphological closing on an image padded with unset pixels. The
+    // padding is one pixel wider than the radius, so the dilation can spread
+    // past the border exactly as it would into unset image content, and the
+    // padding beyond its reach erodes it back. Without the padding a dilation
+    // that reached the border was never eroded there: a subject near an edge
+    // was joined to the edge, and a small bitmap filled completely.
     const int width = mask.width;
     const int height = mask.height;
-    std::vector<std::uint8_t> set(mask.data.size());
-    for (std::size_t i = 0; i < set.size(); ++i) {
-        set[i] = static_cast<std::uint8_t>(mask_byte_set(mask.data[i]) ? 1 : 0);
+    const int pad = max_radius_pixels + 1;
+    const int pw = width + 2 * pad;
+    const int ph = height + 2 * pad;
+    const auto padded_index = [&](int x, int y) {
+        return static_cast<std::size_t>(y + pad) * static_cast<std::size_t>(pw) +
+               static_cast<std::size_t>(x + pad);
+    };
+    std::vector<std::uint8_t> set(static_cast<std::size_t>(pw) * static_cast<std::size_t>(ph), 0);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+                                  static_cast<std::size_t>(x);
+            set[padded_index(x, y)] = static_cast<std::uint8_t>(mask_byte_set(mask.data[i]) ? 1 : 0);
+        }
     }
-    Mask result = mask;
     const std::int32_t limit = 3 * max_radius_pixels;
     // Dilate: every pixel within the radius of a set pixel.
-    const std::vector<std::int32_t> to_set = chamfer_distance(set, width, height);
+    const std::vector<std::int32_t> to_set = chamfer_distance(set, pw, ph);
     std::vector<std::uint8_t> unset_after(set.size());
     for (std::size_t i = 0; i < set.size(); ++i) {
         unset_after[i] = static_cast<std::uint8_t>(to_set[i] > limit ? 1 : 0);
     }
     // Erode the dilation: keep a pixel only when no unset pixel lies within
-    // the radius. Outside the bitmap counts as unset (a standard closing on a
-    // zero-padded image), so a dilation that reaches the border, or covers the
-    // whole bitmap, is eroded back instead of filling to the edge. Set pixels
-    // are always kept, so a subject touching the border is never cut.
-    const std::vector<std::int32_t> to_unset = chamfer_distance(unset_after, width, height);
+    // the radius. Set pixels are always kept.
+    const std::vector<std::int32_t> to_unset = chamfer_distance(unset_after, pw, ph);
+    Mask result = mask;
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             const std::size_t i = static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
                                   static_cast<std::size_t>(x);
-            // Chamfer distance to the nearest pixel outside the bitmap: an
-            // axis-aligned path is never longer than a diagonal one.
-            const std::int32_t to_outside =
-                3 * std::min(std::min(x + 1, width - x), std::min(y + 1, height - y));
-            const bool closed = std::min(to_unset[i], to_outside) > limit;
-            result.data[i] = static_cast<std::uint8_t>((set[i] != 0 || closed) ? 255 : 0);
+            const std::size_t pi = padded_index(x, y);
+            const bool closed = to_unset[pi] > limit;
+            result.data[i] = static_cast<std::uint8_t>((set[pi] != 0 || closed) ? 255 : 0);
         }
     }
     return result;

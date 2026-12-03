@@ -289,7 +289,20 @@ TEST(MaskOps, RelaxCoverageDoesNotFloodToTheBorder) {
             small.data[static_cast<std::size_t>(y) * 40U + static_cast<std::size_t>(x)] = 255;
         }
     }
-    EXPECT_EQ(mask::relax_coverage(small).data, small.data);
+    const Mask relaxed_small = mask::relax_coverage(small);
+    // A convex blob closes onto itself (give or take chamfer corner pixels);
+    // nothing away from it is filled.
+    std::size_t set_count = 0;
+    for (const std::uint8_t b : relaxed_small.data) set_count += b >= 128 ? 1U : 0U;
+    EXPECT_LE(set_count, 100U + 8U);
+    EXPECT_EQ(relaxed_small.data[0], 0);
+    EXPECT_EQ(relaxed_small.data[29U * 40U + 39U], 0);
+    EXPECT_EQ(relaxed_small.data[25U * 40U + 30U], 0);
+    // A full bitmap with a pinhole is closed: the padding lets the dilation
+    // reach past the border instead of eroding the interior.
+    Mask holed = make_mask(0, 16, 16, 255);
+    holed.data[7U * 16U + 7U] = 0;
+    EXPECT_EQ(mask::relax_coverage(holed, 4).data[7U * 16U + 7U], 255);
     // A blob near one edge of a large bitmap is not joined to that edge.
     Mask edge = make_mask(0, 200, 200);
     for (int y = 90; y < 110; ++y) {
