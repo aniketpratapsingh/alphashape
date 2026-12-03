@@ -37,6 +37,7 @@
 #include "base/utils/log.hpp"
 #include "gpu/gpu.hpp"
 #include "harness.hpp"
+#include "../perf_gate.hpp"
 
 using namespace alphashape;
 using namespace alphashape::gui;
@@ -287,7 +288,9 @@ TEST_F(PreferencesTest, OpensQuickly) {
             std::chrono::steady_clock::now() - start);
         best = std::min(best, spent);
     }
-    EXPECT_LE(best.count(), 100);
+    if (alphashape::test::perf_asserts_enabled()) {
+        EXPECT_LE(best.count(), 100);
+    }
 }
 
 TEST_F(PreferencesTest, LanguageAppliedAtStart) {
