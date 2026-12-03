@@ -21,8 +21,10 @@
 /// `jpeg_quality`, `undistort`, `calibrate_colors`, `save_alpha` and
 /// `resolution` (output scale relative to the source, 0 = source size).
 ///
-/// The task never changes the document. Reflectance gains (M15 WP-15.13) are
-/// not yet part of `calibrate_colors`; only vignetting is applied.
+/// `calibrate_colors` also applies the camera's per-channel reflectance gain
+/// (`calibrate/reflectance_gain`, written by CalibrateReflectance, WP-15.13)
+/// after the vignetting step; the result encodes 255 * reflectance.
+/// The task never changes the document.
 
 #include <string>
 #include <vector>
