@@ -66,6 +66,9 @@ public:
     void set_preview_provider(PreviewProvider provider);
     /// What the Preview button does: validate, run the provider, show the result.
     void refresh_preview();
+    /// TaskDialog loads editors with their signals blocked, so the explanation is refreshed here.
+    void set_value(const std::string& param, const ParamValue& value) override;
+    void reset_to_defaults() override;
     /// The images of the last preview (empty when it was unavailable).
     const std::vector<QImage>& preview_images() const { return preview_images_; }
 

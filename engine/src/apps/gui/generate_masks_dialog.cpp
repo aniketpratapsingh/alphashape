@@ -217,6 +217,16 @@ QString GenerateMasksDialog::current_mode() const {
     return {};
 }
 
+void GenerateMasksDialog::set_value(const std::string& param, const ParamValue& value) {
+    TaskDialog::set_value(param, value);
+    update_mode_help();
+}
+
+void GenerateMasksDialog::reset_to_defaults() {
+    TaskDialog::reset_to_defaults();
+    update_mode_help();
+}
+
 void GenerateMasksDialog::update_mode_help() {
     mode_help_->setText(mode_description(current_mode()));
 }

@@ -182,7 +182,10 @@ bool is_required(const ParamSpec& spec) {
         return true;
     }
     const auto* text = std::get_if<std::string>(&spec.default_value);
-    return spec.name == "path" && text != nullptr && text->empty();
+    // A path whose doc says what an empty value means (GenerateMasks: "Empty means the photo's
+    // own directory") is optional.
+    return spec.name == "path" && text != nullptr && text->empty() &&
+           spec.doc.find("Empty means") == std::string::npos;
 }
 
 /// A compact wall-time figure for the estimate row.

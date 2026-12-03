@@ -262,8 +262,14 @@ TEST_F(MaskTools, ScissorsCloses) {
     EXPECT_EQ(wire.front(), QPointF(32.0, 5.0));
     EXPECT_EQ(wire.back(), QPointF(32.0, 58.0));
 
-    ASSERT_TRUE(view->scissors_click(QPointF(6.0, 58.0)));
-    ASSERT_TRUE(view->scissors_click(QPointF(6.0, 5.0)));
+    // A live wire prefers an edge to flat ground, so a long flat side next to the step would
+    // detour along it. The closed shape is therefore a small square far from the edge, where
+    // every side is shorter than any detour.
+    view->cancel_pending_shape();
+    ASSERT_TRUE(view->scissors_click(QPointF(10.0, 10.0)));
+    ASSERT_TRUE(view->scissors_click(QPointF(16.0, 10.0)));
+    ASSERT_TRUE(view->scissors_click(QPointF(16.0, 16.0)));
+    ASSERT_TRUE(view->scissors_click(QPointF(10.0, 16.0)));
     EXPECT_EQ(view->scissors_anchor_count(), 4);
     EXPECT_EQ(mask(), nullptr) << "nothing is committed before the chain is closed";
 
@@ -272,12 +278,12 @@ TEST_F(MaskTools, ScissorsCloses) {
     EXPECT_EQ(app().undo_stack().size(), before + 1);
     EXPECT_EQ(view->scissors_anchor_count(), 0);
     ASSERT_NE(mask(), nullptr);
-    // Inside the closed outline: masked. Outside it, on either side: untouched.
-    EXPECT_EQ(mask()->data[at(20, 30)], 0);
-    EXPECT_EQ(mask()->data[at(10, 10)], 0);
-    EXPECT_EQ(mask()->data[at(3, 30)], 255);
-    EXPECT_EQ(mask()->data[at(50, 30)], 255);
-    EXPECT_EQ(mask()->data[at(20, 62)], 255);
+    // Inside the closed outline: masked. Outside it: untouched.
+    EXPECT_EQ(mask()->data[at(13, 13)], 0);
+    EXPECT_EQ(mask()->data[at(12, 12)], 0);
+    EXPECT_EQ(mask()->data[at(20, 13)], 255);
+    EXPECT_EQ(mask()->data[at(5, 13)], 255);
+    EXPECT_EQ(mask()->data[at(13, 20)], 255);
 
     // Esc cancels a chain in progress; fewer than three clicks cannot be closed.
     ASSERT_TRUE(view->scissors_click(QPointF(40.0, 10.0)));
