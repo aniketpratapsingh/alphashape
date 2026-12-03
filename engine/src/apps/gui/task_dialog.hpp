@@ -79,9 +79,9 @@ public:
     std::vector<std::string> invalid_params() const;
 
     /// Put every editor back to the schema default and clear the errors.
-    void reset_to_defaults();
+    virtual void reset_to_defaults();
     /// Load a value into a parameter's editor, as if the schema default had been that value.
-    void set_value(const std::string& param, const ParamValue& value);
+    virtual void set_value(const std::string& param, const ParamValue& value);
     /// Filter the Browse button offers for a path parameter ("PLY (*.ply);;All files (*)");
     /// empty keeps Qt's unfiltered dialog. Ignored for parameters without a browse button.
     void set_path_filter(const std::string& param, const QString& filter);

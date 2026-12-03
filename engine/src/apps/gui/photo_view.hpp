@@ -26,6 +26,21 @@
 //
 // The public add/place/move/remove methods are what the context menu and the drag handler call,
 // so a test can exercise the whole edit path without synthesising mouse events.
+//
+// Mask tools (WP-15.15). A tool selected with set_mask_tool() turns the left mouse button into an
+// editor of the camera's mask: rectangle (drag), intelligent scissors (click chain, double click
+// closes), paint brush (drag) and magic wand (click). Add (Shift, the default) grows the masked
+// region and Subtract (Alt) shrinks it. Every gesture edits a working copy of the mask at the
+// camera's full resolution and commits ONE undoable command when it ends, so a stroke is one
+// undo entry. mask_rectangle()/mask_stroke()/mask_wand()/scissors_click()+scissors_close() are
+// what the mouse handlers call, so a test drives the same path without synthesising events.
+// The masked region is shown as a hatched red overlay (set_mask_overlay_visible()).
+//
+// Brightness and contrast (RS-06). Two sliders in the tools panel adjust how the photo is
+// DISPLAYED; the pipeline never sees them. The values live in the camera's meta
+// ("display/brightness" in 8-bit grey levels, -255..255, and "display/contrast", a gain around
+// mid-grey, 0..4) so they survive a save, and a pixel p in [0, 1] is shown as
+// clamp((p - 0.5) * contrast + 0.5 + brightness / 255).
 
 #include <array>
 #include <cstdint>
@@ -36,13 +51,28 @@
 #include <vector>
 
 #include <QGraphicsView>
+#include <QImage>
 #include <QPoint>
 #include <QPointF>
 #include <QPixmap>
 #include <QSizeF>
 #include <QString>
 
+#include "apps/gui/mask_tools.hpp"
+#include "image/image.hpp"
+
+class QCheckBox;
+class QComboBox;
 class QContextMenuEvent;
+class QEvent;
+class QFrame;
+class QGraphicsEllipseItem;
+class QGraphicsPathItem;
+class QGraphicsRectItem;
+class QKeyEvent;
+class QSlider;
+class QSpinBox;
+class QToolButton;
 class QGraphicsPixmapItem;
 class QGraphicsScene;
 class QGraphicsSimpleTextItem;
@@ -60,6 +90,9 @@ namespace alphashape::gui {
 
 class GuiApp;
 class MarkerFlagItem;
+
+/// The active mouse tool of the Photo view.
+enum class MaskTool { None, Rectangle, Scissors, Brush, Wand };
 
 class PhotoView : public QGraphicsView {
     Q_OBJECT
@@ -112,11 +145,70 @@ public:
     using ErrorHandler = std::function<void(const QString& title, const QString& message)>;
     void set_error_handler(ErrorHandler handler);
 
+    // --- Mask tools ------------------------------------------------------------------------
+
+    /// Select the mouse tool. Dropping to MaskTool::None (or changing tool) discards a pending
+    /// shape. The tools panel's buttons call this.
+    void set_mask_tool(MaskTool tool);
+    MaskTool mask_tool() const { return mask_tool_; }
+    /// What a gesture does without a modifier (Shift always adds, Alt always subtracts).
+    void set_mask_default_mode(MaskEditMode mode);
+    MaskEditMode mask_default_mode() const { return mask_default_mode_; }
+    /// Brush radius in image pixels, clamped to [kMinBrushRadius, kMaxBrushRadius]; hardness in
+    /// [0, 1].
+    static constexpr int kMinBrushRadius = 2;
+    static constexpr int kMaxBrushRadius = 200;
+    void set_brush(double radius, double hardness);
+    double brush_radius() const { return brush_radius_; }
+    double brush_hardness() const { return brush_hardness_; }
+    /// Wand tolerance, 0 to 100, and whether the selection must be connected to the click.
+    void set_wand(double tolerance, bool contiguous);
+    double wand_tolerance() const { return wand_tolerance_; }
+    bool wand_contiguous() const { return wand_contiguous_; }
+    /// Show or hide the hatched overlay of the masked region.
+    void set_mask_overlay_visible(bool visible);
+    bool mask_overlay_visible() const { return overlay_visible_; }
+    /// True when the overlay item currently exists in the scene.
+    bool has_mask_overlay() const { return mask_item_ != nullptr; }
+
+    /// Mask the rectangle spanned by two image pixels (corners included). Each of these
+    /// gestures commits one undo entry and returns true when the mask changed.
+    bool mask_rectangle(const QPointF& a, const QPointF& b, MaskEditMode mode);
+    /// Paint a stroke through `points` (image pixels) with the current brush.
+    bool mask_stroke(const std::vector<QPointF>& points, MaskEditMode mode);
+    /// Magic wand at `pixel` with the current tolerance and contiguity.
+    bool mask_wand(const QPointF& pixel, MaskEditMode mode);
+    /// Intelligent scissors: add a click to the chain (the live wire from the previous click
+    /// follows the image edges), then close the chain and fill it.
+    bool scissors_click(const QPointF& pixel);
+    bool scissors_close(MaskEditMode mode);
+    /// Number of clicks in the pending chain.
+    int scissors_anchor_count() const { return static_cast<int>(scissors_anchors_.size()); }
+    /// The pending outline (the live wire between the clicks), in image pixels.
+    std::vector<QPointF> scissors_outline() const;
+    /// Esc: drop the pending scissors chain, rubber band and stroke preview.
+    void cancel_pending_shape();
+
+    // --- Display adjustment (RS-06) ----------------------------------------------------------
+
+    /// Brightness (-255..255 grey levels) and contrast (0..4, 1 = unchanged) of the displayed
+    /// photo. Stored in the camera's meta; display only. False when no camera is open or a job
+    /// runs.
+    bool set_display_adjust(double brightness, double contrast);
+    double display_brightness() const { return brightness_; }
+    double display_contrast() const { return contrast_; }
+    /// The colour the displayed photo shows at full-resolution pixel (x, y) (the display pixmap
+    /// is downscaled for big frames, so this maps through that scale). Test hook.
+    QRgb displayed_pixel(int x, int y) const;
+
 protected:
     void wheelEvent(QWheelEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
+    void mouseDoubleClickEvent(QMouseEvent* event) override;
+    void keyPressEvent(QKeyEvent* event) override;
+    void leaveEvent(QEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
 
@@ -180,6 +272,28 @@ private:
     /// Markers of the active chunk with no projection in this camera, for the Place submenu.
     std::vector<std::pair<std::int32_t, QString>> unplaced_markers() const;
 
+    // Mask tools.
+    /// The working copy of this camera's mask (a new all-"use" mask when the camera has none),
+    /// or nullopt (after reporting) when no edit is possible.
+    std::optional<MaskEditSession> open_mask_session();
+    /// Commit the session's difference as one undo entry. False when nothing changed or the
+    /// command was refused (reported).
+    bool commit_mask_session(const MaskEditSession& session, const QString& name);
+    /// The decoded full-resolution photo (cached), or nullptr after reporting a failure.
+    const Image* source_image();
+    /// Rebuild the hatched overlay from the document's mask (a no-op while it is unchanged).
+    void update_mask_overlay();
+    /// Mode of a gesture started with `modifiers`.
+    MaskEditMode mode_for(Qt::KeyboardModifiers modifiers) const;
+    void update_shape_preview(const std::vector<MaskPoint>& points, bool closed,
+                              MaskEditMode mode);
+    void clear_shape_preview();
+    void update_brush_cursor(const QPointF& scene_pos);
+    void build_tools_panel();
+    void sync_tools_panel();
+    /// Recolour a pixmap through the brightness/contrast curve.
+    QPixmap adjusted_pixmap(const QPixmap& source) const;
+
     GuiApp& app_;
     QGraphicsScene* scene_ = nullptr;
     QGraphicsPixmapItem* image_item_ = nullptr;
@@ -201,6 +315,49 @@ private:
     /// Pan state: the last viewport position while the hand drag is active.
     bool panning_ = false;
     QPoint pan_last_;
+
+    // Mask tool state.
+    MaskTool mask_tool_ = MaskTool::None;
+    MaskEditMode mask_default_mode_ = MaskEditMode::Add;
+    double brush_radius_ = 20.0;
+    double brush_hardness_ = 1.0;
+    double wand_tolerance_ = 20.0;
+    bool wand_contiguous_ = true;
+    bool overlay_visible_ = true;
+    /// The decoded photo the wand and the scissors read; dropped when the frame changes.
+    std::optional<Image> source_image_;
+    QGraphicsPixmapItem* mask_item_ = nullptr;
+    /// What the overlay was last built from: (camera, mask revision, width, height) or -1s.
+    std::array<std::int64_t, 4> overlay_key_{-1, -1, -1, -1};
+    QGraphicsPathItem* shape_item_ = nullptr;
+    QGraphicsEllipseItem* brush_cursor_ = nullptr;
+    /// The gesture in progress (mouse): the mode fixed at press, the rectangle's corner, the
+    /// brush path.
+    bool gesture_active_ = false;
+    MaskEditMode gesture_mode_ = MaskEditMode::Add;
+    QPointF gesture_origin_;
+    std::vector<QPointF> brush_points_;
+    std::vector<MaskPoint> scissors_anchors_;
+    std::vector<MaskPoint> scissors_wire_;  ///< the live wire so far (anchors included)
+    QPointF last_wire_target_;
+
+    // Display adjustment.
+    double brightness_ = 0.0;
+    double contrast_ = 1.0;
+
+    // The tools panel (a child of the viewport).
+    QFrame* tools_panel_ = nullptr;
+    QWidget* tools_body_ = nullptr;
+    std::array<QToolButton*, 5> tool_buttons_{};
+    QComboBox* mode_combo_ = nullptr;
+    QSpinBox* radius_spin_ = nullptr;
+    QSlider* hardness_slider_ = nullptr;
+    QSlider* tolerance_slider_ = nullptr;
+    QCheckBox* contiguous_check_ = nullptr;
+    QCheckBox* overlay_check_ = nullptr;
+    QSlider* brightness_slider_ = nullptr;
+    QSlider* contrast_slider_ = nullptr;
+    bool syncing_panel_ = false;
 };
 
 }  // namespace alphashape::gui

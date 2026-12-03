@@ -329,6 +329,147 @@ TEST_F(PhotosPaneTest, ContextMenuEnablesAndDisablesThroughTheUndoStack) {
     EXPECT_TRUE(warnings().empty()) << warnings().text();
 }
 
+// WP-15.15: Masks mode draws each photo's mask coverage as a badge ("37%") and its mask as a
+// hatched overlay; the sort box orders by coverage; Invert / Reset masks are undoable.
+TEST_F(PhotosPaneTest, MaskModeShowsCoverage) {
+    QAbstractItemModelTester tester(&model(),
+                                    QAbstractItemModelTester::FailureReportingMode::Warning);
+    const BuiltChunk built = build_chunk(4, /*with_files=*/false);
+    Chunk& chunk = chunk_ref(built.id);
+    // Camera 0 keeps everything, camera 1 a quarter (the first of four rows), 2 and 3 have none.
+    Mask full;
+    full.camera_id = 0;
+    full.width = 2;
+    full.height = 2;
+    full.data.assign(4, 255);
+    Mask quarter;
+    quarter.camera_id = 1;
+    quarter.width = 4;
+    quarter.height = 4;
+    quarter.data.assign(16, 0);
+    for (std::size_t i = 0; i < 4; ++i) {
+        quarter.data[i] = 255;
+    }
+    chunk.set_mask(full);
+    chunk.set_mask(quarter);
+    model().refresh();
+
+    EXPECT_FALSE(photos().mask_mode());
+    EXPECT_TRUE(photos().coverage_badge(0).isEmpty()) << "no badge outside masks mode";
+    photos().set_mask_mode(true);
+    EXPECT_TRUE(photos().mask_mode());
+    EXPECT_EQ(photos().coverage_badge(0), QStringLiteral("100%"));
+    EXPECT_EQ(photos().coverage_badge(1), QStringLiteral("25%"));
+    EXPECT_EQ(photos().coverage_badge(2), QStringLiteral("no mask"));
+    EXPECT_NEAR(model().index(1, 0).data(PhotosModel::CoverageRole).toDouble(), 0.25, 1e-12);
+    EXPECT_FALSE(model().index(2, 0).data(PhotosModel::CoverageRole).isValid());
+
+    // The overlay: the masked three quarters are tinted, the kept first row is clear.
+    const QImage overlay = model().index(1, 0).data(PhotosModel::MaskPreviewRole).value<QImage>();
+    ASSERT_FALSE(overlay.isNull());
+    EXPECT_EQ(qAlpha(overlay.pixel(0, 0)), 0);
+    EXPECT_GT(qAlpha(overlay.pixel(0, 3)), 0);
+    EXPECT_FALSE(model().index(2, 0).data(PhotosModel::MaskPreviewRole).isValid());
+
+    // Lowest coverage first; photos without a mask go last, in chunk order.
+    photos().set_sort(PhotosModel::SortKey::Coverage);
+    EXPECT_EQ(model().camera_ids(), (std::vector<std::int32_t>{1, 0, 2, 3}));
+    EXPECT_EQ(photos().coverage_badge(0), QStringLiteral("25%"));
+    photos().set_sort(PhotosModel::SortKey::Default);
+    EXPECT_EQ(model().camera_ids(), built.camera_ids);
+
+    // An edit made elsewhere (a command) updates the badge.
+    chunk.masks().front().data.assign(4, 0);
+    chunk.set_mask(chunk.masks().front());
+    model().refresh();
+    EXPECT_EQ(photos().coverage_badge(0), QStringLiteral("0%"));
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
+
+TEST_F(PhotosPaneTest, InvertAndResetMasksAreUndoable) {
+    const BuiltChunk built = build_chunk(3, /*with_files=*/false);
+    Chunk& chunk = chunk_ref(built.id);
+    Mask mask;
+    mask.camera_id = 0;
+    mask.width = 4;
+    mask.height = 4;
+    mask.data.assign(16, 0);
+    for (std::size_t i = 0; i < 4; ++i) {
+        mask.data[i] = 255;
+    }
+    chunk.set_mask(mask);
+    model().refresh();
+
+    select_rows({0});
+    ASSERT_TRUE(photos().invert_selected_masks());
+    ASSERT_NE(chunk.find_mask(0), nullptr);
+    for (std::size_t i = 0; i < 16; ++i) {
+        EXPECT_EQ(chunk.find_mask(0)->data[i], 255 - mask.data[i]);
+    }
+    app().undo();
+    EXPECT_EQ(chunk.find_mask(0)->data, mask.data);
+
+    ASSERT_TRUE(photos().reset_selected_masks());
+    EXPECT_EQ(chunk.find_mask(0), nullptr);
+    app().undo();
+    ASSERT_NE(chunk.find_mask(0), nullptr);
+    EXPECT_EQ(chunk.find_mask(0)->data, mask.data);
+
+    // A selection without a mask has nothing to do, and records nothing.
+    select_rows({2});
+    const std::size_t entries = app().undo_stack().size();
+    EXPECT_FALSE(photos().invert_selected_masks());
+    EXPECT_EQ(app().undo_stack().size(), entries);
+
+    // The context menu offers the four mask actions.
+    select_rows({0});
+    auto menu = photos().build_context_menu();
+    for (const char* name : {"action.photos.generate_masks", "action.photos.import_masks",
+                             "action.photos.invert_masks", "action.photos.reset_masks"}) {
+        EXPECT_NE(menu->findChild<QAction*>(name), nullptr) << name;
+    }
+    EXPECT_TRUE(menu->findChild<QAction*>("action.photos.invert_masks")->isEnabled());
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
+
+// WP-15.10 results in the pane: a quality sort, a filter, and a warning badge below the 25th
+// percentile.
+TEST_F(PhotosPaneTest, LowQualityBadgeFilterAndSort) {
+    QAbstractItemModelTester tester(&model(),
+                                    QAbstractItemModelTester::FailureReportingMode::Warning);
+    const BuiltChunk built = build_chunk(4, /*with_files=*/false);
+    Chunk& chunk = chunk_ref(built.id);
+    const char* const qualities[] = {"0.9", "0.1", "0.5", "0.7"};
+    for (std::size_t i = 0; i < 4; ++i) {
+        chunk.cameras()[i].meta.set("analyze/quality", qualities[i]);
+    }
+    model().refresh();
+
+    // 25th percentile of {0.1, 0.5, 0.7, 0.9} (linear interpolation) is 0.4.
+    EXPECT_NEAR(model().low_quality_threshold(), 0.4, 1e-12);
+    for (int row = 0; row < 4; ++row) {
+        const bool low = row == 1;
+        const QVariantList kinds = model().index(row, 0).data(PhotosModel::BadgeKindsRole).toList();
+        EXPECT_EQ(kinds.contains(static_cast<int>(PhotosModel::LowQualityBadge)), low)
+            << "row " << row;
+    }
+    EXPECT_TRUE(model().index(1, 0)
+                    .data(PhotosModel::BadgesRole)
+                    .toStringList()
+                    .contains(QStringLiteral("low quality")));
+
+    photos().set_sort(PhotosModel::SortKey::Quality);
+    EXPECT_EQ(model().camera_ids(), (std::vector<std::int32_t>{1, 2, 3, 0}));
+    photos().set_sort(PhotosModel::SortKey::Default);
+
+    photos().set_low_quality_only(true);
+    EXPECT_EQ(model().rowCount(), 1);
+    EXPECT_EQ(model().camera_id_at(0), 1);
+    photos().set_low_quality_only(false);
+    EXPECT_EQ(model().rowCount(), 4);
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
+
 TEST_F(PhotosPaneTest, ThumbnailsAreDecodedOffTheGuiThreadAndAppear) {
     QAbstractItemModelTester tester(&model(),
                                     QAbstractItemModelTester::FailureReportingMode::Warning);
