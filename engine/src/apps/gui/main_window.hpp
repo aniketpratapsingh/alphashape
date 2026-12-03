@@ -26,6 +26,7 @@ class QMenu;
 
 namespace alphashape::gui {
 
+class AccessibilityController;
 struct CheckResult;
 class ExportController;
 class GuiApp;
@@ -129,6 +130,8 @@ public:
     WorkflowController& workflow() { return *workflow_; }
     /// The File > Export submenu's controller.
     ExportController& exports() { return *export_controller_; }
+    /// Names, focus order, F6 / Ctrl+Tab and job announcements (WP-14.23).
+    AccessibilityController& accessibility() { return *accessibility_; }
     /// The central-area start screen ("startScreen"), shown while no project is open.
     StartScreen* start_screen() const { return start_screen_; }
     /// The 3-D view: page 0 of the central stack ("viewport").
@@ -246,6 +249,7 @@ private:
     ConsolePane* console_pane_ = nullptr;
     WorkflowController* workflow_ = nullptr;
     ExportController* export_controller_ = nullptr;
+    AccessibilityController* accessibility_ = nullptr;  ///< child of the window
     QLabel* jobs_label_ = nullptr;          ///< stage / idle text ("status.jobs")
     QProgressBar* jobs_progress_ = nullptr; ///< "status.progress", visible while a job runs
     QToolButton* jobs_cancel_ = nullptr;    ///< "status.cancel", visible while a job runs
