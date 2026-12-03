@@ -11,8 +11,16 @@
 // Properties pane already share, so selecting a photo updates the property sheet. Selecting a
 // camera in the tree selects its row here in turn.
 //
+// Masks mode (WP-15.15): a toggle that draws every thumbnail with the hatched overlay of its
+// mask and a coverage badge ("37%", the fraction of pixels the mask keeps). The sort box orders
+// the list by mask coverage or by AnalyzeImages quality (lowest first), and "Low quality only"
+// keeps the photos ranked below the 25th percentile. The context menu offers Generate masks,
+// Import masks, Invert masks and Reset masks; invert and reset are undoable commands, the other
+// two (and export_masks_requested) ask the window to open the task dialog (generate_masks_requested /
+// import_masks_requested).
+//
 // Deferred (not in this work package): persisting thumbnails into the project
-// (thumbnails.zip), rotating photos, masks and the depth / normal display modes.
+// (thumbnails.zip), rotating photos and the depth / normal display modes.
 //
 // Jobs: while a job is active the document belongs to the worker. The pane never reads it,
 // every mutating action is refused, and the model rebuilds when the job finishes.
@@ -23,11 +31,15 @@
 #include <optional>
 #include <vector>
 
+#include <QString>
 #include <QWidget>
 
 #include "apps/gui/photos_model.hpp"
 
+class QAbstractItemDelegate;
 class QAction;
+class QCheckBox;
+class QComboBox;
 class QLabel;
 class QLineEdit;
 class QListView;
@@ -75,6 +87,21 @@ public:
     bool disable_selected();
     bool enable_selected();
 
+    /// Masks mode: thumbnails carry the mask overlay and the coverage badge.
+    void set_mask_mode(bool enabled);
+    bool mask_mode() const { return mask_mode_; }
+    /// The coverage badge text of visible row `row` ("37%", "no mask"), or empty when masks mode
+    /// is off or the row does not exist.
+    QString coverage_badge(int row) const;
+    /// Order the list (the sort box follows) and filter to the low-quality photos.
+    void set_sort(PhotosModel::SortKey key);
+    void set_low_quality_only(bool enabled);
+
+    /// Invert / remove the masks of the selected photos as one undo entry. False when nothing
+    /// was done (no selection, no mask among them, a job running).
+    bool invert_selected_masks();
+    bool reset_selected_masks();
+
     /// The context menu for the current selection. Entries are named "action.photos.<verb>";
     /// disabled ones stay listed.
     std::unique_ptr<QMenu> build_context_menu();
@@ -83,6 +110,10 @@ Q_SIGNALS:
     /// A photo was double-clicked (or activated from the keyboard): the window opens it in the
     /// Photo tab. Emitted with the camera id, never for a row without one.
     void open_photo_requested(qint32 camera_id);
+    /// Generate masks... / Import masks... were chosen from the context menu.
+    void generate_masks_requested();
+    void import_masks_requested();
+    void export_masks_requested();
 
 private:
     void on_view_selection_changed();
@@ -95,6 +126,8 @@ private:
     void update_summary();
     /// Show or hide the "filtered by marker" chip from the model's marker filter.
     void update_marker_chip();
+    /// Plan and execute a mask command for the selected photos.
+    bool edit_selected_masks(bool invert);
 
     GuiApp& app_;
     WorkspaceSelection& selection_;
@@ -106,6 +139,11 @@ private:
     QWidget* marker_chip_ = nullptr;
     QLabel* marker_chip_label_ = nullptr;
     QToolButton* marker_chip_clear_ = nullptr;
+    QToolButton* mask_mode_button_ = nullptr;
+    QComboBox* sort_box_ = nullptr;
+    QCheckBox* low_quality_check_ = nullptr;
+    QAbstractItemDelegate* delegate_ = nullptr;
+    bool mask_mode_ = false;
     QAction* enable_action_ = nullptr;
     QAction* disable_action_ = nullptr;
     ErrorHandler error_handler_;

@@ -6,6 +6,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include <QList>
 #include <QMainWindow>
@@ -287,6 +289,9 @@ private:
     QAction* transform_object_action_ = nullptr;
     QAction* update_transform_action_ = nullptr;
     QAction* reset_transform_action_ = nullptr;
+    /// Tools menu: the photo tasks that are not Workflow steps (Convert Images, the reflectance
+    /// panels), keyed by task name.
+    std::vector<std::pair<std::string, QAction*>> photo_task_actions_;
 };
 
 }  // namespace alphashape::gui

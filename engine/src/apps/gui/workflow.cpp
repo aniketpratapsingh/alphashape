@@ -15,6 +15,7 @@
 #include <QSettings>
 
 #include "apps/gui/app.hpp"
+#include "apps/gui/generate_masks_dialog.hpp"
 #include "apps/gui/image_files.hpp"
 #include "apps/gui/task_dialog.hpp"
 #include "common/core/chunk.hpp"
@@ -97,6 +98,13 @@ ChunkSurvey survey(const Chunk& chunk) {
 }
 
 /// What `task` needs from the chunk, as the engine checks it when it runs; "" when satisfied.
+/// Tasks that are not Workflow steps but run through the same dialog and submission path, from
+/// the Tools menu and the Photos pane: they only need photos.
+bool is_photo_task(const std::string& task) {
+    return task == "ConvertImages" || task == "LocateReflectancePanels" ||
+           task == "CalibrateReflectance" || task == "ExportMasks";
+}
+
 /// Each check mirrors the engine's own early check (see the task's apply()), only so the menu
 /// can say what is missing before the user picks parameters. The engine stays the authority: a
 /// request that slips through is reported by the job ending Failed.
@@ -110,7 +118,8 @@ QString missing_input(const std::string& task, const ChunkSurvey& chunk) {
     if (task == "AddPhotos") {
         return none;  // any active chunk takes photos
     }
-    if (task == "MatchPhotos" || task == "AnalyzeImages" || task == "GenerateMasks") {
+    if (task == "MatchPhotos" || task == "AnalyzeImages" || task == "GenerateMasks" ||
+        is_photo_task(task)) {
         return chunk.has_cameras ? none : QObject::tr("Add photos first.");
     }
     if (task == "AlignCameras") {
@@ -244,7 +253,20 @@ WorkflowController::WorkflowController(GuiApp& app, QMenu* menu, QWidget* dialog
     : QObject(dialog_parent), app_(app), dialog_parent_(dialog_parent) {
     params_handler_ = [this](const std::string& task,
                              const Presets& presets) -> std::optional<Params> {
-        TaskDialog dialog(task, builtin_registry(), app_.settings(), dialog_parent_);
+        std::unique_ptr<TaskDialog> owned;
+        if (task == "GenerateMasks") {
+            // The mode explanation and the three-photo preview come with the specialised dialog.
+            auto masks = std::make_unique<GenerateMasksDialog>(builtin_registry(), app_.settings(),
+                                                               dialog_parent_);
+            masks->set_preview_provider([this](const Params& params) {
+                return generate_mask_preview(app_, params);
+            });
+            owned = std::move(masks);
+        } else {
+            owned = std::make_unique<TaskDialog>(task, builtin_registry(), app_.settings(),
+                                                 dialog_parent_);
+        }
+        TaskDialog& dialog = *owned;
         // Snapshot under the lock: no Chunk* may survive into the modal exec().
         ChunkFacts facts;
         const bool has_facts = app_.read_document([&facts](const Document& document) {
@@ -334,7 +356,7 @@ QString WorkflowController::unavailable_reason(const std::string& task) const {
     // Only the steps this menu offers can be run from here, whatever the registry holds. This
     // is also what stops run() from opening a dialog for an arbitrary task name: it gates on
     // this function.
-    if (action(task) == nullptr) {
+    if (action(task) == nullptr && !is_photo_task(task)) {
         return tr("This task is not available.");
     }
     if (app_.jobs().busy()) {
@@ -403,7 +425,9 @@ void WorkflowController::update_enabled() {
     }
 }
 
-bool WorkflowController::run(const std::string& task) {
+bool WorkflowController::run(const std::string& task) { return run(task, Presets{}); }
+
+bool WorkflowController::run(const std::string& task, const Presets& extra_presets) {
     if (!unavailable_reason(task).isEmpty()) {
         return false;
     }
@@ -417,7 +441,7 @@ bool WorkflowController::run(const std::string& task) {
         std::int32_t chunk_id = -1;
         Presets presets;
     };
-    const std::optional<Target> target =
+    std::optional<Target> target =
         app_.read_document([&task](const Document& document) -> std::optional<Target> {
             const Chunk* chunk = active_chunk_of(document);
             if (chunk == nullptr) {
@@ -436,6 +460,8 @@ bool WorkflowController::run(const std::string& task) {
     if (!target) {
         return false;
     }
+    // The caller's presets (Import masks starts on the "file" mode) come last, so they win.
+    target->presets.insert(target->presets.end(), extra_presets.begin(), extra_presets.end());
 
     // Everything that can throw (the dialog construction, the schema lookup, the submission)
     // reports through the error handler: a triggered menu action never unwinds into Qt.

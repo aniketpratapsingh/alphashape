@@ -3,6 +3,8 @@
 // image IO exactly as it does in the application. Every edit goes through the command layer,
 // which is what makes the undo assertions meaningful.
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -16,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include <QPointF>
+#include <QRgb>
 #include <QString>
 
 #include "apps/gui/app.hpp"
@@ -359,5 +362,60 @@ TEST_F(PhotoViewTest, ReferenceOnlyMarkerIsNotPredictedWithoutGeoreferencing) {
 }
 
 #endif  // ALPHASHAPE_USE_PROJ
+
+
+// RS-06: brightness and contrast change what is shown, by clamp((p - 0.5) * contrast + 0.5 +
+// brightness / 255), and live in the camera's meta; the frame on disk is never touched.
+TEST_F(PhotoViewTest, BrightnessContrast) {
+    build_chunk();
+    ASSERT_TRUE(view().set_camera(0));
+    EXPECT_EQ(view().display_brightness(), 0.0);
+    EXPECT_EQ(view().display_contrast(), 1.0);
+    // The test frame is R = 4x, G = 5y, B = 128.
+    const QRgb plain = view().displayed_pixel(20, 10);
+    EXPECT_EQ(qRed(plain), 80);
+    EXPECT_EQ(qGreen(plain), 50);
+    EXPECT_EQ(qBlue(plain), 128);
+
+    const double brightness = 30.0;
+    const double contrast = 1.5;
+    ASSERT_TRUE(view().set_display_adjust(brightness, contrast));
+    const auto expected = [&](int value) {
+        const double p = static_cast<double>(value) / 255.0;
+        const double shown =
+            std::clamp((p - 0.5) * contrast + 0.5 + brightness / 255.0, 0.0, 1.0);
+        return static_cast<int>(std::lround(shown * 255.0));
+    };
+    const std::vector<std::pair<int, int>> samples = {{20, 10}, {0, 0}, {63, 47}, {40, 30}};
+    for (const auto& sample : samples) {
+        const QRgb shown = view().displayed_pixel(sample.first, sample.second);
+        EXPECT_NEAR(qRed(shown), expected(sample.first * 4), 1) << sample.first;
+        EXPECT_NEAR(qGreen(shown), expected(sample.second * 5), 1) << sample.second;
+        EXPECT_NEAR(qBlue(shown), expected(128), 1);
+    }
+    // Saturation: a dark pixel is pushed to 0, a bright one to 255, never wrapped.
+    ASSERT_TRUE(view().set_display_adjust(-200.0, 4.0));
+    EXPECT_EQ(qRed(view().displayed_pixel(0, 0)), 0);
+    ASSERT_TRUE(view().set_display_adjust(200.0, 4.0));
+    EXPECT_EQ(qRed(view().displayed_pixel(63, 47)), 255);
+
+    // Stored in the camera's meta, display only: the camera keeps it across a re-open, and the
+    // values are clamped to their ranges.
+    ASSERT_TRUE(view().set_display_adjust(1000.0, 9.0));
+    EXPECT_EQ(view().display_brightness(), 255.0);
+    EXPECT_EQ(view().display_contrast(), 4.0);
+    const Camera& camera = app().document().active_chunk()->cameras().front();
+    ASSERT_NE(camera.meta.find("display/brightness"), nullptr);
+    ASSERT_NE(camera.meta.find("display/contrast"), nullptr);
+    EXPECT_EQ(*camera.meta.find("display/brightness"), "255");
+    EXPECT_EQ(*camera.meta.find("display/contrast"), "4");
+    ASSERT_TRUE(view().set_camera(0));
+    EXPECT_EQ(view().display_brightness(), 255.0);
+
+    ASSERT_TRUE(view().set_display_adjust(0.0, 1.0));
+    EXPECT_EQ(view().displayed_pixel(20, 10), plain);
+    EXPECT_TRUE(app().dirty());
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
 
 }  // namespace

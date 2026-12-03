@@ -87,6 +87,8 @@ public:
     /// Ask for parameters and submit `task`, as triggering its action does. False when the task
     /// is unavailable, the user cancelled or the submission failed.
     bool run(const std::string& task);
+    /// The same, with `extra_presets` applied on top of the dialog's starting values.
+    bool run(const std::string& task, const Presets& extra_presets);
 
     /// Recompute every action's enabled state and tooltip.
     void update_enabled();

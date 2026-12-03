@@ -9,6 +9,8 @@
 #include <QSettings>
 #include <QVBoxLayout>
 
+#include "apps/gui/model_manager_page.hpp"
+
 namespace alphashape::gui {
 
 namespace {
@@ -71,6 +73,9 @@ PreferencesDialog::PreferencesDialog(UpdateChecker& checker, QSettings& settings
     load_xmp_calibration_->setChecked(
         settings_.value(QString::fromLatin1(kLoadXmpCalibrationKey), true).toBool());
     layout->addWidget(load_xmp_calibration_);
+
+    // The model manager page (WP-15.15). Once the tabbed dialog lands this is one addTab().
+    layout->addWidget(ModelManagerPage::create_default(this));
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);
     buttons->setObjectName(QStringLiteral("preferences.buttons"));

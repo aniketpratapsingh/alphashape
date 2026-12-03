@@ -19,6 +19,9 @@ add_library(alphashape_gui_lib STATIC
     task_dialog.cpp
     calibration_dialog.cpp
     preferences_dialog.cpp
+    model_manager_page.cpp
+    generate_masks_dialog.cpp
+    mask_tools.cpp
     transform_dialog.cpp
     marker_tools_dialogs.cpp
     workflow.cpp

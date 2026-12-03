@@ -654,6 +654,40 @@ void MainWindow::create_menus() {
     tools_menu->addAction(transform_object_action_);
     tools_menu->addAction(update_transform_action_);
     tools_menu->addAction(reset_transform_action_);
+    tools_menu->addSeparator();
+    // Photo tasks that are not Workflow steps run through the same dialog and job path.
+    const struct {
+        const char* task;
+        const char* object_name;
+        const char* text;
+    } photo_tasks[] = {
+        {"ConvertImages", "action.tools.convert_images", QT_TR_NOOP("Convert &Images...")},
+        {"LocateReflectancePanels", "action.tools.locate_reflectance_panels",
+         QT_TR_NOOP("&Locate Reflectance Panels...")},
+        {"CalibrateReflectance", "action.tools.calibrate_reflectance",
+         QT_TR_NOOP("Calibrate &Reflectance...")},
+    };
+    for (const auto& entry : photo_tasks) {
+        if (builtin_registry().find(entry.task) == nullptr) {
+            continue;
+        }
+        auto* photo_action = new QAction(tr(entry.text), this);
+        photo_action->setObjectName(QString::fromLatin1(entry.object_name));
+        tools_menu->addAction(photo_action);
+        connect(photo_action, &QAction::triggered, this,
+                [this, task = std::string(entry.task)]() { workflow_->run(task); });
+        photo_task_actions_.emplace_back(entry.task, photo_action);
+    }
+    // The Photos pane's mask menu opens the Generate Masks dialog, or the same dialog preset to
+    // the "file" mode for importing.
+    connect(photos_pane_, &PhotosPane::generate_masks_requested, this,
+            [this]() { workflow_->run("GenerateMasks"); });
+    connect(photos_pane_, &PhotosPane::import_masks_requested, this, [this]() {
+        workflow_->run("GenerateMasks",
+                       Presets{{"masking_mode", ParamValue(std::string("file"))}});
+    });
+    connect(photos_pane_, &PhotosPane::export_masks_requested, this,
+            [this]() { workflow_->run("ExportMasks"); });
     // The active chunk can change without a signal, so refresh as the menu opens.
     connect(tools_menu, &QMenu::aboutToShow, this,
             [this]() { update_marker_actions(); });
@@ -804,6 +838,13 @@ void MainWindow::update_marker_actions() {
     // A job or an empty workspace ends a gizmo session: the region it edited may be gone.
     if (!can_edit) {
         set_region_mode(RegionGizmoMode::None);
+    }
+    if (workflow_ != nullptr) {
+        for (const auto& [task, action] : photo_task_actions_) {
+            const QString reason = workflow_->unavailable_reason(task);
+            action->setEnabled(reason.isEmpty());
+            action->setToolTip(reason);
+        }
     }
 }
 

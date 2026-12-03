@@ -1,8 +1,9 @@
 #pragma once
 
 /// @file generate_masks_task.hpp
-/// @brief GenerateMasks (WP-15.4, M15 §4.3): build per-camera masks from alpha,
-/// a mask file, the background colour or a model silhouette.
+/// @brief GenerateMasks (WP-15.4, WP-15.9, M15 §4.3): build per-camera masks from
+/// alpha, a mask file, the background colour, a model silhouette, a saliency
+/// network or defocus detection.
 ///
 /// Polarity: generated masks use `invert = false`, so a set byte (255) marks a
 /// pixel that is USED and 0 marks an excluded one. Every mode therefore yields
@@ -23,12 +24,22 @@
 ///               with no geometry, or deeper than `max_z_m` (camera Z, 0 = no
 ///               limit), are masked. The kept region is grown by 2 px so the
 ///               model's own rim survives.
+///   ai          U2-Net saliency (`ml::saliency`) of the decoded photo, kept where
+///               it is >= `ai_threshold`, then `mask::refine_edges` (guided
+///               filter, radius 2, eps 1e-2, guided by the photo). The model is
+///               `ai_model` from the model manager; ONNX Runtime and the verified,
+///               licence-accepted model file must be present, otherwise the task
+///               fails before doing any work with an Error that names the missing
+///               piece (and, in a build without ALPHASHAPE_BUILD_ML, says so). The
+///               masks have kind Ai and source "ai:<model>".
+///   defocus     `detect_defocus` on the photo's luminance: regions whose fine-scale
+///               energy is below `blur_threshold` of the median (relative to local
+///               contrast) are masked (0), the sharp rest is kept (see defocus.hpp).
 ///
 /// `operation` combines the result with the camera's existing mask (replace,
 /// union, intersection, difference = existing minus new); a camera without a
 /// mask, or with one of another size, is simply replaced. `fix_coverage` then
-/// runs `mask::relax_coverage` on the outcome. `ai` and `defocus` are accepted
-/// names that later work packages implement; they throw until then.
+/// runs `mask::relax_coverage` on the outcome.
 ///
 /// `cameras` (labels) wins over `apply_to`; with no `cameras`, `apply_to` picks
 /// `all` cameras, the `selection` (selected cameras) or the `enabled` (aligned)

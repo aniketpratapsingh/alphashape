@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -44,6 +45,8 @@
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/calibration/calibration_io.hpp"
+#include "common/algorithm/ml/model_manager.hpp"
+#include "common/algorithm/point_cloud/point_classification.hpp"
 #include "common/algorithm/markers/marker_sheet.hpp"
 #include "common/algorithm/reference/convert_reference.hpp"
 #include "common/algorithm/reference/reference_table.hpp"
@@ -897,20 +900,59 @@ std::vector<py::object> chunk_argument_items(py::object chunks) {
     return items;
 }
 
-/// One mask as a dict. `data` is the raw u8 plane, one byte per pixel.
-py::dict mask_dict(const alphashape::Mask& mask) {
-    py::dict entry;
-    entry[py::str("camera_id")] = py::int_(mask.camera_id);
-    entry[py::str("width")] = py::int_(mask.width);
-    entry[py::str("height")] = py::int_(mask.height);
-    entry[py::str("invert")] = py::bool_(mask.invert);
-    entry[py::str("kind")] = py::str(alphashape::mask_kind_name(mask.kind));
-    entry[py::str("source")] = py::str(mask.source);
-    entry[py::str("coverage")] = py::float_(mask.coverage);
-    entry[py::str("revision")] = py::int_(mask.revision);
-    entry[py::str("data")] = py::bytes(
-        reinterpret_cast<const char*>(mask.data.data()), mask.data.size());
-    return entry;
+/// A snapshot of one camera's mask (WP-15.5). Holds a copy so the view stays
+/// valid across chunk edits; `data` is the raw u8 plane, one byte per pixel,
+/// handed out as `bytes` (the M9 fast path) with no numpy dependency.
+struct MaskView {
+    alphashape::Mask mask;
+};
+
+py::object mask_view(const alphashape::Mask& mask) { return py::cast(MaskView{mask}); }
+
+/// `bytes` of the plane, or the nested row lists when `as_list` is set.
+py::object mask_image(const MaskView& view, bool as_list) {
+    const alphashape::Mask& mask = view.mask;
+    if (!as_list) {
+        return py::bytes(reinterpret_cast<const char*>(mask.data.data()), mask.data.size());
+    }
+    py::list rows;
+    for (int y = 0; y < mask.height; ++y) {
+        py::list row;
+        for (int x = 0; x < mask.width; ++x) {
+            const std::size_t index = static_cast<std::size_t>(y) *
+                                          static_cast<std::size_t>(mask.width) +
+                                      static_cast<std::size_t>(x);
+            row.append(py::int_(static_cast<int>(mask.data[index])));
+        }
+        rows.append(std::move(row));
+    }
+    return rows;
+}
+
+/// `cameras` for the mask tasks: None drops the argument (every camera); items
+/// may be labels, camera ids or Camera objects, all passed on as labels/ids.
+void normalise_mask_cameras(py::kwargs& kwargs) {
+    if (!kwargs.contains("cameras")) {
+        return;
+    }
+    py::object cameras = kwargs["cameras"];
+    if (cameras.is_none()) {
+        kwargs.attr("pop")(py::str("cameras"));
+        return;
+    }
+    py::list labels;
+    for (py::handle item : cameras) {
+        if (py::isinstance<py::str>(item)) {
+            labels.append(py::reinterpret_borrow<py::object>(item));
+        } else if (py::isinstance<py::int_>(item)) {
+            labels.append(py::str(item));
+        } else if (py::hasattr(item, "label")) {
+            labels.append(item.attr("label"));
+        } else {
+            throw py::type_error("cameras must hold labels, ids or Camera objects");
+        }
+    }
+    kwargs[py::str("cameras")] = std::move(labels);
 }
 
 /// The mask of `camera_id`, or None. Linear scan: a chunk has one mask per
@@ -923,6 +965,73 @@ const alphashape::Mask* find_mask(const alphashape::Chunk& chunk,
         }
     }
     return nullptr;
+}
+
+/// One model-index entry as a dict, with its live status and licence state.
+py::dict model_entry_dict(const alphashape::ml::ModelManager& manager,
+                          const alphashape::ml::ModelEntry& entry) {
+    py::dict out;
+    out[py::str("name")] = entry.name;
+    out[py::str("task")] = entry.task;
+    out[py::str("arch")] = entry.arch;
+    out[py::str("file")] = entry.file;
+    out[py::str("bytes")] = py::int_(entry.bytes);
+    out[py::str("sha256")] = entry.sha256;
+    out[py::str("url")] = entry.url;
+    out[py::str("licence")] = entry.licence;
+    out[py::str("source_page")] = entry.source_page;
+    out[py::str("notes")] = entry.notes;
+    out[py::str("pinned")] = entry.pinned();
+    out[py::str("status")] = std::string(alphashape::ml::to_string(manager.status(entry.name)));
+    out[py::str("licence_accepted")] = manager.licence_accepted(entry.name);
+    out[py::str("path")] = manager.model_path(entry.name);
+    return out;
+}
+
+/// A point selection from Python: None selects every point, a sequence of bool
+/// (one per point) is a mask, and a sequence of int is a list of point indices.
+alphashape::point_classification::Selection point_selection_from_python(py::handle points,
+                                                                        std::size_t count) {
+    alphashape::point_classification::Selection selection;
+    if (points.is_none()) {
+        return selection;
+    }
+    std::vector<py::object> items;
+    for (py::handle item : points) {
+        items.push_back(py::reinterpret_borrow<py::object>(item));
+    }
+    bool all_bool = !items.empty();
+    for (const py::object& item : items) {
+        all_bool = all_bool && py::isinstance<py::bool_>(item);
+    }
+    if (all_bool) {
+        if (items.size() != count) {
+            throw alphashape::ValueError("points: a boolean mask needs one entry per point (" +
+                                         std::to_string(count) + "), got " +
+                                         std::to_string(items.size()));
+        }
+        selection.assign(count, 0);
+        for (std::size_t i = 0; i < count; ++i) {
+            selection[i] = items[i].cast<bool>() ? std::uint8_t{1} : std::uint8_t{0};
+        }
+        return selection;
+    }
+    // An empty selection vector means "every point", so a list of indices
+    // always yields a full-length vector, even when it selects nothing.
+    selection.assign(count, 0);
+    for (const py::object& item : items) {
+        if (!py::isinstance<py::int_>(item) || py::isinstance<py::bool_>(item)) {
+            throw py::type_error("points must be None, a list of bool or a list of int indices");
+        }
+        const long long index = item.cast<long long>();
+        if (index < 0 || static_cast<unsigned long long>(index) >= count) {
+            throw alphashape::ValueError("points: index " + std::to_string(index) +
+                                         " is outside the cloud of " + std::to_string(count) +
+                                         " points");
+        }
+        selection[static_cast<std::size_t>(index)] = 1;
+    }
+    return selection;
 }
 
 /// Resolve a marker argument: an int id or an exact label. Throws ValueError
@@ -1092,6 +1201,100 @@ void alphashape_python_bind_module(py::module_& m) {
 
     py::register_exception_translator(&translate_alphashape);
 
+    // -- ModelManager --------------------------------------------------------
+    // The model store of WP-15.7: the bundled index (or a caller-supplied one),
+    // status, licence gate, download and removal. Works without a GUI.
+    py::class_<alphashape::ml::ModelManager>(
+        m, "ModelManager",
+        "Machine-learning model store: list/status/licence/download/remove. "
+        "model_dir and licence_dir default to ALPHASHAPE_MODEL_DIR or the settings "
+        "directory; url_base replaces every entry's URL with <url_base>/<file> "
+        "(a mirror, or file:///dir); index is a list of entry dicts replacing the "
+        "bundled index.")
+        .def(py::init([](const std::string& model_dir, const std::string& licence_dir,
+                         const std::string& url_base, py::object index, int timeout_ms) {
+                 alphashape::ml::ModelManagerOptions options;
+                 options.model_dir = model_dir;
+                 options.licence_dir = licence_dir;
+                 options.url_base = url_base;
+                 options.timeout_ms = timeout_ms;
+                 if (!index.is_none()) {
+                     py::dict document;
+                     document[py::str("schema")] = py::int_(1);
+                     document[py::str("models")] = index;
+                     const std::string text = py::cast<std::string>(
+                         py::module_::import("json").attr("dumps")(document));
+                     options.index = alphashape::ml::parse_model_index(text);
+                 }
+                 return std::make_unique<alphashape::ml::ModelManager>(std::move(options));
+             }),
+             py::arg("model_dir") = "", py::arg("licence_dir") = "", py::arg("url_base") = "",
+             py::arg("index") = py::none(), py::arg("timeout_ms") = 30000)
+        .def_property_readonly("model_dir",
+                               [](const alphashape::ml::ModelManager& mgr) { return mgr.model_dir(); })
+        .def(
+            "list",
+            [](const alphashape::ml::ModelManager& mgr, const std::string& task) {
+                py::list out;
+                for (const alphashape::ml::ModelEntry& entry : mgr.list(task)) {
+                    out.append(model_entry_dict(mgr, entry));
+                }
+                return out;
+            },
+            py::arg("task") = "", "Index entries (dicts) for `task`, or all of them.")
+        .def(
+            "entry",
+            [](const alphashape::ml::ModelManager& mgr, const std::string& name) {
+                return model_entry_dict(mgr, mgr.entry(name));
+            },
+            py::arg("name"))
+        .def(
+            "status",
+            [](const alphashape::ml::ModelManager& mgr, const std::string& name) {
+                return std::string(alphashape::ml::to_string(mgr.status(name)));
+            },
+            py::arg("name"), "NotDownloaded, Downloading, Ready or Corrupt.")
+        .def(
+            "model_path",
+            [](const alphashape::ml::ModelManager& mgr, const std::string& name) {
+                return mgr.model_path(name);
+            },
+            py::arg("name"))
+        .def(
+            "licence_accepted",
+            [](const alphashape::ml::ModelManager& mgr, const std::string& name) {
+                return mgr.licence_accepted(name);
+            },
+            py::arg("name"))
+        .def(
+            "accept_licence",
+            [](alphashape::ml::ModelManager& mgr, const std::string& name) {
+                mgr.accept_licence(name);
+            },
+            py::arg("name"))
+        .def(
+            "revoke_licence",
+            [](alphashape::ml::ModelManager& mgr, const std::string& name) {
+                mgr.revoke_licence(name);
+            },
+            py::arg("name"))
+        .def(
+            "download",
+            [](alphashape::ml::ModelManager& mgr, const std::string& name) {
+                // No Python callback is reachable from the transfer, so the GIL
+                // can be released for its duration.
+                py::gil_scoped_release release;
+                mgr.download(name);
+            },
+            py::arg("name"),
+            "Fetch and verify the model (licence must be accepted first).")
+        .def(
+            "remove",
+            [](alphashape::ml::ModelManager& mgr, const std::string& name) {
+                return mgr.remove(name);
+            },
+            py::arg("name"));
+
     // -- Application ---------------------------------------------------------
     // The running front end, as scripts see it: `alphashape.application()`. The handle itself is
     // stateless; everything but `version` goes through the ApplicationBackend the GUI registers
@@ -1120,6 +1323,14 @@ void alphashape_python_bind_module(py::module_& m) {
                                [](const ApplicationHandle&) {
                                    return alphashape::python::application_backend() != nullptr;
                                })
+        .def_property_readonly(
+            "models",
+            [](const ApplicationHandle&) { return alphashape::ml::ModelManager{}; },
+            "A ModelManager on the default model store (works without a GUI).")
+        .def_property_readonly(
+            "modelManager",
+            [](const ApplicationHandle&) { return alphashape::ml::ModelManager{}; },
+            "Alias of `models`.")
         .def_property_readonly(
             "document",
             [require_backend](const ApplicationHandle&) {
@@ -1677,6 +1888,39 @@ void alphashape_python_bind_module(py::module_& m) {
         return py::iter(self.attr("keys")());
     };
 
+    // The mask view (WP-15.5): a value snapshot of one camera's mask.
+    py::class_<MaskView>(m, "MaskView")
+        .def_property_readonly("camera_id", [](const MaskView& v) { return v.mask.camera_id; })
+        .def_property_readonly("width", [](const MaskView& v) { return v.mask.width; })
+        .def_property_readonly("height", [](const MaskView& v) { return v.mask.height; })
+        .def_property_readonly("invert", [](const MaskView& v) { return v.mask.invert; })
+        .def_property_readonly("kind", [](const MaskView& v) {
+            return std::string(alphashape::mask_kind_name(v.mask.kind));
+        })
+        .def_property_readonly("source", [](const MaskView& v) { return v.mask.source; })
+        .def_property_readonly("coverage", [](const MaskView& v) { return v.mask.coverage; })
+        .def_property_readonly("revision", [](const MaskView& v) { return v.mask.revision; })
+        .def_property_readonly("data", [](const MaskView& v) { return mask_image(v, false); },
+                               "The u8 plane as bytes, row-major, width * height bytes.")
+        .def("image", [](const MaskView& v, bool as_list) { return mask_image(v, as_list); },
+             py::arg("as_list") = false,
+             "The plane as bytes, or as nested row lists when as_list=True.")
+        // Dict-style access to the same fields, for scripts written against the
+        // earlier dict form.
+        .def("__getitem__", [](const py::object& self, const std::string& key) {
+            if (key != "camera_id" && key != "width" && key != "height" && key != "invert" &&
+                key != "kind" && key != "source" && key != "coverage" && key != "revision" &&
+                key != "data") {
+                throw py::key_error(key);
+            }
+            return self.attr(key.c_str());
+        })
+        .def("__repr__", [](const MaskView& v) {
+            return "<alphashape.MaskView camera " + std::to_string(v.mask.camera_id) + " " +
+                   std::to_string(v.mask.width) + "x" + std::to_string(v.mask.height) +
+                   " coverage=" + std::to_string(v.mask.coverage) + ">";
+        });
+
     // Camera is a proxy: it addresses a camera inside Chunk::cameras() by id
     // and re-resolves on every access, so it stays correct across mutations
     // and never holds a pointer into a vector.
@@ -1724,7 +1968,7 @@ void alphashape_python_bind_module(py::module_& m) {
             if (mask == nullptr) {
                 return py::none();
             }
-            return mask_dict(*mask);
+            return mask_view(*mask);
         });
     // The 4x4 world->camera transform, as a list of four rows of four
     // floats. Identity on a camera that has not been aligned.
@@ -2846,11 +3090,11 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             return out;
         })
-        // One mask per camera (a u8 plane; see mask_dict).
+        // One MaskView per camera that has a mask (see MaskView).
         .def_property_readonly("masks", [](const Chunk& c) {
             py::list out;
             for (const alphashape::Mask& mask : c.masks()) {
-                out.append(mask_dict(mask));
+                out.append(mask_view(mask));
             }
             return out;
         })
@@ -3320,6 +3564,13 @@ void alphashape_python_bind_module(py::module_& m) {
             out[py::str("confidence")] = cloud.confidence.empty()
                                              ? py::object(py::none())
                                              : py::object(std::move(confidence));
+            py::list classes;
+            for (std::uint8_t value : cloud.classes) {
+                classes.append(py::int_(static_cast<int>(value)));
+            }
+            out[py::str("classes")] = cloud.classes.empty()
+                                          ? py::object(py::none())
+                                          : py::object(std::move(classes));
             out[py::str("point_count")] = py::int_(n);
             return out;
         })
@@ -3520,6 +3771,30 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("exportMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ExportMarkers", std::move(kwargs));
         })
+        // Masks (WP-15.5): the same run_task calls. `progress` is accepted for
+        // Metashape compatibility and ignored (tasks run with an empty Progress).
+        .def("generateMasks", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "GenerateMasks", std::move(kwargs));
+        })
+        .def("invertMasks", [](py::object self, py::kwargs kwargs) {
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "InvertMasks", std::move(kwargs));
+        })
+        .def("exportMasks", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "ExportMasks", std::move(kwargs));
+        })
+        .def("resetMasks", [](py::object self, py::kwargs kwargs) {
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "ResetMasks", std::move(kwargs));
+        })
         // Image quality estimation (WP-15.10); cameras=None means all.
         .def("analyzeImages", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("cameras") && kwargs["cameras"].is_none()) {
@@ -3573,6 +3848,75 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("convertImages", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ConvertImages", std::move(kwargs));
         })
+        // Reflectance panels (WP-15.13): the same run_task calls. calibrateReflectance
+        // raises ValueError when no panel is given.
+        .def("locateReflectancePanels", [](py::object self, py::kwargs kwargs) {
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "LocateReflectancePanels", std::move(kwargs));
+        })
+        .def("calibrateReflectance", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "CalibrateReflectance", std::move(kwargs));
+        })
+        // Point classes (WP-15.14). `points` is None (every point), a list of bool (one
+        // per point) or a list of point indices; `class_value` is a PointClass index
+        // (0..17; 1 is Unclassified). Direct edits, so the undo history is dropped.
+        .def(
+            "assignClass",
+            [](py::object self, py::object points, int class_value) {
+                if (class_value < 0 ||
+                    class_value >= static_cast<int>(alphashape::kPointClassCount)) {
+                    throw alphashape::ValueError("assignClass: class must be 0..17");
+                }
+                alphashape::PointCloud& cloud = self.cast<alphashape::Chunk&>().point_cloud();
+                const alphashape::point_classification::Selection selection =
+                    point_selection_from_python(points, cloud.points.size());
+                alphashape::point_classification::assign_class(
+                    cloud, selection, static_cast<std::uint8_t>(class_value));
+                if (py::hasattr(self, "_document")) {
+                    clear_document_history(self.attr("_document"));
+                }
+            },
+            py::arg("points"), py::arg("class_value"))
+        .def(
+            "resetClassification",
+            [](py::object self, py::object points) {
+                alphashape::PointCloud& cloud = self.cast<alphashape::Chunk&>().point_cloud();
+                const alphashape::point_classification::Selection selection =
+                    point_selection_from_python(points, cloud.points.size());
+                alphashape::point_classification::assign_class(
+                    cloud, selection,
+                    alphashape::class_index(alphashape::PointClass::Created));
+                if (py::hasattr(self, "_document")) {
+                    clear_document_history(self.attr("_document"));
+                }
+            },
+            py::arg("points") = py::none(),
+            "Set the selected points (default all) back to Created (class 0, never "
+            "classified), as M18's reset (AssignClass class_value=0) does.")
+        // Classify the active point cloud with a LightGBM text model (empty path = the
+        // default model location). A point keeps the most probable class only when its
+        // probability reaches min_confidence, else it stays Unclassified.
+        .def(
+            "classifyPoints",
+            [](py::object self, const std::string& model_path, double min_confidence) {
+                alphashape::PointCloud& cloud = self.cast<alphashape::Chunk&>().point_cloud();
+                std::vector<std::uint8_t> classes;
+                {
+                    py::gil_scoped_release release;
+                    const std::string path =
+                        model_path.empty() ? alphashape::point_classification::default_model_path()
+                                           : model_path;
+                    const alphashape::point_classification::ClassifierModel model =
+                        alphashape::point_classification::ClassifierModel::load(path);
+                    classes = alphashape::point_classification::classify_cloud(
+                        cloud, model, min_confidence, alphashape::Progress{});
+                }
+                cloud.classes = std::move(classes);
+                if (py::hasattr(self, "_document")) {
+                    clear_document_history(self.attr("_document"));
+                }
+            },
+            py::arg("model_path") = "", py::arg("min_confidence") = 0.5)
         // Multi-view consensus refinement (WP-13.9), the same run_task call.
         .def("refineMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "RefineMarkers", std::move(kwargs));

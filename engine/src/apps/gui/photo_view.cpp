@@ -1,6 +1,7 @@
 #include "apps/gui/photo_view.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -12,21 +13,31 @@
 #include <vector>
 
 #include <QAction>
+#include <QButtonGroup>
+#include <QCheckBox>
 #include <QColor>
+#include <QComboBox>
 #include <QContextMenuEvent>
 #include <QFileInfo>
 #include <QFont>
 #include <QFontMetrics>
+#include <QFormLayout>
+#include <QFrame>
+#include <QGraphicsEllipseItem>
 #include <QGraphicsItem>
+#include <QGraphicsPathItem>
 #include <QGraphicsPixmapItem>
 #include <QGraphicsScene>
 #include <QGraphicsSimpleTextItem>
 #include <QImage>
+#include <QKeyEvent>
+#include <QLabel>
 #include <QLineF>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPalette>
 #include <QPen>
 #include <QPoint>
@@ -35,8 +46,13 @@
 #include <QRectF>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QSignalBlocker>
+#include <QSlider>
+#include <QSpinBox>
 #include <QStyleOptionGraphicsItem>
+#include <QToolButton>
 #include <QTransform>
+#include <QVBoxLayout>
 #include <QWheelEvent>
 
 #include "apps/gui/app.hpp"
@@ -44,6 +60,7 @@
 #include "apps/gui/theme/theme.hpp"
 #include "base/platform/env.hpp"
 #include "common/algorithm/markers/project_markers.hpp"
+#include "common/commands/mask_commands.hpp"
 #include "common/commands/model_commands.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
@@ -88,6 +105,35 @@ const Chunk* find_chunk(const Document& document, std::int32_t chunk_id) {
         }
     }
     return nullptr;
+}
+
+/// A camera meta value as a number, or `fallback` when it is absent or not a number.
+double meta_number(const Camera& camera, const char* key, double fallback) {
+    const std::string* value = camera.meta.find(key);
+    if (value == nullptr) {
+        return fallback;
+    }
+    bool ok = false;
+    const double parsed = QString::fromStdString(*value).toDouble(&ok);
+    return ok && std::isfinite(parsed) ? parsed : fallback;
+}
+
+constexpr const char* kMetaBrightness = "display/brightness";
+constexpr const char* kMetaContrast = "display/contrast";
+
+/// Shown value of an 8-bit sample under the display curve: clamp((p - 0.5) * contrast + 0.5 +
+/// brightness / 255), with p = value / 255.
+int adjust_sample(int value, double brightness, double contrast) {
+    const double p = static_cast<double>(value) / 255.0;
+    const double shown = std::clamp((p - 0.5) * contrast + 0.5 + brightness / 255.0, 0.0, 1.0);
+    return static_cast<int>(std::lround(shown * 255.0));
+}
+
+/// An empty image for live_wire_path() before the photo is decoded (it then draws a straight
+/// line). A function-local static, so no 60 MB copy is made to pass "nothing".
+const Image& empty_image() {
+    static const Image image;
+    return image;
 }
 
 /// The flag's own font, in device pixels (the item ignores the view transform).
@@ -162,6 +208,9 @@ PhotoView::PhotoView(GuiApp& app, QWidget* parent) : QGraphicsView(parent), app_
     setAlignment(Qt::AlignCenter);
     setFocusPolicy(Qt::StrongFocus);
     update_background();
+    // The brush cursor follows the pointer without a button held.
+    viewport()->setMouseTracking(true);
+    build_tools_panel();
 
     connect(&app_, &GuiApp::undo_changed, this, &PhotoView::refresh);
     connect(&app_, &GuiApp::document_replaced, this, [this]() { reset_view(); });
@@ -352,6 +401,13 @@ void PhotoView::store_image(ImageKey key, QPixmap pixmap, QSizeF full_size) {
 }
 
 bool PhotoView::load_image() {
+    if (mask_item_ != nullptr) {
+        scene_->removeItem(mask_item_);
+        delete mask_item_;
+        mask_item_ = nullptr;
+    }
+    overlay_key_ = {-1, -1, -1, -1};
+    source_image_.reset();
     if (image_item_ != nullptr) {
         scene_->removeItem(image_item_);
         delete image_item_;
@@ -366,6 +422,7 @@ bool PhotoView::load_image() {
 
     if (camera_id_ < 0) {
         show_message(tr("No photo selected"));
+        sync_tools_panel();
         return false;
     }
     QPixmap display;
@@ -388,6 +445,8 @@ bool PhotoView::load_image() {
             failure = tr("The active chunk has no camera %1").arg(camera_id_);
             return false;
         }
+        brightness_ = std::clamp(meta_number(*camera, kMetaBrightness, 0.0), -255.0, 255.0);
+        contrast_ = std::clamp(meta_number(*camera, kMetaContrast, 1.0), 0.0, 4.0);
         // A cache hit skips the decode entirely: re-opening a photo, or refreshing its markers,
         // does not touch the disk.
         const std::optional<ImageKey> key = image_key(document, *chunk, *camera);
@@ -436,9 +495,12 @@ bool PhotoView::load_image() {
 
     if (!loaded || display.isNull()) {
         show_message(failure.isEmpty() ? tr("The photo could not be loaded") : failure);
+        sync_tools_panel();
         return false;
     }
 
+    // The cache keeps the photo as decoded; the display curve is applied on the way to the scene.
+    display = adjusted_pixmap(display);
     image_size_ = full_size;
     image_item_ = scene_->addPixmap(display);
     image_item_->setTransformationMode(Qt::SmoothTransformation);
@@ -450,6 +512,7 @@ bool PhotoView::load_image() {
     image_item_->setPos(0.0, 0.0);
     image_item_->setZValue(0.0);
     scene_->setSceneRect(0.0, 0.0, image_size_.width(), image_size_.height());
+    sync_tools_panel();
     return true;
 }
 
@@ -477,6 +540,9 @@ bool PhotoView::set_camera(std::int32_t camera_id) {
         fit_mode_ = true;
     }
     clear_marker_items();
+    if (!same_camera) {
+        cancel_pending_shape();
+    }
     const bool loaded = load_image();
     refresh();
     if (loaded && !same_camera) {
@@ -494,6 +560,7 @@ void PhotoView::reset_view() {
     // cache is dropped rather than trusted across the swap.
     image_cache_.clear();
     clear_marker_items();
+    cancel_pending_shape();
     load_image();
 }
 
@@ -517,6 +584,7 @@ void PhotoView::refresh() {
         return;
     }
     clear_marker_items();
+    update_mask_overlay();
     if (image_item_ == nullptr || camera_id_ < 0) {
         return;
     }
@@ -850,7 +918,38 @@ double PhotoView::fit_scale() const {
 
 void PhotoView::mousePressEvent(QMouseEvent* event) {
     const QPoint pos = event->position().toPoint();
-    if (event->button() == Qt::LeftButton && !app_.jobs().busy()) {
+    if (mask_tool_ != MaskTool::None && event->button() == Qt::LeftButton) {
+        // With a mask tool selected the left button edits the mask; the middle button pans.
+        event->accept();
+        if (image_item_ == nullptr || app_.jobs().busy()) {
+            return;
+        }
+        const QPointF pixel = clamp_to_image(scene_to_pixel(mapToScene(pos)));
+        gesture_mode_ = mode_for(event->modifiers());
+        switch (mask_tool_) {
+            case MaskTool::Rectangle:
+                gesture_active_ = true;
+                gesture_origin_ = pixel;
+                update_shape_preview({MaskPoint{pixel.x(), pixel.y()}}, true, gesture_mode_);
+                break;
+            case MaskTool::Brush:
+                gesture_active_ = true;
+                brush_points_.assign(1, pixel);
+                update_shape_preview({MaskPoint{pixel.x(), pixel.y()}}, false, gesture_mode_);
+                break;
+            case MaskTool::Wand:
+                mask_wand(pixel, gesture_mode_);
+                break;
+            case MaskTool::Scissors:
+                scissors_click(pixel);
+                break;
+            case MaskTool::None:
+                break;
+        }
+        return;
+    }
+    if (mask_tool_ == MaskTool::None && event->button() == Qt::LeftButton &&
+        !app_.jobs().busy()) {
         if (MarkerFlagItem* flag = flag_at(pos)) {
             drag_item_ = flag;
             drag_origin_ = flag->scenePos();
@@ -859,7 +958,8 @@ void PhotoView::mousePressEvent(QMouseEvent* event) {
             return;
         }
     }
-    if (event->button() == Qt::LeftButton || event->button() == Qt::MiddleButton) {
+    if ((event->button() == Qt::LeftButton && mask_tool_ == MaskTool::None) ||
+        event->button() == Qt::MiddleButton) {
         panning_ = true;
         pan_last_ = pos;
         setCursor(Qt::ClosedHandCursor);
@@ -871,6 +971,42 @@ void PhotoView::mousePressEvent(QMouseEvent* event) {
 
 void PhotoView::mouseMoveEvent(QMouseEvent* event) {
     const QPoint pos = event->position().toPoint();
+    if (mask_tool_ != MaskTool::None && !panning_ && image_item_ != nullptr) {
+        const QPointF pixel = clamp_to_image(scene_to_pixel(mapToScene(pos)));
+        if (mask_tool_ == MaskTool::Brush) {
+            update_brush_cursor(pixel);
+        }
+        if (gesture_active_ && mask_tool_ == MaskTool::Rectangle) {
+            update_shape_preview({MaskPoint{gesture_origin_.x(), gesture_origin_.y()},
+                                  MaskPoint{pixel.x(), pixel.y()}},
+                                 true, gesture_mode_);
+        } else if (gesture_active_ && mask_tool_ == MaskTool::Brush) {
+            if (brush_points_.empty() ||
+                QLineF(brush_points_.back(), pixel).length() >= 0.5) {
+                brush_points_.push_back(pixel);
+            }
+            std::vector<MaskPoint> path;
+            path.reserve(brush_points_.size());
+            for (const QPointF& point : brush_points_) {
+                path.push_back(MaskPoint{point.x(), point.y()});
+            }
+            update_shape_preview(path, false, gesture_mode_);
+        } else if (mask_tool_ == MaskTool::Scissors && !scissors_anchors_.empty() &&
+                   QLineF(last_wire_target_, pixel).length() >= 2.0) {
+            // The live wire from the last click to the pointer, over the image edges once the
+            // photo is decoded (the first click decodes it); a straight line until then.
+            last_wire_target_ = pixel;
+            std::vector<MaskPoint> preview = scissors_wire_;
+            const MaskPoint target{pixel.x(), pixel.y()};
+            const std::vector<MaskPoint> wire =
+                live_wire_path(source_image_.has_value() ? *source_image_ : empty_image(),
+                               scissors_anchors_.back(), target);
+            preview.insert(preview.end(), wire.begin(), wire.end());
+            update_shape_preview(preview, false, mode_for(event->modifiers()));
+        }
+        event->accept();
+        return;
+    }
     if (drag_item_ != nullptr) {
         const QPointF target = clamp_to_image(mapToScene(pos));
         drag_item_->setPos(target);
@@ -890,6 +1026,27 @@ void PhotoView::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void PhotoView::mouseReleaseEvent(QMouseEvent* event) {
+    if (gesture_active_ && event->button() == Qt::LeftButton) {
+        const QPointF pixel =
+            clamp_to_image(scene_to_pixel(mapToScene(event->position().toPoint())));
+        const bool rectangle = mask_tool_ == MaskTool::Rectangle;
+        const QPointF origin = gesture_origin_;
+        std::vector<QPointF> points = std::move(brush_points_);
+        const MaskEditMode mode = gesture_mode_;
+        gesture_active_ = false;
+        brush_points_.clear();
+        clear_shape_preview();
+        if (rectangle) {
+            mask_rectangle(origin, pixel, mode);
+        } else if (mask_tool_ == MaskTool::Brush) {
+            if (points.empty() || QLineF(points.back(), pixel).length() >= 0.5) {
+                points.push_back(pixel);
+            }
+            mask_stroke(points, mode);
+        }
+        event->accept();
+        return;
+    }
     if (drag_item_ != nullptr && event->button() == Qt::LeftButton) {
         MarkerFlagItem* flag = drag_item_;
         drag_item_ = nullptr;
@@ -955,9 +1112,717 @@ void PhotoView::contextMenuEvent(QContextMenuEvent* event) {
 }
 void PhotoView::resizeEvent(QResizeEvent* event) {
     QGraphicsView::resizeEvent(event);
+    if (tools_panel_ != nullptr) {
+        tools_panel_->move(8, 8);
+        tools_panel_->raise();
+    }
     if (fit_mode_) {
         fit_image();
     }
+}
+
+// --- Mask tools ----------------------------------------------------------------------------
+
+void PhotoView::set_mask_tool(MaskTool tool) {
+    if (tool == mask_tool_) {
+        return;
+    }
+    cancel_pending_shape();
+    mask_tool_ = tool;
+    if (brush_cursor_ != nullptr && tool != MaskTool::Brush) {
+        scene_->removeItem(brush_cursor_);
+        delete brush_cursor_;
+        brush_cursor_ = nullptr;
+    }
+    viewport()->setCursor(tool == MaskTool::None ? Qt::ArrowCursor : Qt::CrossCursor);
+    sync_tools_panel();
+}
+
+void PhotoView::set_mask_default_mode(MaskEditMode mode) {
+    mask_default_mode_ = mode;
+    sync_tools_panel();
+}
+
+void PhotoView::set_brush(double radius, double hardness) {
+    brush_radius_ = std::clamp(radius, static_cast<double>(kMinBrushRadius),
+                               static_cast<double>(kMaxBrushRadius));
+    brush_hardness_ = std::clamp(hardness, 0.0, 1.0);
+    if (brush_cursor_ != nullptr) {
+        brush_cursor_->setRect(-brush_radius_, -brush_radius_, 2.0 * brush_radius_,
+                               2.0 * brush_radius_);
+    }
+    sync_tools_panel();
+}
+
+void PhotoView::set_wand(double tolerance, bool contiguous) {
+    wand_tolerance_ = std::clamp(tolerance, 0.0, 100.0);
+    wand_contiguous_ = contiguous;
+    sync_tools_panel();
+}
+
+void PhotoView::set_mask_overlay_visible(bool visible) {
+    overlay_visible_ = visible;
+    update_mask_overlay();
+    sync_tools_panel();
+}
+
+MaskEditMode PhotoView::mode_for(Qt::KeyboardModifiers modifiers) const {
+    if (modifiers.testFlag(Qt::AltModifier)) {
+        return MaskEditMode::Subtract;
+    }
+    if (modifiers.testFlag(Qt::ShiftModifier)) {
+        return MaskEditMode::Add;
+    }
+    return mask_default_mode_;
+}
+
+std::optional<MaskEditSession> PhotoView::open_mask_session() {
+    if (camera_id_ < 0 || image_item_ == nullptr || app_.jobs().busy()) {
+        return std::nullopt;
+    }
+    const int width = static_cast<int>(std::lround(image_size_.width()));
+    const int height = static_cast<int>(std::lround(image_size_.height()));
+    std::optional<MaskEditSession> session;
+    QString failure;
+    app_.read_document([&](const Document& document) {
+        const Chunk* chunk = document.active_chunk();
+        if (chunk == nullptr) {
+            failure = tr("No chunk is active");
+            return;
+        }
+        const Mask* mask = chunk->find_mask(camera_id_);
+        if (mask == nullptr) {
+            // No mask yet: the edit starts from "use every pixel".
+            session.emplace(width, height,
+                            std::vector<std::uint8_t>(static_cast<std::size_t>(width) *
+                                                          static_cast<std::size_t>(height),
+                                                      std::uint8_t{255}),
+                            false);
+            return;
+        }
+        if (!mask->is_valid() || mask->width != width || mask->height != height) {
+            failure = tr("The mask is %1 x %2 but the photo is %3 x %4; regenerate or reset it "
+                         "before editing.")
+                          .arg(mask->width)
+                          .arg(mask->height)
+                          .arg(width)
+                          .arg(height);
+            return;
+        }
+        session.emplace(mask->width, mask->height, mask->data, mask->invert);
+    });
+    if (!session.has_value() && !failure.isEmpty()) {
+        report(tr("Edit mask"), failure);
+    }
+    return session;
+}
+
+bool PhotoView::commit_mask_session(const MaskEditSession& session, const QString& name) {
+    if (!session.changed()) {
+        return false;
+    }
+    const std::int32_t chunk_id = active_chunk_id();
+    if (chunk_id < 0) {
+        return false;
+    }
+    const MaskRect rect = session.changed_rect();
+    try {
+        app_.execute(make_edit_mask_region_command(chunk_id, camera_id_, session.width(),
+                                                   session.height(), rect,
+                                                   session.original_in(rect),
+                                                   session.working_in(rect), name.toStdString()));
+        return true;
+    } catch (const std::exception& error) {
+        report(tr("Edit mask"), QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+
+const Image* PhotoView::source_image() {
+    if (source_image_.has_value()) {
+        return &*source_image_;
+    }
+    QString failure;
+    app_.read_document([&](const Document& document) {
+        const Chunk* chunk = document.active_chunk();
+        if (chunk == nullptr) {
+            failure = tr("No chunk is active");
+            return;
+        }
+        for (const Camera& camera : chunk->cameras()) {
+            if (camera.id != camera_id_) {
+                continue;
+            }
+            try {
+                Image decoded = load_camera_image(document, *chunk, camera);
+                if (decoded.empty()) {
+                    failure = tr("The photo is empty");
+                } else {
+                    source_image_ = std::move(decoded);
+                }
+            } catch (const std::exception& error) {
+                failure = QString::fromUtf8(error.what());
+            }
+            return;
+        }
+        failure = tr("The active chunk has no camera %1").arg(camera_id_);
+    });
+    if (!source_image_.has_value()) {
+        report(tr("Edit mask"), failure.isEmpty() ? tr("The photo could not be loaded") : failure);
+        return nullptr;
+    }
+    return &*source_image_;
+}
+
+bool PhotoView::mask_rectangle(const QPointF& a, const QPointF& b, MaskEditMode mode) {
+    std::optional<MaskEditSession> session = open_mask_session();
+    if (!session.has_value()) {
+        return false;
+    }
+    session->fill_rect(MaskPoint{a.x(), a.y()}, MaskPoint{b.x(), b.y()}, mode);
+    return commit_mask_session(*session, tr("Mask rectangle"));
+}
+
+bool PhotoView::mask_stroke(const std::vector<QPointF>& points, MaskEditMode mode) {
+    if (points.empty()) {
+        return false;
+    }
+    std::optional<MaskEditSession> session = open_mask_session();
+    if (!session.has_value()) {
+        return false;
+    }
+    MaskPoint previous{points.front().x(), points.front().y()};
+    session->stamp(previous, brush_radius_, brush_hardness_, mode);
+    for (std::size_t i = 1; i < points.size(); ++i) {
+        const MaskPoint next{points[i].x(), points[i].y()};
+        session->stroke(previous, next, brush_radius_, brush_hardness_, mode);
+        previous = next;
+    }
+    return commit_mask_session(*session, tr("Mask brush stroke"));
+}
+
+bool PhotoView::mask_wand(const QPointF& pixel, MaskEditMode mode) {
+    if (camera_id_ < 0 || image_item_ == nullptr || app_.jobs().busy()) {
+        return false;
+    }
+    std::optional<MaskEditSession> session = open_mask_session();
+    if (!session.has_value()) {
+        return false;
+    }
+    const Image* image = source_image();
+    if (image == nullptr) {
+        return false;
+    }
+    try {
+        session->flood_select(MaskPoint{pixel.x(), pixel.y()}, *image, wand_tolerance_,
+                              wand_contiguous_, mode);
+    } catch (const std::exception& error) {
+        report(tr("Edit mask"), QString::fromUtf8(error.what()));
+        return false;
+    }
+    return commit_mask_session(*session, tr("Mask wand"));
+}
+
+bool PhotoView::scissors_click(const QPointF& pixel) {
+    if (camera_id_ < 0 || image_item_ == nullptr || app_.jobs().busy()) {
+        return false;
+    }
+    const QPointF clamped = clamp_to_image(pixel);
+    const MaskPoint point{clamped.x(), clamped.y()};
+    if (scissors_anchors_.empty()) {
+        (void)source_image();  // decode once, so the wire can follow the edges from now on
+        scissors_anchors_.push_back(point);
+        scissors_wire_.assign(1, point);
+    } else {
+        const std::vector<MaskPoint> wire = live_wire_path(
+            source_image_.has_value() ? *source_image_ : empty_image(), scissors_anchors_.back(), point);
+        scissors_wire_.insert(scissors_wire_.end(), wire.begin() + 1, wire.end());
+        scissors_anchors_.push_back(point);
+    }
+    last_wire_target_ = clamped;
+    update_shape_preview(scissors_wire_, false, mask_default_mode_);
+    return true;
+}
+
+bool PhotoView::scissors_close(MaskEditMode mode) {
+    if (scissors_anchors_.size() < 3 || camera_id_ < 0 || app_.jobs().busy()) {
+        return false;
+    }
+    std::vector<MaskPoint> outline = scissors_wire_;
+    const std::vector<MaskPoint> closing = live_wire_path(
+        source_image_.has_value() ? *source_image_ : empty_image(), scissors_anchors_.back(),
+        scissors_anchors_.front());
+    outline.insert(outline.end(), closing.begin() + 1, closing.end());
+    cancel_pending_shape();
+    std::optional<MaskEditSession> session = open_mask_session();
+    if (!session.has_value()) {
+        return false;
+    }
+    session->fill_polygon(outline, mode);
+    return commit_mask_session(*session, tr("Mask scissors"));
+}
+
+std::vector<QPointF> PhotoView::scissors_outline() const {
+    std::vector<QPointF> outline;
+    outline.reserve(scissors_wire_.size());
+    for (const MaskPoint& point : scissors_wire_) {
+        outline.emplace_back(point.x, point.y);
+    }
+    return outline;
+}
+
+void PhotoView::cancel_pending_shape() {
+    scissors_anchors_.clear();
+    scissors_wire_.clear();
+    brush_points_.clear();
+    gesture_active_ = false;
+    clear_shape_preview();
+}
+
+void PhotoView::clear_shape_preview() {
+    if (shape_item_ != nullptr) {
+        scene_->removeItem(shape_item_);
+        delete shape_item_;
+        shape_item_ = nullptr;
+    }
+}
+
+void PhotoView::update_shape_preview(const std::vector<MaskPoint>& points, bool closed,
+                                     MaskEditMode mode) {
+    if (points.empty()) {
+        clear_shape_preview();
+        return;
+    }
+    const bool adding = mode == MaskEditMode::Add;
+    const QColor colour = adding ? QColor(230, 60, 60) : QColor(70, 190, 110);
+    QPainterPath path;
+    if (closed && points.size() == 2) {
+        // A rectangle between two corner pixels, both included.
+        const QPointF a(std::floor(points[0].x), std::floor(points[0].y));
+        const QPointF b(std::floor(points[1].x), std::floor(points[1].y));
+        path.addRect(QRectF(a, b).normalized().adjusted(0.0, 0.0, 1.0, 1.0));
+    } else if (mask_tool_ == MaskTool::Brush && points.size() == 1) {
+        path.addEllipse(QPointF(points[0].x, points[0].y), brush_radius_, brush_radius_);
+    } else {
+        path.moveTo(points.front().x, points.front().y);
+        for (std::size_t i = 1; i < points.size(); ++i) {
+            path.lineTo(points[i].x, points[i].y);
+        }
+        if (closed) {
+            path.closeSubpath();
+        }
+    }
+    if (shape_item_ == nullptr) {
+        shape_item_ = scene_->addPath(path);
+        shape_item_->setZValue(20.0);
+        shape_item_->setAcceptedMouseButtons(Qt::NoButton);
+    } else {
+        shape_item_->setPath(path);
+    }
+    QPen pen(colour);
+    if (mask_tool_ == MaskTool::Brush) {
+        // The stroke as it will land: as wide as the brush.
+        QColor translucent = colour;
+        translucent.setAlpha(110);
+        pen = QPen(translucent, 2.0 * brush_radius_, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+        shape_item_->setBrush(Qt::NoBrush);
+    } else {
+        pen.setCosmetic(true);
+        pen.setWidthF(2.0);
+        QColor fill = colour;
+        fill.setAlpha(closed ? 60 : 0);
+        shape_item_->setBrush(fill);
+    }
+    shape_item_->setPen(pen);
+}
+
+void PhotoView::update_brush_cursor(const QPointF& scene_pos) {
+    if (mask_tool_ != MaskTool::Brush) {
+        return;
+    }
+    if (brush_cursor_ == nullptr) {
+        brush_cursor_ = scene_->addEllipse(-brush_radius_, -brush_radius_, 2.0 * brush_radius_,
+                                           2.0 * brush_radius_);
+        QPen pen(QColor(255, 255, 255));
+        pen.setCosmetic(true);
+        pen.setWidthF(1.5);
+        brush_cursor_->setPen(pen);
+        brush_cursor_->setZValue(30.0);
+        brush_cursor_->setAcceptedMouseButtons(Qt::NoButton);
+    }
+    brush_cursor_->setPos(scene_pos);
+}
+
+void PhotoView::leaveEvent(QEvent* event) {
+    if (brush_cursor_ != nullptr) {
+        scene_->removeItem(brush_cursor_);
+        delete brush_cursor_;
+        brush_cursor_ = nullptr;
+    }
+    QGraphicsView::leaveEvent(event);
+}
+
+void PhotoView::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (mask_tool_ == MaskTool::Scissors && event->button() == Qt::LeftButton) {
+        // The first click of the double click already added its anchor.
+        scissors_close(mode_for(event->modifiers()));
+        event->accept();
+        return;
+    }
+    QGraphicsView::mouseDoubleClickEvent(event);
+}
+
+void PhotoView::keyPressEvent(QKeyEvent* event) {
+    switch (event->key()) {
+        case Qt::Key_Escape:
+            if (mask_tool_ != MaskTool::None) {
+                cancel_pending_shape();
+                event->accept();
+                return;
+            }
+            break;
+        case Qt::Key_BracketLeft:
+        case Qt::Key_BracketRight: {
+            // Brush size: about 10 % per press, at least one pixel.
+            const double step = std::max(1.0, std::round(brush_radius_ * 0.1));
+            set_brush(brush_radius_ + (event->key() == Qt::Key_BracketRight ? step : -step),
+                      brush_hardness_);
+            event->accept();
+            return;
+        }
+        case Qt::Key_Return:
+        case Qt::Key_Enter:
+            if (mask_tool_ == MaskTool::Scissors && !scissors_anchors_.empty()) {
+                scissors_close(mask_default_mode_);
+                event->accept();
+                return;
+            }
+            break;
+        default:
+            break;
+    }
+    QGraphicsView::keyPressEvent(event);
+}
+
+void PhotoView::update_mask_overlay() {
+    const auto drop = [this]() {
+        if (mask_item_ != nullptr) {
+            scene_->removeItem(mask_item_);
+            delete mask_item_;
+            mask_item_ = nullptr;
+        }
+        overlay_key_ = {-1, -1, -1, -1};
+    };
+    if (!overlay_visible_ || image_item_ == nullptr || camera_id_ < 0 || app_.jobs().busy()) {
+        drop();
+        return;
+    }
+    QImage overlay;
+    bool present = false;
+    bool unchanged = false;
+    std::array<std::int64_t, 4> key{-1, -1, -1, -1};
+    app_.read_document([&](const Document& document) {
+        const Chunk* chunk = document.active_chunk();
+        const Mask* mask = chunk != nullptr ? chunk->find_mask(camera_id_) : nullptr;
+        if (mask == nullptr || !mask->is_valid()) {
+            return;
+        }
+        present = true;
+        key = {camera_id_, static_cast<std::int64_t>(mask->revision), mask->width, mask->height};
+        if (key == overlay_key_ && mask_item_ != nullptr) {
+            unchanged = true;
+            return;
+        }
+        // At most 2048 samples a side: a 20 MP mask is drawn from every fifth pixel or so.
+        const int step = std::max(1, (std::max(mask->width, mask->height) + 2047) / 2048);
+        const int out_width = (mask->width + step - 1) / step;
+        const int out_height = (mask->height + step - 1) / step;
+        overlay = QImage(out_width, out_height, QImage::Format_ARGB32);
+        overlay.fill(Qt::transparent);
+        for (int oy = 0; oy < out_height; ++oy) {
+            auto* row = reinterpret_cast<QRgb*>(overlay.scanLine(oy));
+            const int y = std::min(mask->height - 1, oy * step + step / 2);
+            for (int ox = 0; ox < out_width; ++ox) {
+                const int x = std::min(mask->width - 1, ox * step + step / 2);
+                if (mask->uses_pixel(x, y)) {
+                    continue;
+                }
+                // Diagonal hatching: stripes of two strengths, so the photo shows through.
+                const bool stripe = ((ox + oy) / 3) % 2 == 0;
+                row[ox] = qRgba(225, 45, 45, stripe ? 150 : 80);
+            }
+        }
+    });
+    if (!present) {
+        drop();
+        return;
+    }
+    if (unchanged) {
+        return;
+    }
+    drop();
+    mask_item_ = scene_->addPixmap(QPixmap::fromImage(overlay));
+    mask_item_->setTransform(QTransform::fromScale(
+        image_size_.width() / static_cast<double>(overlay.width()),
+        image_size_.height() / static_cast<double>(overlay.height())));
+    mask_item_->setZValue(5.0);
+    mask_item_->setAcceptedMouseButtons(Qt::NoButton);
+    overlay_key_ = key;
+}
+
+// --- Display adjustment --------------------------------------------------------------------
+
+QPixmap PhotoView::adjusted_pixmap(const QPixmap& source) const {
+    if (source.isNull() || (std::abs(brightness_) < 1e-9 && std::abs(contrast_ - 1.0) < 1e-9)) {
+        return source;
+    }
+    std::array<int, 256> curve{};
+    for (int value = 0; value < 256; ++value) {
+        curve[static_cast<std::size_t>(value)] = adjust_sample(value, brightness_, contrast_);
+    }
+    QImage image = source.toImage().convertToFormat(QImage::Format_RGB32);
+    for (int y = 0; y < image.height(); ++y) {
+        auto* row = reinterpret_cast<QRgb*>(image.scanLine(y));
+        for (int x = 0; x < image.width(); ++x) {
+            const QRgb pixel = row[x];
+            row[x] = qRgb(curve[static_cast<std::size_t>(qRed(pixel))],
+                          curve[static_cast<std::size_t>(qGreen(pixel))],
+                          curve[static_cast<std::size_t>(qBlue(pixel))]);
+        }
+    }
+    return QPixmap::fromImage(image);
+}
+
+bool PhotoView::set_display_adjust(double brightness, double contrast) {
+    if (camera_id_ < 0 || app_.jobs().busy()) {
+        return false;
+    }
+    const double b = std::clamp(brightness, -255.0, 255.0);
+    const double c = std::clamp(contrast, 0.0, 4.0);
+    bool stored = false;
+    {
+        // Display-only state in the camera's meta: written directly (no undo entry), under the
+        // document's write lock like any other mutation, and the project is marked modified.
+        const auto lock = app_.document_lock().write();
+        Chunk* chunk = app_.document().active_chunk();
+        if (chunk != nullptr) {
+            for (Camera& camera : chunk->cameras()) {
+                if (camera.id == camera_id_) {
+                    camera.meta.set(kMetaBrightness, QString::number(b, 'g', 9).toStdString());
+                    camera.meta.set(kMetaContrast, QString::number(c, 'g', 9).toStdString());
+                    stored = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!stored) {
+        return false;
+    }
+    app_.mark_dirty();
+    // Rebuild the picture through the display curve; the zoom and the overlay survive.
+    load_image();
+    refresh();
+    return true;
+}
+
+QRgb PhotoView::displayed_pixel(int x, int y) const {
+    if (image_item_ == nullptr || image_size_.isEmpty()) {
+        return 0;
+    }
+    const QImage image = image_item_->pixmap().toImage();
+    const double scale_x = static_cast<double>(image.width()) / image_size_.width();
+    const double scale_y = static_cast<double>(image.height()) / image_size_.height();
+    const int px = std::clamp(static_cast<int>(static_cast<double>(x) * scale_x), 0,
+                              image.width() - 1);
+    const int py = std::clamp(static_cast<int>(static_cast<double>(y) * scale_y), 0,
+                              image.height() - 1);
+    return image.pixel(px, py);
+}
+
+// --- Tools panel ---------------------------------------------------------------------------
+
+void PhotoView::build_tools_panel() {
+    tools_panel_ = new QFrame(viewport());
+    tools_panel_->setObjectName(QStringLiteral("photo.tools"));
+    tools_panel_->setFrameShape(QFrame::StyledPanel);
+    tools_panel_->setAutoFillBackground(true);
+    auto* outer = new QVBoxLayout(tools_panel_);
+    outer->setContentsMargins(6, 4, 6, 6);
+    outer->setSpacing(4);
+
+    auto* toggle = new QToolButton(tools_panel_);
+    toggle->setObjectName(QStringLiteral("photo.tools.toggle"));
+    toggle->setText(tr("Tools"));
+    toggle->setCheckable(true);
+    toggle->setChecked(true);
+    toggle->setAutoRaise(true);
+    outer->addWidget(toggle);
+
+    tools_body_ = new QWidget(tools_panel_);
+    auto* body = new QVBoxLayout(tools_body_);
+    body->setContentsMargins(0, 0, 0, 0);
+    body->setSpacing(4);
+    outer->addWidget(tools_body_);
+
+    auto* group = new QButtonGroup(tools_panel_);
+    group->setExclusive(true);
+    auto* tool_row = new QWidget(tools_body_);
+    auto* tool_layout = new QVBoxLayout(tool_row);
+    tool_layout->setContentsMargins(0, 0, 0, 0);
+    tool_layout->setSpacing(2);
+    struct ToolSpec {
+        MaskTool tool;
+        const char* name;
+        QString text;
+        QString tip;
+    };
+    const std::array<ToolSpec, 5> specs{{
+        {MaskTool::None, "pan", tr("Pan / markers"), tr("Pan the photo and edit markers")},
+        {MaskTool::Rectangle, "rectangle", tr("Rectangle"),
+         tr("Drag a rectangle. Shift adds to the mask, Alt subtracts.")},
+        {MaskTool::Scissors, "scissors", tr("Scissors"),
+         tr("Click along an edge; double-click closes the outline. Esc cancels.")},
+        {MaskTool::Brush, "brush", tr("Brush"),
+         tr("Paint with the brush. [ and ] change its size.")},
+        {MaskTool::Wand, "wand", tr("Magic wand"),
+         tr("Click to select pixels of a similar colour.")},
+    }};
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        auto* button = new QToolButton(tool_row);
+        button->setObjectName(QStringLiteral("photo.tool.") + QLatin1String(specs[i].name));
+        button->setText(specs[i].text);
+        button->setToolTip(specs[i].tip);
+        button->setCheckable(true);
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        button->setChecked(specs[i].tool == mask_tool_);
+        group->addButton(button, static_cast<int>(i));
+        tool_layout->addWidget(button);
+        tool_buttons_[i] = button;
+    }
+    body->addWidget(tool_row);
+    connect(group, &QButtonGroup::idClicked, this,
+            [this](int id) { set_mask_tool(static_cast<MaskTool>(id)); });
+
+    auto* form = new QFormLayout();
+    form->setContentsMargins(0, 0, 0, 0);
+    form->setSpacing(3);
+
+    mode_combo_ = new QComboBox(tools_body_);
+    mode_combo_->setObjectName(QStringLiteral("photo.tool.mode"));
+    mode_combo_->addItem(tr("Add to mask"), static_cast<int>(MaskEditMode::Add));
+    mode_combo_->addItem(tr("Subtract from mask"), static_cast<int>(MaskEditMode::Subtract));
+    form->addRow(tr("Mode"), mode_combo_);
+
+    radius_spin_ = new QSpinBox(tools_body_);
+    radius_spin_->setObjectName(QStringLiteral("photo.tool.radius"));
+    radius_spin_->setRange(kMinBrushRadius, kMaxBrushRadius);
+    radius_spin_->setSuffix(tr(" px"));
+    form->addRow(tr("Brush size"), radius_spin_);
+
+    hardness_slider_ = new QSlider(Qt::Horizontal, tools_body_);
+    hardness_slider_->setObjectName(QStringLiteral("photo.tool.hardness"));
+    hardness_slider_->setRange(0, 100);
+    form->addRow(tr("Hardness"), hardness_slider_);
+
+    tolerance_slider_ = new QSlider(Qt::Horizontal, tools_body_);
+    tolerance_slider_->setObjectName(QStringLiteral("photo.tool.tolerance"));
+    tolerance_slider_->setRange(0, 100);
+    form->addRow(tr("Tolerance"), tolerance_slider_);
+
+    contiguous_check_ = new QCheckBox(tr("Contiguous"), tools_body_);
+    contiguous_check_->setObjectName(QStringLiteral("photo.tool.contiguous"));
+    form->addRow(contiguous_check_);
+
+    overlay_check_ = new QCheckBox(tr("Show mask"), tools_body_);
+    overlay_check_->setObjectName(QStringLiteral("photo.tool.show_mask"));
+    form->addRow(overlay_check_);
+
+    brightness_slider_ = new QSlider(Qt::Horizontal, tools_body_);
+    brightness_slider_->setObjectName(QStringLiteral("photo.adjust.brightness"));
+    brightness_slider_->setRange(-255, 255);
+    brightness_slider_->setToolTip(tr("Display brightness; does not change the photo"));
+    form->addRow(tr("Brightness"), brightness_slider_);
+
+    contrast_slider_ = new QSlider(Qt::Horizontal, tools_body_);
+    contrast_slider_->setObjectName(QStringLiteral("photo.adjust.contrast"));
+    contrast_slider_->setRange(0, 400);
+    contrast_slider_->setToolTip(tr("Display contrast in percent; does not change the photo"));
+    form->addRow(tr("Contrast"), contrast_slider_);
+
+    body->addLayout(form);
+
+    connect(toggle, &QToolButton::toggled, this, [this](bool open) {
+        tools_body_->setVisible(open);
+        tools_panel_->adjustSize();
+    });
+    connect(mode_combo_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (!syncing_panel_) {
+            mask_default_mode_ = static_cast<MaskEditMode>(mode_combo_->itemData(index).toInt());
+        }
+    });
+    connect(radius_spin_, &QSpinBox::valueChanged, this, [this](int value) {
+        if (!syncing_panel_) {
+            set_brush(static_cast<double>(value), brush_hardness_);
+        }
+    });
+    connect(hardness_slider_, &QSlider::valueChanged, this, [this](int value) {
+        if (!syncing_panel_) {
+            set_brush(brush_radius_, static_cast<double>(value) / 100.0);
+        }
+    });
+    connect(tolerance_slider_, &QSlider::valueChanged, this, [this](int value) {
+        if (!syncing_panel_) {
+            set_wand(static_cast<double>(value), wand_contiguous_);
+        }
+    });
+    connect(contiguous_check_, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!syncing_panel_) {
+            set_wand(wand_tolerance_, checked);
+        }
+    });
+    connect(overlay_check_, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!syncing_panel_) {
+            set_mask_overlay_visible(checked);
+        }
+    });
+    connect(brightness_slider_, &QSlider::valueChanged, this, [this](int value) {
+        if (!syncing_panel_) {
+            set_display_adjust(static_cast<double>(value), contrast_);
+        }
+    });
+    connect(contrast_slider_, &QSlider::valueChanged, this, [this](int value) {
+        if (!syncing_panel_) {
+            set_display_adjust(brightness_, static_cast<double>(value) / 100.0);
+        }
+    });
+
+    tools_panel_->move(8, 8);
+    tools_panel_->adjustSize();
+    sync_tools_panel();
+}
+
+void PhotoView::sync_tools_panel() {
+    if (tools_panel_ == nullptr) {
+        return;
+    }
+    syncing_panel_ = true;
+    for (std::size_t i = 0; i < tool_buttons_.size(); ++i) {
+        if (tool_buttons_[i] != nullptr) {
+            tool_buttons_[i]->setChecked(static_cast<int>(mask_tool_) == static_cast<int>(i));
+        }
+    }
+    mode_combo_->setCurrentIndex(mode_combo_->findData(static_cast<int>(mask_default_mode_)));
+    radius_spin_->setValue(static_cast<int>(std::lround(brush_radius_)));
+    hardness_slider_->setValue(static_cast<int>(std::lround(brush_hardness_ * 100.0)));
+    tolerance_slider_->setValue(static_cast<int>(std::lround(wand_tolerance_)));
+    contiguous_check_->setChecked(wand_contiguous_);
+    overlay_check_->setChecked(overlay_visible_);
+    brightness_slider_->setValue(static_cast<int>(std::lround(brightness_)));
+    contrast_slider_->setValue(static_cast<int>(std::lround(contrast_ * 100.0)));
+    // The panel only means something with a photo open.
+    tools_panel_->setVisible(image_item_ != nullptr);
+    syncing_panel_ = false;
 }
 
 }  // namespace alphashape::gui
