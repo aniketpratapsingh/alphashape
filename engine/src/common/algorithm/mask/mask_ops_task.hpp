@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file mask_ops_task.hpp
-/// @brief InvertMasks and ResetMasks (WP-15.1).
+/// @brief InvertMasks, ResetMasks (WP-15.1) and ExportMasks (MASK-14).
 ///
 /// Both take a `cameras` StringList (camera labels, or numeric camera ids;
 /// empty = every camera) and edit the active chunk's masks in place:
@@ -46,6 +46,19 @@ public:
 class ResetMasksTask : public AbstractTask {
 public:
     std::string name() const override { return "ResetMasks"; }
+    void declare_params(Params& params) const override;
+    TargetType target_type() const override { return TargetType::Chunk; }
+    std::vector<Stage> stages() const override;
+    void apply(Document& document, Params& params, const Progress& progress) override;
+};
+
+/// Writes the selected cameras' masks as 8-bit single-channel images (255 used,
+/// 0 masked out; the `invert` flag is applied first). Read-only: the document is
+/// not modified. Naming matches GenerateMasks' file mode, so an export followed
+/// by an import is a round trip.
+class ExportMasksTask : public AbstractTask {
+public:
+    std::string name() const override { return "ExportMasks"; }
     void declare_params(Params& params) const override;
     TargetType target_type() const override { return TargetType::Chunk; }
     std::vector<Stage> stages() const override;

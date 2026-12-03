@@ -98,6 +98,7 @@ add_executable(alphashape_tests
     test_mask_depth.cpp
     test_mask_ops.cpp
     test_generate_masks.cpp
+    test_export_masks.cpp
     test_mask_matching.cpp
     test_mask_consumers.cpp
     test_image_quality.cpp
