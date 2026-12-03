@@ -41,6 +41,47 @@ SCENE = [os.path.join(DATA_DIR, name) for name in ("scene_0.jpg", "scene_1.jpg",
 CALBOARD = [os.path.join(DATA_DIR, "calboard_{}.png".format(i)) for i in range(5)]
 
 
+# AprilTag 36h11 id 7 (published code) and its published bit layout, in the
+# 8-cell border frame; a set bit is a white cell.
+_TAG36H11_ID7 = 0x00000001106cba43
+_TAG36H11_BITS = [
+    (1, 1), (2, 1), (3, 1), (4, 1), (5, 1), (2, 2), (3, 2), (4, 2), (3, 3),
+    (6, 1), (6, 2), (6, 3), (6, 4), (6, 5), (5, 2), (5, 3), (5, 4), (4, 3),
+    (6, 6), (5, 6), (4, 6), (3, 6), (2, 6), (5, 5), (4, 5), (3, 5), (4, 4),
+    (1, 6), (1, 5), (1, 4), (1, 3), (1, 2), (2, 5), (2, 4), (2, 3), (3, 4),
+]
+
+
+def write_reflectance_sheet(path):
+    """A 300x420 P6 photo of a reflectance sheet: an upright tag36h11 (id 7,
+    12 px cells, border square x 102..198, y 82..178) with a flat grey panel
+    (DN 100/80/60, +-2 levels of fixed pattern) below it, past a 16 px white
+    quiet zone. The same layout as the C++ reflectance tests."""
+    width, height, cell, x0, y0 = 300, 420, 12, 90, 70
+    white, black = 242, 13
+    grid = [[white] * 10 for _ in range(10)]
+    for i in range(1, 9):
+        for j in (1, 8):
+            grid[j][i] = black
+            grid[i][j] = black
+    for bit, (bx, by) in enumerate(_TAG36H11_BITS):
+        on = (_TAG36H11_ID7 >> (35 - bit)) & 1
+        grid[by + 1][bx + 1] = white if on else black
+    data = bytearray()
+    for y in range(height):
+        for x in range(width):
+            gx, gy = (x - x0) // cell, (y - y0) // cell
+            if 102 <= x < 198 and 194 <= y < 290:
+                jitter = (x * 7 + y * 13) % 5 - 2
+                data += bytes((100 + jitter, 80 + jitter, 60 + jitter))
+                continue
+            level = grid[gy][gx] if 0 <= gx < 10 and 0 <= gy < 10 else white
+            data += bytes((level, level, level))
+    with open(path, "wb") as handle:
+        handle.write("P6\n{} {}\n255\n".format(width, height).encode("ascii"))
+        handle.write(bytes(data))
+
+
 def make_document_with_images(*paths):
     """A one-chunk document with each image imported through AddPhotos."""
     doc = alphashape.Document()
@@ -269,6 +310,20 @@ def _prepared_document(task):
                 paths.append(path)
             doc, chunk = make_document_with_images(*paths)
             doc.run_task(task)
+        _PREPARED_CACHE[task] = (doc, chunk)
+        return doc, chunk
+    if task == "CalibrateReflectance":
+        # Needs a photo filed under a panel: render a tag-and-panel sheet,
+        # locate the panel on it, then calibrate against a panel CSV.
+        with tempfile.TemporaryDirectory() as tmp:
+            sheet = os.path.join(tmp, "sheet.ppm")
+            write_reflectance_sheet(sheet)
+            csv = os.path.join(tmp, "panel.csv")
+            with open(csv, "w", encoding="ascii") as handle:
+                handle.write("wavelength_nm,reflectance\n450,0.3\n550,0.5\n650,0.7\n")
+            doc, chunk = make_document_with_images(sheet)
+            doc.run_task("LocateReflectancePanels", panel_name="panel")
+            doc.run_task(task, panels=[csv])
         _PREPARED_CACHE[task] = (doc, chunk)
         return doc, chunk
     if task == "CalibrateCamera":
