@@ -7,21 +7,33 @@
 #include <cstdio>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "base/utils/error.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"
+#include "common/algorithm/mask/guided_filter.hpp"
 #include "common/algorithm/mask/mask_ops.hpp"
+#include "common/algorithm/photos/defocus.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/camera_image.hpp"
 #include "image/io/image_io.hpp"
 #include "model/mesh/render_depth.hpp"
+
+#if defined(ALPHASHAPE_HAVE_ML)
+#include "common/algorithm/ml/model_manager.hpp"
+#include "common/algorithm/ml/onnx_loader.hpp"
+#include "common/algorithm/ml/onnx_session.hpp"
+#include "common/algorithm/ml/u2net.hpp"
+#endif
 
 namespace alphashape {
 
@@ -214,7 +226,55 @@ Mask mask_from_model(const Mesh& mesh, const Calibration& calibration, const Eig
 
 namespace {
 
-enum class Mode { Alpha, File, Background, Model };
+enum class Mode { Alpha, File, Background, Model, Ai, Defocus };
+
+/// The ONNX session shared by every camera of an ai run (empty otherwise).
+struct AiRuntime {
+#if defined(ALPHASHAPE_HAVE_ML)
+    std::unique_ptr<ml::OnnxSession> session;
+#endif
+    int threads = 1;
+};
+
+/// Opens the saliency model, or throws an Error that says what to do about it.
+AiRuntime open_ai_runtime(const std::string& model_name) {
+    const std::string prefix = "GenerateMasks: masking_mode 'ai' is unavailable: ";
+    AiRuntime runtime;
+#if defined(ALPHASHAPE_HAVE_ML)
+    const std::shared_ptr<ml::OnnxLoader> loader = ml::OnnxLoader::shared();
+    if (!loader->available()) {
+        throw Error(prefix + "ONNX Runtime could not be loaded (" + loader->unavailable_reason() +
+                    "). Install the ONNX Runtime shared library or point the engine at it.");
+    }
+    std::string path;
+    try {
+        ml::ModelManager manager;
+        path = manager.ensure(model_name);
+    } catch (const std::exception& e) {
+        throw Error(prefix + e.what() +
+                    ". The model must be downloaded with its licence accepted (DownloadModels), "
+                    "or a verified model file placed in ALPHASHAPE_MODEL_DIR.");
+    }
+    std::ifstream in(path, std::ios::binary);
+    const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                          std::istreambuf_iterator<char>());
+    if (bytes.empty()) {
+        throw Error(prefix + "the model file '" + path + "' could not be read");
+    }
+    runtime.threads = static_cast<int>(std::min(4U, std::max(1U, std::thread::hardware_concurrency())));
+    try {
+        runtime.session = std::make_unique<ml::OnnxSession>(
+            ml::OnnxSession::create_from_memory(bytes, runtime.threads, loader));
+    } catch (const std::exception& e) {
+        throw Error(prefix + e.what());
+    }
+#else
+    (void)model_name;
+    throw Error(prefix + "this build was made without ONNX Runtime support "
+                         "(ALPHASHAPE_BUILD_ML=OFF)");
+#endif
+    return runtime;
+}
 
 struct Job {
     std::size_t camera_index = 0;
@@ -235,9 +295,8 @@ Mode parse_mode(const std::string& text) {
     if (text == "file") return Mode::File;
     if (text == "background") return Mode::Background;
     if (text == "model") return Mode::Model;
-    if (text == "ai" || text == "defocus") {
-        throw Error("GenerateMasks: masking_mode '" + text + "' is not implemented yet");
-    }
+    if (text == "ai") return Mode::Ai;
+    if (text == "defocus") return Mode::Defocus;
     throw ValueError("GenerateMasks: unknown masking_mode '" + text +
                      "' (alpha, file, background, model, ai, defocus)");
 }
@@ -257,8 +316,9 @@ void GenerateMasksTask::declare_params(Params& params) const {
     ParamSpec mode("masking_mode", ParamType::String, std::string("background"),
                    "How to build the masks: alpha (the photo's alpha channel), file (a mask "
                    "image per photo), background (the corner colour, within tolerance) or "
-                   "model (the silhouette of a model). ai and defocus are not available yet.");
-    mode.choices = {"alpha", "file", "background", "model"};
+                   "model (the silhouette of a model), ai (U2-Net saliency; needs ONNX Runtime and "
+                   "the downloaded model) or defocus (masks the out-of-focus regions).");
+    mode.choices = {"alpha", "file", "background", "model", "ai", "defocus"};
     params.declare(mode);
     ParamSpec operation("operation", ParamType::String, std::string("replace"),
                         "How the result meets an existing mask: replace, union, intersection "
@@ -289,6 +349,20 @@ void GenerateMasksTask::declare_params(Params& params) const {
                     "model units). 0 means no limit.");
     max_z.minimum = 0.0;
     params.declare(max_z);
+    params.declare({"ai_model", ParamType::String, std::string("u2net"),
+                    "AI mode: the name of the saliency model in the model manager."});
+    ParamSpec ai_threshold("ai_threshold", ParamType::Float, 0.5,
+                           "AI mode: saliency at or above this is kept (0.1-0.9). Lower keeps "
+                           "more, higher masks more.");
+    ai_threshold.minimum = 0.1;
+    ai_threshold.maximum = 0.9;
+    params.declare(ai_threshold);
+    ParamSpec blur_threshold("blur_threshold", ParamType::Float, 0.35,
+                             "Defocus mode: a pixel whose sharpness is below this fraction of "
+                             "the photo's median sharpness is masked.");
+    blur_threshold.minimum = 0.0;
+    blur_threshold.maximum = 1.0;
+    params.declare(blur_threshold);
     params.declare({"fix_coverage", ParamType::Bool, true,
                     "Close small holes in the final mask (relax_coverage)."});
     ParamSpec apply_to("apply_to", ParamType::String, std::string("all"),
@@ -320,6 +394,9 @@ void GenerateMasksTask::apply(Document& document, Params& params, const Progress
     }
     const double max_z = params.get_float("max_z_m");
     const bool fix_coverage = params.get_bool("fix_coverage");
+    const std::string ai_model = params.get_string("ai_model");
+    [[maybe_unused]] const double ai_threshold = params.get_float("ai_threshold");
+    const double blur_threshold = params.get_float("blur_threshold");
     const std::string tmpl = params.get_string("filename_template");
     const std::string directory = params.get_string("path");
     const std::vector<std::string> wanted = params.get_string_list("cameras");
@@ -335,6 +412,12 @@ void GenerateMasksTask::apply(Document& document, Params& params, const Progress
     if (mode == Mode::File) {
         // Reject a bad template before any work.
         (void)mask::resolve_mask_template(tmpl, "x", "x", 0);
+    }
+
+    // AI mode needs ONNX Runtime and the verified model; fail before any work.
+    AiRuntime ai;
+    if (mode == Mode::Ai) {
+        ai = open_ai_runtime(ai_model);
     }
 
     const Mesh* mesh = nullptr;
@@ -394,7 +477,9 @@ void GenerateMasksTask::apply(Document& document, Params& params, const Progress
     for (const Job& job : jobs) {
         if (job.frame != nullptr) frame_list.push_back(job.frame);
     }
-    const int concurrency = frame_list.empty() ? 1 : detection_concurrency_for(frame_list);
+    // The AI session threads internally, so cameras run one after another.
+    const int concurrency =
+        (frame_list.empty() || mode == Mode::Ai) ? 1 : detection_concurrency_for(frame_list);
 
     const auto total = static_cast<std::ptrdiff_t>(jobs.size());
     std::vector<Mask> generated(jobs.size());
@@ -459,6 +544,29 @@ void GenerateMasksTask::apply(Document& document, Params& params, const Progress
                                                             static_cast<int>(tolerance));
                         break;
                     }
+                    case Mode::Ai: {
+#if defined(ALPHASHAPE_HAVE_ML)
+                        const Image image = load_camera_image(document, cchunk, camera);
+                        const std::vector<float> saliency_map =
+                            ml::saliency(image, *ai.session, ai.threads);
+                        const auto cutoff = static_cast<float>(ai_threshold);
+                        Mask subject = mask::blank_mask(image.width(), image.height(), 0);
+                        for (std::size_t i = 0; i < saliency_map.size(); ++i) {
+                            subject.data[i] = saliency_map[i] >= cutoff ? 255 : 0;
+                        }
+                        result = mask::refine_edges(subject, image.to_luminance(), 2, 1e-2);
+#else
+                        throw Error("GenerateMasks: masking_mode 'ai' needs ONNX Runtime support");
+#endif
+                        break;
+                    }
+                    case Mode::Defocus: {
+                        const Image image = load_camera_image(document, cchunk, camera);
+                        DefocusOptions options;
+                        options.relative_threshold = blur_threshold;
+                        result = detect_defocus(image.to_luminance(), options);
+                        break;
+                    }
                     case Mode::Model: {
                         const Sensor& sensor = effective_sensor(cchunk, camera);
                         const Calibration calibration = sensor_pipeline_calibration(sensor);
@@ -492,15 +600,15 @@ void GenerateMasksTask::apply(Document& document, Params& params, const Progress
     // Combine with the existing masks, then commit everything at once.
     for (std::size_t k = 0; k < jobs.size(); ++k) {
         Mask result = std::move(generated[k]);
-        result.kind = MaskKind::Generated;
-        result.source = mode_name;
+        result.kind = mode == Mode::Ai ? MaskKind::Ai : MaskKind::Generated;
+        result.source = mode == Mode::Ai ? "ai:" + ai_model : mode_name;
         const Mask* existing = chunk->find_mask(result.camera_id);
         if (operation != mask::Op::Replace && existing != nullptr && existing->width == result.width &&
             existing->height == result.height) {
             Mask combined = *existing;
             mask::combine(combined, result, operation);
-            combined.kind = MaskKind::Generated;
-            combined.source = mode_name;
+            combined.kind = result.kind;
+            combined.source = result.source;
             result = std::move(combined);
         }
         if (fix_coverage) {
