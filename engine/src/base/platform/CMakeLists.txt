@@ -9,7 +9,8 @@ add_library(alphashape_platform STATIC
     memory.cpp
     console.cpp
     process.cpp
-    paths.cpp)
+    paths.cpp
+    tcp.cpp)
 
 target_include_directories(alphashape_platform PUBLIC ${ALPHASHAPE_INCLUDE_DIR})
 
@@ -20,7 +21,8 @@ target_include_directories(alphashape_platform PUBLIC ${ALPHASHAPE_INCLUDE_DIR})
 # (CMAKE_DL_LIBS is "dl" there and empty on macOS and Windows).
 target_link_libraries(alphashape_platform PUBLIC ALPHASHAPE_COMPILER_FLAGS ${CMAKE_DL_LIBS})
 
-# Peak working-set reporting uses GetProcessMemoryInfo, which lives in psapi.
+# Peak working-set reporting uses GetProcessMemoryInfo, which lives in psapi; tcp.cpp
+# uses Winsock (ws2_32).
 if(WIN32)
-    target_link_libraries(alphashape_platform PUBLIC psapi)
+    target_link_libraries(alphashape_platform PUBLIC psapi ws2_32)
 endif()

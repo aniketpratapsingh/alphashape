@@ -23,6 +23,7 @@
 #include <QVBoxLayout>
 
 #include "apps/gui/translations.hpp"
+#include "apps/gui/model_manager_page.hpp"
 
 namespace alphashape::gui {
 
@@ -65,6 +66,7 @@ PreferencesDialog::PreferencesDialog(UpdateChecker& checker, QSettings& settings
     tabs_->addTab(build_appearance_tab(), tr("Appearance"));
     tabs_->addTab(build_navigation_tab(), tr("Navigation"));
     tabs_->addTab(build_advanced_tab(), tr("Advanced"));
+    tabs_->addTab(ModelManagerPage::create_default(this), tr("Models"));
     layout->addWidget(tabs_, 1);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Close, this);

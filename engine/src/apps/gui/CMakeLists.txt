@@ -26,6 +26,9 @@ add_library(alphashape_gui_lib STATIC
     crash_dialog.cpp
     about_dialog.cpp
     help_browser.cpp
+    model_manager_page.cpp
+    generate_masks_dialog.cpp
+    mask_tools.cpp
     transform_dialog.cpp
     marker_tools_dialogs.cpp
     workflow.cpp

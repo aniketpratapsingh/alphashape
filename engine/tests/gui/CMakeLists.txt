@@ -1,6 +1,7 @@
 # GUI tests: Theme.*, GuiShell.*, GuiApp.*, CommandLine.*, Jobs.*, TaskDialog.*, Workflow.*,
-# StartScreen.*, ExportMenu.*, MainWindow.*, WorkspaceTree.*, PhotosPane.*, PhotoView.*,
-# PreferencesTest.*, Translations.*, ShortcutsTest.*, HelpCrashTest.*, LogPane.*, Console.*, Scripting.*, Undo.*, ViewerCamera.* and ViewerScene.* (MainWindow on the harness in
+# StartScreen.*, ExportMenu.*, MainWindow.*, WorkspaceTree.*, PhotosPane.*, PhotoView.*, MaskTools.*,
+# ModelManagerPage.*, PreferencesTest.*, Translations.*, ShortcutsTest.*, HelpCrashTest.*,
+# LogPane.*, Console.*, Scripting.*, Undo.*, ViewerCamera.* and ViewerScene.* (MainWindow on the harness in
 # harness.hpp), plus two binaries
 # of their own: the viewport's renderer (ViewerRender.*, see below) and the Phase 1 exit check
 # (GuiPipelineEndToEnd.*, also below). Registered with ctest like the engine suite, so they run
@@ -39,6 +40,8 @@ add_executable(alphashape_gui_tests
     test_preferences.cpp
     test_shortcuts.cpp
     test_help_crash.cpp
+    test_mask_tools.cpp
+    test_model_manager_page.cpp
     test_viewer_camera.cpp
     test_viewer_scene.cpp)
 target_link_libraries(alphashape_gui_tests PRIVATE alphashape_gui_lib Qt6::Test GTest::gtest

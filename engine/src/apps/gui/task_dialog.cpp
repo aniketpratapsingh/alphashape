@@ -169,8 +169,10 @@ std::string list_text(const std::vector<std::string>& items) {
 ///
 /// The schema mostly says so itself (no default at all, or a doc that starts a sentence with
 /// "Required"). The exception is the file-path parameter, which has an empty-string default so
-/// the schema still type-checks but which every task that declares one rejects when empty: an
-/// empty path would be a guaranteed failure, so it is asked for up front.
+/// the schema still type-checks but which most tasks that declare one reject when empty: an
+/// empty path would be a guaranteed failure, so it is asked for up front. A task whose `path`
+/// doc says "Empty means ..." gives the empty value a meaning (GenerateMasks: the photo's own
+/// directory), so there the field stays optional.
 bool is_required(const ParamSpec& spec) {
     if (is_unset(spec.default_value)) {
         return true;
@@ -182,7 +184,10 @@ bool is_required(const ParamSpec& spec) {
         return true;
     }
     const auto* text = std::get_if<std::string>(&spec.default_value);
-    return spec.name == "path" && text != nullptr && text->empty();
+    // A path whose doc says what an empty value means (GenerateMasks: "Empty means the photo's
+    // own directory") is optional.
+    return spec.name == "path" && text != nullptr && text->empty() &&
+           spec.doc.find("Empty means") == std::string::npos;
 }
 
 /// A compact wall-time figure for the estimate row.

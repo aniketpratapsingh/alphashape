@@ -13,6 +13,7 @@ add_library(alphashape_algorithms STATIC
     photos/camera_groups.cpp
     photos/analyze_images_task.cpp
     photos/image_quality.cpp
+    photos/defocus.cpp
     photos/undistort_map.cpp
     photos/convert_images_task.cpp
     photos/reflectance.cpp
@@ -111,6 +112,11 @@ add_library(alphashape_algorithms STATIC
     ortho/texture_fill.cpp
     ortho/build_orthomosaic_task.cpp
     ortho/export_orthomosaic_task.cpp
+    mask/guided_filter.cpp
+    ml/lightgbm_loader.cpp
+    ml/gbdt_trainer.cpp
+    point_cloud/features.cpp
+    point_cloud/point_classification.cpp
 )
 
 target_include_directories(alphashape_algorithms PUBLIC ${ALPHASHAPE_INCLUDE_DIR})
@@ -162,7 +168,25 @@ target_sources(alphashape_algorithms PRIVATE
 if(ALPHASHAPE_BUILD_ML)
     target_sources(alphashape_algorithms PRIVATE
         ml/onnx_loader.cpp
-        ml/onnx_session.cpp)
+        ml/onnx_session.cpp
+        ml/u2net.cpp)
+    # WP-15.9: GenerateMasks' ai mode is compiled only where the session exists;
+    # without it the mode is still accepted and fails with a clear message.
     target_compile_definitions(alphashape_algorithms PRIVATE
+        ALPHASHAPE_HAVE_ML=1
         "ALPHASHAPE_ML_TOOLS_DIR=\"${PROJECT_SOURCE_DIR}/../tools/onnxruntime\"")
 endif()
+
+# WP-15.7: the model manager (index, download, SHA-256 verification, licence gate) has no
+# ONNX Runtime dependency, so it is always built; DownloadModels is registered
+# unconditionally. The bundled index is compiled in from ml/model_index.json.
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ml/model_index.json" ALPHASHAPE_MODEL_INDEX_JSON)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/ml/model_index.json")
+configure_file(ml/model_index_data.cpp.in
+    "${CMAKE_CURRENT_BINARY_DIR}/ml_generated/model_index_data.cpp" @ONLY)
+target_sources(alphashape_algorithms PRIVATE
+    ml/sha256.cpp
+    ml/model_manager.cpp
+    ml/download_models_task.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/ml_generated/model_index_data.cpp")

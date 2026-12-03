@@ -90,14 +90,14 @@ gpu::DeviceInfo make_device(const char* name, bool integrated, bool software,
 
 }  // namespace
 
-TEST_F(PreferencesTest, HasTheSixTabsInOrder) {
+TEST_F(PreferencesTest, HasTheTabsInOrder) {
     auto dialog = open_dialog();
     QStringList titles;
     for (int i = 0; i < dialog->tabs()->count(); ++i) {
         titles << dialog->tabs()->tabText(i);
     }
     EXPECT_EQ(titles, (QStringList{"General", "GPU", "Network", "Appearance", "Navigation",
-                                   "Advanced"}));
+                                   "Advanced", "Models"}));
     // The Network tab explains itself and its controls are switched off.
     dialog->tabs()->setCurrentIndex(2);
     const auto* note = dialog->findChild<QLabel*>(QStringLiteral("preferences.network_note"));
