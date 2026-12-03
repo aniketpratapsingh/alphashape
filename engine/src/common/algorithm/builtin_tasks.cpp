@@ -18,6 +18,7 @@
 #include "common/algorithm/feature/detect_features_task.hpp"
 #include "common/algorithm/jobs/run_script_task.hpp"
 #include "common/algorithm/markers/detect_markers_task.hpp"
+#include "common/algorithm/mask/generate_masks_task.hpp"
 #include "common/algorithm/mask/mask_ops_task.hpp"
 #include "common/algorithm/markers/refine_markers_task.hpp"
 #include "common/algorithm/markers/track_markers_task.hpp"
@@ -91,6 +92,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<RefineMarkersTask>());
     registry.register_task(std::make_shared<TrackMarkersTask>());
     // WP-15.1: in-place mask edits.
+    registry.register_task(std::make_shared<GenerateMasksTask>());
     registry.register_task(std::make_shared<InvertMasksTask>());
     registry.register_task(std::make_shared<ResetMasksTask>());
 #if defined(ALPHASHAPE_USE_PROJ)

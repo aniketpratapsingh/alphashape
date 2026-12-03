@@ -59,6 +59,10 @@ Image jpeg_decode_scaled(const std::uint8_t* data, std::size_t size, int denom);
 
 ImageInfo png_info(const std::uint8_t* data, std::size_t size);
 Image png_decode(const std::uint8_t* data, std::size_t size);
+/// As png_decode, and also returns the alpha plane (width * height bytes) in
+/// `alpha`; left empty when the file stores no alpha (grey+alpha, RGBA only).
+Image png_decode_with_alpha(const std::uint8_t* data, std::size_t size,
+                            std::vector<std::uint8_t>& alpha);
 
 /// Encode an 8-bit Image as a PNG byte stream. Channel count selects the colour
 /// type: 1 -> grey, 3 -> RGB, 4 -> RGBA (an Image only ever holds 1 or 3, the
@@ -75,6 +79,8 @@ std::vector<std::uint8_t> png_encode_raw(int width, int height, int channels,
 
 ImageInfo tiff_info(const std::string& path);
 Image tiff_decode(const std::string& path);
+/// As tiff_decode, plus the alpha plane when the file stores one (else empty).
+Image tiff_decode_with_alpha(const std::string& path, std::vector<std::uint8_t>& alpha);
 
 /// The PNM header probe reused by read_image_info; the pixels are still read by
 /// the existing read_pnm().

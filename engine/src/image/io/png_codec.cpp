@@ -133,7 +133,13 @@ ImageInfo png_info(const std::uint8_t* data, std::size_t size) {
     return info;
 }
 
-Image png_decode(const std::uint8_t* data, std::size_t size) {
+namespace {
+
+/// Shared decode. When `alpha_out` is non-null and the file carries alpha
+/// (grey+alpha, RGBA or a tRNS chunk), it receives width * height 8-bit alpha
+/// values; otherwise it is left empty.
+Image png_decode_impl(const std::uint8_t* data, std::size_t size,
+                      std::vector<std::uint8_t>* alpha_out) {
     const std::unique_ptr<PngState> state(new PngState());
     create_structs(*state);
     if (setjmp(png_jmpbuf(state->png)) != 0) {
@@ -183,10 +189,32 @@ Image png_decode(const std::uint8_t* data, std::size_t size) {
 
     // libpng can no longer longjmp past this point.
     Image image(static_cast<int>(width), static_cast<int>(height), out_components);
+    const bool has_alpha = colour_type == PNG_COLOR_TYPE_GRAY_ALPHA ||
+                           colour_type == PNG_COLOR_TYPE_RGB_ALPHA;
+    if (alpha_out != nullptr) {
+        alpha_out->clear();
+        if (has_alpha) {
+            alpha_out->resize(static_cast<std::size_t>(width) * static_cast<std::size_t>(height));
+        }
+    }
     for (png_uint_32 y = 0; y < height; ++y) {
         const png_byte* row =
             buffer.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(row_bytes);
         for (png_uint_32 x = 0; x < width; ++x) {
+            if (alpha_out != nullptr && has_alpha) {
+                const std::size_t offset =
+                    (static_cast<std::size_t>(x) * static_cast<std::size_t>(src_components) +
+                     static_cast<std::size_t>(out_components)) *
+                    static_cast<std::size_t>(sample_bytes);
+                std::uint32_t a = row[offset];
+                if (sixteen) {
+                    a = (static_cast<std::uint32_t>(row[offset]) << 8) |
+                        static_cast<std::uint32_t>(row[offset + 1]);
+                    a = (a * 255U + 32767U) / 65535U;
+                }
+                (*alpha_out)[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) +
+                             static_cast<std::size_t>(x)] = static_cast<std::uint8_t>(a);
+            }
             for (int c = 0; c < out_components; ++c) {
                 const std::size_t offset =
                     (static_cast<std::size_t>(x) * static_cast<std::size_t>(src_components) +
@@ -209,6 +237,17 @@ Image png_decode(const std::uint8_t* data, std::size_t size) {
         }
     }
     return image;
+}
+
+}  // namespace
+
+Image png_decode(const std::uint8_t* data, std::size_t size) {
+    return png_decode_impl(data, size, nullptr);
+}
+
+Image png_decode_with_alpha(const std::uint8_t* data, std::size_t size,
+                            std::vector<std::uint8_t>& alpha) {
+    return png_decode_impl(data, size, &alpha);
 }
 
 namespace {

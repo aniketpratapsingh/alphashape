@@ -12,6 +12,7 @@ add_library(alphashape_image STATIC
     io/tiff_codec.cpp
     io/write_formats.cpp
     io/image_io.cpp
+    io/image_io_rgba.cpp
     io/exif.cpp
 )
 

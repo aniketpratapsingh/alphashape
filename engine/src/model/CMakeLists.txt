@@ -16,6 +16,7 @@ add_library(alphashape_model STATIC
     mesh/uv_charts.cpp
     mesh/atlas_pack.cpp
     mesh/rasterize.cpp
+    mesh/render_depth.cpp
     raster/geotiff.cpp
     raster/reproject.cpp
 )
