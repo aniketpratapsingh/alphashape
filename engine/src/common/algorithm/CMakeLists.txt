@@ -111,6 +111,10 @@ add_library(alphashape_algorithms STATIC
     ortho/texture_fill.cpp
     ortho/build_orthomosaic_task.cpp
     ortho/export_orthomosaic_task.cpp
+    ml/lightgbm_loader.cpp
+    ml/gbdt_trainer.cpp
+    point_cloud/features.cpp
+    point_cloud/point_classification.cpp
 )
 
 target_include_directories(alphashape_algorithms PUBLIC ${ALPHASHAPE_INCLUDE_DIR})

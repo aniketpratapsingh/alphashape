@@ -116,6 +116,10 @@ add_executable(alphashape_tests
     test_calibration_io.cpp
     test_marker_sheet.cpp
     test_gpu.cpp
+    test_kdtree.cpp
+    test_lightgbm.cpp
+    test_point_features.cpp
+    test_classifier.cpp
 )
 
 # WP-15.6: the ONNX Runtime wrapper tests (the library itself is dlopen'd, so they

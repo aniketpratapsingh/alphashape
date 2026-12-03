@@ -14,6 +14,7 @@ add_library(alphashape_base STATIC
     algorithm/predicates.cpp
     algorithm/delaunay2d.cpp
     algorithm/voxel_grid.cpp
+    algorithm/kdtree.cpp
 )
 
 target_include_directories(alphashape_base PUBLIC ${ALPHASHAPE_INCLUDE_DIR})

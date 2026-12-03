@@ -251,6 +251,8 @@ set(ALPHASHAPE_INCLUDE_DIR ${PROJECT_SOURCE_DIR}/src)
 # Targets
 # ---------------------------------------------------------------------------
 add_subdirectory(src)
+# Offline developer tools (not shipped): the point-classifier trainer.
+add_subdirectory(tools)
 
 # Tests are registered from more than one directory (tests/ for the C++ suite,
 # python/ for the Python parity and CLI end-to-end checks), so enable testing at
