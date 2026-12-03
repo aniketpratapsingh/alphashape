@@ -53,9 +53,18 @@ Stored read_stored(const QSettings& settings, const QString& id) {
         stored.present = true;
         return stored;
     }
+    // Validity rule: the editor can only produce a single chord, and the text it writes is
+    // exactly what QKeySequence prints for that chord. So a stored binding is accepted only if
+    // it parses to one chord, contains no unknown key, and prints back to the stored text
+    // (ignoring case and spaces). Garbage such as "@@@" either parses to something else or
+    // fails the round trip; the command then keeps its default.
     const QKeySequence parsed = QKeySequence::fromString(text, QKeySequence::PortableText);
-    if (parsed.isEmpty()) {
-        return stored;  // damaged text: keep the default
+    if (parsed.count() != 1 || parsed[0].key() == Qt::Key_unknown) {
+        return stored;
+    }
+    const auto normal = [](QString t) { return t.remove(QLatin1Char(' ')).toLower(); };
+    if (normal(parsed.toString(QKeySequence::PortableText)) != normal(text)) {
+        return stored;
     }
     stored.present = true;
     stored.sequence = parsed;
