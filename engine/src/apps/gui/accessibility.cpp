@@ -188,8 +188,13 @@ QWidget* preferred_target(QWidget* root, const QWidget* window) {
     if (root == nullptr) {
         return nullptr;
     }
+    // The console prompt, but only when it can take focus: the console disables its input
+    // row when the build has no embedded Python (the Windows CI build), and setFocus() on a
+    // disabled widget does nothing, so F6 would stick on the previous pane.
     if (auto* prompt = root->findChild<QLineEdit*>(QStringLiteral("console.input"))) {
-        return prompt;
+        if (takes_tab_focus(prompt, window, root)) {
+            return prompt;
+        }
     }
     for (auto* view : root->findChildren<QAbstractItemView*>()) {
         if (qobject_cast<QHeaderView*>(view) == nullptr && takes_tab_focus(view, window, root)) {

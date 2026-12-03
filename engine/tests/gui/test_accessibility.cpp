@@ -379,9 +379,11 @@ void walk_menu(QMenu* menu, int depth, int* entries, QStringList* problems) {
                                  .arg(entry->objectName(), menu->objectName()));
         }
         if (QMenu* sub = entry->menu()) {
+#if !defined(Q_OS_MACOS)  // no menu mnemonics on macOS (see MenusKeyboardReachable)
             if (QKeySequence::mnemonic(entry->text()).isEmpty()) {
                 problems->append(QStringLiteral("submenu '%1' has no mnemonic").arg(entry->text()));
             }
+#endif
             if (depth < 4) {
                 walk_menu(sub, depth + 1, entries, problems);
             }
