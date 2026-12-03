@@ -22,6 +22,7 @@
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
+#include "common/core/mask.hpp"
 #include "image/image.hpp"
 #include "image/io/image_io.hpp"
 
@@ -52,6 +53,50 @@ QImage make_thumbnail(const std::string& path) {
     return view.scaled(ThumbnailCache::kMaxWidth, ThumbnailCache::kMaxHeight, Qt::KeepAspectRatio,
                        Qt::SmoothTransformation)
         .copy();
+}
+
+/// The masked region of `mask` as a hatched red overlay no larger than a thumbnail. Samples the
+/// mask (nearest) instead of scanning it, so a 20 MP mask costs a few thousand reads.
+QImage make_mask_preview(const Mask& mask) {
+    const double scale =
+        std::min({1.0, static_cast<double>(ThumbnailCache::kMaxWidth) / mask.width,
+                  static_cast<double>(ThumbnailCache::kMaxHeight) / mask.height});
+    const int out_width = std::max(1, static_cast<int>(std::lround(mask.width * scale)));
+    const int out_height = std::max(1, static_cast<int>(std::lround(mask.height * scale)));
+    QImage preview(out_width, out_height, QImage::Format_ARGB32);
+    preview.fill(Qt::transparent);
+    for (int oy = 0; oy < out_height; ++oy) {
+        auto* row = reinterpret_cast<QRgb*>(preview.scanLine(oy));
+        const int y = std::min(mask.height - 1,
+                               static_cast<int>((static_cast<double>(oy) + 0.5) / scale));
+        for (int ox = 0; ox < out_width; ++ox) {
+            const int x = std::min(mask.width - 1,
+                                   static_cast<int>((static_cast<double>(ox) + 0.5) / scale));
+            if (!mask.uses_pixel(x, y)) {
+                row[ox] = qRgba(225, 45, 45, ((ox + oy) / 3) % 2 == 0 ? 150 : 80);
+            }
+        }
+    }
+    return preview;
+}
+
+/// The 25th percentile of the analysed qualities (linear interpolation), or -1 with none.
+double quality_percentile(const std::vector<double>& qualities) {
+    std::vector<double> sorted;
+    for (const double value : qualities) {
+        if (value >= 0.0) {
+            sorted.push_back(value);
+        }
+    }
+    if (sorted.empty()) {
+        return -1.0;
+    }
+    std::sort(sorted.begin(), sorted.end());
+    const double position = 0.25 * static_cast<double>(sorted.size() - 1);
+    const auto lower = static_cast<std::size_t>(std::floor(position));
+    const std::size_t upper = std::min(lower + 1, sorted.size() - 1);
+    const double fraction = position - static_cast<double>(lower);
+    return sorted[lower] + (sorted[upper] - sorted[lower]) * fraction;
 }
 
 }  // namespace
@@ -221,6 +266,7 @@ PhotosModel::PhotosModel(GuiApp& app, QObject* parent) : QAbstractListModel(pare
     connect(thumbnails_, &ThumbnailCache::ready, this, &PhotosModel::thumbnails_changed);
     connect(&app_, &GuiApp::document_replaced, this, [this]() {
         thumbnails_->clear();  // results for the old document are dropped
+        previews_.clear();
         rebuild();
     });
     connect(&app_, &GuiApp::undo_changed, this, &PhotosModel::refresh);
@@ -294,6 +340,18 @@ void PhotosModel::rebuild() {
                     row.quality = parsed;
                 }
             }
+            if (const Mask* mask = chunk->find_mask(camera.id); mask != nullptr && mask->is_valid()) {
+                row.coverage = mask->coverage;
+                row.mask_revision = mask->revision;
+                const auto cached = previews_.constFind(camera.id);
+                if (cached == previews_.constEnd() || cached->revision != mask->revision ||
+                    cached->width != mask->width || cached->height != mask->height) {
+                    previews_.insert(camera.id, MaskPreview{mask->revision, mask->width,
+                                                            mask->height, make_mask_preview(*mask)});
+                }
+            } else {
+                previews_.remove(camera.id);
+            }
             for (const auto& frame : chunk->frames()) {
                 if (frame && frame->camera_id() == camera.id) {
                     row.path =
@@ -305,19 +363,29 @@ void PhotosModel::rebuild() {
         }
     });
 
+    std::vector<double> qualities;
+    qualities.reserve(rows.size());
+    for (const Row& row : rows) {
+        qualities.push_back(row.quality);
+    }
+    const double threshold = quality_percentile(qualities);
     const bool same_document = chunk_id == chunk_id_ && document_path == document_path_;
+    // A sort by coverage or quality, or the low-quality filter, makes the visible list depend on
+    // the row values themselves, so a value change needs a rebuild, not an in-place update.
+    const bool order_depends_on_values = sort_ != SortKey::Default || low_quality_only_;
     // With a marker filter the visible set depends on the chunk transform and the marker
     // references, not only on the rows, so a job that moved the transform without touching a
     // camera would leave `rows` identical while the set changed. Skip the in-place shortcuts
     // and rebuild the visible list every time.
-    if (!marker_filter_.has_value()) {
-        if (same_document && rows == rows_) {
+    if (!marker_filter_.has_value() && !order_depends_on_values) {
+        if (same_document && rows == rows_ && threshold == quality_threshold_) {
             return;  // nothing visible changed; keep the view's scroll position and selection
         }
 
         // Same cameras, same labels, same files: only the badges moved (an enable/disable round
         // trip). Update in place so the list keeps its selection and scroll position.
-        bool same_identity = same_document && rows.size() == rows_.size();
+        bool same_identity = same_document && rows.size() == rows_.size() &&
+                             threshold == quality_threshold_;
         for (std::size_t i = 0; same_identity && i < rows.size(); ++i) {
             same_identity = rows[i].camera_id == rows_[i].camera_id &&
                             rows[i].label == rows_[i].label && rows[i].path == rows_[i].path;
@@ -325,7 +393,8 @@ void PhotosModel::rebuild() {
         if (same_identity) {
             for (std::size_t i = 0; i < rows.size(); ++i) {
                 if (rows[i].aligned == rows_[i].aligned && rows[i].enabled == rows_[i].enabled &&
-                    rows[i].quality == rows_[i].quality) {
+                    rows[i].quality == rows_[i].quality && rows[i].coverage == rows_[i].coverage &&
+                    rows[i].mask_revision == rows_[i].mask_revision) {
                     continue;
                 }
                 rows_[i] = rows[i];
@@ -336,7 +405,8 @@ void PhotosModel::rebuild() {
                     const QModelIndex changed = index(static_cast<int>(v), 0);
                     Q_EMIT dataChanged(changed, changed,
                                        {Qt::ToolTipRole, Qt::ForegroundRole, AlignedRole,
-                                        EnabledRole, BadgesRole, BadgeKindsRole, QualityRole});
+                                        EnabledRole, BadgesRole, BadgeKindsRole, QualityRole,
+                                        CoverageRole, CoverageTextRole, MaskPreviewRole});
                 }
             }
             return;
@@ -347,6 +417,7 @@ void PhotosModel::rebuild() {
         thumbnails_->clear();  // thumbnails are keyed by path but belong to this document
     }
     rows_ = std::move(rows);
+    quality_threshold_ = threshold;
     chunk_id_ = chunk_id;
     document_path_ = document_path;
     begin_reset();
@@ -391,10 +462,51 @@ void PhotosModel::rebuild_visible() {
         return;
     }
     for (std::size_t i = 0; i < rows_.size(); ++i) {
-        if (needle.isEmpty() || rows_[i].label.contains(needle, Qt::CaseInsensitive)) {
-            visible_.push_back(static_cast<int>(i));
+        const Row& row = rows_[i];
+        if (!needle.isEmpty() && !row.label.contains(needle, Qt::CaseInsensitive)) {
+            continue;
         }
+        if (low_quality_only_ && !(row.quality >= 0.0 && row.quality < quality_threshold_)) {
+            continue;
+        }
+        visible_.push_back(static_cast<int>(i));
     }
+    if (sort_ != SortKey::Default) {
+        // Lowest value first; a photo without one (no mask, not analysed) goes last. Stable, so
+        // ties keep the chunk's camera order.
+        const auto value_of = [this](int row) {
+            const Row& entry = rows_[static_cast<std::size_t>(row)];
+            return sort_ == SortKey::Coverage ? entry.coverage : entry.quality;
+        };
+        std::stable_sort(visible_.begin(), visible_.end(), [&](int a, int b) {
+            const double va = value_of(a);
+            const double vb = value_of(b);
+            if ((va < 0.0) != (vb < 0.0)) {
+                return va >= 0.0;
+            }
+            return va < vb;
+        });
+    }
+}
+
+void PhotosModel::set_sort(SortKey key) {
+    if (key == sort_) {
+        return;
+    }
+    sort_ = key;
+    begin_reset();
+    rebuild_visible();
+    end_reset();
+}
+
+void PhotosModel::set_low_quality_only(bool enabled) {
+    if (enabled == low_quality_only_) {
+        return;
+    }
+    low_quality_only_ = enabled;
+    begin_reset();
+    rebuild_visible();
+    end_reset();
 }
 
 std::vector<std::int32_t> PhotosModel::cameras_for_marker_filter() const {
@@ -554,6 +666,9 @@ QVariant PhotosModel::data(const QModelIndex& index, int role) const {
             if (row->quality >= 0.0) {
                 parts << tr("quality %1").arg(row->quality, 0, 'f', 2);
             }
+            if (row->coverage >= 0.0) {
+                parts << tr("mask coverage %1%").arg(std::lround(row->coverage * 100.0));
+            }
             return parts.join(QLatin1Char('\n'));
         }
         case Qt::ForegroundRole:
@@ -573,6 +688,16 @@ QVariant PhotosModel::data(const QModelIndex& index, int role) const {
             return row->enabled;
         case QualityRole:
             return row->quality >= 0.0 ? QVariant(row->quality) : QVariant();
+        case CoverageRole:
+            return row->coverage >= 0.0 ? QVariant(row->coverage) : QVariant();
+        case CoverageTextRole:
+            return row->coverage >= 0.0
+                       ? tr("%1%").arg(static_cast<int>(std::lround(row->coverage * 100.0)))
+                       : tr("no mask");
+        case MaskPreviewRole: {
+            const auto preview = previews_.constFind(row->camera_id);
+            return preview == previews_.constEnd() ? QVariant() : QVariant(preview->image);
+        }
         case BadgesRole: {
             QStringList badges;
             if (!row->aligned) {
@@ -580,6 +705,9 @@ QVariant PhotosModel::data(const QModelIndex& index, int role) const {
             }
             if (!row->enabled) {
                 badges << tr("disabled");
+            }
+            if (row->quality >= 0.0 && row->quality < quality_threshold_) {
+                badges << tr("low quality");
             }
             return badges;
         }
@@ -590,6 +718,9 @@ QVariant PhotosModel::data(const QModelIndex& index, int role) const {
             }
             if (!row->enabled) {
                 kinds << static_cast<int>(DisabledBadge);
+            }
+            if (row->quality >= 0.0 && row->quality < quality_threshold_) {
+                kinds << static_cast<int>(LowQualityBadge);
             }
             return kinds;
         }

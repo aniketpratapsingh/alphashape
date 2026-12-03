@@ -7,10 +7,13 @@
 
 #include <QAbstractItemView>
 #include <QAction>
+#include <QCheckBox>
 #include <QColor>
+#include <QComboBox>
 #include <QFont>
 #include <QFontMetrics>
 #include <QHBoxLayout>
+#include <QImage>
 #include <QItemSelectionModel>
 #include <QKeySequence>
 #include <QLabel>
@@ -30,6 +33,7 @@
 #include "apps/gui/app.hpp"
 #include "apps/gui/theme/theme.hpp"
 #include "apps/gui/workspace_model.hpp"
+#include "common/algorithm/mask/mask_ops_task.hpp"
 #include "common/commands/model_commands.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
@@ -103,6 +107,9 @@ public:
                                thumb_area.center().y() - scaled.height() / 2, scaled.width(),
                                scaled.height());
             painter->drawPixmap(target, scaled);
+            if (mask_mode()) {
+                draw_mask(painter, target, index);
+            }
         } else {
             const auto state = static_cast<PhotosModel::ThumbnailState>(
                 index.data(PhotosModel::ThumbnailStateRole).toInt());
@@ -112,6 +119,12 @@ public:
             painter->setPen(palette.color(QPalette::Disabled, QPalette::Text));
             painter->setFont(smaller_font(option.font, 1.0, false));
             painter->drawText(thumb_area, Qt::AlignCenter, text);
+            if (mask_mode()) {
+                draw_mask(painter, thumb_area, index);
+            }
+        }
+        if (mask_mode()) {
+            draw_coverage_badge(painter, option, thumb_area, index);
         }
 
         // Caption.
@@ -144,7 +157,8 @@ public:
         for (int i = 0; i < badge_count; ++i) {
             const QString& badge = badges[i];
             const auto kind = static_cast<PhotosModel::Badge>(badge_kinds[i].toInt());
-            const bool aligned_warning = kind == PhotosModel::NotAlignedBadge;
+            const bool aligned_warning =
+                kind == PhotosModel::NotAlignedBadge || kind == PhotosModel::LowQualityBadge;
             const QColor colour = aligned_warning ? Theme::status_warning(theme_.mode())
                                                   : Theme::status_error(theme_.mode());
             const int width = badge_metrics.horizontalAdvance(badge) + 10;
@@ -162,6 +176,45 @@ public:
     }
 
 private:
+    /// Masks mode is a property of the delegate so the pane can flip it without a type here.
+    bool mask_mode() const { return property("maskMode").toBool(); }
+
+    /// The hatched overlay of the photo's mask over the thumbnail rectangle `area`.
+    static void draw_mask(QPainter* painter, const QRect& area, const QModelIndex& index) {
+        const QVariant preview = index.data(PhotosModel::MaskPreviewRole);
+        if (!preview.canConvert<QImage>()) {
+            return;
+        }
+        const QImage image = preview.value<QImage>();
+        if (!image.isNull()) {
+            painter->drawImage(area, image);
+        }
+    }
+
+    /// "37%" bottom-left of the thumbnail: the share of the photo the mask keeps.
+    void draw_coverage_badge(QPainter* painter, const QStyleOptionViewItem& option,
+                             const QRect& thumb_area, const QModelIndex& index) const {
+        const QString text = index.data(PhotosModel::CoverageTextRole).toString();
+        if (text.isEmpty()) {
+            return;
+        }
+        const QFont font = smaller_font(option.font, 2.0, true);
+        painter->setFont(font);
+        const QFontMetrics metrics(font);
+        const int width = metrics.horizontalAdvance(text) + 10;
+        const QRect chip(thumb_area.left() + 2, thumb_area.bottom() - kBadgeHeight - 1, width,
+                         kBadgeHeight);
+        QPainterPath path;
+        path.addRoundedRect(QRectF(chip), kBadgeHeight / 2.0, kBadgeHeight / 2.0);
+        painter->fillPath(path, option.palette.color(QPalette::Base));
+        const QColor colour = index.data(PhotosModel::CoverageRole).isValid()
+                                  ? option.palette.color(QPalette::Text)
+                                  : option.palette.color(QPalette::Disabled, QPalette::Text);
+        painter->setPen(QPen(colour, 1.0));
+        painter->drawPath(path);
+        painter->drawText(chip, Qt::AlignCenter, text);
+    }
+
     Theme& theme_;
 };
 
@@ -230,6 +283,27 @@ PhotosPane::PhotosPane(GuiApp& app, WorkspaceSelection& selection, QWidget* pare
     summary_->setObjectName(QStringLiteral("photos.summary"));
     header_layout->addWidget(summary_);
     header_layout->addStretch(1);
+
+    mask_mode_button_ = new QToolButton(header);
+    mask_mode_button_->setObjectName(QStringLiteral("photos.mask_mode"));
+    mask_mode_button_->setText(tr("Masks"));
+    mask_mode_button_->setCheckable(true);
+    mask_mode_button_->setToolTip(tr("Show every photo's mask and its coverage"));
+    header_layout->addWidget(mask_mode_button_);
+
+    sort_box_ = new QComboBox(header);
+    sort_box_->setObjectName(QStringLiteral("photos.sort"));
+    sort_box_->addItem(tr("Sort: default"), static_cast<int>(PhotosModel::SortKey::Default));
+    sort_box_->addItem(tr("Sort: mask coverage"), static_cast<int>(PhotosModel::SortKey::Coverage));
+    sort_box_->addItem(tr("Sort: quality"), static_cast<int>(PhotosModel::SortKey::Quality));
+    sort_box_->setToolTip(tr("Lowest first; photos without a value go last"));
+    header_layout->addWidget(sort_box_);
+
+    low_quality_check_ = new QCheckBox(tr("Low quality only"), header);
+    low_quality_check_->setObjectName(QStringLiteral("photos.low_quality"));
+    low_quality_check_->setToolTip(
+        tr("Photos ranked below the 25th percentile by Analyze Images"));
+    header_layout->addWidget(low_quality_check_);
     layout->addWidget(header);
 
     // The "filtered by marker" chip: a second header row that appears only while a marker
@@ -270,7 +344,8 @@ PhotosPane::PhotosPane(GuiApp& app, WorkspaceSelection& selection, QWidget* pare
     view_->setContextMenuPolicy(Qt::CustomContextMenu);
     view_->setSpacing(0);
     view_->setWordWrap(false);
-    view_->setItemDelegate(new PhotoDelegate(app_.theme(), view_));
+    delegate_ = new PhotoDelegate(app_.theme(), view_);
+    view_->setItemDelegate(delegate_);
     layout->addWidget(view_, 1);
 
     // Delete disables, like every photo browser: the common action rather than deletion. The
@@ -287,6 +362,13 @@ PhotosPane::PhotosPane(GuiApp& app, WorkspaceSelection& selection, QWidget* pare
     view_->addAction(enable_action_);
     view_->addAction(disable_action_);
 
+    connect(mask_mode_button_, &QToolButton::toggled, this,
+            [this](bool on) { set_mask_mode(on); });
+    connect(sort_box_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        model_->set_sort(static_cast<PhotosModel::SortKey>(sort_box_->itemData(index).toInt()));
+    });
+    connect(low_quality_check_, &QCheckBox::toggled, this,
+            [this](bool on) { model_->set_low_quality_only(on); });
     connect(filter_, &QLineEdit::textChanged, this, [this](const QString& text) {
         model_->set_filter(text);  // the reset that follows re-applies the shared selection
         update_summary();
@@ -349,6 +431,70 @@ PhotosPane::PhotosPane(GuiApp& app, WorkspaceSelection& selection, QWidget* pare
 }
 
 void PhotosPane::set_error_handler(ErrorHandler handler) { error_handler_ = std::move(handler); }
+
+void PhotosPane::set_mask_mode(bool enabled) {
+    mask_mode_ = enabled;
+    delegate_->setProperty("maskMode", enabled);
+    if (mask_mode_button_->isChecked() != enabled) {
+        mask_mode_button_->setChecked(enabled);
+    }
+    view_->viewport()->update();
+}
+
+QString PhotosPane::coverage_badge(int row) const {
+    if (!mask_mode_ || row < 0 || row >= model_->rowCount()) {
+        return {};
+    }
+    return model_->index(row, 0).data(PhotosModel::CoverageTextRole).toString();
+}
+
+void PhotosPane::set_sort(PhotosModel::SortKey key) {
+    const int index = sort_box_->findData(static_cast<int>(key));
+    if (index >= 0 && sort_box_->currentIndex() != index) {
+        sort_box_->setCurrentIndex(index);  // currentIndexChanged applies it
+    }
+}
+
+void PhotosPane::set_low_quality_only(bool enabled) {
+    if (low_quality_check_->isChecked() != enabled) {
+        low_quality_check_->setChecked(enabled);
+    }
+}
+
+bool PhotosPane::edit_selected_masks(bool invert) {
+    const std::vector<std::int32_t> selected = selected_camera_ids();
+    const std::int32_t chunk_id = model_->chunk_id();
+    if (selected.empty() || chunk_id < 0) {
+        return false;
+    }
+    const QString title = invert ? tr("Invert masks") : tr("Reset masks");
+    if (refuse_while_busy(title)) {
+        return false;
+    }
+    std::vector<std::string> labels;
+    for (const std::int32_t id : selected) {
+        labels.push_back(model_->label_at(model_->row_for_camera(id)).toStdString());
+    }
+    try {
+        // The plan reads the document; the returned command is executed outside the lock.
+        std::unique_ptr<AbstractCommand> command =
+            app_.read_document([&](const Document& document) {
+                return invert ? plan_invert_masks(document, chunk_id, labels)
+                              : plan_reset_masks(document, chunk_id, labels);
+            });
+        if (command == nullptr) {
+            return false;  // none of the selected photos has a mask
+        }
+        app_.execute(std::move(command));
+        return true;
+    } catch (const std::exception& error) {
+        report(title, QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+
+bool PhotosPane::invert_selected_masks() { return edit_selected_masks(true); }
+bool PhotosPane::reset_selected_masks() { return edit_selected_masks(false); }
 
 void PhotosPane::report(const QString& title, const QString& message) {
     if (error_handler_) {
@@ -561,6 +707,16 @@ std::unique_ptr<QMenu> PhotosPane::build_context_menu() {
     };
     entry(QStringLiteral("select_all"), tr("Select all"), !busy && model_->rowCount() > 0,
           [this]() { view_->selectAll(); });
+    menu->addSeparator();
+    const bool has_selection = !busy && !selected_camera_ids().empty();
+    entry(QStringLiteral("generate_masks"), tr("Generate masks..."), !busy,
+          [this]() { Q_EMIT generate_masks_requested(); });
+    entry(QStringLiteral("import_masks"), tr("Import masks..."), !busy,
+          [this]() { Q_EMIT import_masks_requested(); });
+    entry(QStringLiteral("invert_masks"), tr("Invert masks"), has_selection,
+          [this]() { invert_selected_masks(); });
+    entry(QStringLiteral("reset_masks"), tr("Reset masks"), has_selection,
+          [this]() { reset_selected_masks(); });
     menu->addSeparator();
     entry(QStringLiteral("enable"), tr("Enable"), enable_action_->isEnabled(), [this]() {
         enable_selected();

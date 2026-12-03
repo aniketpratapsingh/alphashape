@@ -111,6 +111,7 @@ public:
     enum Badge {
         NotAlignedBadge = 0,  ///< the camera has no pose yet (amber)
         DisabledBadge,        ///< the user disabled the photo (red)
+        LowQualityBadge,      ///< AnalyzeImages ranked it below the 25th percentile (amber)
     };
     Q_ENUM(Badge)
 
@@ -123,7 +124,15 @@ public:
         BadgeKindsRole,                   ///< QVariantList of int(Badge)
         ThumbnailStateRole,               ///< int(ThumbnailState)
         QualityRole,                      ///< double 0..1 (AnalyzeImages rank), invalid when not analysed
+        CoverageRole,                     ///< double 0..1 (fraction of the mask that is set), invalid without a mask
+        CoverageTextRole,                 ///< QString: the coverage badge ("37%"), "no mask" without one
+        MaskPreviewRole,                  ///< QImage: the masked region as a hatched overlay at thumbnail size
     };
+
+    /// The order of the list. Default is the camera order of the chunk; the others put the
+    /// lowest value first (the photos that need attention) and photos without a value last.
+    enum class SortKey { Default, Coverage, Quality };
+    Q_ENUM(SortKey)
 
     /// What the thumbnail for a row is doing.
     enum class ThumbnailState { Pending, Ready, Missing };
@@ -152,6 +161,15 @@ public:
     /// Case-insensitive substring match on the label. An empty string shows every camera.
     void set_filter(const QString& text);
     QString filter() const { return filter_; }
+
+    void set_sort(SortKey key);
+    SortKey sort() const { return sort_; }
+    /// Keep only the photos AnalyzeImages ranked below the 25th percentile of the analysed set.
+    void set_low_quality_only(bool enabled);
+    bool low_quality_only() const { return low_quality_only_; }
+    /// The quality below which a photo counts as low, or a negative value when no photo has
+    /// been analysed.
+    double low_quality_threshold() const { return quality_threshold_; }
 
     /// Restrict the list to the cameras that see `marker_id` (a placed projection, or a
     /// prediction from the marker's position or surveyed reference), nearest to the image
@@ -190,6 +208,8 @@ private:
         bool aligned = false;
         bool enabled = false;
         double quality = -1.0;  ///< camera meta analyze/quality; negative when absent
+        double coverage = -1.0;  ///< the camera's mask coverage; negative without a mask
+        std::uint64_t mask_revision = 0;
 
         bool operator==(const Row&) const = default;
     };
@@ -209,8 +229,20 @@ private:
     void begin_reset();
     void end_reset();
 
+    /// The hatched mask overlay of one camera, rebuilt when the mask's revision changes.
+    struct MaskPreview {
+        std::uint64_t revision = 0;
+        int width = 0;
+        int height = 0;
+        QImage image;
+    };
+
     GuiApp& app_;
     ThumbnailCache* thumbnails_ = nullptr;
+    QHash<qint32, MaskPreview> previews_;
+    SortKey sort_ = SortKey::Default;
+    bool low_quality_only_ = false;
+    double quality_threshold_ = -1.0;
     std::vector<Row> rows_;
     std::vector<int> visible_;  ///< indices into rows_ after the filter
     QString filter_;
