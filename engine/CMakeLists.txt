@@ -48,6 +48,10 @@ option(ALPHASHAPE_BUILD_TESTS   "Build the test suite"        ON)
 option(ALPHASHAPE_USE_PROJ      "Use PROJ for coordinate systems (M12)" ON)
 option(ALPHASHAPE_BUILD_PYTHON  "Build the Python bindings"   ON)
 option(ALPHASHAPE_BUILD_CLI     "Build the CLI application"   ON)
+# WP-15.6: the ONNX Runtime loader and session wrapper (AI features). ONNX Runtime is
+# never linked: it is opened at run time, so this option adds no dependency and the
+# release packages neither bundle nor require it.
+option(ALPHASHAPE_BUILD_ML      "Build the ONNX Runtime loader and session wrapper" ON)
 # Windows only: install rules and the CPack NSIS installer. Off by default
 # because it needs a fully populated build (vcpkg DLLs, Qt, VCToolsRedistDir),
 # which a developer build on Windows often is not.

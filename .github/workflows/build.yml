@@ -930,6 +930,27 @@ jobs:
       - name: Unpack build tree
         run: tar --zstd -xf build.tar.zst
 
+      # The only lane family that has ONNX Runtime: the engine dlopens it (never links it), so every
+      # other job, package and platform stays free of it and the ML tests skip there. The library
+      # is Microsoft's official 1.18.1 Linux x64 build. Its GitHub release tarball is not
+      # downloadable from where this was written, so the same binary is taken from the official
+      # Microsoft.ML.OnnxRuntime NuGet package and pinned by the package's SHA-256.
+      - name: ONNX Runtime 1.18.1 (pinned; lets OnnxSession.LoadsTinyModel run)
+        if: startsWith(matrix.lane, 'light-')
+        env:
+          ORT_VERSION: "1.18.1"
+          ORT_NUPKG_SHA256: e1fdeb5359407c948569905b4eb76af50b8bdb38b2bd3f2ad6516fe4a7186d6a
+        run: |
+          dir="$RUNNER_TEMP/onnxruntime"
+          mkdir -p "$dir"
+          curl -fsSL --retry 5 --retry-delay 5 -o "$dir/ort.nupkg" \
+            "https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/$ORT_VERSION"
+          echo "$ORT_NUPKG_SHA256  $dir/ort.nupkg" | sha256sum -c -
+          unzip -p "$dir/ort.nupkg" runtimes/linux-x64/native/libonnxruntime.so > "$dir/libonnxruntime.so.$ORT_VERSION"
+          rm -f "$dir/ort.nupkg"
+          test -s "$dir/libonnxruntime.so.$ORT_VERSION"
+          echo "ALPHASHAPE_ORT_LIB=$dir/libonnxruntime.so.$ORT_VERSION" >> "$GITHUB_ENV"
+
       - name: Select tests
         env:
           FLAG: ${{ matrix.flag }}
