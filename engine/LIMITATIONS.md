@@ -1742,7 +1742,7 @@ close-out (WP-12.12). The engine guide is
 - **The point classifier is trained on ISPRS Vaihingen only.** Classes with no training
   examples (wires, bridge deck, cars in aerial data) are weak. `Chunk.classifyPoints` takes a
   model path; no trained model is distributed yet. `resetClassification` sets points to
-  Unclassified, not Created.
+  Created (class 0), matching M18's reset.
 - **Point-class edits from Python bypass the undo history.** `assignClass`,
   `resetClassification` and `classifyPoints` edit the active point cloud in place and clear
   the document's history. The undoable `AssignClass` task belongs to M18.

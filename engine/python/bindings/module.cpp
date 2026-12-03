@@ -3878,13 +3878,14 @@ void alphashape_python_bind_module(py::module_& m) {
                     point_selection_from_python(points, cloud.points.size());
                 alphashape::point_classification::assign_class(
                     cloud, selection,
-                    alphashape::class_index(alphashape::PointClass::Unclassified));
+                    alphashape::class_index(alphashape::PointClass::Created));
                 if (py::hasattr(self, "_document")) {
                     clear_document_history(self.attr("_document"));
                 }
             },
             py::arg("points") = py::none(),
-            "Set the selected points (default all) back to Unclassified.")
+            "Set the selected points (default all) back to Created (class 0, never "
+            "classified), as M18's reset (AssignClass class_value=0) does.")
         // Classify the active point cloud with a LightGBM text model (empty path = the
         // default model location). A point keeps the most probable class only when its
         // probability reaches min_confidence, else it stays Unclassified.

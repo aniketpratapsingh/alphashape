@@ -236,6 +236,7 @@ def lightgbm_constant_model(winner, margin):
 
 class TestClassification(unittest.TestCase):
     GROUND = 2
+    CREATED = 0
     UNCLASSIFIED = 1
 
     @classmethod
@@ -266,8 +267,8 @@ class TestClassification(unittest.TestCase):
     def classes(self):
         return self.chunk.point_cloud["classes"]
 
-    def test_reset_sets_every_point_unclassified(self):
-        self.assertEqual(self.classes(), [self.UNCLASSIFIED] * self.count)
+    def test_reset_sets_every_point_created(self):
+        self.assertEqual(self.classes(), [self.CREATED] * self.count)
 
     def test_classify_points_assigns_the_winning_class(self):
         self.chunk.classifyPoints(model_path=self.model_path, min_confidence=0.5)
@@ -283,7 +284,7 @@ class TestClassification(unittest.TestCase):
         classes = self.classes()
         self.assertEqual(classes[0], 5)
         self.assertEqual(classes[2], 5)
-        self.assertEqual(classes[1], self.UNCLASSIFIED)
+        self.assertEqual(classes[1], self.CREATED)
 
         mask = [False] * self.count
         mask[1] = True
@@ -295,12 +296,12 @@ class TestClassification(unittest.TestCase):
         self.assertEqual(self.classes(), [3] * self.count)
 
         self.chunk.resetClassification(points=[0])
-        self.assertEqual(self.classes()[0], self.UNCLASSIFIED)
+        self.assertEqual(self.classes()[0], self.CREATED)
         self.assertEqual(self.classes()[1], 3)
 
     def test_empty_index_list_selects_nothing(self):
         self.chunk.assignClass([], 9)
-        self.assertEqual(self.classes(), [self.UNCLASSIFIED] * self.count)
+        self.assertEqual(self.classes(), [self.CREATED] * self.count)
 
     def test_invalid_arguments(self):
         with self.assertRaises(alphashape.ValueError):
