@@ -14,6 +14,7 @@
 #include <gtest/gtest.h>
 
 #include <QDir>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QString>
 #include <QTableWidget>
