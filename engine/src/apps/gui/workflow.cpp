@@ -441,7 +441,7 @@ bool WorkflowController::run(const std::string& task, const Presets& extra_prese
         std::int32_t chunk_id = -1;
         Presets presets;
     };
-    const std::optional<Target> target =
+    std::optional<Target> target =
         app_.read_document([&task](const Document& document) -> std::optional<Target> {
             const Chunk* chunk = active_chunk_of(document);
             if (chunk == nullptr) {

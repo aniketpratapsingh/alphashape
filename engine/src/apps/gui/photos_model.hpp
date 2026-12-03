@@ -163,7 +163,8 @@ public:
     QString filter() const { return filter_; }
 
     void set_sort(SortKey key);
-    SortKey sort() const { return sort_; }
+    // Not sort(): that would hide QAbstractItemModel::sort(int, Qt::SortOrder).
+    SortKey sort_key() const { return sort_; }
     /// Keep only the photos AnalyzeImages ranked below the 25th percentile of the analysed set.
     void set_low_quality_only(bool enabled);
     bool low_quality_only() const { return low_quality_only_; }

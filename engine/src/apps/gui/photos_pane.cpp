@@ -709,7 +709,7 @@ std::unique_ptr<QMenu> PhotosPane::build_context_menu() {
           [this]() { view_->selectAll(); });
     menu->addSeparator();
     const bool has_selection = !busy && !selected_camera_ids().empty();
-    entry(QStringLiteral("generate_masks"), tr("Generate masks..."), !busy,
+    entry(QStringLiteral("generate_masks"), tr("Generate masks..."), !busy,  // rng-order: ok
           [this]() { Q_EMIT generate_masks_requested(); });
     entry(QStringLiteral("import_masks"), tr("Import masks..."), !busy,
           [this]() { Q_EMIT import_masks_requested(); });
