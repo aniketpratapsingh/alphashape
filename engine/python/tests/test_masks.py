@@ -136,6 +136,18 @@ class TestMaskEdits(unittest.TestCase):
             self.assertNotEqual(after[0], before[0])
             self.assertEqual(after[1], before[1])
 
+    def test_export_masks_writes_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, chunk = masked_document(tmp)
+            out = os.path.join(tmp, "exported")
+            chunk.exportMasks(path=out)
+            names = sorted(os.listdir(out))
+            self.assertEqual(
+                names,
+                [os.path.splitext(os.path.basename(p))[0] + "_mask.png" for p in PHOTOS])
+            with self.assertRaises(Exception):
+                chunk.exportMasks(path=out, image_format="jpg")
+
     def test_reset_removes_masks(self):
         with tempfile.TemporaryDirectory() as tmp:
             doc, chunk = masked_document(tmp)

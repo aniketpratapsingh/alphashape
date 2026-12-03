@@ -100,6 +100,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<GenerateMasksTask>());
     registry.register_task(std::make_shared<InvertMasksTask>());
     registry.register_task(std::make_shared<ResetMasksTask>());
+    registry.register_task(std::make_shared<ExportMasksTask>());
     // WP-15.7: model download, always built (no ONNX Runtime needed).
     registry.register_task(std::make_shared<DownloadModelsTask>());
 #if defined(ALPHASHAPE_USE_PROJ)

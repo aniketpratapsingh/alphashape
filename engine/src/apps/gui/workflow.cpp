@@ -102,7 +102,7 @@ ChunkSurvey survey(const Chunk& chunk) {
 /// the Tools menu and the Photos pane: they only need photos.
 bool is_photo_task(const std::string& task) {
     return task == "ConvertImages" || task == "LocateReflectancePanels" ||
-           task == "CalibrateReflectance";
+           task == "CalibrateReflectance" || task == "ExportMasks";
 }
 
 /// Each check mirrors the engine's own early check (see the task's apply()), only so the menu

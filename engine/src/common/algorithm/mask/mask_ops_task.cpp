@@ -3,15 +3,23 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cctype>
 #include <exception>
+#include <filesystem>
+#include <system_error>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "base/utils/error.hpp"
+#include "common/algorithm/mask/generate_masks_task.hpp"
 #include "common/algorithm/mask/mask_ops.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
+#include "common/core/frame.hpp"
+#include "common/io/camera_image.hpp"
+#include "image/image.hpp"
+#include "image/io/write_formats.hpp"
 
 namespace alphashape {
 namespace {
@@ -199,6 +207,127 @@ void ResetMasksTask::declare_params(Params& params) const { declare_cameras(para
 std::vector<Stage> ResetMasksTask::stages() const { return {Stage{"edit", 0}}; }
 void ResetMasksTask::apply(Document& document, Params& params, const Progress& progress) {
     run_edit(document, params, progress, EditKind::Reset, "ResetMasks");
+}
+
+namespace {
+
+std::string lower_text(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+/// The template with `.format` appended when it has no extension; ValueError
+/// when its extension disagrees with `format`.
+std::string template_with_extension(const std::string& tmpl, const std::string& format) {
+    const std::string extension = std::filesystem::path(tmpl).extension().string();
+    if (extension.empty()) {
+        return tmpl + "." + format;
+    }
+    std::string bare = lower_text(extension.substr(1));
+    if (bare == "tiff") {
+        bare = "tif";
+    }
+    if (bare != format) {
+        throw ValueError("ExportMasks: filename_template extension '" + extension +
+                         "' does not match image_format '" + format + "'");
+    }
+    return tmpl;
+}
+
+}  // namespace
+
+void ExportMasksTask::declare_params(Params& params) const {
+    declare_cameras(params, "export");
+    params.declare({"path", ParamType::String, std::string(),
+                    "Output directory. Empty means each photo's own directory."});
+    params.declare({"filename_template", ParamType::String, std::string("{filename}_mask.png"),
+                    "Output file name. Placeholders: {filename} (photo stem), {camera_label}, "
+                    "{index} (camera id). Same as GenerateMasks."});
+    params.declare({"image_format", ParamType::String, std::string("png"),
+                    "Mask image format: png, tif or bmp (lossless only)."});
+}
+
+std::vector<Stage> ExportMasksTask::stages() const { return {Stage{"export", 0}}; }
+
+void ExportMasksTask::apply(Document& document, Params& params, const Progress& progress) {
+    namespace fs = std::filesystem;
+    const std::string format = lower_text(params.get_string("image_format"));
+    OutputFormat output_format = OutputFormat::Png;
+    if (format == "png") {
+        output_format = OutputFormat::Png;
+    } else if (format == "tif") {
+        output_format = OutputFormat::Tiff;
+    } else if (format == "bmp") {
+        output_format = OutputFormat::Bmp;
+    } else {
+        throw ValueError("ExportMasks: image_format '" + params.get_string("image_format") +
+                         "' is not supported; use png, tif or bmp (lossy formats alter the "
+                         "0/255 values)");
+    }
+    const std::string tmpl =
+        template_with_extension(params.get_string("filename_template"), format);
+    (void)mask::resolve_mask_template(tmpl, "x", "x", 0);  // reject a bad template early
+    const std::string directory = params.get_string("path");
+
+    const Chunk* chunk = locate_chunk(document, document.active_chunk_id());
+    if (chunk == nullptr) {
+        throw ValueError("ExportMasks needs an active chunk");
+    }
+    const std::vector<std::int32_t> ids =
+        masked_selection(*chunk, params.get_string_list("cameras"), "ExportMasks");
+    if (ids.empty()) {
+        throw Error("ExportMasks: no masks to export");
+    }
+
+    progress.update("export", 0.0);
+    std::size_t done = 0;
+    for (const std::int32_t id : ids) {
+        const Mask* mask = chunk->find_mask(id);
+        const Camera* camera = nullptr;
+        for (const Camera& candidate : chunk->cameras()) {
+            if (candidate.id == id) {
+                camera = &candidate;
+            }
+        }
+        if (mask != nullptr && camera != nullptr && mask->width > 0 && mask->height > 0) {
+            const Frame* frame = nullptr;
+            for (const auto& candidate : chunk->frames()) {
+                if (candidate->camera_id() == id) {
+                    frame = candidate.get();
+                }
+            }
+            fs::path photo;
+            std::string stem = camera->label;
+            if (frame != nullptr && !frame->path().empty()) {
+                photo = resolve_frame_path(document, frame->path());
+                stem = photo.stem().string();
+            }
+            fs::path dir;
+            if (!directory.empty()) {
+                dir = resolve_frame_path(document, directory);
+            } else if (!photo.empty()) {
+                dir = photo.parent_path();
+            } else {
+                throw Error("ExportMasks: camera '" + camera->label +
+                            "' has no linked image; set 'path' to an output directory");
+            }
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            const std::string name = mask::resolve_mask_template(tmpl, stem, camera->label, id);
+            Image out(mask->width, mask->height, 1);
+            const std::size_t count =
+                static_cast<std::size_t>(mask->width) * static_cast<std::size_t>(mask->height);
+            std::uint8_t* pixels = out.data();
+            for (std::size_t i = 0; i < count && i < mask->data.size(); ++i) {
+                const std::uint8_t byte = mask->data[i];
+                pixels[i] = mask->invert ? static_cast<std::uint8_t>(255 - byte) : byte;
+            }
+            write_image_file((dir / name).string(), out, nullptr, output_format);
+        }
+        ++done;
+        progress.update("export", static_cast<double>(done) / static_cast<double>(ids.size()));
+    }
 }
 
 }  // namespace alphashape

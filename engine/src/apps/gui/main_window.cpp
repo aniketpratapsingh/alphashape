@@ -680,6 +680,8 @@ void MainWindow::create_menus() {
         workflow_->run("GenerateMasks",
                        Presets{{"masking_mode", ParamValue(std::string("file"))}});
     });
+    connect(photos_pane_, &PhotosPane::export_masks_requested, this,
+            [this]() { workflow_->run("ExportMasks"); });
     // The active chunk can change without a signal, so refresh as the menu opens.
     connect(tools_menu, &QMenu::aboutToShow, this,
             [this]() { update_marker_actions(); });
