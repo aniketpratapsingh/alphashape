@@ -39,7 +39,7 @@ void close_native(NativeSocket s) { ::closesocket(s); }
 
 bool set_blocking(NativeSocket s, bool blocking) {
     u_long mode = blocking ? 0UL : 1UL;
-    return ::ioctlsocket(s, FIONBIO, &mode) == 0;
+    return ::ioctlsocket(s, static_cast<long>(FIONBIO), &mode) == 0;
 }
 
 int poll_one(NativeSocket s, bool for_write, int timeout_ms) {
