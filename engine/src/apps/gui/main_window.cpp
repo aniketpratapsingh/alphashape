@@ -96,6 +96,7 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
       update_checker_(std::make_unique<UpdateChecker>(
           app.settings(), std::make_unique<NetworkUpdateSource>())) {
     setObjectName(QStringLiteral("mainWindow"));
+    AccessibilityController::install_interfaces();
 
     unsaved_handler_ = [this](const QString& name) {
         QMessageBox box(QMessageBox::Warning, tr("Unsaved changes"),

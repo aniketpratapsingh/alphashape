@@ -47,6 +47,11 @@ public:
     static QKeySequence next_centre_tab_key();
     static QKeySequence previous_centre_tab_key();
 
+    /// Install the accessible-interface factory (the viewport's Canvas role). Idempotent; the
+    /// main window calls it before any of its widgets can be queried, because Qt caches an
+    /// interface per object and a later factory would not replace one already created.
+    static void install_interfaces();
+
     /// True for the widget kinds that must have an accessible name (buttons, item views, tab
     /// bars, text fields, combo and spin boxes, progress bars, text areas); Qt's own internals
     /// ("qt_*" objects, the line edit inside a spin box) are not in the set.
@@ -85,6 +90,8 @@ protected:
 private:
     void schedule_refresh();
     void apply_names();
+    void ensure_pane_focusable();
+    void ensure_viewport_interface();
     void apply_tab_order();
     QList<QList<QWidget*>> focus_groups() const;
     void connect_jobs();

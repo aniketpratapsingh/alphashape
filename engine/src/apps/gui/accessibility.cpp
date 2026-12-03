@@ -205,7 +205,7 @@ QWidget* preferred_target(QWidget* root, const QWidget* window) {
 AccessibilityController::AccessibilityController(MainWindow& window, GuiApp& app)
     : QObject(&window), window_(window), app_(app) {
     setObjectName(QStringLiteral("accessibility"));
-    install_interface_factory();
+    install_interfaces();
 
     // The status strip has no focusable child while idle, so the strip itself takes Tab focus:
     // the end of the chain is somewhere a keyboard user can see and reach.
@@ -232,11 +232,25 @@ AccessibilityController::AccessibilityController(MainWindow& window, GuiApp& app
     // Application-wide so a widget created later inside a pane (a start-screen row, a dialog
     // page) is named when it first shows, not only the window's direct children.
     qApp->installEventFilter(this);
+    // Dock tab bars appear (and are recycled) when docks are tabified, moved or shown.
+    connect(&window_, &QMainWindow::tabifiedDockWidgetActivated, this,
+            [this](QDockWidget*) { schedule_refresh(); });
+    for (QDockWidget* dock : window_.findChildren<QDockWidget*>()) {
+        connect(dock, &QDockWidget::dockLocationChanged, this,
+                [this](Qt::DockWidgetArea) { schedule_refresh(); });
+        connect(dock, &QDockWidget::visibilityChanged, this, [this](bool) { schedule_refresh(); });
+        connect(dock, &QDockWidget::topLevelChanged, this, [this](bool) { schedule_refresh(); });
+    }
     connect_jobs();
     refresh();
+    schedule_refresh();
 }
 
 AccessibilityController::~AccessibilityController() = default;
+
+void AccessibilityController::install_interfaces() {
+    install_interface_factory();
+}
 
 QKeySequence AccessibilityController::next_pane_key() {
     return QKeySequence(QStringLiteral("F6"));
@@ -295,6 +309,8 @@ void AccessibilityController::refresh() {
         return;
     }
     refreshing_ = true;
+    ensure_viewport_interface();
+    ensure_pane_focusable();
     apply_names();
     apply_tab_order();
     refreshing_ = false;
@@ -313,6 +329,14 @@ void AccessibilityController::schedule_refresh() {
 
 bool AccessibilityController::eventFilter(QObject* watched, QEvent* event) {
     const QEvent::Type type = event->type();
+    if (type == QEvent::Show && watched->isWidgetType()) {
+        // A tab bar Qt creates for tabified docks: name it the moment it shows, without waiting
+        // for the coalesced pass.
+        auto* bar = qobject_cast<QTabBar*>(static_cast<QWidget*>(watched));
+        if (bar != nullptr && bar->window() == &window_ && bar->accessibleName().isEmpty()) {
+            bar->setAccessibleName(tr("Docked pane tabs"));
+        }
+    }
     if (type == QEvent::ChildAdded || type == QEvent::LayoutRequest || type == QEvent::Show) {
         if (watched == &window_) {
             schedule_refresh();
@@ -372,6 +396,14 @@ void AccessibilityController::apply_names() {
         }
     }
 
+    // Tab bars Qt creates itself (tabified docks) are named whatever the interface reports.
+    for (QTabBar* bar : window_.findChildren<QTabBar*>()) {
+        if (bar->accessibleName().isEmpty() &&
+            qobject_cast<QMainWindow*>(bar->parentWidget()) != nullptr) {
+            bar->setAccessibleName(tr("Docked pane tabs"));
+        }
+    }
+
     // Everything else that takes input or shows a table, list or tree.
     const QList<QWidget*> widgets = window_.findChildren<QWidget*>();
     for (QWidget* widget : widgets) {
@@ -400,6 +432,34 @@ void AccessibilityController::apply_names() {
             }
         }
         widget->setAccessibleName(fallback_name(widget));
+    }
+}
+
+void AccessibilityController::ensure_viewport_interface() {
+    ViewportWidget* viewport = window_.viewport();
+    QAccessibleInterface* iface = QAccessible::queryAccessibleInterface(viewport);
+    if (iface != nullptr && iface->role() != QAccessible::Canvas) {
+        // An interface created before the factory existed is cached for the object's lifetime;
+        // drop it so the next query goes through the factory.
+        QAccessible::deleteAccessibleInterface(QAccessible::uniqueId(iface));
+        QAccessible::queryAccessibleInterface(viewport);
+    }
+}
+
+void AccessibilityController::ensure_pane_focusable() {
+    // A pane with nothing to focus (Properties with no selection shows only a hint) would drop
+    // out of the Tab chain and F6 ring; the pane itself takes Tab focus then.
+    const QWidget* window = &window_;
+    for (QDockWidget* dock : window_.findChildren<QDockWidget*>()) {
+        QWidget* pane = dock->widget();
+        if (pane == nullptr || (pane->focusPolicy() & Qt::TabFocus) != 0) {
+            continue;
+        }
+        QList<QWidget*> inside;
+        collect_focusable(pane, window, inside);
+        if (inside.isEmpty()) {
+            pane->setFocusPolicy(Qt::TabFocus);
+        }
     }
 }
 
