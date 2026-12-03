@@ -27,6 +27,7 @@
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "common/tasks/registry.hpp"
+#include "defocus_scene.hpp"
 #include "image/image.hpp"
 #include "image/io/image_io.hpp"
 #include "image/io/image_io_rgba.hpp"
@@ -652,5 +653,122 @@ TEST(Masks, OperationSemantics) {
     run_generate(document, {{"masking_mode", "file"}}, {}, {{"fix_coverage", true}});
     EXPECT_EQ(at(*chunk.find_mask(0), 7, 7), 255);
 }
+
+// -- defocus and ai modes (WP-15.9) -------------------------------------------
+
+TEST(Masks, DefocusOnBlurredSet) {
+    // Twelve synthetic photographs; four have a known out-of-focus rectangle. The
+    // band within 14 px of a rectangle's edge is not scored: where the boundary
+    // falls inside it depends on the filter widths, not on the detector's
+    // quality.
+    constexpr int kW = 768;
+    constexpr int kH = 576;
+    constexpr int kBand = 14;
+    const std::map<int, scene::SceneRect> blurred_at = {
+        {1, {0, 0, 300, kH}},
+        {4, {400, 280, kW, kH}},
+        {7, {200, 140, 560, 440}},
+        {10, {0, 0, kW, 200}},
+    };
+    Scratch scratch;
+    Document document;
+    std::vector<std::string> labels;
+    for (int i = 0; i < 12; ++i) labels.push_back("s" + std::to_string(i));
+    Chunk& chunk = make_chunk(document, scratch, kW, kH, 800.0, labels);
+    for (int i = 0; i < 12; ++i) {
+        const auto found = blurred_at.find(i);
+        std::vector<scene::SceneRect> regions;
+        if (found != blurred_at.end()) regions.push_back(found->second);
+        const FloatImage photo =
+            scene::make_defocus_scene(kW, kH, 100U + static_cast<unsigned>(i), 0.0, regions, 8.0);
+        Image rgb(kW, kH, 3);
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                const auto level = static_cast<std::uint8_t>(
+                    std::lround(255.0 * static_cast<double>(photo.at(x, y))));
+                for (int c = 0; c < 3; ++c) rgb.at(x, y, c) = level;
+            }
+        }
+        write_png(scratch.file(labels[static_cast<std::size_t>(i)] + ".png"), rgb);
+    }
+
+    run_generate(document, {{"masking_mode", "defocus"}}, {}, {{"fix_coverage", false}});
+
+    std::size_t true_positive = 0;
+    std::size_t false_positive = 0;
+    std::size_t false_negative = 0;
+    for (int i = 0; i < 12; ++i) {
+        const Mask* mask = chunk.find_mask(i);
+        ASSERT_NE(mask, nullptr) << i;
+        ASSERT_EQ(mask->width, kW);
+        EXPECT_EQ(mask->source, "defocus");
+        EXPECT_EQ(mask->kind, MaskKind::Generated);
+        const auto found = blurred_at.find(i);
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < kW; ++x) {
+                const bool detected = !mask_byte_set(at(*mask, x, y));
+                if (found == blurred_at.end()) {
+                    false_positive += detected ? 1U : 0U;
+                    continue;
+                }
+                const scene::SceneRect& rect = found->second;
+                if (rect.grown(-kBand).contains(x, y)) {
+                    true_positive += detected ? 1U : 0U;
+                    false_negative += detected ? 0U : 1U;
+                } else if (!rect.grown(kBand).contains(x, y)) {
+                    false_positive += detected ? 1U : 0U;
+                }
+            }
+        }
+    }
+    ASSERT_GT(true_positive + false_negative, 0U);
+    const double precision =
+        static_cast<double>(true_positive) / static_cast<double>(true_positive + false_positive);
+    const double recall =
+        static_cast<double>(true_positive) / static_cast<double>(true_positive + false_negative);
+    EXPECT_GE(precision, 0.9);
+    EXPECT_GE(recall, 0.85);
+}
+
+TEST(Masks, DefocusThresholdParameter) {
+    // blur_threshold 0 masks nothing: no response is below zero.
+    Scratch scratch;
+    Document document;
+    Chunk& chunk = make_chunk(document, scratch, 256, 192, 300.0, {"a"});
+    const std::vector<scene::SceneRect> regions = {scene::SceneRect{0, 0, 120, 192}};
+    const FloatImage photo = scene::make_defocus_scene(256, 192, 3U, 0.0, regions, 6.0);
+    Image rgb(256, 192, 3);
+    for (int y = 0; y < 192; ++y) {
+        for (int x = 0; x < 256; ++x) {
+            const auto level = static_cast<std::uint8_t>(
+                std::lround(255.0 * static_cast<double>(photo.at(x, y))));
+            for (int c = 0; c < 3; ++c) rgb.at(x, y, c) = level;
+        }
+    }
+    write_png(scratch.file("a.png"), rgb);
+    run_generate(document, {{"masking_mode", "defocus"}}, {}, {{"fix_coverage", false}},
+                 {{"blur_threshold", 0.0}});
+    const Mask* generated = chunk.find_mask(0);
+    ASSERT_NE(generated, nullptr);
+    EXPECT_DOUBLE_EQ(mask::coverage(*generated), 1.0);
+}
+
+TEST(Masks, AiModeNeedsRuntimeAndModel) {
+    // The real model is a pinned download that CI does not have: the mode is
+    // accepted, then fails before any work with a message that says what to do.
+    Scratch scratch;
+    Document document;
+    make_chunk(document, scratch, 32, 32, 40.0, {"a"});
+    try {
+        run_generate(document, {{"masking_mode", "ai"}});
+        GTEST_SKIP() << "ONNX Runtime and the u2net model are present; nothing to check";
+    } catch (const Error& error) {
+        const std::string message = error.what();
+        EXPECT_NE(message.find("masking_mode 'ai' is unavailable"), std::string::npos) << message;
+    }
+    EXPECT_THROW(run_generate(document, {{"masking_mode", "ai"}, {"ai_model", "no_such_model"}}),
+                 Error);
+}
+
 
 }  // namespace alphashape

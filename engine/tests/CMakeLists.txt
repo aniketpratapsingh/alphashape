@@ -101,6 +101,7 @@ add_executable(alphashape_tests
     test_mask_matching.cpp
     test_mask_consumers.cpp
     test_image_quality.cpp
+    test_defocus.cpp
     test_refine_markers.cpp
     test_track_markers.cpp
     test_board_detector.cpp
@@ -127,7 +128,8 @@ add_executable(alphashape_tests
 # WP-15.6: the ONNX Runtime wrapper tests (the library itself is dlopen'd, so they
 # build everywhere and skip the model test when it is absent).
 if(ALPHASHAPE_BUILD_ML)
-    target_sources(alphashape_tests PRIVATE test_onnx_session.cpp test_u2net.cpp)
+    target_sources(alphashape_tests PRIVATE test_onnx_session.cpp test_u2net.cpp
+                   test_generate_masks_ai.cpp)
 endif()
 
 # M12: the PROJ-backed CRS suites only exist when PROJ is enabled (the CMake

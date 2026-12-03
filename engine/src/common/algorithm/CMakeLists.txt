@@ -13,6 +13,7 @@ add_library(alphashape_algorithms STATIC
     photos/camera_groups.cpp
     photos/analyze_images_task.cpp
     photos/image_quality.cpp
+    photos/defocus.cpp
     photos/undistort_map.cpp
     photos/convert_images_task.cpp
     photos/reflectance.cpp
@@ -111,6 +112,7 @@ add_library(alphashape_algorithms STATIC
     ortho/texture_fill.cpp
     ortho/build_orthomosaic_task.cpp
     ortho/export_orthomosaic_task.cpp
+    mask/guided_filter.cpp
     ml/lightgbm_loader.cpp
     ml/gbdt_trainer.cpp
     point_cloud/features.cpp
@@ -168,7 +170,10 @@ if(ALPHASHAPE_BUILD_ML)
         ml/onnx_loader.cpp
         ml/onnx_session.cpp
         ml/u2net.cpp)
+    # WP-15.9: GenerateMasks' ai mode is compiled only where the session exists;
+    # without it the mode is still accepted and fails with a clear message.
     target_compile_definitions(alphashape_algorithms PRIVATE
+        ALPHASHAPE_HAVE_ML=1
         "ALPHASHAPE_ML_TOOLS_DIR=\"${PROJECT_SOURCE_DIR}/../tools/onnxruntime\"")
 endif()
 
