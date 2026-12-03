@@ -47,7 +47,7 @@ ReflectancePanel three_band_panel() {
 }
 
 /// A sheet: an upright tag with a flat panel of `dn` (RGB, +-`noise` levels of
-/// seeded noise) directly below its border square, as the detector expects.
+/// seeded noise) below its border square, past a white quiet zone.
 struct Sheet {
     Image image;
     test::AprilTagRender render;
@@ -258,11 +258,17 @@ TEST(ConvertImages, ReflectanceGainApplied) {
         return read_image((fs::path(dir) / "sheet.png").string());
     };
     const Image plain = convert((scene.dir / "plain").string(), false);
-    EXPECT_EQ(plain.at(150, 226, 0), 100);
     const Image calibrated = convert((scene.dir / "cal").string(), true);
-    EXPECT_NEAR(static_cast<double>(calibrated.at(150, 226, 0)), 255.0 * 0.62, 1.5);
-    EXPECT_NEAR(static_cast<double>(calibrated.at(150, 226, 1)), 255.0 * 0.48, 1.5);
-    EXPECT_NEAR(static_cast<double>(calibrated.at(150, 226, 2)), 255.0 * 0.32, 1.5);
+    // The panel carries +-3 levels of noise, so check each channel against the
+    // plain pixel scaled by its gain rather than against the noiseless value.
+    const std::array<double, 3> dn = {100.0, 80.0, 60.0};
+    for (std::size_t c = 0; c < 3; ++c) {
+        const int channel = static_cast<int>(c);
+        const double raw = static_cast<double>(plain.at(150, 226, channel));
+        EXPECT_NEAR(raw, dn[c], 3.0);
+        EXPECT_NEAR(static_cast<double>(calibrated.at(150, 226, channel)),
+                    255.0 * raw * gains[c], 1.0);
+    }
 }
 
 }  // namespace alphashape
