@@ -139,6 +139,15 @@ alphashape_add_python_test(python_data_model
 alphashape_add_python_test(python_masks ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_masks.py
     TIMEOUT 600)
 
+# WP-15.16: the machine-learning surface: ModelManager / Application.models (a
+# local file:// mirror, no network), classifyPoints / assignClass /
+# resetClassification with a hand-written LightGBM model, and the reflectance
+# panel wiring. The AI-mask case needs ONNX Runtime plus the verified u2net
+# model and skips with the reason when either is absent (the manager and
+# classifier need neither).
+alphashape_add_python_test(python_ml ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ml.py
+    TIMEOUT 600)
+
 # WP-13.18b: the film-normalised geometry properties on Sensor.
 alphashape_add_python_test(python_film ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_film.py)
 
