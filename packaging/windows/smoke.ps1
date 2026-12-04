@@ -376,6 +376,20 @@ try {
         Assert ($gpuText -notmatch 'disabled at build time') 'the GPU layer was compiled out'
     }
 
+    Step "Bundled ONNX Runtime loads from the install directory"
+    Get-ChildItem -LiteralPath (Join-Path $perUserDir 'bin') -Filter 'onnxruntime*' |
+        ForEach-Object { Write-Host "  installed: $($_.FullName) $($_.Length)" }
+    $mlStatus = Invoke-Captured $cli @('--ml-status')
+    $mlStatus.Output | ForEach-Object { Write-Host "  $_" }
+    if ($mlStatus.ExitCode -ne 0) {
+        $mlStatus.Errors | ForEach-Object { Write-Host "  $_" }
+        Fail ("alphashape-cli --ml-status exited $($mlStatus.ExitCode); ONNX Runtime was not found " +
+              'next to the installed program')
+    }
+    Assert ((($mlStatus.Output -join "`n")) -match 'onnxruntime 1\.18\.1') 'ONNX Runtime 1.18.1 was not reported'
+    Assert (Test-Path -LiteralPath (Join-Path $perUserDir 'bin\onnxruntime.dll')) 'bin\onnxruntime.dll is not installed'
+    Assert (Test-Path -LiteralPath (Join-Path $perUserDir 'python\onnxruntime.dll')) 'python\onnxruntime.dll is not installed'
+
     Step "CLI resolves PROJ data from a non-ASCII install path"
     $projInfo = Invoke-Captured $cli @('--proj-info')
     $projInfo.Output | ForEach-Object { Write-Host "  $_" }

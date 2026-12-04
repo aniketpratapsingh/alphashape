@@ -35,6 +35,12 @@ if [ -n "$fixtures" ] && [ -f "$fixtures/baseline.jpg" ]; then
     test -s /tmp/smoke.psx
 fi
 
+echo "== ONNX Runtime is bundled and found =="
+ls /usr/lib/alphashape/libonnxruntime.so.1.18.1
+alphashape-cli --ml-status | tee /tmp/ml.txt
+command grep -q '^onnxruntime 1\.18\.1' /tmp/ml.txt
+command grep -q '/usr/lib/alphashape/libonnxruntime' /tmp/ml.txt
+
 echo "== Python =="
 python3 -c "import alphashape, sys; print('alphashape from', alphashape.__file__, 'python', sys.version.split()[0])"
 

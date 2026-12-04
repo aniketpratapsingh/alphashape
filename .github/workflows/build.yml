@@ -185,12 +185,22 @@ jobs:
         if: always()
         run: ccache --show-stats || true
 
+      # Packages bundle ONNX Runtime 1.18.1 (CPU), pinned by SHA-256; the engine dlopens it from
+      # next to the program (onnx_loader.cpp). Only package builds download it.
+      - name: ONNX Runtime for the packages (pinned)
+        if: inputs.package
+        run: |
+          packaging/fetch-onnxruntime.sh linux "$RUNNER_TEMP/ort-pkg"
+          echo "ALPHASHAPE_BUNDLE_ORT=$RUNNER_TEMP/ort-pkg/libonnxruntime.so.1.18.1" >> "$GITHUB_ENV"
+
       - name: Package (tar.gz)
         if: inputs.package
         run: |
           name="alphashape-${{ inputs.version }}-linux-x86_64"
           mkdir -p "dist/$name"
           cp build/src/apps/cli/alphashape-cli "dist/$name/"
+          cp "$ALPHASHAPE_BUNDLE_ORT" "$RUNNER_TEMP/ort-pkg/ORT-LICENSE.txt" \
+             "$RUNNER_TEMP/ort-pkg/ORT-ThirdPartyNotices.txt" "dist/$name/"
           find build/python -maxdepth 2 -name 'alphashape*.so' -exec cp {} "dist/$name/" \;
           cp README.md LICENSE engine/LIMITATIONS.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
@@ -207,7 +217,8 @@ jobs:
         if: inputs.package
         run: |
           desktop-file-validate packaging/linux/org.alphashape.app.desktop
-          cmake -S engine -B build -DALPHASHAPE_BUNDLE_QT=ON -DALPHASHAPE_BUNDLE_PROJ_DATA=OFF
+          cmake -S engine -B build -DALPHASHAPE_BUNDLE_QT=ON -DALPHASHAPE_BUNDLE_PROJ_DATA=OFF \
+            "-DALPHASHAPE_BUNDLE_ORT=$ALPHASHAPE_BUNDLE_ORT"
           (cd build && cpack -G DEB)
           deb=$(ls build/alphashape_*_amd64.deb)
           cp "$deb" "dist/alphashape-${{ inputs.version }}-linux-amd64.deb"
@@ -220,7 +231,8 @@ jobs:
       - name: Package (AppImage)
         if: inputs.package
         run: |
-          cmake -S engine -B build -DALPHASHAPE_BUNDLE_QT=OFF -DALPHASHAPE_BUNDLE_PROJ_DATA=ON
+          cmake -S engine -B build -DALPHASHAPE_BUNDLE_QT=OFF -DALPHASHAPE_BUNDLE_PROJ_DATA=ON \
+            "-DALPHASHAPE_BUNDLE_ORT=$ALPHASHAPE_BUNDLE_ORT"
           packaging/linux/build-appimage.sh build "dist/alphashape-${{ inputs.version }}-linux-x86_64.AppImage"
           ls -lh dist
 
@@ -371,6 +383,8 @@ jobs:
       - name: Package (.app, .dmg)
         if: inputs.package
         run: |
+          packaging/fetch-onnxruntime.sh macos "$RUNNER_TEMP/ort-pkg"
+          export ALPHASHAPE_BUNDLE_ORT="$RUNNER_TEMP/ort-pkg/libonnxruntime.1.18.1.dylib"
           brew install librsvg
           export PATH="$QT_ROOT_DIR/bin:$PATH"
           packaging/macos/build-app.sh build dist/app
@@ -642,7 +656,11 @@ jobs:
             throw "pybind11's CMake package was not found at '$pybind11Dir'"
           }
           & $python -c "import sys; print('packaging with Python ' + sys.version.split()[0])"
+          bash packaging/fetch-onnxruntime.sh windows "$env:RUNNER_TEMP/ort-pkg"
+          if ($LASTEXITCODE -ne 0) { throw 'fetching ONNX Runtime failed' }
+          $ort = (Join-Path $env:RUNNER_TEMP 'ort-pkg/onnxruntime.dll') -replace '\\', '/'
           cmake -S engine -B build `
+            "-DALPHASHAPE_BUNDLE_ORT=$ort" `
             -DALPHASHAPE_BUILD_PYTHON=ON -DALPHASHAPE_BUILD_INSTALLER=ON `
             -DALPHASHAPE_GUI_EMBED_PYTHON=OFF `
             -DALPHASHAPE_PACKAGE_VERSION="${{ inputs.version }}" `

@@ -47,6 +47,17 @@ cp "$repo/README.md" "$repo/LICENSE" "$repo/engine/LIMITATIONS.md" \
    "$repo/packaging/licenses/BSD-2-Clause-apriltag.txt" "$contents/Resources/doc/"
 cp "$here/python-usage.txt" "$contents/Resources/python/README.txt"
 
+# ONNX Runtime (packaging/fetch-onnxruntime.sh macos <dir>): the engine dlopens it from
+# Contents/Frameworks, found from MacOS/ and from Resources/python/.
+: "${ALPHASHAPE_BUNDLE_ORT:?set ALPHASHAPE_BUNDLE_ORT to the libonnxruntime.*.dylib that packaging/fetch-onnxruntime.sh produced}"
+[ -f "$ALPHASHAPE_BUNDLE_ORT" ] || { echo "error: $ALPHASHAPE_BUNDLE_ORT is missing" >&2; exit 1; }
+ort_dir=$(dirname "$ALPHASHAPE_BUNDLE_ORT")
+ort_name=$(basename "$ALPHASHAPE_BUNDLE_ORT")
+cp "$ALPHASHAPE_BUNDLE_ORT" "$contents/Frameworks/$ort_name"
+chmod 755 "$contents/Frameworks/$ort_name"
+install_name_tool -id "@rpath/$ort_name" "$contents/Frameworks/$ort_name"
+cp "$ort_dir/ORT-LICENSE.txt" "$ort_dir/ORT-ThirdPartyNotices.txt" "$contents/Resources/doc/"
+
 echo "== PROJ data"
 # The engine finds Contents/Resources/share/proj from Contents/MacOS and from Resources/python.
 # Homebrew's proj keg carries the full world-wide proj-data collection (about 760 MB of grids).

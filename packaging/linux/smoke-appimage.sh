@@ -32,6 +32,11 @@ du -sh squashfs-root
 
 echo "== CLI (via the AppImage, no FUSE) =="
 "$img" --appimage-extract-and-run cli --list-tasks | tee tasks.txt
+echo "== ONNX Runtime is bundled and found =="
+ls squashfs-root/usr/lib/alphashape/libonnxruntime.so.1.18.1 || ls squashfs-root/usr/lib/libonnxruntime.so.1.18.1
+"$img" --appimage-extract-and-run cli --ml-status | tee ml.txt
+command grep -q '^onnxruntime 1\.18\.1' ml.txt
+command grep -q '/usr/lib/.*libonnxruntime\.so\.1\.18\.1' ml.txt
 test "$(wc -l < tasks.txt)" -gt 5
 if [ -n "$fixtures" ] && [ -f "$fixtures/baseline.jpg" ]; then
     "$img" --appimage-extract-and-run cli --new "$work/smoke.psx" --add-images "$fixtures/baseline.jpg"
