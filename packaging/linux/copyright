@@ -65,3 +65,12 @@ License: BSD-2-Clause
  https://github.com/AprilRobotics/apriltag. The detector and decoder are
  alphashape's original code. The full text also ships as
  share/doc/alphashape/BSD-2-Clause-apriltag.txt.
+
+Files: usr/lib/alphashape/python/*
+Copyright: 2001-2024 Python Software Foundation. All rights reserved.
+License: PSF-2.0
+ The private CPython 3.12 runtime (python-build-standalone) used by the GUI console and scripts.
+ It is licensed under the Python Software Foundation License Version 2; the full text ships
+ with it as usr/lib/alphashape/python/lib/python3.12/LICENSE.txt. The runtime also carries
+ statically linked OpenSSL (Apache-2.0), SQLite (public domain), zlib, libffi, expat and
+ other libraries under permissive licences; their notices are in the same LICENSE.txt tree.
