@@ -54,6 +54,178 @@ All notable changes to alphashape are recorded here. The format follows
   `Chunk.analyzeImages(cameras=None)`, in the Workflow menu, and as a tooltip
   line in the Photos pane.
 
+- **AI and defocus mask modes.** `GenerateMasks` now accepts `masking_mode=ai`
+  (U2-Net saliency thresholded at `ai_threshold`, edges snapped to the photo with a
+  guided filter of radius 2) and `masking_mode=defocus` (difference-of-Gaussians
+  energy over local contrast, guided-filter smoothed, thresholded against the median
+  with `blur_threshold`, small regions removed). AI mode needs ONNX Runtime and the
+  downloaded, licence-accepted model, and otherwise fails up front with a message
+  that names what is missing. The new `guided_filter` and `refine_edges` helpers are
+  our own O(N) implementation after He, Sun and Tang (ECCV 2010).
+
+- **ExportMasks.** New task, `chunk.exportMasks()` and a Photos pane
+  "Export masks..." entry that write each camera's mask as a lossless 8-bit
+  image (png, tif or bmp; 255 used, 0 masked, the invert flag applied). File
+  names follow GenerateMasks' file mode, so an export followed by an import is
+  an exact round trip.
+
+- **Mask generation (`GenerateMasks`).** Builds per-camera masks from a photo's
+  alpha channel (`alpha`), a mask file per photo (`file`, with `{filename}`,
+  `{camera_label}` and `{index}` in the template, bilinear resample, threshold
+  128), the backdrop colour (`background`, corner median or a given colour, with
+  a Euclidean `tolerance`) or the silhouette and depth band of a model
+  (`model`). `operation` replaces, unions, intersects or subtracts from the
+  existing masks and `fix_coverage` closes small holes. Adds the alpha-preserving
+  `read_image_rgba` decode, a perspective z-buffer (`render_depth` and
+  `render_mask`) and a Workflow menu entry. The `ai` and `defocus` modes are not
+  available yet.
+
+- **Accessibility, keyboard map and focus order in the GUI (WP-14.23).** Every dock, pane,
+  tab bar, table, list, tree, button, text field and the status strip's job pill now has an
+  accessible name, and the 3-D viewport reports the Canvas role with a description of its
+  projection and keys. The dock title bars' close buttons are named "Toggle <Pane>". Tab walks
+  menu bar, Workspace, centre view, Photos / Log / Console, Properties / Reference and the status
+  strip in that order; F6 and Shift+F6 jump between panes and Ctrl+Tab / Ctrl+Shift+Tab switch the
+  centre tabs (Control+Tab on macOS). Job state changes (queued, running, succeeded, cancelled,
+  failed with its reason) are announced to screen readers through the job pill. A token test
+  checks that every text/background pair of the style sheet reaches the WCAG 2.1 AA contrast of
+  4.5:1 in both themes and all three accent variants, and `engine/docs/gui-keyboard-map.md`
+  lists every shortcut, kept true by a test.
+
+- **Mask tools in the Photo view.** A tools panel offers a rectangle, intelligent scissors
+  (a live wire over the image gradient, double-click closes), a paint brush (size 2-200 px,
+  hardness) and a magic wand (tolerance, contiguous or not). Shift adds to the masked region,
+  Alt subtracts, Esc drops the pending shape and `[` / `]` resize the brush. A gesture edits a
+  full-resolution working copy of the mask and commits one undoable command, so a stroke is one
+  undo step; the masked region is shown as a hatched overlay.
+- **Photo display brightness and contrast.** Two sliders in the Photo view change how a photo is
+  shown (never the file or the pipeline input) and are kept in the camera's metadata.
+- **Masks mode in the Photos pane.** A toggle draws every photo's mask and coverage badge, the list
+  can be sorted by mask coverage or quality, "Low quality only" keeps the photos ranked below the
+  25th percentile (which also carry a "low quality" badge), and the context menu gained Generate
+  masks, Import masks, Invert masks and Reset masks.
+- **Generate Masks dialog** explains the chosen mode and previews the result on the first three
+  photos (two-second budget). Convert Images, Locate Reflectance Panels and Calibrate Reflectance
+  are in the Tools menu.
+- **Models page in Preferences**: status, size and licence of every machine-learning model with
+  Download (after accepting its licence), Remove and Verify, and a progress bar.
+
+- **Preferences, shortcuts, help, crash dialog and translations in the GUI (WP-14.20).**
+  Edit > Preferences now has six tabs (General, GPU, Network, Appearance, Navigation,
+  Advanced): language, theme, recent-projects count and undo depth; a per-device GPU
+  switch that sets the device mask the GPU layer honours (`gpu::set_device_mask`); font
+  scale and icon size; mouse bindings and wheel step; log level, undo scratch directory,
+  Vulkan validation and an extra Python path. A damaged settings file starts with
+  defaults. Edit > Keyboard Shortcuts lists every command with its default, lets you
+  rebind or unbind it and shows conflicts without resolving them. Tools > Run Script
+  hands a `.py` file to the console, Help > Contents (F1) opens the bundled docs, and an
+  exception that escapes the event loop writes `~/.alphashape/logs/crash-<time>.log` and
+  offers Open Log, Restart or Quit (nothing is sent anywhere). Translations load from
+  `alphashape_<locale>.qm` catalogues; the built-in pseudo-locale `qps-ploc` needs none.
+  `UndoStack::set_max_depth` makes the undo depth configurable.
+
+- **Mask invariant test and Python mask views.** `Masks.AffectsPointCloud` runs
+  AddPhotos, GenerateMasks, MatchPhotos, AlignCameras, BuildDepthMaps and
+  BuildPointCloud and checks the fused cloud back-projects outside every mask.
+  `Chunk.masks` and `Camera.mask` now return `MaskView` objects (width, height,
+  coverage, source, `data` as bytes, `image(as_list=False)`), and the chunk gains
+  `generateMasks`, `invertMasks` and `resetMasks`.
+
+- **Masks in depth maps.** `BuildDepthMaps` gains `apply_masks` (default on)
+  and `filter_mask` (default off). A masked reference pixel gets no depth
+  (depth -1, cost 2.0); masked samples, in the reference window or on a
+  neighbour, leave the matching cost, which is normalised by the samples that
+  remain; `filter_mask` also drops a pixel when at least half of the samples
+  supporting it were masked. The GPU PatchMatch kernels take the mask as a
+  packed one-byte-per-pixel buffer and follow the same path as the CPU. Depth
+  maps built with masks get their own reuse fingerprint, so editing a mask
+  rebuilds the affected maps. New `mask::depth_mask_removal` is the meshing
+  hook that drops a camera's depth samples for voxels seen through masked
+  pixels.
+
+- **Model manager and `DownloadModels` task.** Machine-learning models are
+  fetched on first use instead of shipped. A bundled index
+  (`ml/model_index.json`) pins each model's size, SHA-256, download URL and
+  licence. The manager keeps verified files in the per-user model directory
+  (`ALPHASHAPE_MODEL_DIR` or the `model_dir` argument override it), resumes an
+  interrupted download with an HTTP `Range` request, checks size and SHA-256 on
+  every load, and deletes a file that fails with `File integrity is broken`
+  plus both digests. A model can be used only after its licence has been
+  accepted (recorded per model and digest; a changed digest asks again).
+  `DownloadModels` (`models`, `accept_licence`, `model_dir`, `url_base`) runs
+  this with progress. The engine has no TLS client yet, so `https://` downloads
+  report that clearly and name the file to place by hand; `http://`, `file://`
+  mirrors and `url_base` work. The `u2net` entry carries a placeholder digest
+  until its mirror release is published, so it is refused until then.
+
+- **ONNX Runtime loader and session wrapper.** The groundwork for the optional
+  AI features. The engine opens ONNX Runtime at run time (it is never linked
+  and no release package carries it), picks API version 16 to 18, and exposes
+  `OnnxLoader` (availability and the reason it is missing) and `OnnxSession`
+  (a model loaded from memory, its input and output shapes, and `run`). A
+  missing or unusable library is reported as `onnx: ...` rather than a crash.
+  Point `ALPHASHAPE_ORT_LIB` at the shared library to enable it; see
+  `tools/build_onnxruntime.sh` for building one. New CMake option
+  `ALPHASHAPE_BUILD_ML` (on by default). ONNX Runtime is MIT licensed
+  (Microsoft); the interface declarations in `ort_api.hpp` carry its notice.
+
+- **Point classification groundwork.** Multi-scale geometric features for
+  point clouds (normal, linearity, planarity and sphericity at six scales, 24
+  values per point), a gradient-boosted tree classifier over the 18 point
+  classes, `classify_cloud` with a confidence gate that leaves uncertain points
+  unclassified, and the shared `assign_class` helper. The classifier reads and
+  writes LightGBM's text model format with the engine's own parser and
+  evaluator, so no LightGBM library is needed to run it; models trained with
+  LightGBM load too. An offline `train_classifier` tool trains a model from
+  classified LAS files and reports holdout accuracy and mean IoU. Also adds the
+  engine's shared k-d tree (`base/algorithm/kdtree.hpp`) and the `PointClass`
+  enum.
+
+- **Python console and scripting in the GUI (WP-14.19).** A Console dock (tabbed
+  beside Log) holds a Python prompt on an interpreter embedded in
+  `alphashape-gui`: it starts on first use, shares its `__main__` namespace with
+  scripts, continues unfinished blocks, prints tracebacks without ending the
+  session, recalls history with Up/Down and shows engine log lines as they are
+  written. `alphashape.application()` returns the new `Application` object
+  (`version`, `gui_running`, `document`, `chunk`, `busy`, `enqueue_task(name,
+  **params)`, `wait_idle()`); the GUI-only members raise `alphashape.Error` when
+  no GUI is running. `alphashape-gui -r script.py` runs a script without a
+  window (exit status 0, or 1 when it raised) and `--gui -r script.py` runs it in
+  the console of the open window. A build without Python (or without an
+  embeddable interpreter, or on Windows for now) shows the Python tab disabled
+  with the reason.
+
+- **Python surface for the M15 features.** `alphashape.ModelManager` (list, entry, status,
+  licence accept/revoke, download from a mirror or `file://` directory, remove) and
+  `alphashape.application().models` / `.modelManager`; `Chunk.locateReflectancePanels` and
+  `Chunk.calibrateReflectance`; `Chunk.assignClass`, `resetClassification` and
+  `classifyPoints` (LightGBM text model) with `point_cloud["classes"]`. New `python_ml` test
+  and extra `python_masks` cases; the M15 limitations are recorded in `LIMITATIONS.md`.
+
+- **Reflectance panels and calibration (`LocateReflectancePanels`,
+  `CalibrateReflectance`).** Finds the reference sheet's AprilTag in each photo
+  and measures the grey panel printed below it (median DN per channel, 30 px
+  inside the border), then derives a per-camera, per-channel gain from the
+  panel's CSV calibration (`reflectance = (DN - black) * R_panel / (DN_panel -
+  black)`). Gains live in camera meta (`calibrate/reflectance_gain`), so the
+  project format is unchanged, and `ConvertImages` with `calibrate_colors`
+  applies them. Panel CSV load and save are included; `sun_sensor` is refused
+  with a clear message (it needs M23).
+
+- **U2-Net saliency (`ml::saliency`).** Preprocessing (bilinear resize with
+  half-pixel centres, ImageNet mean/std, NCHW), inference through the ONNX
+  session, and post-processing (a sigmoid applied once when the model emits
+  logits, bilinear resize back to the photo size) for the AI background mask.
+  The pure steps are exposed and unit-tested; the held-out IoU test skips until
+  ONNX Runtime, the model and the held-out set are present.
+
+### Changed
+
+- **Changelog fragments.** Pull requests now add a file under `changelog.d/`
+  instead of editing `CHANGELOG.md`; `tools/release/assemble_changelog.py` folds
+  them into `## [Unreleased]` at release time, so open PRs no longer conflict on
+  the changelog.
+
 ### Fixed
 
 - **ConvertImages undistortion no longer leaves black slivers.** The focal
