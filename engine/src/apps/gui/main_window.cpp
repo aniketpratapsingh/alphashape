@@ -30,6 +30,7 @@
 #include <QUrl>
 #include <QWidget>
 
+#include "apps/gui/accessibility.hpp"
 #include "apps/gui/app.hpp"
 #include "apps/gui/drop_paths.hpp"
 #include "apps/gui/export_controller.hpp"
@@ -95,6 +96,7 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
       update_checker_(std::make_unique<UpdateChecker>(
           app.settings(), std::make_unique<NetworkUpdateSource>())) {
     setObjectName(QStringLiteral("mainWindow"));
+    AccessibilityController::install_interfaces();
 
     unsaved_handler_ = [this](const QString& name) {
         QMessageBox box(QMessageBox::Warning, tr("Unsaved changes"),
@@ -250,6 +252,10 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
             [this]() { update_marker_actions(); });
     update_job_ui();
     update_marker_actions();
+
+    // Names, tab order, F6 / Ctrl+Tab and job announcements. Last, so every widget it names
+    // already exists.
+    accessibility_ = new AccessibilityController(*this, app_);
 
     // A silent check a few seconds after startup. It never interrupts a job and
     // only posts a status-strip notice; the throttle and opt-out are applied in
