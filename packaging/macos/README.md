@@ -46,7 +46,7 @@ packaging run, so a regression shows up in the job log.
 ```
 alphashape.app/Contents/
   MacOS/alphashape-gui, alphashape-cli
-  Frameworks/                 Qt 6.8 (macdeployqt), Ceres, PROJ, glog, gflags, jpeg, png, tiff, libomp,
+  Frameworks/                 Qt 6.8 (macdeployqt), Ceres, PROJ, glog, gflags, jpeg, png, tiff, libomp, ONNX Runtime 1.18.1,
                               libvulkan.1.dylib (Vulkan loader), libMoltenVK.dylib
   PlugIns/                    Qt plugins (macdeployqt) plus platforms/libqoffscreen.dylib (and
                               libqminimal.dylib when the Qt kit has it) for headless runs

@@ -60,6 +60,11 @@ echo "== CLI"
 "$cli" --list-tasks | tee "$work/tasks.txt"
 grep -q '^AddPhotos' "$work/tasks.txt"
 
+echo "== ONNX Runtime comes from the bundle"
+"$cli" --ml-status | tee "$work/ml.txt"
+grep -q '^onnxruntime 1\.18\.1' "$work/ml.txt"
+grep -q "alphashape.app/Contents/Frameworks/libonnxruntime" "$work/ml.txt"
+
 echo "== PROJ data comes from the bundle"
 "$cli" --proj-info | tee "$work/proj.txt"
 grep -q "alphashape.app/Contents/Resources/share/proj/proj.db" "$work/proj.txt"

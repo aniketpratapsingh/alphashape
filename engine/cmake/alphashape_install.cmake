@@ -4,6 +4,7 @@
 # Layout (CMAKE_INSTALL_PREFIX=/usr for the .deb):
 #   bin/alphashape-cli, bin/alphashape-gui
 #   lib/python3/dist-packages/alphashape*.so      Debian's system-Python module directory
+#   lib/alphashape/libonnxruntime.so.*            ONNX Runtime (ALPHASHAPE_BUNDLE_ORT)
 #   lib/alphashape/qt/{lib,plugins}               private Qt 6.8 (ALPHASHAPE_BUNDLE_QT, .deb only)
 #   share/applications, share/icons, share/metainfo
 #   share/doc/alphashape                          README, licences, limitations
@@ -62,6 +63,20 @@ install(FILES ${ALPHASHAPE_REPO_ROOT}/README.md ${ALPHASHAPE_REPO_ROOT}/LICENSE
 install(FILES ${ALPHASHAPE_PACKAGING_DIR}/copyright
               ${ALPHASHAPE_PACKAGING_DIR}/../licenses/BSD-2-Clause-apriltag.txt
         DESTINATION ${CMAKE_INSTALL_DOCDIR} COMPONENT runtime)
+
+# ---- ONNX Runtime (packaging/fetch-onnxruntime.sh) -----------------------------------------------
+# The engine dlopens it (onnx_loader.cpp). lib/alphashape is found from bin/ and from the Python
+# module's lib/python3/dist-packages directory; the licence texts sit with the other licences.
+set(ALPHASHAPE_BUNDLE_ORT "" CACHE FILEPATH "ONNX Runtime library to install (empty: none)")
+if(ALPHASHAPE_BUNDLE_ORT)
+    if(NOT EXISTS "${ALPHASHAPE_BUNDLE_ORT}")
+        message(FATAL_ERROR "ALPHASHAPE_BUNDLE_ORT: ${ALPHASHAPE_BUNDLE_ORT} does not exist")
+    endif()
+    get_filename_component(_ort_dir "${ALPHASHAPE_BUNDLE_ORT}" DIRECTORY)
+    install(FILES "${ALPHASHAPE_BUNDLE_ORT}" DESTINATION lib/alphashape COMPONENT runtime)
+    install(FILES "${_ort_dir}/ORT-LICENSE.txt" "${_ort_dir}/ORT-ThirdPartyNotices.txt"
+            DESTINATION ${CMAKE_INSTALL_DOCDIR} COMPONENT runtime)
+endif()
 
 # ---- PROJ data (packages that cannot rely on the distribution's proj-data) -------------------------
 if(ALPHASHAPE_BUNDLE_PROJ_DATA)
