@@ -57,7 +57,7 @@ if [ -n "${PYTHON_RUNTIME_SRC:-}" ]; then
         --exclude=test --exclude=tests --exclude=idlelib --exclude=tkinter --exclude=turtledemo \
         --exclude=ensurepip --exclude=pip --exclude='pip-*' --exclude=__pycache__ \
         --exclude='config-*' --exclude=include --exclude=pkgconfig --exclude=share --exclude=bin \
-        --exclude='*.a' --exclude='_tkinter*' --exclude='tcl*' --exclude='tk*' --exclude='itcl*' \
+        --exclude='*.a' --exclude='_tkinter*' --exclude='tcl*' --exclude='tk*' --exclude='libtcl*' --exclude='libtk*' --exclude='itcl*' \
         --exclude='libpython*' --exclude='*.pdb' \
         "$PYTHON_RUNTIME_SRC/" "$runtime/"
     cp -L "$PYTHON_RUNTIME_SRC/lib/libpython3.12.dylib" "$contents/Frameworks/libpython3.12.dylib"
@@ -80,6 +80,17 @@ echo "== icon, documentation"
 cp "$repo/README.md" "$repo/LICENSE" "$repo/engine/LIMITATIONS.md" \
    "$repo/packaging/licenses/BSD-2-Clause-apriltag.txt" "$contents/Resources/doc/"
 cp "$here/python-usage.txt" "$contents/Resources/python/README.txt"
+
+# ONNX Runtime (packaging/fetch-onnxruntime.sh macos <dir>): the engine dlopens it from
+# Contents/Frameworks, found from MacOS/ and from Resources/python/.
+: "${ALPHASHAPE_BUNDLE_ORT:?set ALPHASHAPE_BUNDLE_ORT to the libonnxruntime.*.dylib that packaging/fetch-onnxruntime.sh produced}"
+[ -f "$ALPHASHAPE_BUNDLE_ORT" ] || { echo "error: $ALPHASHAPE_BUNDLE_ORT is missing" >&2; exit 1; }
+ort_dir=$(dirname "$ALPHASHAPE_BUNDLE_ORT")
+ort_name=$(basename "$ALPHASHAPE_BUNDLE_ORT")
+cp "$ALPHASHAPE_BUNDLE_ORT" "$contents/Frameworks/$ort_name"
+chmod 755 "$contents/Frameworks/$ort_name"
+install_name_tool -id "@rpath/$ort_name" "$contents/Frameworks/$ort_name"
+cp "$ort_dir/ORT-LICENSE.txt" "$ort_dir/ORT-ThirdPartyNotices.txt" "$contents/Resources/doc/"
 
 echo "== PROJ data"
 # The engine finds Contents/Resources/share/proj from Contents/MacOS and from Resources/python.

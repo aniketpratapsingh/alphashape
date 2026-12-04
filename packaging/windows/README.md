@@ -26,7 +26,7 @@ padded to the four fields `VIProductVersion` requires.
 ```
 bin\alphashape.exe             GUI (windeployqt's Qt DLLs and plugins beside it)
 bin\alphashape-cli.exe         command line
-bin\*.dll                      vcpkg runtime, VC++ runtime, libomp, Qt
+bin\*.dll                      vcpkg runtime, VC++ runtime, libomp, Qt, ONNX Runtime 1.18.1
 bin\platforms\qwindows.dll     the Windows platform plugin
 bin\platforms\qoffscreen.dll   headless runs (--offscreen-smoke, CI, services)
 python\alphashape.cp3XX-win_amd64.pyd   Python module, with the same DLLs

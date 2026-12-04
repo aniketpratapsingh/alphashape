@@ -55,6 +55,12 @@ public:
     /// Candidate library paths in search order (exposed for diagnostics and tests).
     static std::vector<std::string> candidate_paths();
 
+    /// Directories where an installed package keeps its private copy of the
+    /// runtime, relative to `image_dir` (the directory of the executable or
+    /// Python module that contains the loader), in search order. Pure: no
+    /// file system access.
+    static std::vector<std::string> bundled_directories(const std::string& image_dir);
+
 private:
     OnnxLoader();
     void open_library();

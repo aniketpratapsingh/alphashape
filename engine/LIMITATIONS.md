@@ -1718,6 +1718,9 @@ close-out (WP-12.12). The engine guide is
 
 ## M15 — close-out (WP-15.16)
 
+- **Packages bundle ONNX Runtime 1.18.1 (CPU only).** The engine finds the copy shipped next
+  to the program. A build from source finds ONNX Runtime through `ALPHASHAPE_ORT_LIB` or the
+  system library paths. The `alphashape-cli --ml-status` command reports which file was loaded.
 - **AI masking is U2-Net only.** Other architectures are not wired in. Any ONNX
   model with a single 3-channel input and a single saliency output works once it is added to
   the model index.

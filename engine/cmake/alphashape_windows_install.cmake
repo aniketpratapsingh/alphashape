@@ -264,6 +264,23 @@ if(ALPHASHAPE_BUILD_PYTHON AND TARGET alphashape_python)
     endif()
 endif()
 
+# ---- ONNX Runtime (packaging/fetch-onnxruntime.sh) ----------------------------------------------
+# The loader looks in its own image's directory, so the DLL sits in bin and beside the module.
+set(ALPHASHAPE_BUNDLE_ORT "" CACHE FILEPATH "onnxruntime.dll to install (empty: none)")
+if(ALPHASHAPE_BUNDLE_ORT)
+    if(NOT EXISTS "${ALPHASHAPE_BUNDLE_ORT}")
+        message(FATAL_ERROR "ALPHASHAPE_BUNDLE_ORT: ${ALPHASHAPE_BUNDLE_ORT} does not exist")
+    endif()
+    get_filename_component(_ort_dir "${ALPHASHAPE_BUNDLE_ORT}" DIRECTORY)
+    install(FILES "${ALPHASHAPE_BUNDLE_ORT}" DESTINATION bin COMPONENT core)
+    if(ALPHASHAPE_BUILD_PYTHON AND TARGET alphashape_python)
+        install(FILES "${ALPHASHAPE_BUNDLE_ORT}"
+                DESTINATION ${ALPHASHAPE_WINDOWS_PYTHON_DIR} COMPONENT python)
+    endif()
+    install(FILES "${_ort_dir}/ORT-LICENSE.txt" "${_ort_dir}/ORT-ThirdPartyNotices.txt"
+            DESTINATION LICENSES/third-party COMPONENT core)
+endif()
+
 # ---- Qt (windeployqt, at install time) ---------------------------------------------------------
 # Running windeployqt inside the install tree rather than in the build tree is
 # what makes CPack package its output: CPack stages the install, then builds the

@@ -7,6 +7,8 @@
 #include <system_error>
 
 #include "base/platform/dynamic_library.hpp"
+#include "base/platform/env.hpp"
+#include "base/platform/paths.hpp"
 
 #ifndef ALPHASHAPE_ML_TOOLS_DIR
 #define ALPHASHAPE_ML_TOOLS_DIR ""
@@ -49,14 +51,14 @@ void collect_in_directory(const fs::path& dir, std::vector<std::string>& out) {
     std::vector<std::string> found;
     for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
+        const std::string name = platform::path_to_utf8(it->path().filename());
         if (!starts_with(name, kLibraryPrefix) || !ends_with(name, kLibrarySuffix)) {
             continue;
         }
         if (name.find("providers") != std::string::npos) {
             continue;
         }
-        found.push_back(it->path().string());
+        found.push_back(platform::path_to_utf8(it->path()));
     }
     std::sort(found.begin(), found.end(), std::greater<>());
     out.insert(out.end(), found.begin(), found.end());
@@ -99,12 +101,49 @@ OnnxLoader::~OnnxLoader() {
     library_.reset();
 }
 
+std::vector<std::string> OnnxLoader::bundled_directories(const std::string& image_dir) {
+    std::vector<std::string> out;
+    if (image_dir.empty()) {
+        return out;
+    }
+    const fs::path base = platform::path_from_utf8(image_dir);
+    // d/ (Windows, flat installs), macOS Frameworks from MacOS/ and from
+    // Resources/python/, bin/../lib, Debian's lib/python3/dist-packages ->
+    // lib/alphashape, and an onnxruntime subdirectory.
+    for (const char* rel : {"", "../Frameworks", "../../Frameworks", "../lib", "../lib/alphashape",
+                            "../../alphashape", "onnxruntime"}) {
+        fs::path dir = (base / rel).lexically_normal();
+        if (!dir.has_filename()) {
+            dir = dir.parent_path();  // "d/" -> "d": no trailing separator
+        }
+        out.push_back(platform::path_to_utf8(dir));
+    }
+    return out;
+}
+
 std::vector<std::string> OnnxLoader::candidate_paths() {
     std::vector<std::string> out;
     const std::string override_path = env_override();
     if (!override_path.empty()) {
         out.push_back(override_path);
         return out;
+    }
+    // The copy shipped with the package, next to the image holding this code. dladdr names the
+    // main executable as it was invoked (possibly just "alphashape-cli"), so a relative answer
+    // falls back to the executable's own absolute path.
+    {
+        std::string image = platform::module_path(reinterpret_cast<const void*>(&env_override));
+        if (image.empty() || !platform::path_from_utf8(image).is_absolute()) {
+            image = platform::executable_path();
+        }
+        if (!image.empty()) {
+            std::error_code canonical_ec;
+            const fs::path real = fs::weakly_canonical(platform::path_from_utf8(image), canonical_ec);
+            const fs::path dir = (canonical_ec ? platform::path_from_utf8(image) : real).parent_path();
+            for (const std::string& candidate : bundled_directories(platform::path_to_utf8(dir))) {
+                collect_in_directory(platform::path_from_utf8(candidate), out);
+            }
+        }
     }
 #if defined(_WIN32)
     // A bare name loads from System32 only (see platform::DynamicLibrary); the

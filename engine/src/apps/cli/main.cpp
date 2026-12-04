@@ -19,6 +19,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -28,6 +29,7 @@
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/markers/marker_sheet.hpp"
+#include "common/algorithm/ml/onnx_loader.hpp"
 #include "common/core/document.hpp"
 #include "common/io/project_io.hpp"
 #include "common/tasks/params.hpp"
@@ -43,6 +45,7 @@ constexpr const char* kUsage =
     "  alphashape-cli --list-tasks\n"
     "  alphashape-cli --gpu-info\n"
     "  alphashape-cli --proj-info\n"
+    "  alphashape-cli --ml-status\n"
     "  alphashape-cli --list-params <Task>\n"
     "  alphashape-cli --project <file.psx> --task <Task> [--set key=value ...]\n"
     "      [--save-layout dir|psz] [--chunks <id,id,...>] [--python-path <dir>]\n"
@@ -107,6 +110,7 @@ struct Options {
     bool list_tasks = false;
     bool gpu_info = false;
     bool proj_info = false;
+    bool ml_status = false;
     bool has_list_params = false;
     std::string list_params;
     bool has_project = false;
@@ -215,6 +219,8 @@ Options parse_args(int argc, char** argv) {
             opts.gpu_info = true;
         } else if (arg == "--proj-info") {
             opts.proj_info = true;
+        } else if (arg == "--ml-status") {
+            opts.ml_status = true;
         } else if (arg == "--list-params") {
             opts.has_list_params = true;
             opts.list_params = take_value();
@@ -320,6 +326,22 @@ int run_proj_info() {
     std::printf("proj database: %s\n",
                 alphashape::platform::path_to_utf8(info.database_path).c_str());
     return info.database_path.empty() ? 1 : 0;
+}
+
+/// Prints whether ONNX Runtime was found (and which file) or why not. Exit 1 when it is missing,
+/// so an installed package can prove the bundled copy is picked up.
+int run_ml_status() {
+    const std::shared_ptr<alphashape::ml::OnnxLoader> loader = alphashape::ml::OnnxLoader::shared();
+    if (!loader->available()) {
+        std::printf("onnxruntime: unavailable\n%s\n", loader->unavailable_reason().c_str());
+        return 1;
+    }
+    std::printf("onnxruntime %s\nonnxruntime library: %s\n", loader->version_string().c_str(),
+                loader->library_path().c_str());
+    for (const std::string& candidate : alphashape::ml::OnnxLoader::candidate_paths()) {
+        std::printf("  candidate: %s\n", candidate.c_str());
+    }
+    return 0;
 }
 
 int run_list_params(const std::string& task_name) {
@@ -459,7 +481,7 @@ int dispatch(const Options& opts) {
     }
 
     // Exactly one primary mode may be selected; mixing them is a usage error.
-    const int modes = (opts.list_tasks ? 1 : 0) + (opts.gpu_info ? 1 : 0) + (opts.proj_info ? 1 : 0) + (opts.has_list_params ? 1 : 0) +
+    const int modes = (opts.list_tasks ? 1 : 0) + (opts.gpu_info ? 1 : 0) + (opts.proj_info ? 1 : 0) + (opts.ml_status ? 1 : 0) + (opts.has_list_params ? 1 : 0) +
                       (opts.has_new ? 1 : 0) + (opts.has_project ? 1 : 0) +
                       (opts.has_make_sheet ? 1 : 0);
     if (modes > 1) {
@@ -475,6 +497,7 @@ int dispatch(const Options& opts) {
     if (opts.list_tasks) return run_list_tasks();
     if (opts.gpu_info) return run_gpu_info();
     if (opts.proj_info) return run_proj_info();
+    if (opts.ml_status) return run_ml_status();
     if (opts.has_list_params) return run_list_params(opts.list_params);
     if (opts.has_new) {
         return run_new(opts.new_project, opts.images, opts.save_layout, opts.chunk_ids);

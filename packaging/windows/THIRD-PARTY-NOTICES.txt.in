@@ -76,6 +76,13 @@ zlib: zlib licence; libtiff: libtiff licence.
   https://libtiff.gitlab.io/libtiff/
 
 
+ONNX Runtime
+------------
+Copyright (c) Microsoft Corporation. License: MIT; the full text and the notices of its own
+dependencies are LICENSES\third-party\ORT-LICENSE.txt and ORT-ThirdPartyNotices.txt.
+  https://onnxruntime.ai/
+
+
 LLVM libomp
 -----------
 Copyright (C) the LLVM Project. License: Apache-2.0 with the LLVM exception.

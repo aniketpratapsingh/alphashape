@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <optional>
 #include <random>
 #include <string>
@@ -168,6 +169,26 @@ TEST(OnnxSession, UnavailableIsGraceful) {
     } catch (const ValueError& error) {
         EXPECT_EQ(std::string(error.what()).rfind("onnx: ", 0), 0U) << error.what();
     }
+}
+
+TEST(OnnxSession, BundledDirectoriesAreRelativeToTheImage) {
+    namespace fs = std::filesystem;
+    const fs::path base = fs::path("pkg") / "Contents" / "MacOS";
+    const std::vector<std::string> dirs = ml::OnnxLoader::bundled_directories(base.string());
+    const std::vector<fs::path> expected = {
+        base,
+        fs::path("pkg") / "Contents" / "Frameworks",
+        fs::path("pkg") / "Frameworks",
+        fs::path("pkg") / "Contents" / "lib",
+        fs::path("pkg") / "Contents" / "lib" / "alphashape",
+        fs::path("pkg") / "alphashape",
+        base / "onnxruntime",
+    };
+    ASSERT_EQ(dirs.size(), expected.size());
+    for (std::size_t i = 0; i < dirs.size(); ++i) {
+        EXPECT_EQ(fs::path(dirs[i]).lexically_normal(), expected[i].lexically_normal()) << i;
+    }
+    EXPECT_TRUE(ml::OnnxLoader::bundled_directories("").empty());
 }
 
 TEST(OnnxSession, LoadsTinyModel) {
