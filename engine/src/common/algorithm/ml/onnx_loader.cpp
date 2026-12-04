@@ -51,14 +51,14 @@ void collect_in_directory(const fs::path& dir, std::vector<std::string>& out) {
     std::vector<std::string> found;
     for (fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
          !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
+        const std::string name = platform::path_to_utf8(it->path().filename());
         if (!starts_with(name, kLibraryPrefix) || !ends_with(name, kLibrarySuffix)) {
             continue;
         }
         if (name.find("providers") != std::string::npos) {
             continue;
         }
-        found.push_back(it->path().string());
+        found.push_back(platform::path_to_utf8(it->path()));
     }
     std::sort(found.begin(), found.end(), std::greater<>());
     out.insert(out.end(), found.begin(), found.end());
