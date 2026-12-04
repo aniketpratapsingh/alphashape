@@ -124,13 +124,20 @@ std::vector<std::string> OnnxLoader::candidate_paths() {
         out.push_back(override_path);
         return out;
     }
-    // The copy shipped with the package, next to the image holding this code.
+    // The copy shipped with the package, next to the image holding this code. dladdr names the
+    // main executable as it was invoked (possibly just "alphashape-cli"), so a relative answer
+    // falls back to the executable's own absolute path.
     {
-        const std::string image = platform::module_path(reinterpret_cast<const void*>(&env_override));
+        std::string image = platform::module_path(reinterpret_cast<const void*>(&env_override));
+        if (image.empty() || !platform::path_from_utf8(image).is_absolute()) {
+            image = platform::executable_path();
+        }
         if (!image.empty()) {
-            for (const std::string& dir : bundled_directories(
-                     platform::path_to_utf8(platform::path_from_utf8(image).parent_path()))) {
-                collect_in_directory(platform::path_from_utf8(dir), out);
+            std::error_code canonical_ec;
+            const fs::path real = fs::weakly_canonical(platform::path_from_utf8(image), canonical_ec);
+            const fs::path dir = (canonical_ec ? platform::path_from_utf8(image) : real).parent_path();
+            for (const std::string& candidate : bundled_directories(platform::path_to_utf8(dir))) {
+                collect_in_directory(platform::path_from_utf8(candidate), out);
             }
         }
     }
