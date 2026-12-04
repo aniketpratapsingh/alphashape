@@ -420,6 +420,24 @@ try {
     if ($smoke.ExitCode -ne 0) { Fail "alphashape.exe --offscreen-smoke exited $($smoke.ExitCode)" }
     Assert (($smoke.Output -join "`n") -match 'gui ready') "the GUI did not report 'gui ready'"
 
+    Step "Bundled Python runs a script (no console window, private runtime)"
+    # -r runs a script headless in the interpreter built into the GUI. The script writes a marker
+    # and checks sys.prefix is inside this install, so a Python on PATH cannot satisfy it.
+    $marker = Join-Path $env:RUNNER_TEMP 'alphashape-python-marker.json'
+    Remove-Item -LiteralPath $marker -Force -ErrorAction SilentlyContinue
+    $pyScript = (Resolve-Path -LiteralPath 'packaging/python-runtime/smoke-script.py').Path
+    Assert-Present (Join-Path $perUserDir 'bin\python-runtime\Lib\os.py') 'the bundled Python standard library'
+    Assert-Present (Join-Path $perUserDir 'bin\python312.dll') 'the bundled python312.dll'
+    $py = Invoke-Captured $gui @('-r', $pyScript) @{
+        QT_QPA_PLATFORM = 'offscreen'; ALPHASHAPE_NO_UPDATE_CHECK = '1'
+        PYTHONHOME = 'C:\nonexistent'; PYTHONPATH = 'C:\nonexistent'
+        ALPHASHAPE_SMOKE_MARKER = $marker; ALPHASHAPE_SMOKE_PREFIX = 'python-runtime' }
+    $py.Output | ForEach-Object { Write-Host "  $_" }
+    $py.Errors | ForEach-Object { Write-Host "  $_" }
+    if ($py.ExitCode -ne 0) { Fail "alphashape.exe -r exited $($py.ExitCode)" }
+    Assert (Test-Path -LiteralPath $marker) 'the bundled Python script did not write its marker'
+    Write-Host "  marker: $(Get-Content -LiteralPath $marker -Raw)"
+
     Step "TLS backend loads (update checks can use HTTPS)"
     # A tls\*.dll that exists but cannot load leaves the updater unable to reach
     # GitHub. --self-test-tls asks Qt which backend is actually active and exits

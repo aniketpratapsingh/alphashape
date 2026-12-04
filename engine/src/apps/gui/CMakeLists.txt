@@ -64,16 +64,21 @@ target_link_libraries(alphashape_gui_lib
 # The console embeds a Python interpreter running the very module the extension build ships
 # (python/CMakeLists.txt: alphashape_python_bindings). It needs an embeddable libpython and
 # pybind11; without them (or with -DALPHASHAPE_BUILD_PYTHON=OFF) the host compiles to a stub and
-# the Python tab shows why it is disabled. Windows is left out for now: an embedded interpreter
-# makes the executable depend on the python3 DLL being present at start-up.
+# the Python tab shows why it is disabled.
 #
 # ALPHASHAPE_GUI_EMBED_PYTHON is ON for development and CI builds (so the Console and Scripting
-# tests run) and OFF for every packaged build: an embedded interpreter makes the GUI depend on
-# the build machine's libpython, and a release must start on a machine with a different Python
-# or none. The packaging configure steps in .github/workflows/build.yml set it OFF.
+# tests run); those link the build machine's libpython. A packaged build also sets
+# ALPHASHAPE_BUNDLE_PYTHON to a relocatable CPython 3.12 tree, which the install rules ship
+# privately beside the executable, so a release starts on a machine with a different Python or
+# none (python_host.cpp finds the tree relative to the executable). Windows embeds only in that
+# bundled case: an embedded interpreter makes the executable depend on the python3 DLL, which a
+# package supplies and a development tree does not.
 option(ALPHASHAPE_GUI_EMBED_PYTHON "Embed a Python interpreter in the GUI (console, -r/--gui)" ON)
+set(ALPHASHAPE_BUNDLE_PYTHON "" CACHE PATH
+    "Relocatable CPython tree (python-build-standalone install_only) to ship privately with the GUI")
 set(ALPHASHAPE_GUI_HAS_PYTHON OFF)
-if(ALPHASHAPE_GUI_EMBED_PYTHON AND ALPHASHAPE_BUILD_PYTHON AND NOT WIN32)
+if(ALPHASHAPE_GUI_EMBED_PYTHON AND ALPHASHAPE_BUILD_PYTHON
+   AND (NOT WIN32 OR ALPHASHAPE_BUNDLE_PYTHON))
     set(PYBIND11_FINDPYTHON ON)
     find_package(Python3 COMPONENTS Interpreter Development.Module Development.Embed QUIET)
     if(Python3_Development.Embed_FOUND)
@@ -83,6 +88,9 @@ if(ALPHASHAPE_GUI_EMBED_PYTHON AND ALPHASHAPE_BUILD_PYTHON AND NOT WIN32)
         set(ALPHASHAPE_GUI_HAS_PYTHON ON)
     endif()
 endif()
+# Visible to the install rules (cmake/alphashape_install.cmake and the Windows one).
+set(ALPHASHAPE_GUI_PYTHON_EMBEDDED ${ALPHASHAPE_GUI_HAS_PYTHON} CACHE INTERNAL
+    "The GUI embeds Python in this configuration")
 if(ALPHASHAPE_GUI_HAS_PYTHON)
     execute_process(
         COMMAND ${Python3_EXECUTABLE} -c "import sys; print(sys.base_prefix)"
@@ -90,13 +98,18 @@ if(ALPHASHAPE_GUI_HAS_PYTHON)
     target_sources(alphashape_gui_lib PRIVATE application_api.cpp)
     target_compile_definitions(alphashape_gui_lib PUBLIC ALPHASHAPE_GUI_PYTHON=1)
     if(_alphashape_python_prefix)
+        # Backslashes in a Windows prefix would be read as C escapes in the string literal.
+        file(TO_CMAKE_PATH "${_alphashape_python_prefix}" _alphashape_python_prefix)
         target_compile_definitions(alphashape_gui_lib PRIVATE
             ALPHASHAPE_PYTHON_BUILD_PREFIX="${_alphashape_python_prefix}")
     endif()
     target_link_libraries(alphashape_gui_lib PUBLIC alphashape_python_bindings pybind11::embed)
     message(STATUS "  gui python ........ embedded Python ${Python3_VERSION}")
+    if(ALPHASHAPE_BUNDLE_PYTHON)
+        message(STATUS "  gui python runtime  bundled from ${ALPHASHAPE_BUNDLE_PYTHON}")
+    endif()
 else()
-    message(STATUS "  gui python ........ off (ALPHASHAPE_GUI_EMBED_PYTHON / ALPHASHAPE_BUILD_PYTHON off, Windows, or no embeddable Python)")
+    message(STATUS "  gui python ........ off (ALPHASHAPE_GUI_EMBED_PYTHON / ALPHASHAPE_BUILD_PYTHON off, Windows without a bundled runtime, or no embeddable Python)")
 endif()
 
 # The Reference pane renders the reference table, which is built only with the

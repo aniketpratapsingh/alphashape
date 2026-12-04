@@ -136,6 +136,16 @@ echo "== GUI (offscreen)"
 ALPHASHAPE_NO_UPDATE_CHECK=1 QT_QPA_PLATFORM=offscreen "$gui" --offscreen-smoke | tee "$work/gui.txt"
 grep -q 'gui ready' "$work/gui.txt"
 
+echo "== bundled Python (GUI -r, private runtime, minimal PATH)"
+[ -f "$app/Contents/Resources/python-runtime/lib/python3.12/os.py" ] || {
+    echo "error: the bundle has no Python runtime" >&2; exit 1; }
+# A PATH with no Homebrew and no python3 of the runner's: only the bundle can supply Python.
+here=$(cd "$(dirname "$0")" && pwd)
+PATH=/usr/bin:/bin:/usr/sbin:/sbin "$here/../python-runtime/smoke-console.sh" \
+    "alphashape.app/Contents/Resources/python-runtime" "$gui"
+otool -L "$gui" | grep libpython | tee "$work/libpython.txt"
+grep -q '@rpath/libpython3.12.dylib' "$work/libpython.txt"
+
 echo "== Python module"
 PYTHONPATH="$app/Contents/Resources/python" python3 - <<'PY'
 import sys

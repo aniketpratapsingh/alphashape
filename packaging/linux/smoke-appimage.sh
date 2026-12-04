@@ -66,4 +66,8 @@ echo "== GUI (offscreen) =="
 out=$(ALPHASHAPE_NO_UPDATE_CHECK=1 QT_QPA_PLATFORM=offscreen "$img" --appimage-extract-and-run --offscreen-smoke)
 echo "$out"
 echo "$out" | command grep -q "gui ready"
+echo "== bundled Python (GUI -r, private runtime) =="
+test -f squashfs-root/usr/lib/alphashape/python/lib/python3.12/os.py
+bash "$(dirname "$0")/../python-runtime/smoke-console.sh" lib/alphashape/python \
+    "$img" --appimage-extract-and-run
 echo "appimage smoke OK"

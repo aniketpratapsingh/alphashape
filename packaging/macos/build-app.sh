@@ -5,6 +5,10 @@
 #   needs on PATH: macdeployqt (from the Qt 6.8 install), rsvg-convert, iconutil, codesign,
 #   python3. Homebrew supplies the libraries being bundled (proj, MoltenVK, Vulkan loader, ...).
 #
+# PYTHON_RUNTIME_SRC (optional): a python-build-standalone tree the GUI was built against
+# (packaging/python-runtime/fetch.sh). It is shipped privately as Contents/Resources/python-runtime
+# with libpython in Contents/Frameworks, and the GUI's link is rewritten to the bundled copy.
+#
 # Environment overrides: PROJ_DATA_SRC, MOLTENVK_LIB, MOLTENVK_ICD, VULKAN_LOADER_LIB,
 # QT_PLUGINS_DIR. QT_ROOT_DIR and qmake are used to locate the Qt plugin directory when
 # QT_PLUGINS_DIR is not given.
@@ -40,6 +44,36 @@ cp "$build/src/apps/gui/alphashape-gui" "$build/src/apps/cli/alphashape-cli" "$c
 modules=$(find "$build/python" -maxdepth 2 -name 'alphashape*.so')
 [ -n "$modules" ] || { echo "error: no Python module under $build/python" >&2; exit 1; }
 for m in $modules; do cp "$m" "$contents/Resources/python/"; done
+
+if [ -n "${PYTHON_RUNTIME_SRC:-}" ]; then
+    echo "== private Python runtime"
+    [ -f "$PYTHON_RUNTIME_SRC/lib/libpython3.12.dylib" ] || {
+        echo "error: no lib/libpython3.12.dylib under $PYTHON_RUNTIME_SRC" >&2; exit 1; }
+    runtime="$contents/Resources/python-runtime"
+    mkdir -p "$runtime"
+    # Same keep/drop list as engine/cmake/alphashape_python_runtime.cmake; libpython moves to
+    # Frameworks (below) so the runtime holds the standard library and lib-dynload only.
+    rsync -a \
+        --exclude=test --exclude=tests --exclude=idlelib --exclude=tkinter --exclude=turtledemo \
+        --exclude=ensurepip --exclude=pip --exclude='pip-*' --exclude=__pycache__ \
+        --exclude='config-*' --exclude=include --exclude=pkgconfig --exclude=share --exclude=bin \
+        --exclude='*.a' --exclude='_tkinter*' --exclude='tcl*' --exclude='tk*' --exclude='libtcl*' --exclude='libtk*' --exclude='itcl*' \
+        --exclude='libpython*' --exclude='*.pdb' \
+        "$PYTHON_RUNTIME_SRC/" "$runtime/"
+    cp -L "$PYTHON_RUNTIME_SRC/lib/libpython3.12.dylib" "$contents/Frameworks/libpython3.12.dylib"
+    chmod 755 "$contents/Frameworks/libpython3.12.dylib"
+    install_name_tool -id @rpath/libpython3.12.dylib "$contents/Frameworks/libpython3.12.dylib"
+    # Point every Mach-O that links libpython (the GUI) at the bundled copy.
+    for f in "$contents/MacOS/"* "$contents/Resources/python/"*.so; do
+        old=$(otool -L "$f" | awk '/libpython3\.12\.dylib/ { print $1; exit }')
+        if [ -n "$old" ]; then
+            install_name_tool -change "$old" @rpath/libpython3.12.dylib "$f"
+            echo "  $(basename "$f"): $old -> @rpath/libpython3.12.dylib"
+        fi
+    done
+    cp "$PYTHON_RUNTIME_SRC/lib/python3.12/LICENSE.txt" "$contents/Resources/doc/PYTHON-LICENSE.txt"
+    du -sh "$runtime"
+fi
 
 echo "== icon, documentation"
 "$here/make-icns.sh" "$repo/packaging/linux/org.alphashape.app.svg" "$contents/Resources/alphashape.icns"
@@ -153,6 +187,18 @@ fi
 
 echo "== remaining libraries"
 python3 "$here/bundle_libs.py" "$app" --min-os-out "$out/min-os.txt"
+if [ -d "$contents/Resources/python-runtime" ]; then
+    # bundle_libs.py leaves the runtime alone; its extension modules must need nothing outside
+    # the system.
+    bad=$(find "$contents/Resources/python-runtime" -name '*.so' -print0 |
+          xargs -0 otool -L | awk 'NR > 0 && /^\t/ { print $1 }' |
+          grep -v -E '^(/usr/lib/|/System/)' || true)
+    if [ -n "$bad" ]; then
+        echo "error: Python extension modules link non-system libraries:" >&2
+        echo "$bad" | sort -u >&2
+        exit 1
+    fi
+fi
 min_os=$(cat "$out/min-os.txt")
 sed "s/__MIN_OS__/$min_os/" "$build/macos/Info.plist" > "$contents/Info.plist"
 plutil -lint "$contents/Info.plist"

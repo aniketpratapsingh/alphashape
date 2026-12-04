@@ -28,6 +28,19 @@ License: GNU Lesser General Public License, version 3 (LGPL-3).
   https://doc.qt.io/qt-6/licenses-used-in-qt.html
 
 
+Python 3.12 (private runtime: python312.dll, bin\python-runtime\)
+------------------------------------------------------------------
+Copyright (C) Python Software Foundation. All rights reserved.
+License: Python Software Foundation License Version 2 (PSF-2.0).
+  A python-build-standalone CPython build used by the GUI's Python console
+  and by scripts run with -r / --gui. It does not touch any Python installed
+  on the machine. Its statically linked components (OpenSSL, SQLite, zlib,
+  expat, libffi and others) carry their own permissive licences.
+  License text: bin\python-runtime\LICENSE.txt
+  Source: https://www.python.org/ftp/python/ and
+          https://github.com/astral-sh/python-build-standalone
+
+
 Visual C++ runtime (msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll)
 ----------------------------------------------------------------------
 Copyright (C) Microsoft Corporation.

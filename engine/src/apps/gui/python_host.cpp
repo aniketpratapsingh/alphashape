@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "apps/gui/app.hpp"
 #include "apps/gui/application_api.hpp"
 #include "base/platform/env.hpp"
+#include "base/platform/paths.hpp"
 #include "base/utils/log.hpp"
 
 namespace py = pybind11;
@@ -29,6 +31,71 @@ PYBIND11_EMBEDDED_MODULE(alphashape, m) { alphashape_python_bind_module(m); }
 namespace alphashape::gui {
 
 namespace {
+
+/// The private Python runtime a packaged build ships beside the executable, or an empty path
+/// (development builds, which use the Python they were configured against). The layouts, from
+/// the executable's directory: macOS Contents/Resources/python-runtime, Linux
+/// lib/alphashape/python, Windows bin/python-runtime. A tree counts only when the standard
+/// library's os.py is there, so a half-installed one falls through to the build prefix.
+std::filesystem::path bundled_runtime() {
+    const std::string exe = platform::executable_path();
+    if (exe.empty()) {
+        return {};
+    }
+    std::error_code ec;
+    const std::filesystem::path dir =
+        std::filesystem::weakly_canonical(platform::path_from_utf8(exe), ec).parent_path();
+    const std::filesystem::path candidates[] = {
+        dir.parent_path() / "Resources" / "python-runtime",
+        dir.parent_path() / "lib" / "alphashape" / "python",
+        dir / "python-runtime",
+    };
+    const std::string stdlib =
+        "python" + std::to_string(PY_MAJOR_VERSION) + "." + std::to_string(PY_MINOR_VERSION);
+    for (const std::filesystem::path& candidate : candidates) {
+        if (std::filesystem::is_regular_file(candidate / "lib" / stdlib / "os.py", ec) ||
+            std::filesystem::is_regular_file(candidate / "Lib" / "os.py", ec)) {
+            return candidate.lexically_normal();
+        }
+    }
+    return {};
+}
+
+/// Starts the interpreter through PyConfig, so a missing standard library is an exception the
+/// console reports instead of the process abort Py_Initialize would be. With `home` set the
+/// interpreter is isolated from the user's environment (PYTHONPATH, PYTHONHOME, user site
+/// packages are all ignored) and finds its standard library under `home` alone.
+void start_interpreter(const std::filesystem::path& home) {
+    PyConfig config;
+    if (home.empty()) {
+        PyConfig_InitPythonConfig(&config);
+    } else {
+        PyConfig_InitIsolatedConfig(&config);
+        config.user_site_directory = 0;
+    }
+    config.parse_argv = 0;
+    config.install_signal_handlers = 0;
+    PyStatus status = PyStatus_Ok();
+    if (!home.empty()) {
+#if defined(_WIN32)
+        status = PyConfig_SetString(&config, &config.home, home.wstring().c_str());
+#else
+        status = PyConfig_SetBytesString(&config, &config.home, home.c_str());
+#endif
+    }
+    if (PyStatus_Exception(status)) {
+        const std::string message = status.err_msg != nullptr ? status.err_msg : "unknown error";
+        PyConfig_Clear(&config);
+        throw std::runtime_error(message);
+    }
+    try {
+        py::initialize_interpreter(&config, 0, nullptr, false);
+    } catch (...) {
+        PyConfig_Clear(&config);
+        throw;
+    }
+    PyConfig_Clear(&config);
+}
 
 /// The helpers the console is built from, run once into a private namespace. Every entry point
 /// returns (ok, stdout, stderr); an exception never escapes into C++.
@@ -193,19 +260,26 @@ bool PythonHost::start(std::string* error) {
     }
     const auto begin = std::chrono::steady_clock::now();
     try {
+        const std::filesystem::path bundled = bundled_runtime();
+        if (bundled.empty()) {
 #if defined(ALPHASHAPE_PYTHON_BUILD_PREFIX)
-        // The interpreter finds its standard library relative to the executable, which is not a
-        // Python install. Without PYTHONHOME it falls back to the prefix it was built for; point
-        // it at the prefix this binary was configured with when that is still on disk.
-        if (platform::get_env("PYTHONHOME").empty()) {
-            const std::filesystem::path prefix(ALPHASHAPE_PYTHON_BUILD_PREFIX);
-            std::error_code ec;
-            if (std::filesystem::exists(prefix / "lib", ec)) {
-                platform::set_env("PYTHONHOME", prefix.string());
+            // A development build: the interpreter finds its standard library relative to the
+            // executable, which is not a Python install. Without PYTHONHOME it falls back to
+            // the prefix it was built for; point it at the prefix this binary was configured
+            // with when that is still on disk.
+            if (platform::get_env("PYTHONHOME").empty()) {
+                const std::filesystem::path prefix(ALPHASHAPE_PYTHON_BUILD_PREFIX);
+                std::error_code ec;
+                if (std::filesystem::exists(prefix / "lib", ec)) {
+                    platform::set_env("PYTHONHOME", prefix.string());
+                }
             }
-        }
 #endif
-        py::initialize_interpreter(false, 0, nullptr, false);
+            start_interpreter({});
+        } else {
+            alphashape::log(LogLevel::Debug) << "python: bundled runtime " << platform::path_to_utf8(bundled);
+            start_interpreter(bundled);
+        }
         state.scope = new py::dict();
         (*state.scope)["__name__"] = "alphashape_console";
         (*state.scope)["__builtins__"] = py::module_::import("builtins");
@@ -309,9 +383,9 @@ PythonHost::~PythonHost() = default;
 bool PythonHost::compiled_in() { return false; }
 
 std::string PythonHost::unavailable_reason() {
-    return "This build has no embedded Python. Packaged releases leave it out so the app does not "
-           "depend on a Python installation; build from source with "
-           "-DALPHASHAPE_GUI_EMBED_PYTHON=ON to use the console.";
+    return "This build has no embedded Python. Packaged releases ship a private Python 3.12 "
+           "runtime, so this is a source build configured without one; build with "
+           "-DALPHASHAPE_GUI_EMBED_PYTHON=ON (and an embeddable Python 3.12) to use the console.";
 }
 
 bool PythonHost::started() const { return false; }

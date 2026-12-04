@@ -59,6 +59,10 @@ echo "$out"
 echo "$out" | command grep -q "gui ready"
 alphashape-gui --version
 
+echo "== bundled Python (GUI -r, private runtime) =="
+test -f /usr/lib/alphashape/python/lib/libpython3.12.so.1.0
+bash "$(dirname "$0")/../python-runtime/smoke-console.sh" /usr/lib/alphashape/python alphashape-gui
+
 echo "== desktop integration =="
 test -f /usr/share/applications/org.alphashape.app.desktop
 test -f /usr/share/icons/hicolor/scalable/apps/org.alphashape.app.svg

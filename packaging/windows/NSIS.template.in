@@ -546,6 +546,9 @@ Section "Uninstall"
   RMDir "$INSTDIR\bin\imageformats"
   RMDir "$INSTDIR\bin\networkinformation"
   RMDir "$INSTDIR\bin\tls"
+  ; The private Python runtime is ours alone and the interpreter writes __pycache__ files into
+  ; it that CPack never staged, so it goes as a tree.
+  RMDir /r "$INSTDIR\bin\python-runtime"
   RMDir "$INSTDIR\bin"
   RMDir "$INSTDIR\python"
   RMDir "$INSTDIR\share\proj"

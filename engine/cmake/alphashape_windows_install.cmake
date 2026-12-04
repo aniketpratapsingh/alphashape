@@ -139,6 +139,27 @@ if(ALPHASHAPE_BUILD_GUI AND TARGET alphashape-gui)
             DESTINATION bin RENAME alphashape.exe COMPONENT gui)
 endif()
 
+# Private CPython 3.12 for the GUI console, -r and --gui. python312.dll and python3.dll sit beside
+# the executable (the loader finds them there); the rest of the tree, with the standard library
+# and the DLLs directory, goes to bin/python-runtime, which python_host.cpp finds relative to the
+# executable. The extension modules in DLLs/ resolve python312.dll from the process.
+if(ALPHASHAPE_BUNDLE_PYTHON AND ALPHASHAPE_GUI_PYTHON_EMBEDDED)
+    include(${CMAKE_CURRENT_LIST_DIR}/alphashape_python_runtime.cmake)
+    file(GLOB _py_dlls "${ALPHASHAPE_BUNDLE_PYTHON}/python3*.dll")
+    if(NOT _py_dlls)
+        message(FATAL_ERROR "ALPHASHAPE_BUNDLE_PYTHON has no python3*.dll: ${ALPHASHAPE_BUNDLE_PYTHON}")
+    endif()
+    install(FILES ${_py_dlls} DESTINATION bin COMPONENT gui)
+    install(DIRECTORY ${ALPHASHAPE_BUNDLE_PYTHON}/
+            DESTINATION bin/python-runtime COMPONENT gui
+            PATTERN "python3*.dll" EXCLUDE
+            PATTERN "vcruntime*.dll" EXCLUDE
+            PATTERN "python*.exe" EXCLUDE
+            ${ALPHASHAPE_PYTHON_RUNTIME_EXCLUDES})
+elseif(ALPHASHAPE_BUNDLE_PYTHON)
+    message(FATAL_ERROR "ALPHASHAPE_BUNDLE_PYTHON is set but the GUI was configured without an embedded Python")
+endif()
+
 if(ALPHASHAPE_BUILD_PYTHON AND TARGET alphashape_python)
     # A Python extension module is a MODULE library. On Windows CMake places the
     # .pyd through RUNTIME, elsewhere through LIBRARY, so both destinations are

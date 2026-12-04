@@ -4,6 +4,7 @@
 # Layout (CMAKE_INSTALL_PREFIX=/usr for the .deb):
 #   bin/alphashape-cli, bin/alphashape-gui
 #   lib/python3/dist-packages/alphashape*.so      Debian's system-Python module directory
+#   lib/alphashape/python/                        private CPython 3.12 (ALPHASHAPE_BUNDLE_PYTHON)
 #   lib/alphashape/libonnxruntime.so.*            ONNX Runtime (ALPHASHAPE_BUNDLE_ORT)
 #   lib/alphashape/qt/{lib,plugins}               private Qt 6.8 (ALPHASHAPE_BUNDLE_QT, .deb only)
 #   share/applications, share/icons, share/metainfo
@@ -31,11 +32,15 @@ endif()
 
 if(ALPHASHAPE_BUILD_GUI AND TARGET alphashape-gui)
     if(ALPHASHAPE_BUNDLE_QT)
-        set_target_properties(alphashape-gui PROPERTIES
-            INSTALL_RPATH "\$ORIGIN/../lib/alphashape/qt/lib")
+        set(_gui_rpath "\$ORIGIN/../lib/alphashape/qt/lib")
     else()
-        set_target_properties(alphashape-gui PROPERTIES INSTALL_RPATH "\$ORIGIN/../lib")
+        set(_gui_rpath "\$ORIGIN/../lib")
     endif()
+    if(ALPHASHAPE_BUNDLE_PYTHON AND ALPHASHAPE_GUI_PYTHON_EMBEDDED)
+        # The private runtime's libpython3.12.so.1.0 (installed below).
+        list(APPEND _gui_rpath "\$ORIGIN/../lib/alphashape/python/lib")
+    endif()
+    set_target_properties(alphashape-gui PROPERTIES INSTALL_RPATH "${_gui_rpath}")
     install(TARGETS alphashape-gui RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT runtime)
 
     # Desktop integration. The icon is a scalable SVG in the accent colour of the design tokens.
@@ -54,6 +59,18 @@ endif()
 if(ALPHASHAPE_BUILD_PYTHON AND TARGET alphashape_python)
     install(TARGETS alphashape_python LIBRARY DESTINATION ${ALPHASHAPE_PYTHON_INSTALL_DIR}
             COMPONENT python)
+endif()
+
+# ---- private Python runtime (the GUI console, -r and --gui) -------------------------------------
+# A relocatable CPython 3.12 (python-build-standalone) shipped beside the GUI so the packages
+# need no Python on the machine. python_host.cpp finds it at <exe>/../lib/alphashape/python.
+if(ALPHASHAPE_BUNDLE_PYTHON AND ALPHASHAPE_GUI_PYTHON_EMBEDDED)
+    include(${CMAKE_CURRENT_LIST_DIR}/alphashape_python_runtime.cmake)
+    install(DIRECTORY ${ALPHASHAPE_BUNDLE_PYTHON}/
+            DESTINATION lib/alphashape/python COMPONENT runtime USE_SOURCE_PERMISSIONS
+            ${ALPHASHAPE_PYTHON_RUNTIME_EXCLUDES})
+elseif(ALPHASHAPE_BUNDLE_PYTHON)
+    message(FATAL_ERROR "ALPHASHAPE_BUNDLE_PYTHON is set but the GUI was configured without an embedded Python")
 endif()
 
 # ---- documentation and licences ---------------------------------------------------------------------
