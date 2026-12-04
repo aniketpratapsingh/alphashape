@@ -377,6 +377,8 @@ try {
     }
 
     Step "Bundled ONNX Runtime loads from the install directory"
+    Get-ChildItem -LiteralPath (Join-Path $perUserDir 'bin') -Filter 'onnxruntime*' |
+        ForEach-Object { Write-Host "  installed: $($_.FullName) $($_.Length)" }
     $mlStatus = Invoke-Captured $cli @('--ml-status')
     $mlStatus.Output | ForEach-Object { Write-Host "  $_" }
     if ($mlStatus.ExitCode -ne 0) {

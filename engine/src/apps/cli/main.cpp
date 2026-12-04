@@ -338,6 +338,9 @@ int run_ml_status() {
     }
     std::printf("onnxruntime %s\nonnxruntime library: %s\n", loader->version_string().c_str(),
                 loader->library_path().c_str());
+    for (const std::string& candidate : alphashape::ml::OnnxLoader::candidate_paths()) {
+        std::printf("  candidate: %s\n", candidate.c_str());
+    }
     return 0;
 }
 
