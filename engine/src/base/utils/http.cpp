@@ -3,8 +3,18 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <vector>
+
+#if ALPHASHAPE_HAVE_CURL
+// The gcc/clang type-check macros in <curl/typecheck-gcc.h> expand to casts the
+// warning set rejects; the setopt calls below pass exact types instead.
+#define CURL_DISABLE_TYPECHECK 1
+#include <curl/curl.h>
+#endif
 
 #include "base/platform/env.hpp"
 #include "base/platform/tcp.hpp"
@@ -280,6 +290,192 @@ HttpResponseInfo get_http(const std::string& url_text, const HttpUrl& url,
     return info;
 }
 
+
+#if ALPHASHAPE_HAVE_CURL
+
+/// What the libcurl callbacks share for one transfer.
+struct CurlTransfer {
+    const HttpGetOptions* options = nullptr;
+    HttpResponseInfo info;
+    std::uint64_t range_first = 0;
+    std::uint64_t range_total = HttpResponseInfo::kUnknown;
+    bool have_range = false;
+    bool headers_reported = false;
+    bool aborted = false;
+    std::string failure;            ///< set when a callback refused the response
+    std::exception_ptr thrown;      ///< an exception from on_headers / on_data
+};
+
+/// One header line. A new "HTTP/" status line (a redirect hop or the final
+/// answer) resets what the earlier hop announced.
+std::size_t curl_header_line(char* buffer, std::size_t size, std::size_t count, void* user) {
+    CurlTransfer& transfer = *static_cast<CurlTransfer*>(user);
+    const std::size_t total = size * count;
+    const std::string line(buffer, total);
+    if (line.compare(0, 5, "HTTP/") == 0) {
+        transfer.info = HttpResponseInfo{};
+        transfer.have_range = false;
+        transfer.range_total = HttpResponseInfo::kUnknown;
+        const std::size_t space = line.find(' ');
+        transfer.info.status = space == std::string::npos ? 0 : std::atoi(line.c_str() + space + 1);
+        return total;
+    }
+    const std::size_t colon = line.find(':');
+    if (colon == std::string::npos) {
+        return total;
+    }
+    const std::string name = lower(trim(line.substr(0, colon)));
+    const std::string value = trim(line.substr(colon + 1));
+    if (name == "content-length") {
+        std::uint64_t length = 0;
+        if (parse_u64(value, length)) {
+            transfer.info.content_length = length;
+        }
+    } else if (name == "content-range") {
+        const std::size_t space = value.find(' ');
+        const std::size_t dash = value.find('-');
+        const std::size_t slash = value.find('/');
+        if (space != std::string::npos && dash != std::string::npos && slash != std::string::npos &&
+            parse_u64(value.substr(space + 1, dash - space - 1), transfer.range_first)) {
+            transfer.have_range = true;
+            std::uint64_t range_total = 0;
+            if (parse_u64(value.substr(slash + 1), range_total)) {
+                transfer.range_total = range_total;
+            }
+        }
+    }
+    return total;
+}
+
+/// Settles the final response's fields once its headers are complete. Returns
+/// false (with `failure` set) for a status the caller cannot use.
+bool curl_finish_headers(CurlTransfer& transfer) {
+    HttpResponseInfo& info = transfer.info;
+    if (info.status == 416) {
+        info.total_size = transfer.range_total;
+        return true;
+    }
+    if (info.status != 200 && info.status != 206) {
+        transfer.failure = "server answered " + std::to_string(info.status);
+        return false;
+    }
+    if (info.status == 206 && transfer.have_range) {
+        info.partial = true;
+        info.body_start = transfer.range_first;
+        info.total_size = transfer.range_total;
+    } else if (info.status == 206) {
+        transfer.failure = "partial response without Content-Range";
+        return false;
+    } else {
+        info.total_size = info.content_length;
+    }
+    return true;
+}
+
+std::size_t curl_body_block(char* data, std::size_t size, std::size_t count, void* user) {
+    CurlTransfer& transfer = *static_cast<CurlTransfer*>(user);
+    const std::size_t total = size * count;
+    const int status = transfer.info.status;
+    if (status >= 300 && status < 400) {
+        return total;  // a redirect's own body; the next hop's answer follows
+    }
+    try {
+        if (!transfer.headers_reported) {
+            if (!curl_finish_headers(transfer)) {
+                return 0;
+            }
+            transfer.headers_reported = true;
+            if (status == 416) {
+                return total;
+            }
+            if (transfer.options->on_headers) {
+                transfer.options->on_headers(transfer.info);
+            }
+        } else if (status == 416) {
+            return total;
+        }
+        if (total > 0 && transfer.options->on_data && !transfer.options->on_data(data, total)) {
+            transfer.aborted = true;
+            transfer.info.aborted = true;
+            return 0;
+        }
+    } catch (...) {
+        transfer.thrown = std::current_exception();
+        return 0;
+    }
+    return total;
+}
+
+struct CurlDeleter {
+    void operator()(CURL* handle) const noexcept { curl_easy_cleanup(handle); }
+};
+
+HttpResponseInfo get_https(const std::string& url_text, const HttpGetOptions& options) {
+    static std::once_flag init_once;
+    static CURLcode init_result = CURLE_OK;
+    std::call_once(init_once, [] { init_result = curl_global_init(CURL_GLOBAL_DEFAULT); });
+    if (init_result != CURLE_OK) {
+        throw Error("http: libcurl failed to initialise");
+    }
+    const std::unique_ptr<CURL, CurlDeleter> handle(curl_easy_init());
+    if (!handle) {
+        throw Error("http: libcurl failed to create a request");
+    }
+    const int timeout = options.timeout_ms > 0 ? options.timeout_ms : 30000;
+    const long timeout_ms = static_cast<long>(timeout);
+    // A read that makes no progress for the whole timeout is a stall.
+    const long stall_seconds = static_cast<long>((timeout + 999) / 1000);
+    CurlTransfer transfer;
+    transfer.options = &options;
+    char error_text[CURL_ERROR_SIZE] = {};
+    const std::string range = std::to_string(options.range_start) + "-";
+    CURL* const easy = handle.get();
+    curl_easy_setopt(easy, CURLOPT_URL, url_text.c_str());
+    curl_easy_setopt(easy, CURLOPT_USERAGENT, "alphashape");
+    curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(easy, CURLOPT_MAXREDIRS, static_cast<long>(std::max(options.max_redirects, 0)));
+    curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS, timeout_ms);
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(easy, CURLOPT_LOW_SPEED_TIME, stall_seconds);
+    curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(easy, CURLOPT_ERRORBUFFER, error_text);
+    curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, &curl_header_line);
+    curl_easy_setopt(easy, CURLOPT_HEADERDATA, &transfer);
+    curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, &curl_body_block);
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, &transfer);
+    if (options.range_start > 0) {
+        curl_easy_setopt(easy, CURLOPT_RANGE, range.c_str());
+    }
+    const CURLcode result = curl_easy_perform(easy);
+
+    if (transfer.thrown) {
+        std::rethrow_exception(transfer.thrown);
+    }
+    if (transfer.aborted) {
+        return transfer.info;
+    }
+    if (!transfer.failure.empty()) {
+        throw Error("http: " + transfer.failure + " for " + url_text);
+    }
+    if (result != CURLE_OK) {
+        const std::string detail = error_text[0] != '\0' ? std::string(error_text)
+                                                         : std::string(curl_easy_strerror(result));
+        throw Error("http: " + detail + " (" + url_text + ")");
+    }
+    if (!transfer.headers_reported) {
+        // An answer with no body (416, or an empty file).
+        if (!curl_finish_headers(transfer)) {
+            throw Error("http: " + transfer.failure + " for " + url_text);
+        }
+        if (transfer.info.status != 416 && options.on_headers) {
+            options.on_headers(transfer.info);
+        }
+    }
+    return transfer.info;
+}
+
+#endif  // ALPHASHAPE_HAVE_CURL
+
 }  // namespace
 
 HttpUrl parse_http_url(const std::string& url) {
@@ -326,7 +522,11 @@ HttpResponseInfo http_get(const std::string& url, const HttpGetOptions& options)
         return get_file(parsed, options);
     }
     if (parsed.scheme == "https") {
-        throw Error("http: https is not supported by this build (no TLS client): " + url);
+#if ALPHASHAPE_HAVE_CURL
+        return get_https(url, options);
+#else
+        throw Error("http: this build has no HTTPS support (libcurl not found at build time): " + url);
+#endif
     }
     return get_http(url, parsed, options, options.max_redirects);
 }
