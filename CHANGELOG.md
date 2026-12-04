@@ -219,6 +219,16 @@ All notable changes to alphashape are recorded here. The format follows
   The pure steps are exposed and unit-tested; the held-out IoU test skips until
   ONNX Runtime, the model and the held-out set are present.
 
+- Every package (macOS DMG, Linux .deb, AppImage and tarball, Windows installer) now ships ONNX Runtime 1.18.1 (CPU), so AI masking works in an installed build without setting `ALPHASHAPE_ORT_LIB`. The new `alphashape-cli --ml-status` command reports which library was loaded.
+
+- Packaged releases (macOS DMG, Linux .deb and AppImage, Windows installer) now ship a
+  private Python 3.12 runtime, so the GUI's Python console, `-r` and `--gui` work on a
+  machine with no Python installed.
+
+- **HTTPS downloads and the u2net model.** The downloader fetches `https://` URLs through
+  libcurl (`ALPHASHAPE_WITH_CURL`, on by default), so AI masking downloads its model from the
+  project release on first use. The bundled index now pins the u2net SHA-256.
+
 ### Changed
 
 - **Changelog fragments.** Pull requests now add a file under `changelog.d/`
