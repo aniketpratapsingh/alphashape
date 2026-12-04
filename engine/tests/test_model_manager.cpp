@@ -176,15 +176,6 @@ TEST(Http, ParsesUrls) {
     EXPECT_THROW((void)parse_http_url("http://host:99999/x"), ValueError);
 }
 
-TEST(Http, HttpsIsRefusedWithAClearError) {
-    try {
-        (void)http_get("https://example.invalid/model.onnx", HttpGetOptions{});
-        FAIL() << "https must be refused";
-    } catch (const Error& error) {
-        EXPECT_NE(std::string(error.what()).find("https is not supported"), std::string::npos);
-    }
-}
-
 TEST(Http, FileUrlHonoursRange) {
     TempDir dir;
     const std::string bytes = pattern_bytes(1000);
@@ -617,7 +608,7 @@ TEST(ModelManager, CorruptDownloadIsRejectedAndDiscarded) {
     EXPECT_FALSE(exists(manager.model_path("tiny") + ".part"));
 }
 
-TEST(ModelManager, DownloadViaHttpsExplainsTheManualRoute) {
+TEST(ModelManager, FailedDownloadExplainsTheManualRoute) {
     TempDir dir;
     const std::string content = pattern_bytes(100);
     const ml::ModelEntry entry = make_entry(content, "https://example.invalid/tiny.onnx");
@@ -625,10 +616,9 @@ TEST(ModelManager, DownloadViaHttpsExplainsTheManualRoute) {
     manager.accept_licence("tiny");
     try {
         (void)manager.ensure("tiny");
-        FAIL() << "https downloads are unavailable";
+        FAIL() << "an unreachable host cannot serve the model";
     } catch (const Error& error) {
         const std::string message = error.what();
-        EXPECT_NE(message.find("https is not supported"), std::string::npos) << message;
         EXPECT_NE(message.find("manually"), std::string::npos) << message;
     }
 }
@@ -690,7 +680,7 @@ TEST(DownloadModelsTask, DefaultsDoNothingAndUnknownNamesAreRejected) {
     EXPECT_THROW(run_task(registry, document, "DownloadModels", unknown, Progress{}), ValueError);
 }
 
-TEST(DownloadModelsTask, RefusesWithoutLicenceAndWithoutAPinnedDigest) {
+TEST(DownloadModelsTask, RefusesWithoutLicenceAndFetchesPinnedEntry) {
     TaskRegistry& registry = builtin_registry();
     const TaskEntry& entry = registry.require("DownloadModels");
     TempDir dir;
@@ -708,14 +698,15 @@ TEST(DownloadModelsTask, RefusesWithoutLicenceAndWithoutAPinnedDigest) {
         EXPECT_NE(std::string(error.what()).find("licence not accepted"), std::string::npos);
     }
 
-    // With the licence accepted the bundled entry is still unpinned (the mirror
-    // release is not published), which the manager reports instead of fetching.
+    // With the licence accepted the bundled entry is pinned, so the manager goes
+    // on to fetch it. A url_base with no files keeps the test off the network.
     params.set("accept_licence", ParamValue{true});
+    params.set("url_base", ParamValue{"file://" + dir.child("no-mirror")});
     try {
         run_task(registry, document, "DownloadModels", params, Progress{});
-        FAIL() << "an unpinned index entry must not be fetched";
+        FAIL() << "an empty mirror cannot serve the model";
     } catch (const Error& error) {
-        EXPECT_NE(std::string(error.what()).find("no pinned digest"), std::string::npos);
+        EXPECT_EQ(std::string(error.what()).find("no pinned digest"), std::string::npos);
     }
 }
 

@@ -4,12 +4,12 @@
 //
 // What the model manager needs and no more: plain http:// over a TCP socket,
 // file:// for local mirrors and tests, a Range request so an interrupted
-// download resumes, redirects, and a per-read timeout. There is deliberately no
-// TLS client in the engine yet (that arrives with M27): an https:// URL fails
-// with a clear "https is not supported" error, and the caller tells the user to
-// fetch the file manually. Responses with Transfer-Encoding: chunked are
-// refused; the request is sent as HTTP/1.0, which a conforming server answers
-// with a plain body.
+// download resumes, redirects, and a per-read timeout. https:// goes through
+// libcurl (TLS peer verification on, redirects followed) when the build found it;
+// without it an https:// URL fails with "this build has no HTTPS support" and the
+// caller tells the user to fetch the file manually. The hand-written http path
+// refuses Transfer-Encoding: chunked; the request is sent as HTTP/1.0, which a
+// conforming server answers with a plain body.
 
 #include <cstddef>
 #include <cstdint>

@@ -1721,14 +1721,12 @@ close-out (WP-12.12). The engine guide is
 - **AI masking is U2-Net only.** Other architectures are not wired in. Any ONNX
   model with a single 3-channel input and a single saliency output works once it is added to
   the model index.
-- **The u2net model release is not published yet.** The bundled index entry has no pinned
-  SHA-256 (all zeros), so the model manager refuses to fetch or load it, and AI masks need a
-  manually placed, verified model (the file must still match the digest the index pins once
-  it is published). `masking_mode=ai` fails up front with a message naming what is missing:
-  ONNX Runtime, the model file, or the accepted licence.
-- **The downloader has no HTTPS.** `http://` and `file://` work (the latter is how a local
-  mirror and the tests fetch models); an `https://` URL fails until a TLS client lands
-  (libcurl, M27). Until then use the manual model directory (`ALPHASHAPE_MODEL_DIR`).
+- **The u2net model is downloaded on first use.** After its licence is accepted it is fetched
+  from the project's `models-v1` release and verified against the pinned SHA-256. The manual
+  directory (`ALPHASHAPE_MODEL_DIR`) still works offline. `masking_mode=ai` fails up front with
+  a message naming what is missing: ONNX Runtime, the model file, or the accepted licence.
+- **HTTPS downloads need libcurl at build time.** Official builds have it. A build without it
+  can only fetch `http://` and `file://` URLs.
 - **Defocus masks also flag textureless regions.** The detector measures local contrast, so
   a sharp but uniform area (a clear sky, a blank wall) looks the same as a blurred one and is
   masked. `fix_coverage` closes small holes only; review the mask before using it.

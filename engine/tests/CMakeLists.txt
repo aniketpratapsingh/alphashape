@@ -118,6 +118,7 @@ add_executable(alphashape_tests
     test_calibration_report.cpp
     test_calibration_io.cpp
     test_model_manager.cpp
+    test_http_https.cpp
     test_marker_sheet.cpp
     test_gpu.cpp
     test_kdtree.cpp
