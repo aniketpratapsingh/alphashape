@@ -208,8 +208,8 @@ jobs:
             -DALPHASHAPE_GUI_EMBED_PYTHON=ON "-DALPHASHAPE_BUNDLE_PYTHON=$runtime" \
             "-DPython3_ROOT_DIR=$runtime" -DPython3_FIND_STRATEGY=LOCATION \
             "-DPython3_EXECUTABLE=$runtime/bin/python3"
-          grep -q "ALPHASHAPE_BUNDLE_PYTHON:PATH=$runtime" build/CMakeCache.txt
-          grep -q "Python3_EXECUTABLE:FILEPATH=$runtime/bin/python3" build/CMakeCache.txt
+          grep -q "^ALPHASHAPE_BUNDLE_PYTHON:[A-Z]*=$runtime"  build/CMakeCache.txt
+          grep -q "^Python3_EXECUTABLE:[A-Z]*=$runtime/bin/python3" build/CMakeCache.txt
           cmake --build build --parallel 4
           ldd build/src/apps/gui/alphashape-gui | grep libpython
 
@@ -400,7 +400,7 @@ jobs:
             -DALPHASHAPE_GUI_EMBED_PYTHON=ON "-DALPHASHAPE_BUNDLE_PYTHON=$runtime" \
             "-DPython3_ROOT_DIR=$runtime" -DPython3_FIND_STRATEGY=LOCATION \
             "-DPython3_EXECUTABLE=$runtime/bin/python3"
-          grep -q "Python3_EXECUTABLE:FILEPATH=$runtime/bin/python3" build/CMakeCache.txt
+          grep -q "^Python3_EXECUTABLE:[A-Z]*=$runtime/bin/python3" build/CMakeCache.txt
           cmake --build build --parallel 3
           export PYTHON_RUNTIME_SRC="$runtime"
           packaging/macos/build-app.sh build dist/app
