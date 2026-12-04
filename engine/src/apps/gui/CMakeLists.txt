@@ -8,6 +8,7 @@ set(CMAKE_AUTOMOC ON)
 set(ALPHASHAPE_DESIGN_DIR ${PROJECT_SOURCE_DIR}/../design/system)
 
 add_library(alphashape_gui_lib STATIC
+    accessibility.cpp
     command_line.cpp
     image_files.cpp
     drop_paths.cpp

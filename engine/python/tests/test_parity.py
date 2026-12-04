@@ -326,6 +326,21 @@ def _prepared_document(task):
             doc.run_task(task, panels=[csv])
         _PREPARED_CACHE[task] = (doc, chunk)
         return doc, chunk
+    if task == "ExportMasks":
+        # Needs masks: write two small file-mode masks, import them, then export
+        # into the temp dir so nothing lands next to the fixture photos.
+        with tempfile.TemporaryDirectory() as tmp:
+            doc, chunk = make_document_with_images(FIXTURE_A, FIXTURE_B)
+            row = bytes([255] * 8 + [0] * 8)
+            for photo in (FIXTURE_A, FIXTURE_B):
+                stem = os.path.splitext(os.path.basename(photo))[0]
+                with open(os.path.join(tmp, stem + "_mask.pgm"), "wb") as handle:
+                    handle.write(b"P5\n16 12\n255\n" + row * 12)
+            doc.run_task("GenerateMasks", masking_mode="file", path=tmp,
+                         filename_template="{filename}_mask.pgm", fix_coverage=False)
+            doc.run_task(task, path=os.path.join(tmp, "out"))
+        _PREPARED_CACHE[task] = (doc, chunk)
+        return doc, chunk
     if task == "CalibrateCamera":
         # Needs a detectable board in at least three views; the generic
         # fixtures are unrelated photographs. The task records the same

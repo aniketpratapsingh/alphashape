@@ -713,6 +713,8 @@ std::unique_ptr<QMenu> PhotosPane::build_context_menu() {
           [this]() { Q_EMIT generate_masks_requested(); });
     entry(QStringLiteral("import_masks"), tr("Import masks..."), !busy,
           [this]() { Q_EMIT import_masks_requested(); });
+    entry(QStringLiteral("export_masks"), tr("Export masks..."), !busy,
+          [this]() { Q_EMIT export_masks_requested(); });
     entry(QStringLiteral("invert_masks"), tr("Invert masks"), has_selection,
           [this]() { invert_selected_masks(); });
     entry(QStringLiteral("reset_masks"), tr("Reset masks"), has_selection,

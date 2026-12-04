@@ -31,6 +31,7 @@
 #include <QWidget>
 
 #include "apps/gui/about_dialog.hpp"
+#include "apps/gui/accessibility.hpp"
 #include "apps/gui/app.hpp"
 #include "apps/gui/drop_paths.hpp"
 #include "apps/gui/export_controller.hpp"
@@ -99,6 +100,7 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
       update_checker_(std::make_unique<UpdateChecker>(
           app.settings(), std::make_unique<NetworkUpdateSource>())) {
     setObjectName(QStringLiteral("mainWindow"));
+    AccessibilityController::install_interfaces();
 
     unsaved_handler_ = [this](const QString& name) {
         QMessageBox box(QMessageBox::Warning, tr("Unsaved changes"),
@@ -259,6 +261,9 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
     ShortcutTable::apply_saved(this, app_.settings());
     apply_preferences_to_ui();
     connect(&app_, &GuiApp::preferences_changed, this, &MainWindow::apply_preferences_to_ui);
+    // Names, tab order, F6 / Ctrl+Tab and job announcements. Last, so every widget it names
+    // already exists.
+    accessibility_ = new AccessibilityController(*this, app_);
 
     // A silent check a few seconds after startup. It never interrupts a job and
     // only posts a status-strip notice; the throttle and opt-out are applied in
@@ -700,6 +705,8 @@ void MainWindow::create_menus() {
         workflow_->run("GenerateMasks",
                        Presets{{"masking_mode", ParamValue(std::string("file"))}});
     });
+    connect(photos_pane_, &PhotosPane::export_masks_requested, this,
+            [this]() { workflow_->run("ExportMasks"); });
     // The active chunk can change without a signal, so refresh as the menu opens.
     connect(tools_menu, &QMenu::aboutToShow, this,
             [this]() { update_marker_actions(); });

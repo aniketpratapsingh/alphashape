@@ -421,11 +421,11 @@ TEST_F(PhotosPaneTest, InvertAndResetMasksAreUndoable) {
     EXPECT_FALSE(photos().invert_selected_masks());
     EXPECT_EQ(app().undo_stack().size(), entries);
 
-    // The context menu offers the four mask actions.
+    // The context menu offers the five mask actions.
     select_rows({0});
     auto menu = photos().build_context_menu();
     for (const char* name : {"action.photos.generate_masks", "action.photos.import_masks",
-                             "action.photos.invert_masks", "action.photos.reset_masks"}) {
+                             "action.photos.export_masks", "action.photos.invert_masks", "action.photos.reset_masks"}) {
         EXPECT_NE(menu->findChild<QAction*>(name), nullptr) << name;
     }
     EXPECT_TRUE(menu->findChild<QAction*>("action.photos.invert_masks")->isEnabled());

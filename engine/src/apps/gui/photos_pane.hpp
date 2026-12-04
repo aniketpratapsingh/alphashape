@@ -16,7 +16,7 @@
 // the list by mask coverage or by AnalyzeImages quality (lowest first), and "Low quality only"
 // keeps the photos ranked below the 25th percentile. The context menu offers Generate masks,
 // Import masks, Invert masks and Reset masks; invert and reset are undoable commands, the other
-// two ask the window to open the task dialog (generate_masks_requested /
+// two (and export_masks_requested) ask the window to open the task dialog (generate_masks_requested /
 // import_masks_requested).
 //
 // Deferred (not in this work package): persisting thumbnails into the project
@@ -113,6 +113,7 @@ Q_SIGNALS:
     /// Generate masks... / Import masks... were chosen from the context menu.
     void generate_masks_requested();
     void import_masks_requested();
+    void export_masks_requested();
 
 private:
     void on_view_selection_changed();

@@ -3784,6 +3784,13 @@ void alphashape_python_bind_module(py::module_& m) {
             normalise_mask_cameras(kwargs);
             run_chunk_task(self, "InvertMasks", std::move(kwargs));
         })
+        .def("exportMasks", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "ExportMasks", std::move(kwargs));
+        })
         .def("resetMasks", [](py::object self, py::kwargs kwargs) {
             normalise_mask_cameras(kwargs);
             run_chunk_task(self, "ResetMasks", std::move(kwargs));
