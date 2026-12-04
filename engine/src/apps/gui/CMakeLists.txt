@@ -98,6 +98,8 @@ if(ALPHASHAPE_GUI_HAS_PYTHON)
     target_sources(alphashape_gui_lib PRIVATE application_api.cpp)
     target_compile_definitions(alphashape_gui_lib PUBLIC ALPHASHAPE_GUI_PYTHON=1)
     if(_alphashape_python_prefix)
+        # Backslashes in a Windows prefix would be read as C escapes in the string literal.
+        file(TO_CMAKE_PATH "${_alphashape_python_prefix}" _alphashape_python_prefix)
         target_compile_definitions(alphashape_gui_lib PRIVATE
             ALPHASHAPE_PYTHON_BUILD_PREFIX="${_alphashape_python_prefix}")
     endif()
