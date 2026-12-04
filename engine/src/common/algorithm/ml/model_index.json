@@ -6,12 +6,12 @@
       "task": "background_masking",
       "arch": "u2net",
       "file": "u2net.onnx",
-      "bytes": 176549881,
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "bytes": 175997641,
+      "sha256": "8d10d2f3bb75ae3b6d527c77944fc5e7dcd94b29809d47a739a7a728a912b491",
       "url": "https://github.com/aniketpratapsingh/alphashape/releases/download/models-v1/u2net.onnx",
       "licence": "Apache-2.0",
       "source_page": "https://github.com/xuebinqin/U-2-Net",
-      "notes": "U^2-Net salient object detection, pretrained on DUTS. The digest is not pinned yet: it is filled in when the mirror release of the upstream weights is created, and until then the model manager refuses to fetch or load this entry."
+      "notes": "U^2-Net salient object detection, pretrained on DUTS. An ONNX export of the upstream DUTS-trained weights (Apache-2.0), mirrored from the rembg project release (MIT) with its md5 60024c5c889badc19c04ad937298a77b; the SHA-256 above pins the mirrored file."
     }
   ]
 }
