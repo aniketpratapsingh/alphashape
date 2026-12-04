@@ -112,7 +112,11 @@ std::vector<std::string> OnnxLoader::bundled_directories(const std::string& imag
     // lib/alphashape, and an onnxruntime subdirectory.
     for (const char* rel : {"", "../Frameworks", "../../Frameworks", "../lib", "../lib/alphashape",
                             "../../alphashape", "onnxruntime"}) {
-        out.push_back(platform::path_to_utf8((base / rel).lexically_normal()));
+        fs::path dir = (base / rel).lexically_normal();
+        if (!dir.has_filename()) {
+            dir = dir.parent_path();  // "d/" -> "d": no trailing separator
+        }
+        out.push_back(platform::path_to_utf8(dir));
     }
     return out;
 }
