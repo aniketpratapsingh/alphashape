@@ -142,6 +142,9 @@ set(ALPHASHAPE_DEB_DEPENDS
     "zlib1g"
     # Qt Network's openssl TLS backend dlopens the system libssl 3.
     "libssl3t64"
+    # https:// model downloads (libcurl, linked) and the CA bundle that verifies the server.
+    "libcurl4t64"
+    "ca-certificates"
     "libvulkan1 (>= 1.3)"
     "python3 (>= 3.12)"
     "python3 (<< 3.13)"

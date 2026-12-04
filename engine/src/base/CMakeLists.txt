@@ -37,3 +37,12 @@ target_link_libraries(alphashape_base PUBLIC
 # base because crs sits below model and both need the same one extender. PRIVATE:
 # no base header exposes a libtiff type, so nothing downstream inherits it.
 target_link_libraries(alphashape_base PRIVATE TIFF::TIFF)
+
+# https:// goes through libcurl (utils/http.cpp). The definition is PUBLIC so the tests can
+# tell which behaviour to expect; libcurl itself stays a private link dependency.
+if(ALPHASHAPE_HAVE_CURL)
+    target_link_libraries(alphashape_base PRIVATE CURL::libcurl)
+    target_compile_definitions(alphashape_base PUBLIC ALPHASHAPE_HAVE_CURL=1)
+else()
+    target_compile_definitions(alphashape_base PUBLIC ALPHASHAPE_HAVE_CURL=0)
+endif()

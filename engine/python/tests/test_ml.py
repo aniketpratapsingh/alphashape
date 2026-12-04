@@ -3,8 +3,8 @@
 
   * ModelManager / Application.models: index listing, status, the licence gate,
     download from a local file:// url_base (no network), integrity checks and
-    removal. The bundled u2net entry has no pinned digest until its mirror
-    release is published, so the download tests use a small index of their own.
+    removal. The download tests use a small index of their own, so none of them
+    fetches the real u2net model.
   * Chunk.classifyPoints / assignClass / resetClassification on a fused point
     cloud, with a hand-written LightGBM text model (no ONNX Runtime involved).
   * GenerateMasks(masking_mode="ai"), which needs ONNX Runtime and the verified
@@ -149,12 +149,15 @@ class TestModelManager(ManagerFixture):
         self.assertEqual(entry["task"], "background_masking")
         self.assertEqual(entry["licence"], "Apache-2.0")
         self.assertEqual(entry["status"], "NotDownloaded")
-        if entry["pinned"]:
-            self.skipTest("u2net is pinned in this build; downloading it needs the network")
-        # Until the mirror release exists the entry cannot be fetched.
-        manager.accept_licence("u2net")
+        self.assertTrue(entry["pinned"])
+
+    def test_unpinned_entry_is_refused(self):
+        unpinned = entry_for(PAYLOAD)
+        unpinned["sha256"] = "0" * 64
+        manager = self.make_manager(index=[unpinned])
+        manager.accept_licence("tiny")
         with self.assertRaises(alphashape.Error) as caught:
-            manager.download("u2net")
+            manager.download("tiny")
         self.assertIn("pinned", str(caught.exception))
 
     def test_application_models(self):
