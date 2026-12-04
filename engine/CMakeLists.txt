@@ -51,6 +51,9 @@ option(ALPHASHAPE_BUILD_CLI     "Build the CLI application"   ON)
 # WP-15.6: the ONNX Runtime loader and session wrapper (AI features). ONNX Runtime is
 # never linked: it is opened at run time, so this option adds no dependency and the
 # release packages neither bundle nor require it.
+# HTTPS downloads (the model manager) go through libcurl. ON looks for it and builds without
+# HTTPS, with a configure warning, when it is missing; OFF never looks.
+option(ALPHASHAPE_WITH_CURL     "Fetch https:// URLs through libcurl" ON)
 option(ALPHASHAPE_BUILD_ML      "Build the ONNX Runtime loader and session wrapper" ON)
 # Windows only: install rules and the CPack NSIS installer. Off by default
 # because it needs a fully populated build (vcpkg DLLs, Qt, VCToolsRedistDir),
@@ -127,6 +130,17 @@ include(${CMAKE_SOURCE_DIR}/cmake/alphashape_omp.cmake)
 find_package(Eigen3 REQUIRED)
 find_package(Ceres REQUIRED)
 find_package(ZLIB REQUIRED)
+set(ALPHASHAPE_HAVE_CURL OFF)
+if(ALPHASHAPE_WITH_CURL)
+    find_package(CURL)
+    if(CURL_FOUND AND TARGET CURL::libcurl)
+        set(ALPHASHAPE_HAVE_CURL ON)
+    else()
+        message(WARNING "alphashape: libcurl not found; this build has no HTTPS support "
+                        "(http:// and file:// downloads still work). Install the libcurl "
+                        "development package or pass -DALPHASHAPE_WITH_CURL=OFF.")
+    endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # PROJ (M12) — coordinate system engine, proj.db and the grid data directory.
