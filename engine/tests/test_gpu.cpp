@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -1932,4 +1933,47 @@ TEST(Gpu, DestroyingBuffersAfterDeviceLostDoesNotTerminate) {
 
     detail::reset_device_lost();
     EXPECT_TRUE(available());
+}
+
+namespace {
+
+DeviceInfo make_device(const char* name, bool integrated, bool software, std::uint64_t memory) {
+    DeviceInfo info;
+    info.name = name;
+    info.integrated = integrated;
+    info.software = software;
+    info.memory_bytes = memory;
+    return info;
+}
+
+}  // namespace
+
+TEST(GpuDeviceMask, PicksTheBestAllowedDevice) {
+    const std::vector<DeviceInfo> devices = {
+        make_device("software", false, true, 64ULL << 30),
+        make_device("integrated", true, false, 8ULL << 30),
+        make_device("discrete small", false, false, 4ULL << 30),
+        make_device("discrete big", false, false, 16ULL << 30),
+    };
+    // Everything allowed: hardware beats software, discrete beats integrated, more memory wins.
+    EXPECT_EQ(pick_device_for_mask(devices, kAllDevicesMask), std::optional<int>(3));
+    // The big discrete card switched off: the smaller one is next.
+    EXPECT_EQ(pick_device_for_mask(devices, kAllDevicesMask & ~(std::uint64_t{1} << 3)),
+              std::optional<int>(2));
+    // Only the integrated GPU and the CPU driver allowed.
+    EXPECT_EQ(pick_device_for_mask(devices, 0b0011), std::optional<int>(1));
+    // Only the CPU driver.
+    EXPECT_EQ(pick_device_for_mask(devices, 0b0001), std::optional<int>(0));
+    // Nothing allowed, or only devices that do not exist.
+    EXPECT_EQ(pick_device_for_mask(devices, 0), std::nullopt);
+    EXPECT_EQ(pick_device_for_mask(devices, std::uint64_t{1} << 40), std::nullopt);
+    EXPECT_EQ(pick_device_for_mask({}, kAllDevicesMask), std::nullopt);
+}
+
+TEST(GpuDeviceMask, SetterRoundTrips) {
+    const std::uint64_t before = device_mask();
+    set_device_mask(0b101);
+    EXPECT_EQ(device_mask(), 0b101U);
+    set_device_mask(before);
+    EXPECT_EQ(device_mask(), before);
 }

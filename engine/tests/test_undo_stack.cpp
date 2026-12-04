@@ -395,6 +395,35 @@ TEST(Undo, DepthCapDropsOldest) {
     EXPECT_TRUE(stack.can_redo());
 }
 
+TEST(Undo, MaxDepthCanBeLoweredAndRaised) {
+    Document document;
+    const std::int32_t id = add_chunk(document, "original");
+    UndoStack stack(&document);
+    EXPECT_EQ(stack.max_depth(), kMaxUndoDepth);
+
+    for (int i = 0; i < 8; ++i) {
+        stack.execute(make_set_chunk_label_command(id, document, "l" + std::to_string(i)));
+    }
+    ASSERT_EQ(stack.size(), 8U);
+
+    // Lowering the cap drops the oldest applied entries at once.
+    stack.set_max_depth(5);
+    EXPECT_EQ(stack.max_depth(), 5U);
+    EXPECT_EQ(stack.size(), 5U);
+    EXPECT_EQ(stack.position(), 5U);
+    EXPECT_EQ(stack.dropped_count(), 3U);
+
+    // New edits respect the new cap.
+    stack.execute(make_set_chunk_label_command(id, document, "next"));
+    EXPECT_EQ(stack.size(), 5U);
+    EXPECT_EQ(stack.dropped_count(), 4U);
+
+    // Zero is treated as one: the stack never refuses to hold the last edit.
+    stack.set_max_depth(0);
+    EXPECT_EQ(stack.max_depth(), 1U);
+    EXPECT_EQ(stack.size(), 1U);
+}
+
 TEST(Undo, UndoLabelReportsTruncationAtOldestStep) {
     Document document;
     const std::int32_t id = add_chunk(document, "original");

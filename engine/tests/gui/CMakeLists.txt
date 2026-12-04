@@ -1,6 +1,6 @@
 # GUI tests: Theme.*, GuiShell.*, GuiApp.*, CommandLine.*, Jobs.*, TaskDialog.*, Workflow.*,
 # StartScreen.*, ExportMenu.*, Accessibility.*, MainWindow.*, WorkspaceTree.*, PhotosPane.*, PhotoView.*,
-# MaskTools.*, ModelManagerPage.*,
+# MaskTools.*, ModelManagerPage.*, PreferencesTest.*, Translations.*, ShortcutsTest.*, HelpCrashTest.*,
 # LogPane.*, Console.*, Scripting.*, Undo.*, ViewerCamera.* and ViewerScene.* (MainWindow on the harness in
 # harness.hpp), plus two binaries
 # of their own: the viewport's renderer (ViewerRender.*, see below) and the Phase 1 exit check
@@ -38,6 +38,9 @@ add_executable(alphashape_gui_tests
     test_console.cpp
     test_scripting.cpp
     test_photo_view.cpp
+    test_preferences.cpp
+    test_shortcuts.cpp
+    test_help_crash.cpp
     test_mask_tools.cpp
     test_model_manager_page.cpp
     test_viewer_camera.cpp

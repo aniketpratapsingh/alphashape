@@ -20,6 +20,7 @@
 
 #include "apps/gui/app.hpp"
 #include "apps/gui/command_line.hpp"
+#include "apps/gui/crash_handler.hpp"
 #include "apps/gui/docks/console_pane.hpp"
 #include "apps/gui/main_window.hpp"
 #include "base/platform/console.hpp"
@@ -73,7 +74,8 @@ int main(int argc, char** argv) {
 
     // The QApplication goes first: it strips Qt's own options (-platform, -style, ...) from
     // the argument list, and QCoreApplication::arguments() is Unicode-correct on Windows.
-    QApplication qapp(argc, argv);
+    GuardedApplication qapp(argc, argv);
+    CrashLog::install();
     // Qt adopts the user's locale from the environment on Unix, and our
     // doc.xml/calibration number I/O uses snprintf/strtod, which follow
     // LC_NUMERIC. A comma-decimal locale would then write "1,5" and read back
@@ -167,7 +169,13 @@ int main(int argc, char** argv) {
             std::fflush(stdout);
             return 0;
         }
-        return QApplication::exec();
+        try {
+            return QApplication::exec();
+        } catch (const std::exception& e) {
+            // An exception that escaped every handler: keep a log and ask what to do.
+            report_unexpected_error(QString::fromUtf8(e.what()));
+            return 1;
+        }
     } catch (const std::exception& e) {
         std::fprintf(stderr, "alphashape-gui: %s\n", e.what());
         return 1;

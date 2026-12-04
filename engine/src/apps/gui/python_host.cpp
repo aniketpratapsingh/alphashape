@@ -7,7 +7,9 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include <pybind11/embed.h>
 #include <pybind11/stl.h>
@@ -119,6 +121,39 @@ PythonHost::Output unpack(const py::object& result) {
     return output;
 }
 
+/// Put the folders of the "Python path" preference at the front of sys.path (those not already
+/// there). The list uses the platform path separator.
+void add_user_paths(const std::string& list) {
+    if (list.empty()) {
+        return;
+    }
+    constexpr char kSeparator = ':';  // the embedded interpreter is not built on Windows
+    std::vector<std::string> parts;
+    std::size_t begin = 0;
+    while (begin <= list.size()) {
+        std::size_t end = list.find(kSeparator, begin);
+        if (end == std::string::npos) {
+            end = list.size();
+        }
+        if (end > begin) {
+            parts.push_back(list.substr(begin, end - begin));
+        }
+        begin = end + 1;
+    }
+    try {
+        py::list path = py::module_::import("sys").attr("path");
+        for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+            const py::str item(*it);
+            if (!path.contains(item)) {
+                path.attr("insert")(0, item);
+            }
+        }
+    } catch (const std::exception& e) {
+        alphashape::log(LogLevel::Warn) << "python: cannot apply the Python path preference: "
+                                        << e.what();
+    }
+}
+
 PythonHost::Output failure(const std::string& message) {
     PythonHost::Output output;
     output.ok = false;
@@ -152,6 +187,7 @@ double PythonHost::start_milliseconds() const { return interpreter().start_ms; }
 bool PythonHost::start(std::string* error) {
     Interpreter& state = interpreter();
     if (state.started) {
+        add_user_paths(app_.preferences().python_path.toStdString());
         prepare_namespace();
         return true;
     }
@@ -185,6 +221,7 @@ bool PythonHost::start(std::string* error) {
                          std::chrono::steady_clock::now() - begin)
                          .count();
     alphashape::log(LogLevel::Debug) << "python: interpreter started in " << state.start_ms << " ms";
+    add_user_paths(app_.preferences().python_path.toStdString());
     prepare_namespace();
     return true;
 }

@@ -36,8 +36,16 @@ Console, Properties / Reference, status strip. Alt plus the underlined letter op
 | `action.edit.redo` | standard: Redo | Redo |
 | `action.edit.preferences` | standard: Preferences | Preferences |
 | `action.photos.disable` | standard: Delete | Disable the selected photos (Photos pane only) |
+| `action.help.contents` | standard: HelpContents | Help contents (F1 on Windows and Linux) |
 
 ## Viewport (when it has focus)
 
 These are key handlers of the 3-D view, not menu actions: F fits the scene, P or 5 toggles
 between perspective and orthographic, Escape cancels a region edit in progress.
+
+## Photo view mask tools (when the Photo view has focus)
+
+Key handlers of the Photo view while a mask tool is active, not menu actions: Escape cancels
+the shape in progress; `[` and `]` shrink and grow the brush by about 10 %; Enter (or a double
+click) closes the intelligent-scissors outline. Holding Shift while drawing adds to the mask,
+Alt subtracts; with neither, the mode chosen in the tools panel applies.

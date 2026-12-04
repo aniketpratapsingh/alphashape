@@ -13,6 +13,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -203,6 +204,23 @@ std::shared_ptr<Context> create_context(const ContextOptions& options = {});
 /// Enumerates devices independently of the default context. Empty when the
 /// layer is unavailable.
 std::vector<DeviceInfo> enumerate_devices();
+
+/// Which devices the default context may pick: bit i set = device i (in
+/// enumerate_devices() order) is allowed. The default is every device. The mask
+/// is read when the default context is first created, so a front end sets it
+/// at start-up; changing it afterwards has no effect on the context that
+/// already exists. A mask that allows no present device leaves the layer
+/// unavailable (the CPU paths run) and unavailable_reason() says why.
+constexpr std::uint64_t kAllDevicesMask = ~std::uint64_t{0};
+void set_device_mask(std::uint64_t mask);
+std::uint64_t device_mask();
+
+/// The device the default selection rules would pick among those `mask`
+/// allows (hardware over software, discrete over integrated, then the larger
+/// memory; the lower index breaks a tie), or nullopt when the mask allows none
+/// of `devices`. Pure, so the choice is testable without a GPU.
+std::optional<int> pick_device_for_mask(const std::vector<DeviceInfo>& devices,
+                                        std::uint64_t mask);
 
 /// True when the device is a CPU implementation (Mesa lavapipe, SwiftShader,
 /// ...) rather than a hardware GPU. Correctness is identical on both, but

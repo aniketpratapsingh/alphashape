@@ -30,10 +30,12 @@
 #include <QUrl>
 #include <QWidget>
 
+#include "apps/gui/about_dialog.hpp"
 #include "apps/gui/accessibility.hpp"
 #include "apps/gui/app.hpp"
 #include "apps/gui/drop_paths.hpp"
 #include "apps/gui/export_controller.hpp"
+#include "apps/gui/help_browser.hpp"
 #include "apps/gui/docks/console_pane.hpp"
 #include "apps/gui/log_pane.hpp"
 #include "apps/gui/marker_tools_dialogs.hpp"
@@ -42,6 +44,8 @@
 #include "apps/gui/photos_pane.hpp"
 #include "apps/gui/preferences_dialog.hpp"
 #include "apps/gui/properties_pane.hpp"
+#include "apps/gui/run_script_dialog.hpp"
+#include "apps/gui/shortcuts_editor.hpp"
 #include "apps/gui/start_screen.hpp"
 #include "apps/gui/transform_dialog.hpp"
 #include "apps/gui/update_checker.hpp"
@@ -253,6 +257,10 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
     update_job_ui();
     update_marker_actions();
 
+    // Stored key bindings, then the preferences that live in widgets.
+    ShortcutTable::apply_saved(this, app_.settings());
+    apply_preferences_to_ui();
+    connect(&app_, &GuiApp::preferences_changed, this, &MainWindow::apply_preferences_to_ui);
     // Names, tab order, F6 / Ctrl+Tab and job announcements. Last, so every widget it names
     // already exists.
     accessibility_ = new AccessibilityController(*this, app_);
@@ -442,6 +450,8 @@ void MainWindow::create_actions() {
                                        tr("Preferences..."), QKeySequence::Preferences);
     preferences->setMenuRole(QAction::PreferencesRole);
     connect(preferences, &QAction::triggered, this, &MainWindow::show_preferences);
+    connect(make_action(QStringLiteral("action.edit.shortcuts"), tr("Keyboard &Shortcuts...")),
+            &QAction::triggered, this, &MainWindow::show_shortcuts);
 
     // Help > Check for Updates. ApplicationSpecificRole puts it in the application
     // menu on macOS, where users expect it; the Help menu keeps it elsewhere.
@@ -547,6 +557,13 @@ void MainWindow::create_actions() {
         make_action(QStringLiteral("action.tools.reset_transform"), tr("&Reset Transform"));
     connect(reset_transform_action_, &QAction::triggered, this, &MainWindow::reset_transform);
 
+    // Tools > Run Script, Help > Contents.
+    connect(make_action(QStringLiteral("action.tools.run_script"), tr("Run &Script...")),
+            &QAction::triggered, this, &MainWindow::show_run_script);
+    connect(make_action(QStringLiteral("action.help.contents"), tr("&Contents"),
+                        QKeySequence::HelpContents),
+            &QAction::triggered, this, &MainWindow::show_help);
+
     // Help.
     QAction* about = make_action(QStringLiteral("action.help.about"), tr("&About alphashape"));
     about->setMenuRole(QAction::AboutRole);
@@ -613,6 +630,7 @@ void MainWindow::create_menus() {
     edit->addAction(redo_action_);
     edit->addSeparator();
     edit->addAction(act("action.edit.preferences"));
+    edit->addAction(act("action.edit.shortcuts"));
 
     QMenu* view = menu(QStringLiteral("menu.view"), tr("&View"));
     QList<QDockWidget*> docked{workspace_dock_, properties_dock_};
@@ -655,6 +673,7 @@ void MainWindow::create_menus() {
     tools_menu->addAction(update_transform_action_);
     tools_menu->addAction(reset_transform_action_);
     tools_menu->addSeparator();
+    tools_menu->addAction(act("action.tools.run_script"));
     // Photo tasks that are not Workflow steps run through the same dialog and job path.
     const struct {
         const char* task;
@@ -693,6 +712,8 @@ void MainWindow::create_menus() {
             [this]() { update_marker_actions(); });
 
     QMenu* help = menu(QStringLiteral("menu.help"), tr("&Help"));
+    help->addAction(act("action.help.contents"));
+    help->addSeparator();
     help->addAction(act("action.help.check_updates"));
     help->addSeparator();
     help->addAction(act("action.help.about"));
@@ -1458,14 +1479,57 @@ QString MainWindow::about_text() const {
 }
 
 void MainWindow::show_about() {
-    QMessageBox::about(this, tr("About alphashape"), about_text());
+    AboutDialog dialog(QStringLiteral(ALPHASHAPE_GUI_VERSION), about_text(), this);
+    dialog.exec();
 }
 
 void MainWindow::show_preferences() {
     PreferencesDialog dialog(*update_checker_, app_.settings(), this);
     connect(&dialog, &PreferencesDialog::check_requested, this,
             [this]() { check_for_updates(true); });
+    connect(&dialog, &PreferencesDialog::preferences_changed, this,
+            [this](const Preferences& prefs) { app_.apply_preferences(prefs); });
+    connect(&dialog, &PreferencesDialog::theme_requested, this,
+            [this](ThemeMode mode) { app_.set_theme(mode); });
     dialog.exec();
+}
+
+void MainWindow::show_shortcuts() {
+    ShortcutsEditor editor(this, app_.settings(), this);
+    editor.exec();
+}
+
+HelpBrowser* MainWindow::help_browser() {
+    if (help_browser_ == nullptr) {
+        help_browser_ = new HelpBrowser(this);
+    }
+    return help_browser_;
+}
+
+void MainWindow::show_help() {
+    HelpBrowser* browser = help_browser();
+    browser->show_contents();
+    browser->show();
+    browser->raise();
+    browser->activateWindow();
+}
+
+void MainWindow::show_run_script() {
+    RunScriptDialog dialog(app_.settings(), this);
+    connect(&dialog, &RunScriptDialog::run_requested, this, [this](const QString& path) {
+        console_dock_->show();
+        console_dock_->raise();
+        console_pane_->run_script(path);
+    });
+    dialog.exec();
+}
+
+void MainWindow::apply_preferences_to_ui() {
+    const int size = app_.preferences().icon_size;
+    const QList<QToolButton*> buttons = findChildren<QToolButton*>();
+    for (QToolButton* button : buttons) {
+        button->setIconSize(QSize(size, size));
+    }
 }
 
 void MainWindow::check_for_updates(bool manual) {
