@@ -7,6 +7,8 @@
 #include <system_error>
 
 #include "base/platform/dynamic_library.hpp"
+#include "base/platform/env.hpp"
+#include "base/platform/paths.hpp"
 
 #ifndef ALPHASHAPE_ML_TOOLS_DIR
 #define ALPHASHAPE_ML_TOOLS_DIR ""
@@ -99,12 +101,38 @@ OnnxLoader::~OnnxLoader() {
     library_.reset();
 }
 
+std::vector<std::string> OnnxLoader::bundled_directories(const std::string& image_dir) {
+    std::vector<std::string> out;
+    if (image_dir.empty()) {
+        return out;
+    }
+    const fs::path base = platform::path_from_utf8(image_dir);
+    // d/ (Windows, flat installs), macOS Frameworks from MacOS/ and from
+    // Resources/python/, bin/../lib, Debian's lib/python3/dist-packages ->
+    // lib/alphashape, and an onnxruntime subdirectory.
+    for (const char* rel : {"", "../Frameworks", "../../Frameworks", "../lib", "../lib/alphashape",
+                            "../../alphashape", "onnxruntime"}) {
+        out.push_back(platform::path_to_utf8((base / rel).lexically_normal()));
+    }
+    return out;
+}
+
 std::vector<std::string> OnnxLoader::candidate_paths() {
     std::vector<std::string> out;
     const std::string override_path = env_override();
     if (!override_path.empty()) {
         out.push_back(override_path);
         return out;
+    }
+    // The copy shipped with the package, next to the image holding this code.
+    {
+        const std::string image = platform::module_path(reinterpret_cast<const void*>(&env_override));
+        if (!image.empty()) {
+            for (const std::string& dir : bundled_directories(
+                     platform::path_to_utf8(platform::path_from_utf8(image).parent_path()))) {
+                collect_in_directory(platform::path_from_utf8(dir), out);
+            }
+        }
     }
 #if defined(_WIN32)
     // A bare name loads from System32 only (see platform::DynamicLibrary); the
