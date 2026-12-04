@@ -42,6 +42,11 @@ def is_macho(path):
 def macho_files(app):
     found = []
     for root, _dirs, files in os.walk(app):
+        # The private Python runtime is self-contained: its extension modules link only system
+        # libraries (libpython is the app's own Frameworks copy, reached by symbol lookup) and
+        # have no header room for an rpath, so build-app.sh checks them separately.
+        if os.sep + os.path.join("Resources", "python-runtime") in root + os.sep:
+            continue
         for name in files:
             path = os.path.join(root, name)
             if is_macho(path):

@@ -176,6 +176,18 @@ fi
 
 echo "== remaining libraries"
 python3 "$here/bundle_libs.py" "$app" --min-os-out "$out/min-os.txt"
+if [ -d "$contents/Resources/python-runtime" ]; then
+    # bundle_libs.py leaves the runtime alone; its extension modules must need nothing outside
+    # the system.
+    bad=$(find "$contents/Resources/python-runtime" -name '*.so' -print0 |
+          xargs -0 otool -L | awk 'NR > 0 && /^\t/ { print $1 }' |
+          grep -v -E '^(/usr/lib/|/System/)' || true)
+    if [ -n "$bad" ]; then
+        echo "error: Python extension modules link non-system libraries:" >&2
+        echo "$bad" | sort -u >&2
+        exit 1
+    fi
+fi
 min_os=$(cat "$out/min-os.txt")
 sed "s/__MIN_OS__/$min_os/" "$build/macos/Info.plist" > "$contents/Info.plist"
 plutil -lint "$contents/Info.plist"
