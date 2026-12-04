@@ -152,7 +152,7 @@ jobs:
             -DALPHASHAPE_WARNINGS_AS_ERRORS=ON \
             "-DALPHASHAPE_VERSION_LABEL=$VERSION_LABEL" \
             -DALPHASHAPE_BUILD_GUI=ON -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
-            "-DALPHASHAPE_GUI_EMBED_PYTHON=${{ inputs.package && 'OFF' || 'ON' }}" \
+            -DALPHASHAPE_GUI_EMBED_PYTHON=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           # A missing Vulkan tool silently turns the GPU layer off; refuse that in CI.
           grep -q 'ALPHASHAPE_GPU_HAS_VULKAN 1' build/src/gpu/generated/gpu/gpu_config.hpp
@@ -194,6 +194,24 @@ jobs:
           find build/python -maxdepth 2 -name 'alphashape*.so' -exec cp {} "dist/$name/" \;
           cp README.md LICENSE engine/LIMITATIONS.md "dist/$name/"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
+
+      # The packaged GUI embeds a private CPython 3.12 (python-build-standalone, pinned in
+      # packaging/python-runtime/fetch.sh) instead of the build machine's: the build tree is
+      # reconfigured against it and relinked, and the install rules ship it under
+      # lib/alphashape/python. The test lanes above ran against the runner's Python.
+      - name: Private Python runtime
+        if: inputs.package
+        run: |
+          runtime="$(packaging/python-runtime/fetch.sh x86_64-unknown-linux-gnu "$RUNNER_TEMP/pyrt")"
+          "$runtime/bin/python3" -c 'import sys; print(sys.version)'
+          cmake -S engine -B build -U'Python3_*' -U'_Python3_*' \
+            -DALPHASHAPE_GUI_EMBED_PYTHON=ON "-DALPHASHAPE_BUNDLE_PYTHON=$runtime" \
+            "-DPython3_ROOT_DIR=$runtime" -DPython3_FIND_STRATEGY=LOCATION \
+            "-DPython3_EXECUTABLE=$runtime/bin/python3"
+          grep -q "ALPHASHAPE_BUNDLE_PYTHON:PATH=$runtime" build/CMakeCache.txt
+          grep -q "Python3_EXECUTABLE:FILEPATH=$runtime/bin/python3" build/CMakeCache.txt
+          cmake --build build --parallel 4
+          ldd build/src/apps/gui/alphashape-gui | grep libpython
 
       # .deb: the GUI's Qt 6.8 is bundled privately (Ubuntu 24.04 only has Qt 6.4), see
       # packaging/linux/README.md. Packaging reuses the build tree; only install rules change.
@@ -326,7 +344,7 @@ jobs:
             -DALPHASHAPE_WARNINGS_AS_ERRORS=ON -DALPHASHAPE_GPU=ON \
             "-DALPHASHAPE_VERSION_LABEL=$VERSION_LABEL" \
             -DALPHASHAPE_BUILD_GUI=ON -DCMAKE_PREFIX_PATH="$QT_ROOT_DIR" \
-            "-DALPHASHAPE_GUI_EMBED_PYTHON=${{ inputs.package && 'OFF' || 'ON' }}" \
+            -DALPHASHAPE_GUI_EMBED_PYTHON=ON \
             "-DPython3_ROOT_DIR=$pythonLocation" -DPython3_FIND_STRATEGY=LOCATION \
             "-DPython3_EXECUTABLE=$pythonLocation/python" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
@@ -373,6 +391,18 @@ jobs:
         run: |
           brew install librsvg
           export PATH="$QT_ROOT_DIR/bin:$PATH"
+          # The GUI embeds a private CPython 3.12 (python-build-standalone, pinned in
+          # packaging/python-runtime/fetch.sh): reconfigure against it and relink, then
+          # build-app.sh ships it as Contents/Resources/python-runtime.
+          runtime="$(packaging/python-runtime/fetch.sh aarch64-apple-darwin "$RUNNER_TEMP/pyrt")"
+          "$runtime/bin/python3" -c 'import sys; print(sys.version)'
+          cmake -S engine -B build -U'Python3_*' -U'_Python3_*' \
+            -DALPHASHAPE_GUI_EMBED_PYTHON=ON "-DALPHASHAPE_BUNDLE_PYTHON=$runtime" \
+            "-DPython3_ROOT_DIR=$runtime" -DPython3_FIND_STRATEGY=LOCATION \
+            "-DPython3_EXECUTABLE=$runtime/bin/python3"
+          grep -q "Python3_EXECUTABLE:FILEPATH=$runtime/bin/python3" build/CMakeCache.txt
+          cmake --build build --parallel 3
+          export PYTHON_RUNTIME_SRC="$runtime"
           packaging/macos/build-app.sh build dist/app
           packaging/macos/build-dmg.sh dist/app/alphashape.app \
             "dist/alphashape-${{ inputs.version }}-macos-arm64.dmg"
@@ -380,12 +410,13 @@ jobs:
 
       # Size guard. The bundle was 520 MB when this job copied Homebrew's complete proj-data
       # collection instead of a curated subset; the guard keeps that from coming back. The job
-      # produces about 58 MB, so the budget is roughly 20% above that.
+      # produced about 58 MB before the private Python runtime and about 70 MB with it; the budget
+      # is roughly 20% above that.
       - name: DMG size guard
         if: inputs.package
         run: |
           # Compare bytes, not rounded megabytes: 72.9 MB must fail a 72 MB budget.
-          budget_bytes=$(( 72 * 1048576 ))
+          budget_bytes=$(( 92 * 1048576 ))
           budget_mb=$(( budget_bytes / 1048576 ))
           shopt -s nullglob
           dmgs=(dist/*-macos-arm64.dmg)
@@ -616,6 +647,14 @@ jobs:
       # and the install rules off, so the test lanes unpack exactly the tree they
       # always did; this step turns both on in the same build directory (object
       # files survive, only the module and the installer's inputs are new).
+      - name: Private Python runtime
+        if: inputs.package
+        shell: bash
+        run: |
+          runtime="$(packaging/python-runtime/fetch.sh x86_64-pc-windows-msvc "$RUNNER_TEMP/pyrt")"
+          "$runtime/python.exe" -c 'import sys; print(sys.version)'
+          echo "ALPHASHAPE_PY_RUNTIME=$(cygpath -w "$runtime")" >> "$GITHUB_ENV"
+
       - name: Package (NSIS installer)
         if: inputs.package
         shell: pwsh
@@ -641,23 +680,30 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $pybind11Dir 'pybind11Config.cmake'))) {
             throw "pybind11's CMake package was not found at '$pybind11Dir'"
           }
-          & $python -c "import sys; print('packaging with Python ' + sys.version.split()[0])"
+          # The module and the GUI's embedded interpreter are built against the pinned private
+          # runtime (the one the installer ships); setup-python's interpreter only supplies
+          # pybind11's headers, so nothing is pip-installed into the shipped tree.
+          $runtime = $env:ALPHASHAPE_PY_RUNTIME
+          $runtimePython = Join-Path $runtime 'python.exe'
+          if (-not (Test-Path -LiteralPath $runtimePython)) { throw "no python.exe under $runtime" }
+          & $runtimePython -c "import sys; print('packaging with Python ' + sys.version.split()[0])"
           cmake -S engine -B build `
             -DALPHASHAPE_BUILD_PYTHON=ON -DALPHASHAPE_BUILD_INSTALLER=ON `
-            -DALPHASHAPE_GUI_EMBED_PYTHON=OFF `
+            "-UPython3_*" "-U_Python3_*" `
+            -DALPHASHAPE_GUI_EMBED_PYTHON=ON "-DALPHASHAPE_BUNDLE_PYTHON=$runtime" `
             -DALPHASHAPE_PACKAGE_VERSION="${{ inputs.version }}" `
-            "-DPython3_ROOT_DIR=$env:pythonLocation" `
+            "-DPython3_ROOT_DIR=$runtime" `
             -DPython3_FIND_STRATEGY=LOCATION -DPython3_FIND_REGISTRY=NEVER `
-            "-DPython3_EXECUTABLE=$python" `
+            "-DPython3_EXECUTABLE=$runtimePython" `
             "-Dpybind11_DIR=$pybind11Dir"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # engine/python/CMakeLists.txt writes dist/PYTHON-ABI.txt: the version
           # the module was configured against, which the smoke job installs.
           $abi = (Get-Content build/dist/PYTHON-ABI.txt -Raw).Trim()
           "module built for Python $abi"
-          $expected = (& $python -c "import sys; print(str(sys.version_info[0]) + '.' + str(sys.version_info[1]) + '.' + str(sys.version_info[2]))").Trim()
+          $expected = (& $runtimePython -c "import sys; print(str(sys.version_info[0]) + '.' + str(sys.version_info[1]) + '.' + str(sys.version_info[2]))").Trim()
           if ($abi -ne $expected) {
-            throw "the module was configured for Python $abi, but $python is $expected"
+            throw "the module was configured for Python $abi, but $runtimePython is $expected"
           }
           # The module is new; the GUI relinks because the install rules add its
           # icon and version resource to it. Everything else is already built.

@@ -383,9 +383,9 @@ PythonHost::~PythonHost() = default;
 bool PythonHost::compiled_in() { return false; }
 
 std::string PythonHost::unavailable_reason() {
-    return "This build has no embedded Python. Packaged releases leave it out so the app does not "
-           "depend on a Python installation; build from source with "
-           "-DALPHASHAPE_GUI_EMBED_PYTHON=ON to use the console.";
+    return "This build has no embedded Python. Packaged releases ship a private Python 3.12 "
+           "runtime, so this is a source build configured without one; build with "
+           "-DALPHASHAPE_GUI_EMBED_PYTHON=ON (and an embeddable Python 3.12) to use the console.";
 }
 
 bool PythonHost::started() const { return false; }

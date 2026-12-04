@@ -1690,13 +1690,20 @@ close-out (WP-12.12). The engine guide is
 
 ## M14 — Python console (WP-14.19)
 
-- **Packaged builds have no Python console.** The console and `-r` / `--gui` need an
-  interpreter embedded in `alphashape-gui`, which would make the app depend on the build
-  machine's libpython. Every packaged build (DMG, AppImage, .deb, Windows installer) is
-  configured with `-DALPHASHAPE_GUI_EMBED_PYTHON=OFF`, so the Python tab is disabled with the
-  reason "This build has no embedded Python". Development builds default to ON. Windows
-  builds never embed Python for now. The `alphashape` module for an installed Python is
-  unaffected.
+- **Packaged builds ship a private Python 3.12 runtime** (python-build-standalone 3.12.16,
+  pinned in `packaging/python-runtime/fetch.sh`), which the console and `-r` / `--gui` use, so
+  they work on a machine with no Python installed. It sits beside the executable: macOS
+  `alphashape.app/Contents/Resources/python-runtime` (libpython in `Contents/Frameworks`),
+  Linux `lib/alphashape/python` (.deb under `/usr`, inside the AppImage), Windows
+  `bin\python-runtime` (`python312.dll` beside the exe). The interpreter is isolated from the
+  environment: `PYTHONPATH`, `PYTHONHOME` and user site-packages are ignored. The runtime
+  has no pip and no Tk/IDLE and carries only the standard library, so third-party packages are
+  not installed into it; pure-Python packages work from a directory added in Preferences
+  (the Python path setting). The `alphashape` module is built into the GUI. Adds about
+  35 MB to each installed package. The .tar.gz and .zip archives hold the command-line
+  tools and the module for your own Python and do not include the GUI or the runtime.
+  Development builds link the Python they were configured against, and a source build with
+  `-DALPHASHAPE_GUI_EMBED_PYTHON=OFF` still shows the console as disabled.
 - Scripts and console commands run on the GUI thread, so a long loop freezes the window until
   it ends; queue engine work with `alphashape.application().enqueue_task(...)`. Edits a script
   makes directly on the document clear the undo history, and panes refresh only on the next
