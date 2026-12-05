@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -50,6 +51,10 @@ constexpr int kMaxSide = 16384;
 constexpr std::uint32_t kLocalSize = 64;  // local_size_x of both kernels
 
 std::atomic<bool> g_force_failure{false};
+// DetectFeatures runs several frames at once. One device build at a time keeps
+// the device memory to a single set of buffers and the submissions strictly
+// sequential; the host-side work of the other frames carries on meanwhile.
+std::mutex g_build_mutex;
 
 /// Byte-for-byte the Params block of dog_blur.comp.
 struct BlurParams {
@@ -234,6 +239,7 @@ ScaleSpace build_scale_space_device(const FloatImage& luminance, const DogParams
         static_cast<long long>(luminance.width()) * luminance.height() > kMaxPixels) {
         throw g::Error("DoG scale space: image or parameters outside the device limits");
     }
+    const std::lock_guard<std::mutex> build_lock(g_build_mutex);
     const std::shared_ptr<g::Context> context = g::default_context();
     if (context == nullptr) {
         throw g::Error("DoG scale space: no GPU context");
