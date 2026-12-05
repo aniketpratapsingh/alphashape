@@ -138,7 +138,8 @@ TEST(Matcher, TreeEnginesAgreeWithBruteForceMatches) {
         std::cout << "[TreeEngines] " << match_engine_name(engine) << " recall " << recall << "\n";
         // The single k-d tree is the weakest of the family; it only has to be
         // useful, the others carry the 99 % bound.
-        EXPECT_GE(recall, engine == MatchEngine::KdTree ? 0.8 : 0.98) << match_engine_name(engine);
+        const double required = (engine == MatchEngine::KdTree) ? 0.8 : 0.98;
+        EXPECT_GE(recall, required) << match_engine_name(engine);
         EXPECT_LE(got.size(), truth.size() + truth.size() / 50);
     }
 }
