@@ -127,10 +127,20 @@ void blank_beyond_x(View& v, double threshold) {
     }
 }
 
-FilterOptions bare(FilterMode mode) {
+/// A mode plus explicit overrides, run through one entry point.
+struct Config {
     FilterOptions options;
-    options.mode = mode;
-    return options;
+    FilterOverrides overrides;
+};
+
+Config bare(FilterMode mode) {
+    Config config;
+    config.options.mode = mode;
+    return config;
+}
+
+DepthMap run(const DepthView& ref, const std::vector<DepthView>& nbs, const Config& config) {
+    return filter_depth_map(ref, nbs, config.options, config.overrides, nullptr);
 }
 
 // -- the table ---------------------------------------------------------------
@@ -168,13 +178,13 @@ TEST(DepthFilter, ExplicitDefaultsReproduceTheModeRow) {
     const DepthView ref = views[0].as_view();
     const std::vector<DepthView> nbs = neighbour_views(views);
 
-    const DepthMap table = filter_depth_map(ref, nbs, bare(FilterMode::Moderate));
-    FilterOptions explicit_options = bare(FilterMode::Moderate);
-    explicit_options.min_support = 2;
-    explicit_options.occlusion = OcclusionTest::Off;
-    explicit_options.speckle_divisor = 2000;
-    explicit_options.bilateral_radius = 0;
-    const DepthMap spelled = filter_depth_map(ref, nbs, explicit_options);
+    const DepthMap table = run(ref, nbs, bare(FilterMode::Moderate));
+    Config explicit_options = bare(FilterMode::Moderate);
+    explicit_options.overrides.min_support = 2;
+    explicit_options.overrides.occlusion = OcclusionTest::Off;
+    explicit_options.overrides.speckle_divisor = 2000;
+    explicit_options.overrides.bilateral_radius = 0;
+    const DepthMap spelled = run(ref, nbs, explicit_options);
     EXPECT_EQ(table.depths, spelled.depths);
     EXPECT_EQ(table.confidence, spelled.confidence);
 }
@@ -196,7 +206,7 @@ TEST(DepthFilter, ModesMonotone) {
     const FilterMode modes[4] = {FilterMode::Disabled, FilterMode::Mild, FilterMode::Moderate,
                                  FilterMode::Aggressive};
     for (int k = 0; k < 4; ++k) {
-        kept[k] = count_valid(filter_depth_map(ref, nbs, bare(modes[k])));
+        kept[k] = count_valid(run(ref, nbs, bare(modes[k])));
     }
     EXPECT_GT(kept[0], kept[1]) << "disabled keeps the band no neighbour sees";
     EXPECT_GT(kept[1], kept[2]) << "mild keeps the band one neighbour sees";
@@ -226,12 +236,12 @@ TEST(DepthFilter, StrictOcclusionRejectsPixelsAnOccluderHides) {
     const DepthView ref = views[0].as_view();
     const std::vector<DepthView> nbs = neighbour_views(views);
 
-    FilterOptions off = bare(FilterMode::Moderate);
-    off.occlusion = OcclusionTest::Off;
-    FilterOptions strict = off;
-    strict.occlusion = OcclusionTest::Strict;
-    const std::size_t kept_off = count_valid(filter_depth_map(ref, nbs, off));
-    const std::size_t kept_strict = count_valid(filter_depth_map(ref, nbs, strict));
+    Config off = bare(FilterMode::Moderate);
+    off.overrides.occlusion = OcclusionTest::Off;
+    Config strict = off;
+    strict.overrides.occlusion = OcclusionTest::Strict;
+    const std::size_t kept_off = count_valid(run(ref, nbs, off));
+    const std::size_t kept_strict = count_valid(run(ref, nbs, strict));
     EXPECT_GT(kept_off, 0u);
     EXPECT_LT(kept_strict, kept_off)
         << "two agreeing neighbours satisfy the vote; strict still refuses the occluded pixel";
@@ -244,13 +254,13 @@ TEST(DepthFilter, OcclusionOnExcusesTheOccludedNeighbour) {
 
     // Demanding all three neighbours: an occluded one cannot vote, so with the
     // test off the hidden pixels fail; with it on that neighbour is excused.
-    FilterOptions off = bare(FilterMode::Mild);
-    off.min_support = 3;
-    off.occlusion = OcclusionTest::Off;
-    FilterOptions on = off;
-    on.occlusion = OcclusionTest::On;
-    EXPECT_GT(count_valid(filter_depth_map(ref, nbs, on)),
-              count_valid(filter_depth_map(ref, nbs, off)));
+    Config off = bare(FilterMode::Mild);
+    off.overrides.min_support = 3;
+    off.overrides.occlusion = OcclusionTest::Off;
+    Config on = off;
+    on.overrides.occlusion = OcclusionTest::On;
+    EXPECT_GT(count_valid(run(ref, nbs, on)),
+              count_valid(run(ref, nbs, off)));
 }
 
 // -- bilateral ---------------------------------------------------------------
@@ -267,8 +277,8 @@ double residual_std(const DepthMap& filtered, const DepthMap& truth) {
             if (filtered.depths[idx] <= 0.0f || truth.depths[idx] <= 0.0f) {
                 continue;
             }
-            const double e = (static_cast<double>(filtered.depths[idx]) - truth.depths[idx]) /
-                             truth.depths[idx];
+            const double truth_depth = static_cast<double>(truth.depths[idx]);
+            const double e = (static_cast<double>(filtered.depths[idx]) - truth_depth) / truth_depth;
             sum += e;
             sum_sq += e * e;
             ++n;
@@ -289,18 +299,19 @@ TEST(DepthFilter, BilateralReducesNoise) {
     std::normal_distribution<double> gauss(0.0, 0.003);
     for (float& d : views[0].map.depths) {
         if (d > 0.0f) {
-            d = static_cast<float>(d * (1.0 + gauss(rng)));
+            const double noise = gauss(rng);
+            d = static_cast<float>(static_cast<double>(d) * (1.0 + noise));
         }
     }
     const DepthView ref = views[0].as_view();
     const std::vector<DepthView> nbs = neighbour_views(views);
 
-    FilterOptions plain = bare(FilterMode::Moderate);
-    plain.bilateral_radius = 0;
-    FilterOptions smooth = bare(FilterMode::Moderate);
-    smooth.bilateral_radius = 3;
-    const DepthMap noisy = filter_depth_map(ref, nbs, plain);
-    const DepthMap clean = filter_depth_map(ref, nbs, smooth);
+    Config plain = bare(FilterMode::Moderate);
+    plain.overrides.bilateral_radius = 0;
+    Config smooth = bare(FilterMode::Moderate);
+    smooth.overrides.bilateral_radius = 3;
+    const DepthMap noisy = run(ref, nbs, plain);
+    const DepthMap clean = run(ref, nbs, smooth);
 
     const double before = residual_std(noisy, truth);
     const double after = residual_std(clean, truth);
@@ -325,14 +336,14 @@ TEST(DepthFilter, BilateralDoesNotBlurAcrossADepthEdge) {
     }
     const DepthMap original = views[0].map;
     const DepthView ref = views[0].as_view();
-    FilterOptions options = bare(FilterMode::Disabled);
-    options.bilateral_radius = 3;
-    const DepthMap out = filter_depth_map(ref, neighbour_views(views), options);
+    Config options = bare(FilterMode::Disabled);
+    options.overrides.bilateral_radius = 3;
+    const DepthMap out = run(ref, neighbour_views(views), options);
     for (int j = 10; j < kH - 10; ++j) {
         for (const int i : {kW / 2 - 1, kW / 2}) {
             const std::size_t idx = pix(views[0].calib, i, j);
-            const double rel = std::abs(static_cast<double>(out.depths[idx]) - original.depths[idx]) /
-                               original.depths[idx];
+            const double before = static_cast<double>(original.depths[idx]);
+            const double rel = std::abs(static_cast<double>(out.depths[idx]) - before) / before;
             EXPECT_LT(rel, 0.02) << "the step must survive at (" << i << "," << j << ")";
         }
     }

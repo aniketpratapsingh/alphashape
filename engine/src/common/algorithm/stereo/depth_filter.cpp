@@ -239,6 +239,12 @@ std::string to_string(FilterMode mode) {
 
 DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthView>& neighbours,
                           const FilterOptions& options, FilterStats* stats) {
+    return filter_depth_map(reference, neighbours, options, FilterOverrides{}, stats);
+}
+
+DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthView>& neighbours,
+                          const FilterOptions& options, const FilterOverrides& overrides,
+                          FilterStats* stats) {
     validate_view(reference, "reference");
     for (const DepthView& view : neighbours) {
         validate_view(view, "neighbour");
@@ -277,10 +283,10 @@ DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthVie
     const bool have_normals = !src.normals.empty();
     // The table row, with any explicit override applied on top.
     FilterModeParams params = filter_mode_params(options.mode);
-    if (options.min_support) params.min_support = *options.min_support;
-    if (options.occlusion) params.occlusion = *options.occlusion;
-    if (options.speckle_divisor) params.speckle_divisor = *options.speckle_divisor;
-    if (options.bilateral_radius) params.bilateral_radius = std::max(0, *options.bilateral_radius);
+    if (overrides.min_support) params.min_support = *overrides.min_support;
+    if (overrides.occlusion) params.occlusion = *overrides.occlusion;
+    if (overrides.speckle_divisor) params.speckle_divisor = *overrides.speckle_divisor;
+    if (overrides.bilateral_radius) params.bilateral_radius = std::max(0, *overrides.bilateral_radius);
     const int neighbour_count = static_cast<int>(neighbours.size());
     const bool occlusion_on = params.occlusion != OcclusionTest::Off;
     const int need = required_support(params.min_support, neighbour_count);

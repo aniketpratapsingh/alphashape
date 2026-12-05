@@ -59,9 +59,13 @@ struct FilterOptions {
     FilterMode mode = FilterMode::Moderate;
     double relative_depth_tolerance = 0.01;
     double reprojection_tolerance_px = 1.0;
-    /// Explicit thresholds. Left empty, the mode table decides; a value
-    /// overrides that one column for this call (speckle_divisor 0 turns the
-    /// speckle pass off, bilateral_radius 0 turns the smoothing off).
+};
+
+/// Explicit thresholds, kept apart from FilterOptions so that struct stays a
+/// plain aggregate. Left empty, the mode table decides; a value overrides that
+/// one column for the call (speckle_divisor 0 turns the speckle pass off,
+/// bilateral_radius 0 turns the smoothing off).
+struct FilterOverrides {
     std::optional<int> min_support;
     std::optional<OcclusionTest> occlusion;
     std::optional<std::size_t> speckle_divisor;
@@ -73,5 +77,10 @@ struct FilterStats { std::size_t input = 0, supported = 0, rejected_support = 0,
 /// Returns a filtered copy of *reference.map; confidence[] set to the support count.
 DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthView>& neighbours,
                           const FilterOptions& options, FilterStats* stats = nullptr);
+
+/// As above with explicit threshold overrides applied on top of the mode table.
+DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthView>& neighbours,
+                          const FilterOptions& options, const FilterOverrides& overrides,
+                          FilterStats* stats);
 
 }  // namespace alphashape::stereo
