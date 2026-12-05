@@ -26,6 +26,9 @@ add_library(alphashape_algorithms STATIC
     feature/mldb_descriptor.cpp
     feature/detect_features_task.cpp
     jobs/run_script_task.cpp
+    match/descriptor_tree.cpp
+    match/rkdtree.cpp
+    match/hctree.cpp
     match/hamming_matcher.cpp
     match/preselection.cpp
     match/tracks.cpp
