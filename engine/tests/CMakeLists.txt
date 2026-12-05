@@ -26,6 +26,7 @@ add_executable(alphashape_tests
     test_two_view.cpp
     test_five_point.cpp
     test_matcher.cpp
+    test_descriptor_tree.cpp
     test_preselection.cpp
     test_tracks.cpp
     test_match_photos.cpp
