@@ -23,6 +23,7 @@ add_library(alphashape_algorithms STATIC
     reference/reference_orientation.cpp
     reference/align_from_reference_task.cpp
     feature/dog_detector.cpp
+    feature/dog_gpu.cpp
     feature/mldb_descriptor.cpp
     feature/detect_features_task.cpp
     jobs/run_script_task.cpp

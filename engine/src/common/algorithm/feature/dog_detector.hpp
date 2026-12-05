@@ -63,10 +63,31 @@ public:
     std::vector<Detection> detect(const ScaleSpace& scale_space) const;
 
 private:
+    /// The reference host build; also the device path's fallback.
+    ScaleSpace build_scale_space_cpu(const FloatImage& luminance) const;
+
     DogParams params_;
 };
 
 /// Separable Gaussian blur with edge clamping. Exposed for tests and reuse.
+/// Parallel over output rows; every pixel keeps its serial summation order, so
+/// the result does not depend on the thread count.
 FloatImage gaussian_blur(const FloatImage& image, float sigma);
+
+/// The normalised 1-D kernel gaussian_blur uses: 2 * radius + 1 weights with
+/// radius = max(1, ceil(3 * sigma)). Shared with the device path so both sides
+/// weight pixels with the very same floats.
+std::vector<float> gaussian_kernel(float sigma);
+
+/// Octaves the detector builds for an image of this size (0 when too small).
+int dog_octave_count(int width, int height, const DogParams& params);
+
+/// Blur applied to reach each Gaussian level of an octave: element 0 takes the
+/// input (blur already present) to base_sigma, element i the incremental blur
+/// from level i - 1 to level i. scales_per_octave + 3 entries.
+std::vector<float> dog_level_sigmas(const DogParams& params);
+
+/// Keeps every second pixel; how one octave's base is taken from the previous.
+FloatImage dog_downsample_half(const FloatImage& image);
 
 }  // namespace alphashape
