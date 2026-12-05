@@ -7,6 +7,7 @@
 // becomes the pixel's confidence.
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,26 @@ struct DepthView {
     Eigen::Vector3d t = Eigen::Vector3d::Zero();
 };
 
+/// How the filter treats a neighbour that sees a nearer surface than the one the
+/// reference pixel asserts (an occluder in front of it).
+///   Off     the neighbour simply casts no vote.
+///   On      the neighbour is excused: it does not count toward the neighbours a
+///           pixel needs, so a pixel hidden from some views is not punished.
+///   Strict  an occluded pixel is rejected outright: every neighbour that sees
+///           the pixel's ray must see the pixel as the nearest surface.
+enum class OcclusionTest { Off, On, Strict };
+
+/// One row of the mode table: the calibrated thresholds a FilterMode stands for.
+struct FilterModeParams {
+    int min_support;               // neighbours that must agree (clamped to those available)
+    OcclusionTest occlusion;
+    std::size_t speckle_divisor;   // components under pixels / divisor are dropped
+    int bilateral_radius;          // 0 = no bilateral smoothing
+};
+
+/// The table row for a mode (constexpr data, defined in depth_filter.cpp).
+FilterModeParams filter_mode_params(FilterMode mode);
+
 struct FilterOptions {
     /// Mirrors the BuildDepthMaps default: "moderate" is what the benchmark
     /// settled on (21% less hole area than "mild" at no time cost), and a
@@ -38,6 +59,13 @@ struct FilterOptions {
     FilterMode mode = FilterMode::Moderate;
     double relative_depth_tolerance = 0.01;
     double reprojection_tolerance_px = 1.0;
+    /// Explicit thresholds. Left empty, the mode table decides; a value
+    /// overrides that one column for this call (speckle_divisor 0 turns the
+    /// speckle pass off, bilateral_radius 0 turns the smoothing off).
+    std::optional<int> min_support;
+    std::optional<OcclusionTest> occlusion;
+    std::optional<std::size_t> speckle_divisor;
+    std::optional<int> bilateral_radius;
 };
 
 struct FilterStats { std::size_t input = 0, supported = 0, rejected_support = 0, rejected_speckle = 0; };

@@ -48,6 +48,7 @@ add_executable(alphashape_tests
     test_view_selection.cpp
     test_fusion.cpp
     test_depth_filter.cpp
+    test_depth_filter_modes.cpp
     test_patch_match.cpp
     test_patch_match_pyramid.cpp
     test_census.cpp

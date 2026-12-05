@@ -58,18 +58,34 @@ struct Projector {
 };
 
 
-// Minimum number of supporting neighbours per mode (Schönberger 2016 geometric
-// consistency / PMVS-style support, our own constants — to be tuned).
-constexpr int kSupportMild = 1;
-constexpr int kSupportModerate = 2;
-constexpr int kSupportAggressive = 3;
+// The mode table: OUR calibration of what each FilterMode means (votes in the
+// spirit of Schoenberger et al. 2016 geometric consistency and PMVS-style
+// support; the numbers are ours). It is data, not scattered constants, so a
+// reviewer sees the four modes side by side and a measurement can re-tune a
+// row without touching the algorithm.
+//
+// Columns: neighbours that must agree | occlusion test | speckle divisor (a
+// component under pixels / divisor is dropped, floored at kMinSpecklePixels) |
+// bilateral radius in pixels.
+//
+// Moderate is the BuildDepthMaps default and its row is exactly the behaviour
+// that shipped before the table existed (2 votes, 1/2000 speckle, no occlusion
+// test, no smoothing), so default results do not move. Only Aggressive gains
+// the strict occlusion test and the bilateral step. Mild and Moderate can opt
+// into the same stages per call through FilterOptions.
+constexpr FilterModeParams kModeTable[] = {
+    /* Disabled   */ {0, OcclusionTest::Off, 0, 0},
+    /* Mild       */ {1, OcclusionTest::Off, 4000, 0},
+    /* Moderate   */ {2, OcclusionTest::Off, 2000, 0},
+    /* Aggressive */ {3, OcclusionTest::Strict, 1000, 3},
+};
 
-// Speckle removal: a connected component is dropped when its size is below
-// pixel_count / divisor, floored at kMinSpecklePixels. Ours, to be tuned.
-constexpr std::size_t kSpeckleDivisorMild = 4000;
-constexpr std::size_t kSpeckleDivisorModerate = 2000;
-constexpr std::size_t kSpeckleDivisorAggressive = 1000;
 constexpr std::size_t kMinSpecklePixels = 4;
+
+// Bilateral smoothing: spatial sigma is radius / 2 pixels; the range sigma is a
+// relative depth difference, and a neighbour farther than kSpeckleRelativeDepth
+// from the centre is a depth edge and never contributes. Ours.
+constexpr double kBilateralRangeSigma = 0.01;
 
 // Two 4-connected pixels join the same component when their depths agree to
 // within this relative difference. Ours, to be tuned.
@@ -121,32 +137,85 @@ void validate_view(const DepthView& view, const char* role) {
 }
 
 // Neighbours needed to keep a pixel; clamped to the number actually available
-// (never below 1 when at least one neighbour exists; 0 when none do).
-int required_support(FilterMode mode, int neighbour_count) {
-    int req = 0;
-    switch (mode) {
-        case FilterMode::Disabled: req = 0; break;
-        case FilterMode::Mild: req = kSupportMild; break;
-        case FilterMode::Moderate: req = kSupportModerate; break;
-        case FilterMode::Aggressive: req = kSupportAggressive; break;
-    }
-    if (neighbour_count <= 0) {
+// (never below 1 when at least one neighbour exists and any support is asked
+// for; 0 when none exist).
+int required_support(int requested, int neighbour_count) {
+    if (neighbour_count <= 0 || requested <= 0) {
         return 0;
     }
-    return std::min(req, neighbour_count);
+    return std::min(requested, neighbour_count);
 }
 
-std::size_t speckle_divisor(FilterMode mode) {
-    switch (mode) {
-        case FilterMode::Moderate: return kSpeckleDivisorModerate;
-        case FilterMode::Aggressive: return kSpeckleDivisorAggressive;
-        case FilterMode::Mild:
-        case FilterMode::Disabled:
-        default: return kSpeckleDivisorMild;
+/// Edge-preserving smoothing of the surviving depths, in place. Pixels without a
+/// depth are neither read nor written, so validity, confidence, flags and
+/// normals are untouched.
+void bilateral_smooth(std::vector<float>& depths, int width, int height, int radius) {
+    const std::vector<float> source = depths;
+    const double sigma_s = std::max(1.0, 0.5 * radius);
+    const int span = 2 * radius + 1;
+    std::vector<double> spatial(static_cast<std::size_t>(span) * static_cast<std::size_t>(span));
+    for (int dj = -radius; dj <= radius; ++dj) {
+        for (int di = -radius; di <= radius; ++di) {
+            spatial[static_cast<std::size_t>(dj + radius) * static_cast<std::size_t>(span) +
+                    static_cast<std::size_t>(di + radius)] =
+                std::exp(-static_cast<double>(di * di + dj * dj) / (2.0 * sigma_s * sigma_s));
+        }
+    }
+    const double inv_range = 1.0 / (2.0 * kBilateralRangeSigma * kBilateralRangeSigma);
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp parallel for schedule(static)
+#endif
+    for (int j = 0; j < height; ++j) {
+        for (int i = 0; i < width; ++i) {
+            const std::size_t idx = static_cast<std::size_t>(j) * static_cast<std::size_t>(width) +
+                                    static_cast<std::size_t>(i);
+            const double centre = static_cast<double>(source[idx]);
+            if (!(centre > 0.0)) {
+                continue;
+            }
+            double sum = 0.0;
+            double weight_sum = 0.0;
+            for (int dj = -radius; dj <= radius; ++dj) {
+                const int nj = j + dj;
+                if (nj < 0 || nj >= height) {
+                    continue;
+                }
+                for (int di = -radius; di <= radius; ++di) {
+                    const int ni = i + di;
+                    if (ni < 0 || ni >= width) {
+                        continue;
+                    }
+                    const double value = static_cast<double>(
+                        source[static_cast<std::size_t>(nj) * static_cast<std::size_t>(width) +
+                               static_cast<std::size_t>(ni)]);
+                    if (!(value > 0.0)) {
+                        continue;
+                    }
+                    const double rel = (value - centre) / centre;
+                    if (std::abs(rel) >= kSpeckleRelativeDepth) {
+                        continue;  // a depth edge: do not blur across it
+                    }
+                    const double w =
+                        spatial[static_cast<std::size_t>(dj + radius) * static_cast<std::size_t>(span) +
+                                static_cast<std::size_t>(di + radius)] *
+                        std::exp(-rel * rel * inv_range);
+                    sum += w * value;
+                    weight_sum += w;
+                }
+            }
+            if (weight_sum > 0.0) {
+                depths[idx] = static_cast<float>(sum / weight_sum);
+            }
+        }
     }
 }
 
 }  // namespace
+
+FilterModeParams filter_mode_params(FilterMode mode) {
+    const std::size_t index = static_cast<std::size_t>(mode);
+    return kModeTable[index < 4 ? index : 0];
+}
 
 FilterMode parse_filter_mode(const std::string& text) {
     const std::string key = lower_ascii(text);
@@ -206,9 +275,15 @@ DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthVie
     out.flags = src.flags;
 
     const bool have_normals = !src.normals.empty();
-    const bool disabled = options.mode == FilterMode::Disabled;
+    // The table row, with any explicit override applied on top.
+    FilterModeParams params = filter_mode_params(options.mode);
+    if (options.min_support) params.min_support = *options.min_support;
+    if (options.occlusion) params.occlusion = *options.occlusion;
+    if (options.speckle_divisor) params.speckle_divisor = *options.speckle_divisor;
+    if (options.bilateral_radius) params.bilateral_radius = std::max(0, *options.bilateral_radius);
     const int neighbour_count = static_cast<int>(neighbours.size());
-    const int need = required_support(options.mode, neighbour_count);
+    const bool occlusion_on = params.occlusion != OcclusionTest::Off;
+    const int need = required_support(params.min_support, neighbour_count);
     const double rel_tol = options.relative_depth_tolerance;
     const double reproj_tol = options.reprojection_tolerance_px;
 
@@ -257,6 +332,7 @@ DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthVie
             const Eigen::Vector3d x_world = R_ref_T * (x_cam - t_ref);
 
             int votes = 0;
+            int occluded = 0;
             for (std::size_t nb_index = 0; nb_index < neighbours.size(); ++nb_index) {
                 const DepthView& nb = neighbours[nb_index];
                 const DepthMap& nmap = *nb.map;
@@ -292,7 +368,12 @@ DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthVie
                 }
                 const double n_depth = static_cast<double>(n_depth_f);
                 if (std::abs(n_depth - predicted) / predicted >= rel_tol) {
-                    continue;  // depths disagree
+                    // Depths disagree. A neighbour that sees a clearly NEARER
+                    // surface has the pixel hidden behind something.
+                    if (occlusion_on && n_depth < predicted) {
+                        ++occluded;
+                    }
+                    continue;
                 }
 
                 // Back-project the neighbour's own depth and project into the
@@ -317,7 +398,13 @@ DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthVie
             }
 
             support_count[idx] = static_cast<float>(votes);
-            if (votes >= need) {
+            int pixel_need = need;
+            if (params.occlusion == OcclusionTest::On && need > 0) {
+                // Excused neighbours do not count toward what the pixel needs.
+                pixel_need = std::max(1, std::min(need, neighbour_count - occluded));
+            }
+            const bool strict_reject = params.occlusion == OcclusionTest::Strict && occluded > 0;
+            if (votes >= pixel_need && !strict_reject) {
                 pass_support[idx] = 1;
                 ++supported_total;
             }
@@ -342,9 +429,9 @@ DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthVie
 
     // Speckle removal: drop small 4-connected components whose neighbours agree
     // in depth. Skipped entirely for Disabled.
-    if (!disabled && width > 0 && height > 0) {
+    if (params.speckle_divisor > 0 && width > 0 && height > 0) {
         const std::size_t min_pixels =
-            std::max(kMinSpecklePixels, pixels / speckle_divisor(options.mode));
+            std::max(kMinSpecklePixels, pixels / params.speckle_divisor);
         std::vector<std::uint8_t> visited(pixels, 0);
         std::vector<std::size_t> stack;
         std::vector<std::size_t> component;
@@ -410,6 +497,10 @@ DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthVie
                 rejected_speckle += component.size();
             }
         }
+    }
+
+    if (params.bilateral_radius > 0 && width > 0 && height > 0) {
+        bilateral_smooth(out.depths, width, height, params.bilateral_radius);
     }
 
     if (stats != nullptr) {

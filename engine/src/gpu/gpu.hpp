@@ -142,6 +142,9 @@ struct DeviceInfo {
     std::uint32_t max_workgroup_invocations = 0;
     std::uint32_t max_shared_memory = 0;
     std::uint32_t subgroup_size = 0;
+    /// maxPerStageDescriptorStorageBuffers: how many storage buffers one
+    /// compute stage may bind. 0 when the backend did not report it.
+    std::uint32_t max_storage_buffers_per_stage = 0;
 };
 
 struct ContextOptions {
