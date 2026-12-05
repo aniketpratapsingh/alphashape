@@ -416,7 +416,9 @@ TEST(Preselection, EstimatedModeUsesAligned) {
     EXPECT_FALSE(contains(estimated, 0, 5));
     // An unaligned camera is still paired with everything.
     const std::vector<Pair> with_unaligned = reference_pairs(aligned, {9}, options);
-    for (std::int32_t i = 0; i < 6; ++i) EXPECT_TRUE(contains(with_unaligned, 9, i));
+    for (std::int32_t i = 0; i < 6; ++i) {
+        EXPECT_TRUE(contains(with_unaligned, 9, i));
+    }
 
     // Pose conventions: a rotated camera, and a nadir (looking down) camera.
     Transform rotated = Transform::Identity();
@@ -443,7 +445,9 @@ TEST(Preselection, EstimatedModeUsesAligned) {
     angled.max_view_angle_deg = 60.0;
     const std::vector<Pair> filtered = reference_pairs(turned, {}, angled);
     for (std::int32_t i = 0; i < 6; ++i) {
-        if (i != 3) EXPECT_FALSE(contains(filtered, 3, i));
+        if (i != 3) {
+            EXPECT_FALSE(contains(filtered, 3, i));
+        }
     }
     EXPECT_TRUE(contains(filtered, 0, 1));
     // Without the angle test camera 3 is paired normally.
