@@ -152,11 +152,11 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "alphashape-gui: %s\n", PythonHost::unavailable_reason().c_str());
                 return 1;
             }
-            const PythonHost::Output result = host.run_script(*options.run_script);
+            const PythonHost::Output result = host.run_script(*options.run_script, {}, true);
             std::fputs(result.out.c_str(), stdout);
             std::fflush(stdout);
             std::fputs(result.err.c_str(), stderr);
-            return result.ok ? 0 : 1;
+            return result.exit_code ? *result.exit_code : (result.ok ? 0 : 1);
         }
         MainWindow window(app);
         window.show();

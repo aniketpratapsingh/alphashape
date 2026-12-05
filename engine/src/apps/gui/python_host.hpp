@@ -21,6 +21,7 @@
 // the console shows it in a disabled Python tab.
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -38,6 +39,9 @@ public:
         std::string err;
         /// The script asked for the open document, so it may have edited it.
         bool touched_document = false;
+        /// Set when the script ended through SystemExit and the caller asked for it to be
+        /// honoured (run_script with honor_exit): the process status the script asked for.
+        std::optional<int> exit_code;
     };
 
     explicit PythonHost(GuiApp& app);
@@ -64,7 +68,11 @@ public:
     /// True when `source` is an unfinished block (the console then asks for a continuation line).
     bool needs_more(const std::string& source);
     /// Run a script file in the shared `__main__` namespace with sys.argv = [path] + args.
-    Output run_script(const std::string& path, const std::vector<std::string>& args = {});
+    /// SystemExit is ignored with a note (the console must keep running) unless `honor_exit`,
+    /// the headless `-r` mode: it then ends the script and the status lands in `exit_code`
+    /// (None -> 0, int -> itself, 255 when outside 0..255, anything else printed to `err` -> 1).
+    Output run_script(const std::string& path, const std::vector<std::string>& args = {},
+                      bool honor_exit = false);
 
     /// Tell the host a window exists. Registers (true) or withdraws (false) the Application
     /// backend that `alphashape.application()` needs for document access and task queueing.
