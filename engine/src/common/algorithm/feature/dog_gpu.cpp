@@ -92,7 +92,7 @@ bool sigmas_supported(const DogParams& params) {
 
 class OctaveBuilder {
 public:
-    OctaveBuilder(g::Context\& context, const DogParams\& params, const FloatImage\& luminance)
+    OctaveBuilder(g::Context& context, const DogParams& params, const FloatImage& luminance)
         : context_(context),
           sigmas_(dog_level_sigmas(params)),
           width_(luminance.width()),
