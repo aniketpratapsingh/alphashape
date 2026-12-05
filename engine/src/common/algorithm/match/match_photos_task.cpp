@@ -95,9 +95,28 @@ void MatchPhotosTask::declare_params(Params& params) const {
     params.declare({"reference_preselection", ParamType::Bool, true,
                     "Choose pairs from camera references (GPS) or capture order."});
     params.declare({"reference_preselection_mode", ParamType::String, std::string{"source"},
-                    "'source' = GPS neighbours, 'sequential' = capture order."});
+                    "'source' = GPS neighbours, 'estimated' = aligned camera positions "
+                    "(falls back to 'source' with a warning when nothing is aligned), "
+                    "'sequential' = capture order."});
     params.declare({"reference_preselection_neighbors", ParamType::Int, std::int64_t{20},
                     "Neighbours per camera for reference preselection (ours: 20). Must be >= 1."});
+    params.declare({"generic_preselection_level", ParamType::Int, std::int64_t{-1},
+                    "Keypoints used by the generic prematch (ours). -1 = the 1000 largest-scale "
+                    "keypoints, 0 = all, 1 = largest-scale third, 2 = largest-scale sixth."});
+    params.declare({"generic_preselection_reduce", ParamType::Int, std::int64_t{1},
+                    "Generic prematch uses only 1/N of the keypoints selected by the level "
+                    "(ours). 1 = no reduction. Must be >= 1."});
+    params.declare({"capture_distance_m", ParamType::Float, 0.0,
+                    "Typical distance between neighbouring captures, in metres (chunk units for "
+                    "'estimated'). 0 = auto: median nearest-camera distance, 100 m if no "
+                    "positions exist. Only used when cone_factor > 0."});
+    params.declare({"cone_factor", ParamType::Float, 0.0,
+                    "Reference preselection keeps only cameras within capture_distance_m * "
+                    "cone_factor (ours). 0 = no distance limit; 3 is a sensible value."});
+    params.declare({"max_view_angle_deg", ParamType::Float, 0.0,
+                    "Reference preselection (estimated mode) drops pairs whose viewing "
+                    "directions differ by more than this (ours). 0 = off; 60 is a sensible "
+                    "value."});
     params.declare({"apply_masks", ParamType::Bool, true,
                     "Drop keypoints on masked-out pixels and skip cameras that are almost "
                     "entirely masked (needs masks/apply/matching on)."});
@@ -140,6 +159,11 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     const bool reference_preselection = params.get_bool("reference_preselection");
     const std::string mode = params.get_string("reference_preselection_mode");
     const std::int64_t neighbors = params.get_int("reference_preselection_neighbors");
+    const std::int64_t generic_level = params.get_int("generic_preselection_level");
+    const std::int64_t generic_reduce = params.get_int("generic_preselection_reduce");
+    const double capture_distance_m = params.get_float("capture_distance_m");
+    const double cone_factor = params.get_float("cone_factor");
+    const double max_view_angle_deg = params.get_float("max_view_angle_deg");
     const bool reset_matches = params.get_bool("reset_matches");
     const bool apply_masks = params.get_bool("apply_masks");
     const bool filter_mask = params.get_bool("filter_mask");
@@ -150,9 +174,20 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     if (tiepoint_limit < 0) {
         throw ValueError("tiepoint_limit must be non-negative");
     }
-    if (mode != "source" && mode != "sequential") {
+    if (mode != "source" && mode != "sequential" && mode != "estimated") {
         throw ValueError("reference_preselection_mode '" + mode +
-                         "' is not supported (only 'source' or 'sequential')");
+                         "' is not supported (only 'source', 'estimated' or 'sequential')");
+    }
+    if (generic_level < -1 || generic_level > 2) {
+        throw ValueError("generic_preselection_level must be -1, 0, 1 or 2");
+    }
+    if (generic_reduce < 1) {
+        throw ValueError("generic_preselection_reduce must be >= 1");
+    }
+    if (!(capture_distance_m >= 0.0) || !(cone_factor >= 0.0) ||
+        !(max_view_angle_deg >= 0.0 && max_view_angle_deg <= 180.0)) {
+        throw ValueError(
+            "capture_distance_m and cone_factor must be >= 0, max_view_angle_deg in [0, 180]");
     }
     if (neighbors < 1) {
         throw ValueError("reference_preselection_neighbors must be >= 1");
@@ -279,8 +314,41 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     progress.update("preselect", 0.0);
     std::vector<match::CameraPair> candidates;
     if (reference_preselection) {
-        if (mode == "sequential") {
+        match::ReferenceOptions reference;
+        reference.neighbors = static_cast<int>(neighbors);
+        reference.capture_distance_m = capture_distance_m;
+        reference.cone_factor = cone_factor;
+        reference.max_view_angle_deg = max_view_angle_deg;
+
+        std::string effective_mode = mode;
+        std::vector<match::PlacedCamera> placed;
+        std::vector<std::int32_t> unplaced;
+        if (effective_mode == "estimated") {
+            for (const std::int32_t id : camera_ids) {
+                const Camera* camera = camera_by_id.at(id);
+                if (camera->enabled) {
+                    match::PlacedCamera entry;
+                    entry.id = id;
+                    entry.position = match::camera_center(camera->pose);
+                    entry.view_direction = match::camera_view_direction(camera->pose);
+                    placed.push_back(entry);
+                } else {
+                    unplaced.push_back(id);
+                }
+            }
+            if (placed.empty()) {
+                if (Log::enabled(LogLevel::Warn)) {
+                    log(LogLevel::Warn) << "MatchPhotos: no camera is aligned, so "
+                                           "reference_preselection_mode 'estimated' falls back "
+                                           "to 'source'";
+                }
+                effective_mode = "source";
+            }
+        }
+        if (effective_mode == "sequential") {
             candidates = match::sequential_pairs(camera_ids, static_cast<int>(neighbors));
+        } else if (effective_mode == "estimated") {
+            candidates = match::reference_pairs(placed, unplaced, reference);
         } else {  // "source": GPS neighbours of the referenced cameras
             std::vector<std::pair<std::int32_t, Eigen::Vector3d>> locations;
             std::vector<std::int32_t> unreferenced;
@@ -294,15 +362,22 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
             }
             // With no referenced camera this reduces to exhaustive (every
             // unreferenced camera is paired with every other).
-            candidates = match::reference_pairs(locations, unreferenced,
-                                                static_cast<int>(neighbors));
+            candidates = match::reference_pairs(locations, unreferenced, reference);
         }
-    } else {
+    } else if (generic_preselection) {
         candidates = match::exhaustive_pairs(camera_ids);
+    } else {
+        candidates = match::unfiltered_pairs(camera_ids);  // warns when large
     }
 
+    // Generic prematch only ever keeps a subset of its candidates, so with
+    // reference preselection on as well the result is the intersection of the
+    // two candidate sets.
     if (generic_preselection) {
-        candidates = match::generic_pairs(keypoint_sets, candidates, match::GenericOptions{});
+        match::GenericOptions generic;
+        generic.level = static_cast<int>(generic_level);
+        generic.reduce = static_cast<int>(generic_reduce);
+        candidates = match::generic_pairs(keypoint_sets, candidates, generic);
     }
 
     // Unless resetting, drop pairs that already have matches: their existing

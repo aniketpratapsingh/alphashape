@@ -1,0 +1,3 @@
+Added
+
+- **Preselection: generic levels and reference cones.** `MatchPhotos` gains `generic_preselection_level` (-1 legacy cap, 0 all, 1 largest-scale third, 2 sixth), `generic_preselection_reduce`, `capture_distance_m`, `cone_factor` and `max_view_angle_deg`, and `reference_preselection_mode` accepts `estimated` (aligned camera positions and viewing directions; falls back to `source` with a warning when nothing is aligned). With every new parameter at its default the candidate pairs are unchanged. The capture distance defaults to the median nearest-camera distance, or 100 m when no positions exist. With both preselections off, more than 200 cameras logs a warning.
