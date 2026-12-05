@@ -70,7 +70,7 @@ public:
     /// Run a script file in the shared `__main__` namespace with sys.argv = [path] + args.
     /// SystemExit is ignored with a note (the console must keep running) unless `honor_exit`,
     /// the headless `-r` mode: it then ends the script and the status lands in `exit_code`
-    /// (None -> 0, int -> clamped to 0..255, anything else printed to `err` -> 1).
+    /// (None -> 0, int -> itself, 255 when outside 0..255, anything else printed to `err` -> 1).
     Output run_script(const std::string& path, const std::vector<std::string>& args = {},
                       bool honor_exit = false);
 

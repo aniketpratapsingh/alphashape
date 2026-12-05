@@ -111,12 +111,13 @@ def needs_more(src):
         return False
 
 def _exit_status(arg, err):
-    # CPython's rules for SystemExit: None is success, an int is the status (clamped to what a
-    # process can report), anything else is printed to stderr and means failure.
+    # CPython's rules for SystemExit: None is success, an int is the status (255 when outside
+    # what a process can report), anything else is printed to stderr and means failure.
     if arg is None:
         return 0
     if isinstance(arg, int):
-        return max(0, min(255, int(arg)))
+        value = int(arg)  # bool is an int: True -> 1, False -> 0
+        return value if 0 <= value <= 255 else 255
     err.write(str(arg) + "\n")
     return 1
 

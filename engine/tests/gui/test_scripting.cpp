@@ -127,6 +127,7 @@ TEST_F(ScriptingTest, RunModeHonoursSystemExit) {
         {"import sys\nsys.exit(0)\n", 0, nullptr},
         {"import sys\nsys.exit(3)\n", 3, nullptr},
         {"import sys\nsys.exit(300)\n", 255, nullptr},
+        {"import sys\nsys.exit(-1)\n", 255, nullptr},
         {"import sys\nsys.exit()\n", 0, nullptr},
         {"import sys\nsys.exit('exit message')\n", 1, "exit message"},
         {"raise RuntimeError('raised in run mode')\n", 1, "raised in run mode"},
