@@ -110,16 +110,31 @@ def needs_more(src):
     except (SyntaxError, ValueError, OverflowError):
         return False
 
-def _run(fn):
+def _exit_status(arg, err):
+    # CPython's rules for SystemExit: None is success, an int is the status (clamped to what a
+    # process can report), anything else is printed to stderr and means failure.
+    if arg is None:
+        return 0
+    if isinstance(arg, int):
+        return max(0, min(255, int(arg)))
+    err.write(str(arg) + "\n")
+    return 1
+
+def _run(fn, honor_exit=False):
     out, err = io.StringIO(), io.StringIO()
     saved = sys.stdout, sys.stderr
     sys.stdout, sys.stderr = out, err
     ok = True
+    status = -1
     try:
         try:
             fn()
-        except SystemExit:
-            err.write("SystemExit ignored: the console keeps running\n")
+        except SystemExit as exc:
+            if honor_exit:
+                status = _exit_status(exc.code, err)
+                ok = status == 0
+            else:
+                err.write("SystemExit ignored: the console keeps running\n")
         except BaseException as exc:
             ok = False
             tb = exc.__traceback__
@@ -128,7 +143,7 @@ def _run(fn):
             traceback.print_exception(type(exc), exc, tb, file=err)
     finally:
         sys.stdout, sys.stderr = saved
-    return ok, out.getvalue(), err.getvalue()
+    return ok, out.getvalue(), err.getvalue(), status
 
 def execute(src):
     ns = __main__.__dict__
@@ -140,7 +155,7 @@ def execute(src):
         exec(code, ns)
     return _run(fn)
 
-def run_script(path, args):
+def run_script(path, args, honor_exit=False):
     ns = __main__.__dict__
     def fn():
         with open(path, "rb") as handle:
@@ -158,7 +173,7 @@ def run_script(path, args):
                 sys.path.remove(folder)
             except ValueError:
                 pass
-    return _run(fn)
+    return _run(fn, honor_exit)
 
 def reset_main():
     ns = __main__.__dict__
@@ -185,6 +200,10 @@ PythonHost::Output unpack(const py::object& result) {
     output.ok = parts[0].cast<bool>();
     output.out = parts[1].cast<std::string>();
     output.err = parts[2].cast<std::string>();
+    const int status = parts[3].cast<int>();
+    if (status >= 0) {
+        output.exit_code = status;
+    }
     return output;
 }
 
@@ -337,14 +356,14 @@ bool PythonHost::needs_more(const std::string& source) {
 }
 
 PythonHost::Output PythonHost::run_script(const std::string& path,
-                                          const std::vector<std::string>& args) {
+                                          const std::vector<std::string>& args, bool honor_exit) {
     std::string error;
     if (!start(&error)) {
         return failure(error);
     }
     const std::uint64_t before = impl_->requests();
     try {
-        Output output = unpack((*interpreter().scope)["run_script"](path, args));
+        Output output = unpack((*interpreter().scope)["run_script"](path, args, honor_exit));
         output.touched_document = impl_->requests() != before;
         return output;
     } catch (const std::exception& e) {
@@ -407,7 +426,8 @@ PythonHost::Output PythonHost::execute(const std::string&) {
 
 bool PythonHost::needs_more(const std::string&) { return false; }
 
-PythonHost::Output PythonHost::run_script(const std::string&, const std::vector<std::string>&) {
+PythonHost::Output PythonHost::run_script(const std::string&, const std::vector<std::string>&,
+                                          bool) {
     return execute({});
 }
 
