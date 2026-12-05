@@ -35,7 +35,7 @@ struct MatchOptions {
     float ratio = 0.8F;        ///< Lowe 2004's published value: accept best < ratio * second
     bool cross_check = true;   ///< keep only mutual best matches
     int max_distance = 0;      ///< reject best distance > this; 0 = no absolute cap
-    MatchEngine engine = MatchEngine::Auto;
+    MatchEngine engine = MatchEngine::BruteForce;  ///< exact by default; indices are opt-in
     int checks = 256;          ///< leaf budget per query for the tree engines
     std::uint64_t seed = 0x5eed;  ///< tree construction seed (tree engines only)
 };

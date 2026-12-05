@@ -128,7 +128,7 @@ TEST(Matcher, TreeEnginesAgreeWithBruteForceMatches) {
     for (const KeypointMatch& m : truth) truth_set.insert({m.index_a, m.index_b});
 
     for (MatchEngine engine : {MatchEngine::Auto, MatchEngine::HcTree, MatchEngine::RkdTree,
-                               MatchEngine::KdTree}) {
+                               MatchEngine::KdTree}) {  // explicit opt-in
         MatchOptions options;
         options.engine = engine;
         const std::vector<KeypointMatch> got = match_descriptors(a, b, options);
@@ -308,7 +308,8 @@ TEST(Matcher, BruteForcePathUnchanged) {
     const std::vector<KeypointMatch> reference = match_descriptors(a, b, exact);
     ASSERT_GE(reference.size(), 300U);
 
-    // Auto stays on the exact scan for small sets.
+    // The default engine is the exact scan.
+    EXPECT_EQ(MatchOptions{}.engine, MatchEngine::BruteForce);
     const std::vector<KeypointMatch> automatic = match_descriptors(a, b, MatchOptions{});
     ASSERT_EQ(automatic.size(), reference.size());
 

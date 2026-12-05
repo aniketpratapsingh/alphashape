@@ -80,7 +80,9 @@ public:
 
         // A query whose buckets held fewer than two descriptors still needs a
         // second distance for the ratio test: add a fixed, evenly spread sample
-        // of the set (a typical-distance stand-in; deterministic).
+        // of the set (a typical-distance stand-in; deterministic). The true
+        // second-nearest distance is at most the sampled one, so the ratio test
+        // then runs against an upper bound for the second distance (lenient).
         if (top.second < 0) {
             const std::size_t n = packed_.size();
             const std::size_t samples = std::min<std::size_t>(n, 16);
