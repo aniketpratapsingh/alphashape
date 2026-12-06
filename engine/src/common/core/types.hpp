@@ -27,6 +27,7 @@
 #include "model/camera/antenna.hpp"
 #include "model/camera/calibration.hpp"
 #include "model/camera/film.hpp"
+#include "model/camera/rolling_shutter.hpp"
 #include "model/camera/vignetting.hpp"
 #include "model/crs/coordinate_system.hpp"
 
@@ -146,6 +147,11 @@ struct Sensor {
     /// (`Calibration::same_model`, bundle-adjustment change detection) ignores
     /// it. Persisted as the optional `<vignetting>` child of `<sensor>`.
     Vignetting vignetting;
+
+    /// Rolling-shutter exposure of the sensor. Disabled by default (a global
+    /// shutter); persisted as the optional `<rolling_shutter>` child of
+    /// `<sensor>`, written only when it differs from the default.
+    RollingShutter rolling_shutter;
 
     bool operator==(const Sensor& other) const;
 };

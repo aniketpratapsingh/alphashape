@@ -469,6 +469,10 @@ Document build_vocabulary_document() {
     sensor.vignetting.model = Vignetting::Model::Radial;
     sensor.vignetting.degree = 3;
     sensor.vignetting.coeffs = {-0.1, -0.5, 0.2};
+    sensor.rolling_shutter.enabled = true;
+    sensor.rolling_shutter.readout_time_s = 0.031;
+    sensor.rolling_shutter.line_delay_s = 0.0;
+    sensor.rolling_shutter.direction = -1;
 
     // A slave sensor shares its master's geometry. Its optional film and
     // antenna state is cleared so the copy carries no unsaved state.
@@ -479,6 +483,7 @@ Document build_vocabulary_document() {
     slave.film = FilmSettings{};
     slave.antenna = Antenna{};
     slave.vignetting = Vignetting{};
+    slave.rolling_shutter = RollingShutter{};
     chunk.sensors().push_back(slave);
 
     Camera& first = chunk.cameras().front();
@@ -718,7 +723,7 @@ const std::set<std::string>& expected_elements() {
         "document",     "global_crs",   "vertical",     "meta",
         "property",     "chunks",       "chunk",        "sensors",
         "sensor",       "calibration",  "covariance",   "film",
-        "fiducial",     "antenna",      "vignetting",   "cameras",      "camera",
+        "fiducial",     "antenna",      "vignetting",   "rolling_shutter", "cameras",      "camera",
         "reference",    "film_transform", "camera_groups", "group",
         "frames",       "frame",        "markers",      "marker",
         "projection",   "marker_groups", "scalebars",   "scalebar",
@@ -763,6 +768,8 @@ const std::set<std::string>& expected_attributes() {
         "fiducial@index", "fiducial@u", "fiducial@v",
         "antenna@offset", "antenna@boresight",
         "vignetting@model", "vignetting@degree", "vignetting@coeffs",
+        "rolling_shutter@enabled", "rolling_shutter@readout",
+        "rolling_shutter@line_delay", "rolling_shutter@direction",
         // Cameras and camera groups.
         "camera@id", "camera@sensor_id", "camera@label", "camera@enabled",
         "camera@selected", "camera@orientation", "camera@transform",

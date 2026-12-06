@@ -89,6 +89,7 @@ an element that appears in more than one context lists every parent.
 | `fiducial` | `film`, `camera` | One film mark (`film`) or one measured fiducial pixel (`camera`). |
 | `antenna` | `sensor` | GNSS antenna mount. |
 | `vignetting` | `sensor` | Lens falloff model. |
+| `rolling_shutter` | `sensor` | Rolling-shutter exposure model. |
 | `cameras` | `chunk` | Always written. |
 | `camera` | `cameras` | One image. |
 | `reference` | `chunk`, `camera` | Chunk-level observation weights (`chunk`) or measured GNSS position/attitude (`camera`). |
@@ -168,7 +169,7 @@ element; a payload attribute is only emitted when the slot holds a payload.
 
 | `sensor` | `id` | int | always | sequential index |
 | `sensor` | `label` | string | always | sensor label |
-| `sensor` | `type` | string | always | `frame` or `fisheye` |
+| `sensor` | `type` | string | always | `frame`, `fisheye` or `spherical` |
 | `sensor` | `width` | int | always | sensor width in pixels |
 | `sensor` | `height` | int | always | sensor height in pixels |
 | `sensor` | `pixel_size` | float | always | pixel pitch, micrometres |
@@ -214,6 +215,10 @@ element; a payload attribute is only emitted when the slot holds a payload.
 | `vignetting` | `model` | string | only when a model exists | `radial`/`bivariate` |
 | `vignetting` | `degree` | int | only when a model exists | polynomial degree, 1 to 3 |
 | `vignetting` | `coeffs` | list | only when a model exists | polynomial coefficients; layout in `model/camera/vignetting.hpp` |
+| `rolling_shutter` | `enabled` | bool | only when the sensor has a rolling-shutter setting | whether the model is applied |
+| `rolling_shutter` | `readout` | float | only when the sensor has a rolling-shutter setting | full-frame readout, seconds |
+| `rolling_shutter` | `line_delay` | float | only when the sensor has a rolling-shutter setting | per-row delay, seconds (used when readout is 0) |
+| `rolling_shutter` | `direction` | int | only when the sensor has a rolling-shutter setting | `1` top to bottom, `-1` bottom to top |
 
 | `camera` | `id` | int | always | camera id |
 | `camera` | `sensor_id` | int | always | owning sensor id |

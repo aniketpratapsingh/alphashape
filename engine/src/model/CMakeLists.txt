@@ -5,6 +5,7 @@
 add_library(alphashape_model STATIC
     camera/calibration.cpp
     camera/film.cpp
+    camera/rolling_shutter.cpp
     camera/film_geometry.cpp
     camera/vignetting.cpp
     geo/geodesy.cpp
