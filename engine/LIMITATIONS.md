@@ -205,8 +205,10 @@ sections below give the engineering detail behind each item.
   (`pyramid_levels = 0`, automatic to a 256 px shortest side); 1 restores the
   single-level search. See the coarse-to-fine items in the 0.1.0 release
   section for its limits.
-- Full-pipeline accuracy on the 8-image arc is limited by alignment (0.2 px
-  feature noise on a short baseline), not by stereo.
+- Full-pipeline accuracy on the 8-image arc is bounded by the short baseline
+  and feature noise, not by stereo. Guided matching and local bundle
+  adjustment (see "Alignment close-out" at the end) tightened the arc, but a
+  short baseline stays the dominant error source.
 
 ## M7 — Meshing
 
@@ -1033,7 +1035,8 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   by exact `label` and needs each one's *estimated* `position` in its own chunk;
   `method="reference"` requires both chunks to be georeferenced in the same CRS
   and records the identity placement. Point-cloud-based alignment (AL-16 in
-  full) is M17; there is no ICP or nearest-neighbour path here.
+  full) is covered by `method="points"` on tie points; there is no ICP or
+  dense nearest-neighbour path here.
 - **The similarity is Umeyama, reused not re-implemented.**
   `sfm::estimate_similarity_ransac(src, dst, threshold, 0x5eed)` from
   `algorithm/sfm/similarity.*` — the same solver `Georeference` and
@@ -1128,9 +1131,9 @@ M11 is complete and green; the following are the knowingly partial parts.
 - **Multiframe camera layouts are absent.** A `Camera` references one sensor and
   a `Frame` names one camera, so a rig that produces several frames per camera
   position (or several sensors rigidly attached) has no representation.
-- **Chunk alignment has no point-cloud path.** `AlignChunks` accepts
-  `method="markers"` and `method="reference"` only; ICP or nearest-neighbour
-  cloud alignment is not implemented.
+- **Chunk alignment has no dense point-cloud path.** `AlignChunks` accepts
+  `method="markers"`, `"reference"` and `"points"` (tie-point based); ICP or
+  nearest-neighbour alignment of dense clouds is not implemented.
 - **The job database is SQLite when the configure found it, and a JSON-lines
   file otherwise.** The fallback is single-process (the project lock is what
   keeps a second writer out); only the SQLite backend is safe across processes.
@@ -1753,3 +1756,35 @@ close-out (WP-12.12). The engine guide is
   consumers land with their milestones.
 - **`apply_masks` does not edit an existing tie-point set.** Already detected keypoints are not
   masked in place; re-run `MatchPhotos` to apply masks.
+
+## Alignment close-out
+
+- **Rolling-shutter readout is only recoverable with a known trajectory.** With
+  free camera poses the readout time is unobservable (it trades off against the
+  motion), so `OptimizeCameras(fit_rolling_shutter=True)` needs either a
+  `frame_interval_s` that ties neighbouring frames to a time base or measured
+  poses; otherwise it is refused or left at the entered value.
+- **Rolling shutter uses the frame-start pose in two places.** Check-point
+  re-triangulation and the pose covariance treat each camera at its frame-start
+  pose, so their numbers carry a small bias for a fast-moving rolling-shutter
+  camera.
+- **Spherical cameras are partly supported.** The polar axis does not project
+  (a point on it has no image coordinate). GPU depth maps decline spherical
+  sensors and use the CPU path, and depth estimation has not been validated on
+  spherical blocks. The OpenCV calibration formats reject spherical sensors.
+- **Components cannot be merged from the GUI yet.** `Chunk.components` lists the
+  camera sets a hierarchical alignment could not join, but no engine call
+  merges them, so the GUI only displays them.
+- **Hierarchical alignment is opt-in.** `AlignCameras(group_size=N)` is off by
+  default. The 1000-camera case is exercised only by the real-data test, which
+  skips when its dataset is absent.
+- **The tie-point duration filter is not implemented.** `TiePoints.Filter`
+  ranks by the other criteria only.
+- **`by_reference` needs measured attitude.** Without attitude the cameras are
+  solved normally and then fitted to the references, which is slower and less
+  robust than a true attitude-seeded start.
+- **Older engines cannot open some new projects.** A project containing
+  `<components>` or `<rolling_shutter>` cannot be opened by 0.4.0, whose reader
+  is strict about unknown elements.
+- **Python sensor edits are not undoable.** `set_sensor_rolling_shutter` and
+  `set_sensor_type` change the sensor in place and clear the document history.

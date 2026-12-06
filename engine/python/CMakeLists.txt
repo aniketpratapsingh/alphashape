@@ -159,6 +159,11 @@ alphashape_add_python_test(python_frames ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_
 alphashape_add_python_test(python_align_chunks ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_align_chunks.py
     TIMEOUT 600)
 
+# Alignment close-out: match -> align -> depth -> cloud through Python, the new
+# alignment keywords, rolling-shutter and spherical sensor setters.
+alphashape_add_python_test(python_alignment ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_alignment.py
+    TIMEOUT 900)
+
 # WP-13.4: manual marker placement (addMarker / setMarkerProjection /
 # removeMarkerProjection) and marker import/export.
 alphashape_add_python_test(python_markers ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_markers.py
