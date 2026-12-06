@@ -47,6 +47,7 @@
 #include "common/algorithm/calibration/calibration_io.hpp"
 #include "common/algorithm/ml/model_manager.hpp"
 #include "common/algorithm/point_cloud/point_classification.hpp"
+#include "common/algorithm/sfm/tiepoint_ops.hpp"
 #include "common/algorithm/markers/marker_sheet.hpp"
 #include "common/algorithm/reference/convert_reference.hpp"
 #include "common/algorithm/reference/reference_table.hpp"
@@ -1178,6 +1179,62 @@ alphashape::crs::CoordinateSystem coordinate_system_from_name(const std::string&
     return alphashape::crs::CoordinateSystem::from_name(name);
 }
 #endif
+
+/// Gradual selection over a chunk's tie points: `Filter` ranks the tracks by one
+/// criterion, `selectPoints` records those above a threshold, and `removePoints`
+/// deletes them as one undoable command. The filter keeps no pointer into the
+/// chunk; `init` must be called again after the tracks change by other means.
+struct TiePointFilterState {
+    py::object chunk;
+    alphashape::sfm::TiePointCriterion criterion =
+        alphashape::sfm::TiePointCriterion::ReprojectionError;
+    std::vector<double> values;
+    std::vector<std::size_t> selected;
+    bool initialised = false;
+};
+
+/// Python spelling of the criteria: the class constants (0..3, in declaration
+/// order) or the criterion name.
+alphashape::sfm::TiePointCriterion tie_point_criterion_from_python(const py::object& value) {
+    using alphashape::sfm::TiePointCriterion;
+    if (py::isinstance<py::str>(value)) {
+        const auto parsed = alphashape::sfm::parse_tie_point_criterion(py::cast<std::string>(value));
+        if (!parsed.has_value()) {
+            throw alphashape::ValueError("unknown tie point criterion: " +
+                                         py::cast<std::string>(value));
+        }
+        return *parsed;
+    }
+    const int index = py::cast<int>(value);
+    switch (index) {
+        case 0:
+            return TiePointCriterion::ReprojectionError;
+        case 1:
+            return TiePointCriterion::ReconstructionUncertainty;
+        case 2:
+            return TiePointCriterion::ImageCount;
+        case 3:
+            return TiePointCriterion::ProjectionAccuracy;
+        default:
+            throw alphashape::ValueError("unknown tie point criterion: " + std::to_string(index));
+    }
+}
+
+/// Metashape's keyword for a task parameter: move `alias` to `name`, refusing a
+/// call that passes both.
+void rename_task_kwarg(py::kwargs& kwargs, const char* alias, const char* name) {
+    if (!kwargs.contains(alias)) {
+        return;
+    }
+    if (kwargs.contains(name)) {
+        throw alphashape::ValueError(std::string("pass either ") + alias + " or " + name +
+                                     ", not both");
+    }
+    kwargs[py::str(name)] = kwargs.attr("pop")(py::str(alias));
+}
+
+/// Only a namespace for `TiePoints.Filter`.
+struct TiePointsNamespace {};
 
 }  // namespace
 
@@ -2488,6 +2545,101 @@ void alphashape_python_bind_module(py::module_& m) {
     // use to attach `_document` (the Python Document that handed the chunk
     // out). The task shortcuts need it; pybind11's GC traverses the dict,
     // so the Document <-> Chunk cycle is collectable.
+    // Gradual selection (Metashape's TiePoints.Filter): rank the tie points by a
+    // criterion, select or remove those above a threshold. Removal is one undo
+    // step; nothing runs unless called.
+    py::class_<TiePointFilterState> tie_point_filter(m, "TiePointFilter");
+    tie_point_filter.def(py::init<>())
+        .def("init",
+             [](TiePointFilterState& self, py::object chunk, py::object criterion) {
+                 if (!py::isinstance<Chunk>(chunk)) {
+                     throw py::type_error("init expects a Chunk");
+                 }
+                 self.criterion = tie_point_criterion_from_python(criterion);
+                 self.values = alphashape::sfm::tie_point_criterion_values(
+                     chunk.cast<const Chunk&>(), self.criterion);
+                 self.selected.clear();
+                 self.chunk = std::move(chunk);
+                 self.initialised = true;
+             },
+             py::arg("chunk"), py::arg("criterion") = 0,
+             "Compute the criterion for every tie point of the chunk.")
+        .def_property_readonly(
+            "criterion",
+            [](const TiePointFilterState& self) {
+                return std::string(alphashape::sfm::tie_point_criterion_name(self.criterion));
+            })
+        .def_property_readonly(
+            "values",
+            [](const TiePointFilterState& self) {
+                py::list out;
+                for (const double value : self.values) {
+                    out.append(value);
+                }
+                return out;
+            },
+            "The criterion value per track (NaN where undefined).")
+        .def_property_readonly(
+            "selected",
+            [](const TiePointFilterState& self) {
+                py::list out;
+                for (const std::size_t index : self.selected) {
+                    out.append(index);
+                }
+                return out;
+            },
+            "Track indices chosen by the last selectPoints call.")
+        .def(
+            "selectPoints",
+            [](TiePointFilterState& self, double threshold) {
+                if (!self.initialised) {
+                    throw alphashape::ValueError("Filter.selectPoints: call init() first");
+                }
+                self.selected = alphashape::sfm::tracks_above_threshold(self.values, threshold);
+                return self.selected.size();
+            },
+            py::arg("threshold"),
+            "Select the tie points whose value is above the threshold; returns their count.")
+        .def(
+            "removePoints",
+            [](TiePointFilterState& self, double threshold) {
+                if (!self.initialised) {
+                    throw alphashape::ValueError("Filter.removePoints: call init() first");
+                }
+                const Chunk& chunk = self.chunk.cast<const Chunk&>();
+                if (self.values.size() != chunk.tie_points().tracks.size()) {
+                    throw alphashape::ValueError(
+                        "Filter.removePoints: the tie points changed; call init() again");
+                }
+                const std::vector<std::size_t> picked =
+                    alphashape::sfm::tracks_above_threshold(self.values, threshold);
+                std::vector<bool> remove(self.values.size(), false);
+                for (const std::size_t index : picked) {
+                    remove[index] = true;
+                }
+                auto command = alphashape::sfm::plan_remove_tracks(
+                    chunk, remove,
+                    {{"tie_point_filter.criterion",
+                      alphashape::sfm::tie_point_criterion_name(self.criterion)},
+                     {"tie_point_filter.removed", std::to_string(picked.size())}},
+                    "Remove Tie Points");
+                if (command) {
+                    execute_on_chunk(self.chunk, std::move(command));
+                }
+                // The track list changed: the values belong to the old list.
+                self.values = alphashape::sfm::tie_point_criterion_values(chunk, self.criterion);
+                self.selected.clear();
+                return picked.size();
+            },
+            py::arg("threshold"),
+            "Remove (one undo step) the tie points whose value is above the threshold; "
+            "returns their count.");
+    tie_point_filter.attr("ReprojectionError") = 0;
+    tie_point_filter.attr("ReconstructionUncertainty") = 1;
+    tie_point_filter.attr("ImageCount") = 2;
+    tie_point_filter.attr("ProjectionAccuracy") = 3;
+    py::class_<TiePointsNamespace>(m, "TiePoints").attr("Filter") = tie_point_filter;
+
     py::class_<Chunk, std::shared_ptr<Chunk>>(m, "Chunk", py::dynamic_attr())
         .def_property_readonly("id", &Chunk::id)
         // Stable string identity, the key Document.chunks uses.
@@ -3995,8 +4147,32 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         // Tie points from the stored matches with the current poses held
         // (WP-13.21): the same run_task call as the task.
+        // `max_error` and `min_image` are the public spellings of
+        // `max_reprojection_error_px` and `min_views`.
         .def("triangulateTiePoints", [](py::object self, py::kwargs kwargs) {
+            rename_task_kwarg(kwargs, "max_error", "max_reprojection_error_px");
+            rename_task_kwarg(kwargs, "min_image", "min_views");
             run_chunk_task(self, "TriangulateTiePoints", std::move(kwargs));
+        })
+        // Tie-point clean-up, thinning and filtering: explicit actions, each one
+        // undoable command.
+        .def("cleanTiePoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CleanTiePoints", std::move(kwargs));
+        })
+        .def("thinTiePoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ThinTiePoints", std::move(kwargs));
+        })
+        .def("filterTiePoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "FilterTiePoints", std::move(kwargs));
         })
 #if defined(ALPHASHAPE_USE_PROJ)
         // Convert the camera/marker reference positions into another CRS
