@@ -66,6 +66,7 @@ add_executable(alphashape_tests
     test_tv_fusion_gpu.cpp
     test_poisson.cpp
     test_poisson_gpu.cpp
+    test_matcher_gpu.cpp
     test_decimate.cpp
     test_build_model.cpp
     test_export.cpp
