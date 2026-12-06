@@ -17,7 +17,7 @@
 /// and it is solved by Jacobi-preconditioned conjugate gradients. The weights
 /// are rebuilt from the current positions before every pass.
 ///
-/// Anisotropic mode scales each edge's weight by exp(-(theta / theta_c)^2),
+/// Anisotropic mode scales each edge's weight by exp(-(theta / theta_c)^4),
 /// where theta is the angle between the (lightly pre-filtered) normals at the
 /// edge's endpoints: the turn of the surface across the edge, i.e. the normal
 /// curvature integrated along it. Flat or gently curved regions and noise keep
@@ -46,7 +46,7 @@ struct SmoothOptions {
     bool preserve_volume = true;
 };
 
-/// Normal-turn scale (radians) of the anisotropic weight exp(-(theta/c)^2).
+/// Normal-turn scale (radians) of the anisotropic weight exp(-(theta/c)^4).
 inline constexpr double kSmoothFeatureAngle = 0.15;
 
 /// Smooth `mesh` in place. Only vertex positions change: connectivity, uvs,

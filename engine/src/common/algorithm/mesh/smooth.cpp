@@ -190,7 +190,8 @@ Operator build_operator(const Mesh& mesh, bool anisotropic) {
             const double cosine = std::clamp(normal[e.a].dot(normal[e.b]), -1.0, 1.0);
             const double theta = std::acos(cosine);
             const double ratio = theta / kSmoothFeatureAngle;
-            e.weight *= std::exp(-ratio * ratio);
+            const double ratio2 = ratio * ratio;
+            e.weight *= std::exp(-ratio2 * ratio2);
         }
     }
 
