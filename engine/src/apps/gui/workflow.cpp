@@ -99,7 +99,8 @@ ChunkSurvey survey(const Chunk& chunk) {
 
 /// Tools-menu tasks with a prerequisite beyond photos (tracks, a model).
 bool is_tools_task(const std::string& task) {
-    return task == "ReduceOverlap" || task == "RenderImages";
+    return task == "ReduceOverlap" || task == "RenderImages" || task == "CleanTiePoints" ||
+           task == "ThinTiePoints" || task == "FilterTiePoints";
 }
 
 /// What `task` needs from the chunk, as the engine checks it when it runs; "" when satisfied.
@@ -129,6 +130,10 @@ QString missing_input(const std::string& task, const ChunkSurvey& chunk) {
     }
     if (task == "ReduceOverlap") {
         return chunk.has_tracks ? none : QObject::tr("Match photos first.");
+    }
+    if (task == "CleanTiePoints" || task == "ThinTiePoints" || task == "FilterTiePoints") {
+        // The filters work on the triangulated points, so they need an alignment first.
+        return chunk.has_sparse_points ? none : QObject::tr("Align cameras first.");
     }
     if (task == "RenderImages") {
         return chunk.has_model ? none : QObject::tr("Build a model first.");

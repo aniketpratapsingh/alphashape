@@ -14,6 +14,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "common/tasks/params.hpp"
 #include "common/update/release.hpp"
 
 class QAction;
@@ -84,6 +85,18 @@ public:
     /// Told about a failed file operation (title, message). Default: a critical message box.
     using ErrorHandler = std::function<void(const QString& title, const QString& message)>;
     void set_error_handler(ErrorHandler handler);
+    /// Asked a yes/no question before a destructive or easily misused action (title, text);
+    /// true = go ahead. Default: a Question message box that defaults to "No".
+    using ConfirmHandler = std::function<bool(const QString& title, const QString& text)>;
+    void set_confirm_handler(ConfirmHandler handler);
+    /// Receives the tasks the window submits directly, without a parameter dialog (Reset
+    /// Alignment), and those the Workflow menu submits. Default: JobManager::submit. May throw
+    /// alphashape::Error.
+    using SubmitHandler = std::function<void(const std::string& task, Params params,
+                                             std::int32_t chunk_id)>;
+    void set_submit_handler(SubmitHandler handler);
+    /// The selection of the Workspace tree (tests drive it; the Tools menu reads it).
+    WorkspaceSelection* workspace_selection() const { return selection_; }
 
     /// Asked when the window is closed while a job runs; true = cancel the job and quit. The
     /// argument is the running task's name.
@@ -183,6 +196,14 @@ private:
     void show_print_markers();
     /// Tools > Show Matching Graph: a snapshot of the active chunk's matches in a dialog.
     void show_match_graph();
+    /// Tools > Components...: the camera components of the active chunk in a dialog.
+    void show_components();
+    /// Tools > Camera Group Rig...: the rig flag of the selected camera group.
+    void edit_camera_group_rig();
+    /// Tools > Reset Alignment: after a confirmation, AlignCameras with reset_alignment on.
+    void reset_alignment();
+    /// Tools > Thin Tie Points...: a warning that it belongs after alignment, then the dialog.
+    void thin_tie_points();
     void apply_default_layout();
     void update_title();
     void update_undo_actions();
@@ -236,6 +257,8 @@ private:
     OpenPathHandler open_path_handler_;
     SavePathHandler save_path_handler_;
     ErrorHandler error_handler_;
+    ConfirmHandler confirm_handler_;
+    SubmitHandler submit_handler_;
     CancelJobsHandler cancel_jobs_handler_;
 
     QDockWidget* workspace_dock_ = nullptr;
@@ -294,6 +317,11 @@ private:
     QAction* detect_fiducials_action_ = nullptr;
     QAction* print_markers_action_ = nullptr;
     QAction* match_graph_action_ = nullptr;
+    QAction* reset_alignment_action_ = nullptr;
+    QAction* align_selected_action_ = nullptr;
+    QAction* align_by_reference_action_ = nullptr;
+    QAction* components_action_ = nullptr;
+    QAction* camera_group_rig_action_ = nullptr;
     /// Region gizmo modes (exclusive) and the object transform actions.
     QActionGroup* region_mode_group_ = nullptr;
     QAction* region_move_action_ = nullptr;

@@ -1,0 +1,3 @@
+Added
+
+- **GUI: tie point tools, Reset Alignment, components and camera group rig.** Tools gains Clean, Thin (with a warning that it belongs after alignment) and Filter Tie Points, Reset Alignment (asks first, then runs Align Cameras with reset_alignment), a Camera Components dialog (the Merge button stays disabled with an explanation because the engine cannot merge components yet), and Camera Group Rig, which marks the selected camera group as a fixed rig for Optimize Cameras. Align Selected Cameras and Align by Reference are listed but disabled: the alignment engine has no camera subset or reference mode yet. No task defaults change.

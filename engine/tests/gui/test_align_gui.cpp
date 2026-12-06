@@ -16,13 +16,17 @@
 #include <QComboBox>
 #include <QListWidget>
 #include <QMenu>
+#include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
 #include <QString>
 #include <QTableWidget>
 
+#include "apps/gui/camera_group_dialog.hpp"
+#include "apps/gui/components_dialog.hpp"
 #include "apps/gui/match_graph_dialog.hpp"
 #include "apps/gui/task_dialog.hpp"
+#include "apps/gui/workspace_model.hpp"
 #include "common/algorithm/match/match_graph.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
@@ -269,4 +273,232 @@ TEST_F(ToolsMenu, HasReduceOverlapAndRenderImages) {
     mesh.faces = {Eigen::Vector3i(0, 1, 2)};
     open_menu();
     EXPECT_TRUE(render->isEnabled());
+}
+
+namespace {
+
+/// Matches and one triangulated track: what the tie point tools and Reset Alignment need.
+void add_aligned_tie_points(Chunk& chunk) {
+    Camera camera;
+    camera.id = 0;
+    camera.label = "IMG_0";
+    chunk.cameras().push_back(camera);
+    chunk.tie_points().matches.push_back(pair(0, 1, 4));
+    Track track;
+    track.point = Eigen::Vector3d(0.0, 0.0, 1.0);
+    chunk.tie_points().tracks.push_back(track);
+}
+
+}  // namespace
+
+TEST_F(ToolsMenu, TiePointAndAlignmentEntries) {
+    QMenu* tools = menu("menu.tools");
+    ASSERT_NE(tools, nullptr);
+    const char* names[] = {"action.tools.clean_tie_points",
+                           "action.tools.thin_tie_points",
+                           "action.tools.filter_tie_points",
+                           "action.tools.reset_alignment",
+                           "action.tools.align_selected_cameras",
+                           "action.tools.align_by_reference",
+                           "action.tools.components",
+                           "action.tools.camera_group_rig"};
+    for (const char* name : names) {
+        QAction* entry = action(name);
+        ASSERT_NE(entry, nullptr) << name;
+        EXPECT_TRUE(tools->actions().contains(entry)) << name;
+    }
+
+    // An empty chunk: everything is disabled.
+    open_menu();
+    for (const char* name : names) {
+        EXPECT_FALSE(action(name)->isEnabled()) << name;
+    }
+    EXPECT_TRUE(action("action.tools.clean_tie_points")
+                    ->toolTip()
+                    .contains(QStringLiteral("Align cameras")));
+    EXPECT_TRUE(action("action.tools.reset_alignment")
+                    ->toolTip()
+                    .contains(QStringLiteral("Match photos")));
+
+    // Aligned tie points enable the filters and Reset Alignment.
+    add_aligned_tie_points(chunk());
+    open_menu();
+    for (const char* name : {"action.tools.clean_tie_points", "action.tools.thin_tie_points",
+                             "action.tools.filter_tie_points", "action.tools.reset_alignment"}) {
+        EXPECT_TRUE(action(name)->isEnabled()) << name;
+    }
+    // The two entries the engine cannot back stay disabled and say why.
+    EXPECT_FALSE(action("action.tools.align_selected_cameras")->isEnabled());
+    EXPECT_TRUE(action("action.tools.align_selected_cameras")
+                    ->toolTip()
+                    .contains(QStringLiteral("not supported")));
+    EXPECT_FALSE(action("action.tools.align_by_reference")->isEnabled());
+    EXPECT_TRUE(action("action.tools.align_by_reference")
+                    ->toolTip()
+                    .contains(QStringLiteral("not supported")));
+
+    // Components appear once an alignment recorded some.
+    EXPECT_FALSE(action("action.tools.components")->isEnabled());
+    Component component;
+    component.id = 0;
+    component.camera_ids = {0, 1};
+    chunk().components().push_back(component);
+    open_menu();
+    EXPECT_TRUE(action("action.tools.components")->isEnabled());
+}
+
+TEST_F(ToolsMenu, CameraGroupRigNeedsOneGroupSelected) {
+    CameraGroup group;
+    group.id = 3;
+    group.label = "Rig A";
+    group.members = {0, 1};
+    chunk().camera_groups().push_back(group);
+
+    QAction* rig = action("action.tools.camera_group_rig");
+    ASSERT_NE(rig, nullptr);
+    open_menu();
+    EXPECT_FALSE(rig->isEnabled());
+    EXPECT_TRUE(rig->toolTip().contains(QStringLiteral("Select one camera group")));
+
+    NodeRef ref;
+    ref.kind = NodeKind::CameraGroup;
+    ref.chunk_id = chunk().id();
+    ref.item_id = 3;
+    window().workspace_selection()->set({ref}, ref);
+    open_menu();
+    EXPECT_TRUE(rig->isEnabled());
+
+    NodeRef camera = ref;
+    camera.kind = NodeKind::Camera;
+    window().workspace_selection()->set({camera}, camera);
+    open_menu();
+    EXPECT_FALSE(rig->isEnabled());
+}
+
+TEST_F(ToolsMenu, ResetConfirmation) {
+    add_aligned_tie_points(chunk());
+
+    struct Submitted {
+        std::string task;
+        bool reset = false;
+        std::int32_t chunk_id = -1;
+    };
+    std::vector<Submitted> submitted;
+    window().set_submit_handler([&](const std::string& task, Params params, std::int32_t id) {
+        Submitted entry;
+        entry.task = task;
+        entry.reset = params.get_bool("reset_alignment");
+        entry.chunk_id = id;
+        submitted.push_back(entry);
+    });
+    int asked = 0;
+    bool answer = false;
+    window().set_confirm_handler([&](const QString&, const QString&) {
+        ++asked;
+        return answer;
+    });
+
+    QAction* reset = action("action.tools.reset_alignment");
+    ASSERT_NE(reset, nullptr);
+    open_menu();
+    ASSERT_TRUE(reset->isEnabled());
+
+    // Cancel: asked once, nothing submitted.
+    reset->trigger();
+    EXPECT_EQ(asked, 1);
+    EXPECT_TRUE(submitted.empty());
+
+    // Accept: AlignCameras with reset_alignment on the active chunk.
+    answer = true;
+    reset->trigger();
+    EXPECT_EQ(asked, 2);
+    ASSERT_EQ(submitted.size(), 1U);
+    EXPECT_EQ(submitted[0].task, "AlignCameras");
+    EXPECT_TRUE(submitted[0].reset);
+    EXPECT_EQ(submitted[0].chunk_id, chunk().id());
+}
+
+TEST_F(ToolsMenu, ThinWarnsBeforeTheDialog) {
+    add_aligned_tie_points(chunk());
+    QString warning;
+    window().set_confirm_handler([&](const QString&, const QString& text) {
+        warning = text;
+        return false;  // declining keeps the parameter dialog from opening
+    });
+    open_menu();
+    QAction* thin = action("action.tools.thin_tie_points");
+    ASSERT_NE(thin, nullptr);
+    ASSERT_TRUE(thin->isEnabled());
+    thin->trigger();
+    EXPECT_TRUE(warning.contains(QStringLiteral("after alignment")));
+}
+
+TEST(ComponentsDialog, MergeAction) {
+    Component main;
+    main.id = 0;
+    main.label = "Main";
+    main.camera_ids = {0, 1, 2};
+    main.placed = true;
+    Component island;
+    island.id = 1;
+    island.label = "Island";
+    island.camera_ids = {5, 6};
+    ComponentsDialog dialog({main, island});
+
+    ASSERT_EQ(dialog.component_count(), 2);
+    QTableWidget* table = dialog.table();
+    ASSERT_EQ(table->columnCount(), 4);
+    EXPECT_EQ(table->item(0, 0)->data(Qt::DisplayRole).toInt(), 0);
+    EXPECT_EQ(table->item(0, 1)->text(), QStringLiteral("Main"));
+    EXPECT_EQ(table->item(0, 2)->data(Qt::DisplayRole).toInt(), 3);
+    EXPECT_EQ(table->item(0, 3)->text(), QStringLiteral("Yes"));
+    EXPECT_EQ(table->item(1, 2)->data(Qt::DisplayRole).toInt(), 2);
+    EXPECT_EQ(table->item(1, 3)->text(), QStringLiteral("No"));
+
+    // The engine cannot merge components: the button is disabled and says so.
+    ASSERT_NE(dialog.merge_button(), nullptr);
+    EXPECT_FALSE(dialog.merge_button()->isEnabled());
+    EXPECT_TRUE(dialog.merge_button()->toolTip().contains(QStringLiteral("not available")));
+
+    // With a handler installed it follows the selection: only an unplaced component merges.
+    std::vector<std::int32_t> merged;
+    dialog.set_merge_handler([&](const std::vector<std::int32_t>& ids) { merged = ids; });
+    EXPECT_FALSE(dialog.merge_button()->isEnabled());
+    table->selectRow(0);
+    EXPECT_FALSE(dialog.merge_button()->isEnabled());
+    table->selectRow(1);
+    EXPECT_TRUE(dialog.merge_button()->isEnabled());
+    dialog.merge_button()->click();
+    ASSERT_EQ(merged.size(), 1U);
+    EXPECT_EQ(merged[0], 1);
+}
+
+TEST(CameraGroupDialog, RigToggleWritesTheGroup) {
+    Chunk chunk("C");
+    CameraGroup group;
+    group.id = 7;
+    group.label = "Rig";
+    group.members = {0, 1};
+    group.type = CameraGroupType::Folder;
+    group.folder = "/photos/a";
+    chunk.camera_groups().push_back(group);
+
+    EXPECT_FALSE(camera_group_is_rig(chunk, 7));
+    EXPECT_FALSE(set_camera_group_rig(chunk, 99, true));
+
+    CameraGroupDialog dialog("Rig", 2, CameraGroupType::Folder);
+    EXPECT_FALSE(dialog.rig());
+    EXPECT_FALSE(dialog.note_label()->isHidden());
+    dialog.rig_checkbox()->setChecked(true);
+    ASSERT_TRUE(dialog.rig());
+    EXPECT_TRUE(set_camera_group_rig(chunk, 7, dialog.rig()));
+    EXPECT_TRUE(camera_group_is_rig(chunk, 7));
+    EXPECT_EQ(chunk.camera_groups()[0].type, CameraGroupType::Fixed);
+    EXPECT_EQ(chunk.camera_groups()[0].members, (std::vector<std::int32_t>{0, 1}));
+
+    EXPECT_TRUE(set_camera_group_rig(chunk, 7, false));
+    EXPECT_EQ(chunk.camera_groups()[0].type, CameraGroupType::None);
+
+    CameraGroupDialog rig_dialog("Rig", 2, CameraGroupType::Fixed);
+    EXPECT_TRUE(rig_dialog.rig());
 }

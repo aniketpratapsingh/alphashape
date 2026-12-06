@@ -33,6 +33,8 @@ add_library(alphashape_gui_lib STATIC
     transform_dialog.cpp
     marker_tools_dialogs.cpp
     match_graph_dialog.cpp
+    components_dialog.cpp
+    camera_group_dialog.cpp
     workflow.cpp
     update_checker.cpp
     update_dialog.cpp

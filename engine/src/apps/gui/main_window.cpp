@@ -35,6 +35,8 @@
 #include "apps/gui/about_dialog.hpp"
 #include "apps/gui/accessibility.hpp"
 #include "apps/gui/app.hpp"
+#include "apps/gui/camera_group_dialog.hpp"
+#include "apps/gui/components_dialog.hpp"
 #include "apps/gui/drop_paths.hpp"
 #include "apps/gui/export_controller.hpp"
 #include "apps/gui/help_browser.hpp"
@@ -55,6 +57,7 @@
 #include "apps/gui/update_dialog.hpp"
 #include "apps/gui/update_source.hpp"
 #include "apps/gui/viewer/viewport_widget.hpp"
+#include "apps/gui/workspace_model.hpp"
 #include "apps/gui/workspace_pane.hpp"
 #include "apps/gui/workflow.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
@@ -147,6 +150,15 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
     };
     error_handler_ = [this](const QString& title, const QString& message) {
         QMessageBox::critical(this, title, message);
+    };
+    confirm_handler_ = [this](const QString& title, const QString& text) {
+        QMessageBox box(QMessageBox::Question, title, text,
+                        QMessageBox::Yes | QMessageBox::No, this);
+        box.setDefaultButton(QMessageBox::No);
+        return box.exec() == QMessageBox::Yes;
+    };
+    submit_handler_ = [this](const std::string& task, Params params, std::int32_t chunk_id) {
+        app_.jobs().submit(task, std::move(params), chunk_id);
     };
 
     viewport_ = new ViewportWidget(app_, app_.theme(), this);
@@ -300,6 +312,16 @@ void MainWindow::set_save_path_handler(SavePathHandler handler) {
 }
 void MainWindow::set_error_handler(ErrorHandler handler) {
     error_handler_ = std::move(handler);
+}
+
+void MainWindow::set_confirm_handler(ConfirmHandler handler) {
+    confirm_handler_ = std::move(handler);
+}
+void MainWindow::set_submit_handler(SubmitHandler handler) {
+    submit_handler_ = std::move(handler);
+    if (workflow_ != nullptr) {
+        workflow_->set_submit_handler(submit_handler_);
+    }
 }
 
 void MainWindow::set_cancel_jobs_handler(CancelJobsHandler handler) {
@@ -690,6 +712,10 @@ void MainWindow::create_menus() {
          QT_TR_NOOP("Calibrate &Reflectance...")},
         {"ReduceOverlap", "action.tools.reduce_overlap", QT_TR_NOOP("Reduce &Overlap...")},
         {"RenderImages", "action.tools.render_images", QT_TR_NOOP("Render I&mages...")},
+        {"CleanTiePoints", "action.tools.clean_tie_points", QT_TR_NOOP("Clean &Tie Points...")},
+        {"ThinTiePoints", "action.tools.thin_tie_points", QT_TR_NOOP("Thin Tie Poi&nts...")},
+        {"FilterTiePoints", "action.tools.filter_tie_points",
+         QT_TR_NOOP("&Filter Tie Points...")},
     };
     for (const auto& entry : photo_tasks) {
         if (builtin_registry().find(entry.task) == nullptr) {
@@ -698,8 +724,12 @@ void MainWindow::create_menus() {
         auto* photo_action = new QAction(tr(entry.text), this);
         photo_action->setObjectName(QString::fromLatin1(entry.object_name));
         tools_menu->addAction(photo_action);
-        connect(photo_action, &QAction::triggered, this,
-                [this, task = std::string(entry.task)]() { workflow_->run(task); });
+        if (std::string(entry.task) == "ThinTiePoints") {
+            connect(photo_action, &QAction::triggered, this, &MainWindow::thin_tie_points);
+        } else {
+            connect(photo_action, &QAction::triggered, this,
+                    [this, task = std::string(entry.task)]() { workflow_->run(task); });
+        }
         photo_task_actions_.emplace_back(entry.task, photo_action);
     }
     // The matching graph is read-only and never touches the document.
@@ -708,6 +738,31 @@ void MainWindow::create_menus() {
                                       tr("Show Matc&hing Graph..."));
     tools_menu->addAction(match_graph_action_);
     connect(match_graph_action_, &QAction::triggered, this, &MainWindow::show_match_graph);
+    components_action_ = make_action(QStringLiteral("action.tools.components"),
+                                     tr("Camera &Components..."));
+    tools_menu->addAction(components_action_);
+    connect(components_action_, &QAction::triggered, this, &MainWindow::show_components);
+    camera_group_rig_action_ = make_action(QStringLiteral("action.tools.camera_group_rig"),
+                                           tr("Camera Group &Rig..."));
+    tools_menu->addAction(camera_group_rig_action_);
+    connect(camera_group_rig_action_, &QAction::triggered, this,
+            &MainWindow::edit_camera_group_rig);
+    // Alignment resets and subsets. Reset Alignment is a plain AlignCameras run; the engine's
+    // AlignCameras has no camera subset and no reference-driven mode, so those two entries are
+    // listed but stay disabled (and say why) rather than pretending to do something.
+    tools_menu->addSeparator();
+    reset_alignment_action_ = make_action(QStringLiteral("action.tools.reset_alignment"),
+                                          tr("Reset Ali&gnment"));
+    tools_menu->addAction(reset_alignment_action_);
+    connect(reset_alignment_action_, &QAction::triggered, this, &MainWindow::reset_alignment);
+    align_selected_action_ = make_action(QStringLiteral("action.tools.align_selected_cameras"),
+                                         tr("Align Selected Cameras"));
+    align_selected_action_->setEnabled(false);
+    tools_menu->addAction(align_selected_action_);
+    align_by_reference_action_ = make_action(QStringLiteral("action.tools.align_by_reference"),
+                                             tr("Align by Re&ference"));
+    align_by_reference_action_->setEnabled(false);
+    tools_menu->addAction(align_by_reference_action_);
     // The Photos pane's mask menu opens the Generate Masks dialog, or the same dialog preset to
     // the "file" mode for importing.
     connect(photos_pane_, &PhotosPane::generate_masks_requested, this,
@@ -889,6 +944,51 @@ void MainWindow::update_marker_actions() {
                                         : has_matches ? QString()
                                                       : tr("There are no matches yet. Match "
                                                            "photos first."));
+    }
+    if (align_selected_action_ != nullptr) {
+        align_selected_action_->setEnabled(false);
+        align_selected_action_->setToolTip(
+            tr("Aligning only some cameras is not supported by the alignment engine yet."));
+    }
+    if (align_by_reference_action_ != nullptr) {
+        align_by_reference_action_->setEnabled(false);
+        align_by_reference_action_->setToolTip(
+            tr("Aligning by reference is not supported by the alignment engine yet."));
+    }
+    if (reset_alignment_action_ != nullptr && workflow_ != nullptr) {
+        const QString reason = workflow_->unavailable_reason("AlignCameras");
+        reset_alignment_action_->setEnabled(reason.isEmpty());
+        reset_alignment_action_->setToolTip(
+            reason.isEmpty() ? tr("Discard the alignment and align again.") : reason);
+    }
+    if (components_action_ != nullptr) {
+        bool has_components = false;
+        if (!busy) {
+            has_components = app_.read_document([](const Document& document) {
+                const std::int32_t active = document.active_chunk_id();
+                for (const std::shared_ptr<Chunk>& chunk : document.workspace().chunks()) {
+                    if (chunk != nullptr && chunk->id() == active) {
+                        return !chunk->components().empty();
+                    }
+                }
+                return false;
+            });
+        }
+        components_action_->setEnabled(has_components);
+        components_action_->setToolTip(
+            busy             ? tr("A job is running.")
+            : has_components ? tr("List the camera components of the alignment.")
+                             : tr("The chunk has no components. Align with a group size to "
+                                  "create them."));
+    }
+    if (camera_group_rig_action_ != nullptr) {
+        const bool group_selected = selection_ != nullptr && selection_->items().size() == 1 &&
+                                    selection_->items().front().kind == NodeKind::CameraGroup;
+        camera_group_rig_action_->setEnabled(!busy && group_selected);
+        camera_group_rig_action_->setToolTip(
+            busy             ? tr("A job is running.")
+            : group_selected ? tr("Mark the selected camera group as a rig.")
+                             : tr("Select one camera group in the Workspace first."));
     }
     if (workflow_ != nullptr) {
         for (const auto& [task, action] : photo_task_actions_) {
@@ -1093,6 +1193,98 @@ void MainWindow::show_match_graph() {
     }
     MatchGraphDialog dialog(match::MatchGraph::build(pairs, camera_ids), labels, this);
     dialog.exec();
+}
+
+void MainWindow::show_components() {
+    std::vector<Component> components;
+    const bool found = app_.read_document([&](const Document& document) {
+        const std::int32_t active = document.active_chunk_id();
+        for (const std::shared_ptr<Chunk>& chunk : document.workspace().chunks()) {
+            if (chunk != nullptr && chunk->id() == active) {
+                components = chunk->components();
+                return true;
+            }
+        }
+        return false;
+    });
+    if (!found || components.empty()) {
+        statusBar()->showMessage(tr("The chunk has no components."), 4000);
+        return;
+    }
+    ComponentsDialog dialog(std::move(components), this);
+    dialog.exec();
+}
+
+void MainWindow::edit_camera_group_rig() {
+    if (app_.jobs().busy() || selection_ == nullptr || selection_->items().size() != 1 ||
+        selection_->items().front().kind != NodeKind::CameraGroup) {
+        return;
+    }
+    const NodeRef ref = selection_->items().front();
+    std::string label;
+    std::size_t members = 0;
+    CameraGroupType type = CameraGroupType::None;
+    const bool found = app_.read_document([&](const Document& document) {
+        for (const std::shared_ptr<Chunk>& chunk : document.workspace().chunks()) {
+            if (chunk == nullptr || chunk->id() != ref.chunk_id) {
+                continue;
+            }
+            for (const CameraGroup& group : chunk->camera_groups()) {
+                if (group.id == ref.item_id) {
+                    label = group.label;
+                    members = group.members.size();
+                    type = group.type;
+                    return true;
+                }
+            }
+        }
+        return false;
+    });
+    if (!found) {
+        return;
+    }
+    CameraGroupDialog dialog(label, members, type, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    Chunk* chunk = app_.document().workspace().find_chunk(ref.chunk_id);
+    if (chunk != nullptr && set_camera_group_rig(*chunk, ref.item_id, dialog.rig())) {
+        app_.mark_dirty();
+    }
+}
+
+void MainWindow::reset_alignment() {
+    if (workflow_ == nullptr || !workflow_->unavailable_reason("AlignCameras").isEmpty()) {
+        return;
+    }
+    if (!confirm_handler_(tr("Reset Alignment"),
+                          tr("Discard the current alignment and align every camera again? "
+                             "The camera poses and the sparse points are replaced."))) {
+        return;
+    }
+    const std::int32_t chunk_id =
+        app_.read_document([](const Document& document) { return document.active_chunk_id(); });
+    try {
+        Params params = make_params(builtin_registry().require("AlignCameras"));
+        params.set("reset_alignment", ParamValue{true});
+        submit_handler_("AlignCameras", std::move(params), chunk_id);
+    } catch (const std::exception& error) {
+        error_handler_(tr("Could not start task"), QString::fromUtf8(error.what()));
+    }
+}
+
+void MainWindow::thin_tie_points() {
+    if (workflow_ == nullptr || !workflow_->unavailable_reason("ThinTiePoints").isEmpty()) {
+        return;
+    }
+    // Thinning drops observations for good, and what is left depends on the poses, so it
+    // belongs after the alignment is final.
+    if (!confirm_handler_(tr("Thin Tie Points"),
+                          tr("Thinning should run after alignment: it removes tie points, and a "
+                             "later alignment cannot get them back. Continue?"))) {
+        return;
+    }
+    workflow_->run("ThinTiePoints");
 }
 
 void MainWindow::show_print_markers() {
