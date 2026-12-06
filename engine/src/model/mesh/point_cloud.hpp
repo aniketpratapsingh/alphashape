@@ -26,13 +26,18 @@ struct PointCloud {
     /// Empty, or one confidence value per point.
     std::vector<float> confidence;
     /// Empty, or one class value per point (PointClass indices, see
-    /// model/cloud/point_attributes.hpp). In memory only until M18 persists it.
+    /// model/cloud/point_attributes.hpp).
     std::vector<std::uint8_t> classes;
+    /// Empty, or one selection flag per point (0 = not selected, nonzero = selected).
+    std::vector<std::uint8_t> selected;
+    /// Empty, or one camera id per point (the camera that contributed it; -1 = none).
+    std::vector<std::int32_t> source_camera;
 
     bool operator==(const PointCloud& other) const {
         return points == other.points && normals == other.normals &&
                colours == other.colours && confidence == other.confidence &&
-               classes == other.classes;
+               classes == other.classes && selected == other.selected &&
+               source_camera == other.source_camera;
     }
 };
 
