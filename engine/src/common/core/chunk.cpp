@@ -144,6 +144,7 @@ void Chunk::copy_from(const Chunk& other) {
     marker_groups_ = other.marker_groups_;
     scalebars_ = other.scalebars_;
     camera_groups_ = other.camera_groups_;
+    components_ = other.components_;
     masks_ = other.masks_;
     shapes_ = other.shapes_;
     trajectories_ = other.trajectories_;
@@ -589,7 +590,8 @@ bool Chunk::operator==(const Chunk& other) const {
     }
     if (next_id_ != other.next_id_ || markers_ != other.markers_ ||
         marker_groups_ != other.marker_groups_ || scalebars_ != other.scalebars_ ||
-        camera_groups_ != other.camera_groups_ || !(masks_ == other.masks_) ||
+        camera_groups_ != other.camera_groups_ || components_ != other.components_ ||
+        !(masks_ == other.masks_) ||
         !(shapes_ == other.shapes_) ||
         !(trajectories_ == other.trajectories_)) {
         return false;

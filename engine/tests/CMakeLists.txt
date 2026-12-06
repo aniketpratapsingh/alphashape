@@ -41,6 +41,7 @@ add_executable(alphashape_tests
     test_bundle_adjustment.cpp
     test_covariance.cpp
     test_structure_builder.cpp
+    test_hierarchical_sfm.cpp
     test_align_cameras.cpp
     test_align_ops.cpp
     test_optimize_cameras.cpp

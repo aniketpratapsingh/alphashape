@@ -2671,6 +2671,23 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             return out;
         })
+        // Camera components left by a hierarchical alignment (read-only).
+        .def_property_readonly("components", [](const Chunk& c) {
+            py::list out;
+            for (const alphashape::Component& component : c.components()) {
+                py::list cameras;
+                for (const std::int32_t id : component.camera_ids) {
+                    cameras.append(py::int_(id));
+                }
+                py::dict entry;
+                entry[py::str("id")] = py::int_(component.id);
+                entry[py::str("label")] = py::str(component.label);
+                entry[py::str("cameras")] = cameras;
+                entry[py::str("placed")] = py::bool_(component.placed);
+                out.append(entry);
+            }
+            return out;
+        })
         // Rebuild the camera grouping through the undoable command, as one
         // entry on the document's stack.
         .def(

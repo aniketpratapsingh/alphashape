@@ -172,4 +172,39 @@ struct BuilderResult {
 BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions& options,
                                 const std::function<bool()>& cancelled = {});
 
+/// Hierarchical SfM tunables (all ours; see hierarchical_builder.cpp).
+struct HierarchyOptions {
+    std::size_t group_size = 50;   ///< cameras per initial group
+    std::size_t group_links = 8;   ///< strongest cross-group camera pairs used to merge
+    /// A merge is accepted when at least this fraction of the points the two
+    /// models share agree under the estimated similarity (and at least 3 do).
+    double merge_min_inliers_ratio = 0.25;
+    /// 0 = merge every group that can be merged; otherwise at most this many
+    /// merges are made per round and the rounds continue until none succeeds.
+    std::size_t max_groups_per_round = 0;
+};
+
+struct HierarchyResult {
+    BuilderResult build;                    ///< the final merged model (largest component)
+    std::size_t groups_initial = 0;         ///< groups the camera graph was cut into
+    std::vector<std::size_t> merge_rounds;  ///< merges made in each round
+    std::vector<std::size_t> components;    ///< camera counts of the final components
+    /// Camera ids of each final component, ascending; index 0 is the component
+    /// `build` describes (the only one with poses). Parallel to `components`.
+    std::vector<std::vector<std::int32_t>> component_cameras;
+    /// True when the whole input was handled by one plain incremental run (one
+    /// group, continued alignment, or no group could be solved).
+    bool fell_back_to_incremental = false;
+};
+
+/// Hierarchical SfM: cut the camera graph into groups of `group_size` cameras,
+/// solve each group incrementally, then merge the group models by the
+/// similarity estimated from the tracks they share and refine the merged model
+/// with one bundle adjustment. A merge that cannot be verified leaves a separate
+/// component. If one group covers every camera, or the input continues an
+/// existing alignment, the result is exactly build_incremental's.
+HierarchyResult build_hierarchical(const BuilderInput& input, const BuilderOptions& options,
+                                   const HierarchyOptions& hierarchy,
+                                   const std::function<bool()>& cancelled = {});
+
 }  // namespace alphashape::sfm

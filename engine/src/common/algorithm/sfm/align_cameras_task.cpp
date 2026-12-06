@@ -43,6 +43,7 @@
 #include "base/utils/log.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"  // keypoint_to_pixel
 #include "common/algorithm/sfm/absolute_pose.hpp"
+#include "common/algorithm/sfm/components.hpp"
 #include "common/algorithm/sfm/georeference.hpp"
 #include "common/algorithm/sfm/initial_poses.hpp"
 #include "common/algorithm/sfm/structure_builder.hpp"
@@ -167,6 +168,14 @@ void AlignCamerasTask::declare_params(Params& params) const {
                     "is known to be wrong, e.g. a strong-distortion lens seeded from EXIF "
                     "with zero distortion; otherwise keep it off and refine with Optimize "
                     "Cameras after alignment."});
+    ParamSpec group_size{"group_size", ParamType::Int, std::int64_t{0},
+                         "Hierarchical alignment: 0 (default) aligns incrementally. A value of "
+                         "3 or more cuts the camera graph into groups of at most this many "
+                         "cameras, aligns each group, merges the groups through the tracks "
+                         "they share and records any camera sets that cannot be merged as "
+                         "chunk components."};
+    group_size.minimum = std::int64_t{0};
+    params.declare(group_size);
 }
 
 std::vector<Stage> AlignCamerasTask::stages() const {
@@ -179,6 +188,10 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     const bool by_reference = params.get_bool("by_reference");
     const std::vector<std::string> selection = params.get_string_list("cameras");
     const bool subset = !selection.empty();
+    const std::int64_t group_size = params.get_int("group_size");
+    if (group_size != 0 && group_size < 3) {
+        throw ValueError("AlignCameras: group_size must be 0 (incremental) or at least 3");
+    }
 
     // -- validate everything before touching the chunk -----------------------
     progress.update("prepare", 0.0);
@@ -426,6 +439,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     sfm::BuilderOptions builder_options;
     builder_options.fit_intrinsics = fit_intrinsics;
     const auto cancelled = [&progress]() { return progress.is_cancelled(); };
+    std::vector<std::vector<std::int32_t>> component_cameras;
     sfm::BuilderResult result;
     bool used_references = false;
     if (seeded_input.has_value()) {
@@ -440,7 +454,16 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
         }
     }
     if (!used_references) {
-        result = sfm::build_incremental(input, builder_options, cancelled);
+        if (group_size > 0) {
+            sfm::HierarchyOptions hierarchy;
+            hierarchy.group_size = static_cast<std::size_t>(group_size);
+            sfm::HierarchyResult grouped =
+                sfm::build_hierarchical(input, builder_options, hierarchy, cancelled);
+            result = std::move(grouped.build);
+            component_cameras = std::move(grouped.component_cameras);
+        } else {
+            result = sfm::build_incremental(input, builder_options, cancelled);
+        }
     }
     progress.update("align", 1.0);
 
@@ -554,6 +577,12 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     }
     const StaleReport stale =
         mark_derived_stale(staged, changed_cameras, reset_alignment && !subset);
+
+    if (group_size > 0) {
+        sfm::store_components(staged, component_cameras);
+    } else {
+        staged.components().clear();  // a plain alignment supersedes earlier components
+    }
 
     // -- commit atomically ---------------------------------------------------
     *chunk = std::move(staged);
