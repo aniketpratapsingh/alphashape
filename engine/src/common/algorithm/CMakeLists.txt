@@ -116,6 +116,8 @@ add_library(alphashape_algorithms STATIC
     mesh/smooth_task.cpp
     mesh/decimate_task.cpp
     point_cloud/calculate_normals_task.cpp
+    point_cloud/clean_task.cpp
+    point_cloud/smooth_cloud_task.cpp
     texture/face_views.cpp
     texture/bake.cpp
     texture/build_uv_task.cpp

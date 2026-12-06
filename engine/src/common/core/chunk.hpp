@@ -13,6 +13,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/core/assets.hpp"
@@ -26,6 +27,7 @@
 #include "common/core/trajectory.hpp"
 #include "common/core/types.hpp"
 #include "image/image.hpp"
+#include "model/cloud/cleaning.hpp"
 #include "model/mesh/mesh.hpp"
 #include "model/mesh/point_cloud.hpp"
 #include "model/raster/geo_raster.hpp"
@@ -420,6 +422,16 @@ public:
     PointCloud& point_cloud();
     const PointCloud& point_cloud() const;
 
+    /// The points the last CompactPointCloud removed, or null. Held in memory only
+    /// (not saved with the project); RestorePoints uses it while the cloud it was
+    /// made for is still the active one.
+    const std::shared_ptr<const cloud::CompactionRecord>& compaction_record() const {
+        return compaction_record_;
+    }
+    void set_compaction_record(std::shared_ptr<const cloud::CompactionRecord> record) {
+        compaction_record_ = std::move(record);
+    }
+
     Mesh& model();
     const Mesh& model() const;
 
@@ -595,6 +607,7 @@ private:
 
     std::vector<PointCloudAsset> point_clouds_;
     std::int32_t active_point_cloud_id_ = -1;
+    std::shared_ptr<const cloud::CompactionRecord> compaction_record_;
     std::vector<ModelAsset> models_;
     std::int32_t active_model_id_ = -1;
     std::vector<DepthMapsAsset> depth_map_sets_;
