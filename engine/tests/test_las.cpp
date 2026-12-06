@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -30,6 +31,7 @@
 #include "base/platform/memory.hpp"
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
+#include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/algorithm/io/las_crs.hpp"
 #include "common/algorithm/io/las_format.hpp"
 #include "common/algorithm/io/las_reader.hpp"
@@ -38,6 +40,7 @@
 #include "common/core/document.hpp"
 #include "common/tasks/registry.hpp"
 #include "model/cloud/point_attributes.hpp"
+#include "model/geo/geodesy.hpp"
 #include "model/crs/coordinate_system.hpp"
 #include "model/mesh/point_cloud.hpp"
 #include "perf_gate.hpp"
@@ -800,6 +803,155 @@ TEST(LasTasks, ValidatesParameters) {
     EXPECT_THROW(run(document, "ImportPointCloud",
                      {{"path", ParamValue{std::string("/nonexistent/none.las")}}}),
                  Error);
+}
+
+// ---------------------------------------------------------------------------
+// Placement of imported points in the chunk frame
+// ---------------------------------------------------------------------------
+
+/// A chunk whose local frame is an east-north-up frame at a point in UTM zone 32, labelled
+/// with EPSG:32632.
+Document georeferenced_document(Chunk** out) {
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("Geo");
+    document.set_active_chunk_id(chunk.id());
+    chunk.transform() = geo::enu_to_ecef(geo::Geodetic{9.0, 47.0, 400.0});
+    chunk.set_coordinate_system(crs::CoordinateSystem::from_epsg(32632));
+    *out = &chunk;
+    return document;
+}
+
+std::vector<Eigen::Vector3d> local_samples() {
+    return {Eigen::Vector3d(0.0, 0.0, 0.0), Eigen::Vector3d(120.5, -80.25, 12.0),
+            Eigen::Vector3d(-300.0, 410.125, -7.5), Eigen::Vector3d(55.0, 55.0, 55.0)};
+}
+
+TEST(LasTasks, ImportIntoGeoreferencedChunkInTheSameCrs) {
+    Chunk* chunk = nullptr;
+    Document document = georeferenced_document(&chunk);
+    const crs::CoordinateSystem utm = chunk->coordinate_system();
+    const elevation::SurfaceFrame frame = elevation::SurfaceFrame::for_chunk(*chunk, utm);
+
+    PointCloud file;
+    for (const Eigen::Vector3d& p : local_samples()) {
+        file.points.push_back(frame.to_plane(p));
+    }
+    TempFile las(".las");
+    LasWriteOptions options;
+    options.crs = utm;
+    for (int a = 0; a < 3; ++a) {
+        options.scale[a] = 1e-6;
+    }
+    write_las(las.path(), file, options);
+
+    ASSERT_NO_THROW(run(document, "ImportPointCloud", {{"path", ParamValue{las.path()}}}));
+    const PointCloud& imported = chunk->point_cloud();
+    const std::vector<Eigen::Vector3d> want = local_samples();
+    ASSERT_EQ(imported.points.size(), want.size());
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        EXPECT_LE((imported.points[i] - want[i]).norm(), 1e-5) << i;
+        // Exporting again lands back on the file's coordinates.
+        EXPECT_LE((frame.to_plane(imported.points[i]) - file.points[i]).norm(), 1e-5) << i;
+    }
+}
+
+TEST(LasTasks, ImportConvertsBetweenCrs) {
+    Chunk* chunk = nullptr;
+    Document document = georeferenced_document(&chunk);
+    const crs::CoordinateSystem wgs84 = crs::CoordinateSystem::from_epsg(4326);
+    const elevation::SurfaceFrame frame = elevation::SurfaceFrame::for_chunk(*chunk, wgs84);
+
+    PointCloud file;
+    for (const Eigen::Vector3d& p : local_samples()) {
+        file.points.push_back(frame.to_plane(p));  // degrees, degrees, metres
+    }
+    TempFile las(".las");
+    LasWriteOptions options;
+    options.crs = wgs84;
+    options.scale[0] = 1e-9;
+    options.scale[1] = 1e-9;
+    options.scale[2] = 1e-4;
+    write_las(las.path(), file, options);
+
+    ASSERT_NO_THROW(run(document, "ImportPointCloud", {{"path", ParamValue{las.path()}}}));
+    const PointCloud& imported = chunk->point_cloud();
+    const std::vector<Eigen::Vector3d> want = local_samples();
+    ASSERT_EQ(imported.points.size(), want.size());
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        EXPECT_LE((imported.points[i] - want[i]).norm(), 1e-3) << i;
+    }
+}
+
+TEST(LasTasks, ImportCrsParameterOverridesTheFile) {
+    // A file with no records, declared to be geographic through the parameter.
+    Chunk* chunk = nullptr;
+    Document document = georeferenced_document(&chunk);
+    const crs::CoordinateSystem wgs84 = crs::CoordinateSystem::from_epsg(4326);
+    const elevation::SurfaceFrame frame = elevation::SurfaceFrame::for_chunk(*chunk, wgs84);
+    PointCloud file;
+    file.points.push_back(frame.to_plane(Eigen::Vector3d(10.0, 20.0, 5.0)));
+    TempFile las(".las");
+    LasWriteOptions options;
+    options.scale[0] = 1e-9;
+    options.scale[1] = 1e-9;
+    options.scale[2] = 1e-4;
+    write_las(las.path(), file, options);
+    ASSERT_NO_THROW(run(document, "ImportPointCloud",
+                        {{"path", ParamValue{las.path()}},
+                         {"crs", ParamValue{std::string("EPSG:4326")}}}));
+    EXPECT_LE((chunk->point_cloud().points[0] - Eigen::Vector3d(10.0, 20.0, 5.0)).norm(), 1e-3);
+}
+
+TEST(LasTasks, ImportIntoLocalFrameChunkAppliesTheInverseTransform) {
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("Local");
+    document.set_active_chunk_id(chunk.id());
+    Transform t = Transform::Identity();
+    const double angle = 0.5;
+    Eigen::Matrix3d rotation;
+    rotation << std::cos(angle), -std::sin(angle), 0.0, std::sin(angle), std::cos(angle), 0.0,
+        0.0, 0.0, 1.0;
+    t.block<3, 3>(0, 0) = 2.0 * rotation;
+    t.block<3, 1>(0, 3) = Eigen::Vector3d(1000.0, 2000.0, 30.0);
+    chunk.transform() = t;
+    ASSERT_FALSE(chunk.coordinate_system().is_set());
+
+    PointCloud file;
+    for (const Eigen::Vector3d& p : local_samples()) {
+        file.points.push_back(t.block<3, 3>(0, 0) * p + t.block<3, 1>(0, 3));
+    }
+    TempFile las(".las");
+    LasWriteOptions options;
+    for (int a = 0; a < 3; ++a) {
+        options.scale[a] = 1e-6;
+    }
+    write_las(las.path(), file, options);
+    ASSERT_NO_THROW(run(document, "ImportPointCloud", {{"path", ParamValue{las.path()}}}));
+    const std::vector<Eigen::Vector3d> want = local_samples();
+    const PointCloud& imported = chunk.point_cloud();
+    ASSERT_EQ(imported.points.size(), want.size());
+    for (std::size_t i = 0; i < want.size(); ++i) {
+        EXPECT_LE((imported.points[i] - want[i]).norm(), 1e-5) << i;
+    }
+}
+
+TEST(LasTasks, ImportWithoutGeoreferenceKeepsFileCoordinates) {
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("Unaligned");
+    document.set_active_chunk_id(chunk.id());
+    TempFile las(".las");
+    write_las(las.path(), tiny_cloud());
+    ASSERT_NO_THROW(run(document, "ImportPointCloud", {{"path", ParamValue{las.path()}}}));
+    EXPECT_NEAR(chunk.point_cloud().points[0].x(), 500000.0, 1e-3);
+}
+
+TEST(LasTasks, LaserScanFlagIsRejected) {
+    Document document = document_with_cloud(tiny_cloud());
+    TempFile las(".las");
+    write_las(las.path(), tiny_cloud());
+    EXPECT_THROW(run(document, "ImportPointCloud",
+                     {{"path", ParamValue{las.path()}}, {"use_as_laser_scans", ParamValue{true}}}),
+                 ValueError);
 }
 
 }  // namespace
