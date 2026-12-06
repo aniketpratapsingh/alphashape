@@ -63,6 +63,7 @@
 #include "common/tasks/registry.hpp"
 #include "image/io/image_io.hpp"
 #include "model/camera/calibration.hpp"
+#include "model/cloud/normals.hpp"
 #include "model/crs/coordinate_system.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
 #include "model/crs/geoid.hpp"
@@ -4167,6 +4168,69 @@ void alphashape_python_bind_module(py::module_& m) {
                 kwargs.attr("pop")(py::str("progress"));
             }
             run_chunk_task(self, "DecimateModel", std::move(kwargs));
+        })
+        // Point normals: the task estimates and orients them (undoable command).
+        .def("calculatePointNormals", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CalculatePointNormals", std::move(kwargs));
+        })
+        // Flip every point normal to face `camera` (a Camera, camera id or label).
+        // Direct edit, so the undo history is dropped. Returns the number flipped.
+        .def(
+            "alignPointNormals",
+            [](py::object self, py::object camera) {
+                alphashape::Chunk& chunk = self.cast<alphashape::Chunk&>();
+                std::int32_t camera_id = -1;
+                if (py::isinstance<py::str>(camera)) {
+                    const std::string label = camera.cast<std::string>();
+                    bool found = false;
+                    for (const alphashape::Camera& c : chunk.cameras()) {
+                        if (c.label == label) {
+                            camera_id = c.id;
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        throw alphashape::ValueError("alignPointNormals: no camera '" + label +
+                                                     "'");
+                    }
+                } else if (py::isinstance<py::int_>(camera)) {
+                    camera_id = camera.cast<std::int32_t>();
+                } else if (py::hasattr(camera, "id")) {
+                    camera_id = camera.attr("id").cast<std::int32_t>();
+                } else {
+                    throw alphashape::ValueError(
+                        "alignPointNormals: camera must be a Camera, an id or a label");
+                }
+                const alphashape::Camera* found_camera = nullptr;
+                for (const alphashape::Camera& c : chunk.cameras()) {
+                    if (c.id == camera_id) {
+                        found_camera = &c;
+                    }
+                }
+                if (found_camera == nullptr) {
+                    throw alphashape::ValueError("alignPointNormals: no such camera");
+                }
+                const Eigen::Matrix3d rotation = found_camera->pose.block<3, 3>(0, 0);
+                const Eigen::Vector3d translation = found_camera->pose.block<3, 1>(0, 3);
+                const Eigen::Vector3d centre = -rotation.transpose() * translation;
+                const std::size_t flipped =
+                    alphashape::cloud::align_normals_to(chunk.point_cloud(), centre);
+                if (py::hasattr(self, "_document")) {
+                    clear_document_history(self.attr("_document"));
+                }
+                return flipped;
+            },
+            py::arg("camera"))
+        // Negate every point normal (direct edit; the undo history is dropped).
+        .def("invertPointNormals", [](py::object self) {
+            alphashape::cloud::invert_normals(self.cast<alphashape::Chunk&>().point_cloud());
+            if (py::hasattr(self, "_document")) {
+                clear_document_history(self.attr("_document"));
+            }
         })
         // Reflectance panels (WP-15.13): the same run_task calls. calibrateReflectance
         // raises ValueError when no panel is given.

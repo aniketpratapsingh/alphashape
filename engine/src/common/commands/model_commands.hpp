@@ -118,6 +118,10 @@ std::unique_ptr<AbstractCommand> make_set_chunk_pose_state_command(
 std::unique_ptr<AbstractCommand> make_set_model_mesh_command(std::int32_t chunk_id, Mesh after,
                                                              std::string label);
 
+/// Replace the active point cloud's normals with `normals` (empty removes them;
+/// otherwise one per point). The previous normals come back on revert.
+std::unique_ptr<AbstractCommand> make_set_point_normals_command(
+    std::int32_t chunk_id, std::vector<Eigen::Vector3f> normals, std::string label);
 /// Replace the active point cloud's payload with `after` (filtering, sampling and
 /// other whole-cloud edits). The command keeps the previous cloud for revert; the
 /// chunk must already have a non-empty point cloud and `after` must not be empty.
