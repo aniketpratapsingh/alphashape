@@ -21,6 +21,8 @@
 
 #include "common/algorithm/feature/dog_detector.hpp"
 #include "common/algorithm/feature/dog_gpu.hpp"
+#include "common/algorithm/feature/mldb_descriptor.hpp"
+#include "common/algorithm/feature/mldb_gpu.hpp"
 #include "gpu/gpu.hpp"
 #include "image/image.hpp"
 #include "image/io/image_io.hpp"
@@ -308,6 +310,184 @@ TEST(DetectorGpu, TimingAgainstCpu) {
     const double speedup = cpu_best / device_best;
     std::fprintf(stderr, "[ TIMING ] scale space 12.6 Mpx: cpu %.3f s, device %.3f s, %.2fx\n",
                  cpu_best, device_best, speedup);
+    RecordProperty("cpu_seconds", std::to_string(cpu_best));
+    RecordProperty("device_seconds", std::to_string(device_best));
+    RecordProperty("speedup", std::to_string(speedup));
+    if (test::perf_asserts_enabled()) {
+        EXPECT_GE(speedup, 1.2);
+    }
+}
+
+/// The first `limit` detections of a scale space (the detector's order is
+/// deterministic), enough to exercise every octave the picture produces.
+std::vector<Detection> some_detections(const DogDetector& detector, const ScaleSpace& space,
+                                       std::size_t limit) {
+    std::vector<Detection> all = detector.detect(space);
+    if (all.size() > limit) {
+        all.resize(limit);
+    }
+    return all;
+}
+
+struct DescriptorAgreement {
+    std::size_t descriptors = 0;
+    std::size_t identical_descriptors = 0;
+    std::size_t bytes = 0;
+    std::size_t identical_bytes = 0;
+};
+
+DescriptorAgreement compare_descriptors(const std::vector<Descriptor>& a,
+                                        const std::vector<Descriptor>& b) {
+    DescriptorAgreement out;
+    out.descriptors = a.size();
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        std::size_t same = 0;
+        for (std::size_t k = 0; k < Descriptor::kBytes; ++k) {
+            if (a[i].bytes[k] == b[i].bytes[k]) ++same;
+        }
+        out.bytes += Descriptor::kBytes;
+        out.identical_bytes += same;
+        if (same == Descriptor::kBytes) ++out.identical_descriptors;
+    }
+    return out;
+}
+
+// True when the device descriptors matched the host's bit for bit on every
+// fixture on every platform this suite has run on. The spec's fallback bound
+// (at most 0.5% of bytes differing) is kept below for the day it is not.
+constexpr bool kExpectBitIdentical = true;
+
+TEST(DetectorGpu, DescriptorsBitIdenticalToCpu) {
+    REQUIRE_GPU_DOG();
+    const DogDetector detector(gpu_params());
+    DescriptorAgreement total;
+    for (const std::string& name : fixture_names()) {
+        const FloatImage luminance = load_luminance(name);
+        // Both a host-built and a device-built scale space must describe the same.
+        const ScaleSpace host_space = build_on_host(detector, luminance);
+        const ScaleSpace device_space = detector.build_scale_space(luminance);
+        for (const ScaleSpace* space : {&host_space, &device_space}) {
+            const std::vector<Detection> detections = some_detections(detector, *space, 5000);
+            ASSERT_GT(detections.size(), 20U) << name;
+            ASSERT_TRUE(mldb_gpu_supported(*space, detections)) << name;
+            const std::vector<Descriptor> cpu = compute_mldb(*space, detections);
+            const std::vector<Descriptor> device = describe_device(*space, detections);
+            ASSERT_EQ(device.size(), cpu.size());
+            const DescriptorAgreement agreement = compare_descriptors(cpu, device);
+            std::fprintf(stderr,
+                         "[ MLDB    ] %s (%s space): %zu descriptors, %.4f%% identical (%zu/%zu), "
+                         "%.4f%% of bytes identical (%zu/%zu)\n",
+                         name.c_str(), space == &host_space ? "host" : "device",
+                         agreement.descriptors,
+                         100.0 * static_cast<double>(agreement.identical_descriptors) /
+                             static_cast<double>(agreement.descriptors),
+                         agreement.identical_descriptors, agreement.descriptors,
+                         100.0 * static_cast<double>(agreement.identical_bytes) /
+                             static_cast<double>(agreement.bytes),
+                         agreement.identical_bytes, agreement.bytes);
+            total.descriptors += agreement.descriptors;
+            total.identical_descriptors += agreement.identical_descriptors;
+            total.bytes += agreement.bytes;
+            total.identical_bytes += agreement.identical_bytes;
+        }
+    }
+    std::fprintf(stderr, "[ MLDB    ] all fixtures: %.4f%% of descriptors and %.4f%% of bytes identical\n",
+                 100.0 * static_cast<double>(total.identical_descriptors) /
+                     static_cast<double>(total.descriptors),
+                 100.0 * static_cast<double>(total.identical_bytes) /
+                     static_cast<double>(total.bytes));
+    RecordProperty("identical_descriptors", std::to_string(total.identical_descriptors));
+    RecordProperty("descriptors", std::to_string(total.descriptors));
+    RecordProperty("identical_bytes", std::to_string(total.identical_bytes));
+    RecordProperty("bytes", std::to_string(total.bytes));
+    if (kExpectBitIdentical) {
+        EXPECT_EQ(total.identical_descriptors, total.descriptors);
+        EXPECT_EQ(total.identical_bytes, total.bytes);
+    } else {
+        EXPECT_LE(static_cast<double>(total.bytes - total.identical_bytes),
+                  0.005 * static_cast<double>(total.bytes));
+    }
+}
+
+TEST(DetectorGpu, DescriptorFallbackOnFailure) {
+    REQUIRE_GPU_DOG();
+    const DogDetector detector(gpu_params());
+    const FloatImage luminance = load_luminance("scene_2.jpg");
+    const ScaleSpace space = build_on_host(detector, luminance);
+    const std::vector<Detection> detections = some_detections(detector, space, 500);
+    ASSERT_GT(detections.size(), 20U);
+    ASSERT_TRUE(mldb_gpu_supported(space, detections));
+    const std::vector<Descriptor> reference = compute_mldb(space, detections);
+
+    MldbParams params;
+    params.use_gpu = true;
+    const std::uint64_t before = gpu::failure_count();
+    mldb_gpu_force_failure(true);
+    const std::vector<Descriptor> fallback = compute_mldb(space, detections, params);
+    mldb_gpu_force_failure(false);
+    EXPECT_EQ(gpu::failure_count(), before + 1);
+    // The fallback is the host computation, byte for byte.
+    EXPECT_TRUE(fallback == reference);
+
+    // The hook is one-shot: the next call runs on the device again and counts nothing.
+    const std::uint64_t after = gpu::failure_count();
+    const std::vector<Descriptor> again = compute_mldb(space, detections, params);
+    EXPECT_EQ(gpu::failure_count(), after);
+    ASSERT_EQ(again.size(), reference.size());
+
+    // Without the switch the device is never involved, even with the hook armed.
+    mldb_gpu_force_failure(true);
+    const std::vector<Descriptor> off = compute_mldb(space, detections);
+    mldb_gpu_force_failure(false);
+    EXPECT_EQ(gpu::failure_count(), after);
+    EXPECT_TRUE(off == reference);
+}
+
+TEST(DetectorGpu, DescriptorSupportLimits) {
+    const DogDetector detector(gpu_params());
+    const FloatImage luminance = load_luminance("scene_0.jpg");
+    const ScaleSpace space = build_on_host(detector, luminance);
+    std::vector<Detection> detections = some_detections(detector, space, 50);
+    ASSERT_FALSE(detections.empty());
+    EXPECT_FALSE(mldb_gpu_supported(space, {}));  // nothing to describe
+    if (!gpu::available()) {
+        EXPECT_FALSE(mldb_gpu_supported(space, detections));
+        return;
+    }
+    EXPECT_TRUE(mldb_gpu_supported(space, detections));
+    MldbParams other_grid;
+    other_grid.samples = 12;
+    EXPECT_FALSE(mldb_gpu_supported(space, detections, other_grid));
+    detections.front().layer = 99;  // no such level
+    EXPECT_FALSE(mldb_gpu_supported(space, detections));
+}
+
+TEST(DetectorGpu, DescriptorTimingAgainstCpu) {
+    REQUIRE_GPU_DOG();
+    const std::shared_ptr<gpu::Context> context = gpu::default_context();
+    if (context != nullptr && gpu::is_software_device(context->info())) {
+        GTEST_SKIP() << "needs a hardware GPU, found " << context->info().name;
+    }
+    const DogDetector detector(gpu_params());
+    const FloatImage picture = synthetic_picture(2048, 1536);
+    const ScaleSpace space = detector.build_scale_space(picture);
+    const std::vector<Detection> detections = some_detections(detector, space, 5000);
+    ASSERT_GT(detections.size(), 1000U);
+    const auto seconds = [](auto&& fn) {
+        const auto start = std::chrono::steady_clock::now();
+        fn();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    };
+    (void)describe_device(space, detections);  // warm the pipeline
+    double device_best = 1e30;
+    double cpu_best = 1e30;
+    for (int run = 0; run < 3; ++run) {
+        device_best = std::min(device_best, seconds([&] { (void)describe_device(space, detections); }));
+        cpu_best = std::min(cpu_best, seconds([&] { (void)compute_mldb(space, detections); }));
+    }
+    const double speedup = cpu_best / device_best;
+    std::fprintf(stderr, "[ TIMING ] %zu descriptors: cpu %.4f s, device %.4f s, %.2fx\n",
+                 detections.size(), cpu_best, device_best, speedup);
     RecordProperty("cpu_seconds", std::to_string(cpu_best));
     RecordProperty("device_seconds", std::to_string(device_best));
     RecordProperty("speedup", std::to_string(speedup));

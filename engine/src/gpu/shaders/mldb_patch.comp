@@ -1,0 +1,289 @@
+#version 450
+// M-LDB descriptors, one workgroup of 32 lanes per keypoint. Mirrors
+// compute_mldb in feature/mldb_descriptor.cpp operation for operation so the
+// 63 output bytes equal the host's.
+//
+// Pipeline inside the workgroup (barriers between phases):
+//   1. sample the 24 x 24 rotated patch bilinearly from the keypoint's Gaussian
+//      level (host expression order, clamped edges);
+//   2. derivatives and gradient magnitude on the patch grid;
+//   3. 98 serial mean tasks (cell means of every grid and channel, plus the two
+//      whole-patch means), spread over the lanes; each sum runs in the host's
+//      order on one lane;
+//   4. the 504 comparison bits, 8 per output byte, then 16 words written out.
+//
+// Bit-exactness notes. Every float expression is `precise` so no multiply-add
+// is fused (the host build disables contraction too). Division and sqrt are not
+// required to be correctly rounded by Vulkan, so both are rebuilt from fma:
+// division by a host-supplied correctly rounded reciprocal plus one residual
+// step (Markstein), sqrt by picking the closest of three neighbouring floats.
+layout(local_size_x = 32) in;
+
+layout(binding = 0) buffer Level { float level[]; };
+// Aux holds, as raw uint bits: 28 table words (24 patch offsets, then the
+// reciprocals of 144, 64, 36 and 576), followed by 6 words per keypoint
+// (octave x, octave y, cos, sin, radius, output slot).
+layout(binding = 1) buffer Aux { uint aux[]; };
+layout(binding = 2) buffer Out { uint words[]; };
+
+layout(push_constant) uniform Params {
+    uint w;           // level width
+    uint h;           // level height
+    uint first;       // first keypoint (sorted order) of this dispatch
+    uint count;       // keypoints in this dispatch
+    uint kp_total;    // keypoints in the aux buffer
+    uint out_slots;   // descriptors the output buffer holds
+} pc;
+
+const int N = 24;                 // samples per side (host enforces 24)
+const int PATCH = N * N;          // 576
+const int TABLE_WORDS = 28;
+const int KP_WORDS = 6;
+const int TASKS = 98;             // 87 channel cells + 9 magnitude cells + 2 whole-patch means
+const int MAG = 3;                // channel index of the gradient magnitude
+
+shared float chan[4 * PATCH];     // patch, du, dv, magnitude
+shared float means[TASKS];
+shared uint sbytes[64];
+
+float table_value(int i) {
+    return uintBitsToFloat(aux[uint(i)]);
+}
+
+float pixel(int x, int y) {
+    int xi = clamp(x, 0, int(pc.w) - 1);
+    int yi = clamp(y, 0, int(pc.h) - 1);
+    return level[uint(yi) * pc.w + uint(xi)];
+}
+
+// FloatImage::sample, same operation order.
+float sample_level(float x, float y) {
+    if (isnan(x) || isnan(y)) {
+        return 0.0;
+    }
+    x = clamp(x, -1.0e7, 1.0e7);
+    y = clamp(y, -1.0e7, 1.0e7);
+    float fx = floor(x);
+    float fy = floor(y);
+    int x0 = int(fx);
+    int y0 = int(fy);
+    precise float ax = x - fx;
+    precise float ay = y - fy;
+    precise float wx = 1.0 - ax;
+    precise float wy = 1.0 - ay;
+    precise float top = pixel(x0, y0) * wx + pixel(x0 + 1, y0) * ax;
+    precise float bottom = pixel(x0, y0 + 1) * wx + pixel(x0 + 1, y0 + 1) * ax;
+    precise float value = top * wy + bottom * ay;
+    return value;
+}
+
+// Correctly rounded sqrt: the hardware result is within an ulp, so choose the
+// neighbour whose square is closest to x (the residual fma is exact enough to
+// order the three candidates).
+float sqrt_exact(float x) {
+    if (!(x > 1.0e-30)) {
+        return x > 0.0 ? sqrt(x) : x;
+    }
+    float s = sqrt(x);
+    uint b = floatBitsToUint(s);
+    float lo = uintBitsToFloat(b - 1u);
+    float hi = uintBitsToFloat(b + 1u);
+    precise float e_mid = abs(fma(s, s, -x));
+    precise float e_lo = abs(fma(lo, lo, -x));
+    precise float e_hi = abs(fma(hi, hi, -x));
+    float best = s;
+    float best_err = e_mid;
+    if (e_lo < best_err) {
+        best = lo;
+        best_err = e_lo;
+    }
+    if (e_hi < best_err) {
+        best = hi;
+    }
+    return best;
+}
+
+// a / d correctly rounded, given y = RN(1 / d) computed on the host.
+float div_exact(float a, float d, float y) {
+    precise float q = a * y;
+    precise float r = fma(-q, d, a);
+    precise float q2 = fma(r, y, q);
+    return q2;
+}
+
+// Cell (cx, cy) sum of a channel for a grid of `cells` cells per side, summed in
+// the host's order (rows, then columns), divided by the cell area.
+float cell_mean(int ch, int cells, int cell) {
+    int step = N / cells;
+    int cx = cell % cells;
+    int cy = cell / cells;
+    precise float sum = 0.0;
+    for (int jj = 0; jj < 12; ++jj) {
+        if (jj >= step) {
+            break;
+        }
+        int j = cy * step + jj;
+        for (int ii = 0; ii < 12; ++ii) {
+            if (ii >= step) {
+                break;
+            }
+            int i = cx * step + ii;
+            sum += chan[ch * PATCH + j * N + i];
+        }
+    }
+    int slot = cells == 2 ? 0 : (cells == 3 ? 1 : 2);
+    float area = cells == 2 ? 144.0 : (cells == 3 ? 64.0 : 36.0);
+    return div_exact(sum, area, table_value(24 + slot));
+}
+
+float patch_mean(int ch) {
+    precise float sum = 0.0;
+    for (int k = 0; k < PATCH; ++k) {
+        sum += chan[ch * PATCH + k];
+    }
+    return div_exact(sum, 576.0, table_value(27));
+}
+
+// Cell-pair ordering of the host: for a = 0.., for b = a + 1..
+void pair_of(int cells, int p, out int a, out int b) {
+    a = 0;
+    b = 1;
+    for (int k = 0; k < 4; ++k) {
+        int remaining = cells - 1 - k;
+        if (remaining <= 0) {
+            break;
+        }
+        if (p < remaining) {
+            a = k;
+            b = k + 1 + p;
+            return;
+        }
+        p -= remaining;
+    }
+}
+
+bool descriptor_bit(int t) {
+    if (t < 486) {
+        int cells;
+        int tt;
+        int base;
+        if (t < 18) {
+            cells = 2;
+            tt = t;
+            base = 0;
+        } else if (t < 126) {
+            cells = 3;
+            tt = t - 18;
+            base = 4;
+        } else {
+            cells = 4;
+            tt = t - 126;
+            base = 13;
+        }
+        int pair = tt / 3;
+        int ch = tt - pair * 3;
+        int a;
+        int b;
+        pair_of(cells, pair, a, b);
+        return means[ch * 29 + base + a] > means[ch * 29 + base + b];
+    }
+    if (t < 495) {
+        return means[4 + (t - 486)] > means[96];
+    }
+    return means[87 + (t - 495)] > means[97];
+}
+
+void main() {
+    int lane = int(gl_LocalInvocationID.x);
+    uint local_kp = gl_WorkGroupID.x;
+    if (local_kp >= pc.count) {
+        return;
+    }
+    uint kp_index = pc.first + local_kp;
+    if (kp_index >= pc.kp_total || pc.w == 0u || pc.h == 0u) {
+        return;
+    }
+    uint base = uint(TABLE_WORDS) + kp_index * uint(KP_WORDS);
+    float ox = uintBitsToFloat(aux[base]);
+    float oy = uintBitsToFloat(aux[base + 1u]);
+    float c = uintBitsToFloat(aux[base + 2u]);
+    float s = uintBitsToFloat(aux[base + 3u]);
+    float radius = uintBitsToFloat(aux[base + 4u]);
+    uint slot = aux[base + 5u];
+    bool slot_ok = slot < pc.out_slots;  // uniform across the workgroup
+
+    // Phase 1: the rotated patch.
+    for (int idx = lane; idx < PATCH; idx += 32) {
+        int i = idx % N;
+        int j = idx / N;
+        precise float u = table_value(i) * radius;
+        precise float v = table_value(j) * radius;
+        precise float px = (ox + c * u) - s * v;
+        precise float py = (oy + s * u) + c * v;
+        chan[idx] = sample_level(px, py);
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // Phase 2: derivatives along the grid axes, then the magnitude.
+    for (int idx = lane; idx < PATCH; idx += 32) {
+        int i = idx % N;
+        int j = idx / N;
+        precise float du = chan[j * N + min(i + 1, N - 1)] - chan[j * N + max(i - 1, 0)];
+        precise float dv = chan[min(j + 1, N - 1) * N + i] - chan[max(j - 1, 0) * N + i];
+        precise float sq = du * du + dv * dv;
+        chan[PATCH + idx] = du;
+        chan[2 * PATCH + idx] = dv;
+        chan[3 * PATCH + idx] = sqrt_exact(sq);
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // Phase 3: means. Task t: 0..86 channel cells (ch * 29 + cell offset), 87..95
+    // magnitude cells of the 3x3 grid, 96 / 97 the whole-patch means.
+    for (int t = lane; t < TASKS; t += 32) {
+        float m;
+        if (t < 87) {
+            int ch = t / 29;
+            int cell = t - ch * 29;
+            if (cell < 4) {
+                m = cell_mean(ch, 2, cell);
+            } else if (cell < 13) {
+                m = cell_mean(ch, 3, cell - 4);
+            } else {
+                m = cell_mean(ch, 4, cell - 13);
+            }
+        } else if (t < 96) {
+            m = cell_mean(MAG, 3, t - 87);
+        } else if (t == 96) {
+            m = patch_mean(0);
+        } else {
+            m = patch_mean(MAG);
+        }
+        means[t] = m;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // Phase 4: bytes. Lane l builds bytes l and l + 32 (63 bytes in all).
+    for (int bi = lane; bi < 64; bi += 32) {
+        uint value = 0u;
+        if (bi < 63) {
+            for (int k = 0; k < 8; ++k) {
+                if (descriptor_bit(bi * 8 + k)) {
+                    value |= 1u << uint(k);
+                }
+            }
+        }
+        sbytes[bi] = value;
+    }
+    memoryBarrierShared();
+    barrier();
+
+    // 16 little-endian words; lane-guarded, one word per lane below 16.
+    if (lane < 16 && slot_ok) {
+        uint o = uint(lane) * 4u;
+        uint word = sbytes[o] | (sbytes[o + 1u] << 8) | (sbytes[o + 2u] << 16) | (sbytes[o + 3u] << 24);
+        words[slot * 16u + uint(lane)] = word;
+    }
+}

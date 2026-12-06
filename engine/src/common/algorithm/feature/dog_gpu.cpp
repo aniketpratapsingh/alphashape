@@ -57,7 +57,7 @@ std::atomic<bool> g_force_failure{false};
 // This also works around an undiagnosed hang on llvmpipe when device builds ran
 // concurrently (the TvFusionGpu slow-gpu sanitizer lane); finding the root cause
 // in the GPU layer is a known follow-up.
-std::mutex g_build_mutex;
+std::mutex g_build_mutex;  // exposed as feature_device_mutex()
 
 /// Byte-for-byte the Params block of dog_blur.comp.
 struct BlurParams {
@@ -231,6 +231,8 @@ bool dog_gpu_supported(int width, int height, const DogParams& params) {
 }
 
 void dog_gpu_force_failure(bool value) { g_force_failure.store(value); }
+
+std::mutex& feature_device_mutex() { return g_build_mutex; }
 
 ScaleSpace build_scale_space_device(const FloatImage& luminance, const DogParams& params) {
     if (g_force_failure.exchange(false)) {

@@ -7,6 +7,8 @@
 // the device; extremum search, subpixel refinement and orientation stay on the
 // host (cheap and branchy). See dog_gpu.cpp for the scheme.
 
+#include <mutex>
+
 #include "common/algorithm/feature/dog_detector.hpp"
 #include "image/image.hpp"
 
@@ -26,5 +28,9 @@ ScaleSpace build_scale_space_device(const FloatImage& luminance, const DogParams
 /// Forces the device path to fail once, at the next build. Test hook: the
 /// failure is absorbed by the fallback and counted by gpu::failure_count().
 void dog_gpu_force_failure(bool value);
+
+/// The lock every device submission of the feature pipeline (scale space and
+/// descriptors) holds: one device job at a time across detection threads.
+std::mutex& feature_device_mutex();
 
 }  // namespace alphashape

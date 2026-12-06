@@ -206,7 +206,9 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
 
     KeypointSet set;
     set.camera_id = frame.camera_id();
-    set.descriptors = compute_mldb(space, detections);
+    MldbParams mldb_params;
+    mldb_params.use_gpu = dog_params.use_gpu;  // same opt-in as the device scale space
+    set.descriptors = compute_mldb(space, detections, mldb_params);
     set.keypoints.reserve(detections.size());
     for (const Detection& d : detections) set.keypoints.push_back(d.keypoint);
     return set;

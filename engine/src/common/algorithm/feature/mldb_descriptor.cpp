@@ -5,6 +5,8 @@
 #include <cmath>
 
 #include "base/utils/error.hpp"
+#include "common/algorithm/feature/mldb_gpu.hpp"
+#include "gpu/gpu.hpp"
 
 namespace alphashape {
 
@@ -112,10 +114,19 @@ Descriptor compute_mldb(const ScaleSpace& space, const Detection& det, const Mld
 
 std::vector<Descriptor> compute_mldb(const ScaleSpace& space, const std::vector<Detection>& detections,
                                      const MldbParams& params) {
-    std::vector<Descriptor> out;
-    out.reserve(detections.size());
-    for (const Detection& det : detections) out.push_back(compute_mldb(space, det, params));
-    return out;
+    const auto on_host = [&] {
+        std::vector<Descriptor> out;
+        out.reserve(detections.size());
+        for (const Detection& det : detections) out.push_back(compute_mldb(space, det, params));
+        return out;
+    };
+    // The device path runs when it supports this input and falls back to the host
+    // (counted and logged by with_fallback) when it throws.
+    if (params.use_gpu && mldb_gpu_supported(space, detections, params)) {
+        return gpu::with_fallback<std::vector<Descriptor>>(
+            "M-LDB descriptors", [&] { return describe_device(space, detections, params); }, on_host);
+    }
+    return on_host();
 }
 
 int hamming_distance(const Descriptor& a, const Descriptor& b) {
