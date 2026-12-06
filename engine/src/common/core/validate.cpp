@@ -85,6 +85,7 @@ std::vector<std::string> Chunk::validate() const {
     check_sorted_unique(marker_groups_, next_id_, "marker_groups", out);
     check_sorted_unique(scalebars_, next_id_, "scalebars", out);
     check_sorted_unique(camera_groups_, next_id_, "camera_groups", out);
+    check_sorted_unique(components_, next_id_, "components", out);
     check_sorted_unique(shapes_.features, next_id_, "shapes", out);
     check_sorted_unique(shapes_.groups, next_id_, "shape_groups", out);
     check_sorted_unique(trajectories_, next_id_, "trajectories", out);

@@ -48,4 +48,18 @@ struct CameraGroup {
     bool operator==(const CameraGroup&) const = default;
 };
 
+/// A connected set of cameras the alignment kept apart from the main block.
+/// AlignCameras (hierarchical mode) records one per camera set it could solve
+/// but could not tie to the rest through shared tracks. `camera_ids` is sorted
+/// ascending. `placed` is true for the component whose poses were written to the
+/// chunk's cameras; the others stay unaligned until they are merged.
+struct Component {
+    std::int32_t id = -1;
+    std::string label;
+    std::vector<std::int32_t> camera_ids;
+    bool placed = false;
+
+    bool operator==(const Component&) const = default;
+};
+
 }  // namespace alphashape

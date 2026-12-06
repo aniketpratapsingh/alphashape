@@ -76,6 +76,9 @@ add_library(alphashape_algorithms STATIC
     sfm/covariance.cpp
     sfm/adaptive_fit.cpp
     sfm/structure_builder.cpp
+    sfm/hierarchical_builder.cpp
+    sfm/graph_partition.cpp
+    sfm/components.cpp
     sfm/align_cameras_task.cpp
     sfm/optimize_cameras_task.cpp
     sfm/triangulate_tie_points_task.cpp
