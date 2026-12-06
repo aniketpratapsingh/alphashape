@@ -182,4 +182,85 @@ std::vector<Track> limit_tracks(const std::vector<Track>& tracks, std::size_t pe
     return kept;
 }
 
+std::vector<Track> filter_weak_tracks(const std::vector<Track>& tracks,
+                                      std::size_t min_observations) {
+    std::vector<Track> kept;
+    kept.reserve(tracks.size());
+    for (const Track& track : tracks) {
+        if (track.observations.size() >= min_observations) {
+            kept.push_back(track);
+        }
+    }
+    return kept;
+}
+
+void compact_keypoints(std::vector<KeypointSet>& keypoint_sets, std::vector<PairMatches>& matches,
+                       std::vector<Track>& tracks) {
+    // Per camera: old keypoint index -> new index, or kUnused.
+    constexpr std::uint32_t kUnused = 0xFFFFFFFFU;
+    std::unordered_map<std::int32_t, std::vector<std::uint32_t>> remap;
+    for (const KeypointSet& set : keypoint_sets) {
+        remap[set.camera_id].assign(set.keypoints.size(), kUnused);
+    }
+    for (const Track& track : tracks) {
+        for (const Observation& observation : track.observations) {
+            const auto it = remap.find(observation.camera_id);
+            if (it != remap.end() && observation.keypoint_index < it->second.size()) {
+                it->second[observation.keypoint_index] = 0;  // mark used
+            }
+        }
+    }
+
+    std::vector<KeypointSet> compacted;
+    for (KeypointSet& set : keypoint_sets) {
+        std::vector<std::uint32_t>& map = remap[set.camera_id];
+        KeypointSet out;
+        out.camera_id = set.camera_id;
+        for (std::size_t i = 0; i < map.size(); ++i) {
+            if (map[i] == kUnused) {
+                continue;
+            }
+            map[i] = static_cast<std::uint32_t>(out.keypoints.size());
+            out.keypoints.push_back(set.keypoints[i]);
+            out.descriptors.push_back(set.descriptors[i]);
+        }
+        if (!out.keypoints.empty()) {
+            compacted.push_back(std::move(out));
+        }
+    }
+    keypoint_sets = std::move(compacted);
+
+    const auto mapped = [&remap](std::int32_t camera, std::uint32_t index) {
+        const auto it = remap.find(camera);
+        if (it == remap.end() || index >= it->second.size()) {
+            return kUnused;
+        }
+        return it->second[index];
+    };
+
+    std::vector<PairMatches> kept_pairs;
+    for (PairMatches& pair : matches) {
+        PairMatches out;
+        out.camera_a = pair.camera_a;
+        out.camera_b = pair.camera_b;
+        for (const KeypointMatch& m : pair.matches) {
+            const std::uint32_t a = mapped(pair.camera_a, m.index_a);
+            const std::uint32_t b = mapped(pair.camera_b, m.index_b);
+            if (a != kUnused && b != kUnused) {
+                out.matches.push_back(KeypointMatch{a, b});
+            }
+        }
+        if (!out.matches.empty()) {
+            kept_pairs.push_back(std::move(out));
+        }
+    }
+    matches = std::move(kept_pairs);
+
+    for (Track& track : tracks) {
+        for (Observation& observation : track.observations) {
+            observation.keypoint_index = mapped(observation.camera_id, observation.keypoint_index);
+        }
+    }
+}
+
 }  // namespace alphashape::match
