@@ -4168,6 +4168,31 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "DecimateModel", std::move(kwargs));
         })
+        // Model repair tasks (undoable single-command edits).
+        .def("cleanModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CleanModel", std::move(kwargs));
+        })
+        .def("closeHoles", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CloseHoles", std::move(kwargs));
+        })
+        .def("fixTopology", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "FixTopology", std::move(kwargs));
+        })
+        .def("removeComponents", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "RemoveComponents", std::move(kwargs));
+        })
         // Reflectance panels (WP-15.13): the same run_task calls. calibrateReflectance
         // raises ValueError when no panel is given.
         .def("locateReflectancePanels", [](py::object self, py::kwargs kwargs) {

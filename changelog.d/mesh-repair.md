@@ -1,0 +1,3 @@
+Added
+
+- **CleanModel, CloseHoles, FixTopology and RemoveComponents tasks.** `chunk.cleanModel(min_component_faces=0.0, min_face_quality=0.0, max_hole_size=0)`, `chunk.closeHoles(max_hole_size=100)` (minimum-area triangulation of each boundary loop, long loops capped with a centroid fan), `chunk.fixTopology(fix_and_fill=True)` (weld, drop degenerate and duplicate faces, split non-manifold edges into sheets, orient consistently) and `chunk.removeComponents(min_component_faces=100)`. All are new explicit tasks and each edit is a single undoable command; no existing default output changes. Faces added by hole filling drop the model's texture coordinates.
