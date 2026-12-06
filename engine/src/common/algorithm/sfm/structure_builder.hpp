@@ -108,6 +108,35 @@ struct BuilderOptions {
     /// coefficient is non-finite, or when the global BA RMS got worse.
     double max_focal_change_fraction = 0.30;
     double max_abs_k1 = 2.0;
+
+    /// Local bundle adjustment. Off by default so every existing alignment keeps
+    /// today's schedule. When on, a model with at least `global_ba_small_model`
+    /// registered cameras refines only the `local_ba_window` most recently
+    /// registered cameras (and the points they observe, with every other camera
+    /// held fixed) after each registration, and runs the global BA at the
+    /// existing interval (registered / 10). A smaller model always uses the
+    /// global schedule, so small blocks are unchanged by turning this on.
+    bool local_ba = false;
+    /// Registered-camera count below which the global schedule is always used
+    /// (the "small model" rule). Also the point where `global_ba_every` stops
+    /// applying and the registered/10 interval starts.
+    std::size_t global_ba_small_model = 50;
+    std::size_t local_ba_window = 20;  ///< cameras refined by one local BA
+    /// With local_ba on, a model holding more triangulated points than this runs
+    /// local BA only (the Schur complement of a global solve gets too large).
+    std::size_t max_global_ba_points = 60000;
+
+    /// Post-BA observation and track filtering. Off by default: it changes
+    /// results. After every BA, observations of a point that reproject worse
+    /// than `observation_filter_px` are dropped from their track, points whose
+    /// largest triangulation angle is below `track_angle_filter_deg` are
+    /// dropped, and, when `retriangulate` is on, tracks that lost observations
+    /// or never got a point are re-triangulated from the observations that
+    /// agree (worst reprojection removed first).
+    bool post_ba_filters = false;
+    double observation_filter_px = 8.0;
+    double track_angle_filter_deg = 1.0;
+    bool retriangulate = true;  ///< only consulted when post_ba_filters is on
 };
 
 struct BuilderResult {
@@ -121,6 +150,13 @@ struct BuilderResult {
     /// calibration (never freed, or reverted by a divergence guard). The caller
     /// writes these back to the sensor's ADJUSTED calibration.
     std::vector<std::pair<std::int32_t, Calibration>> refined_calibrations;
+
+    /// Schedule and filter statistics (diagnostics only).
+    std::size_t global_ba_runs = 0;
+    std::size_t local_ba_runs = 0;
+    std::size_t observations_dropped = 0;  ///< by the post-BA observation filter
+    std::size_t tracks_pruned = 0;         ///< points dropped by the post-BA filters
+    std::size_t tracks_retriangulated = 0;
 };
 
 /// Incremental SfM.
