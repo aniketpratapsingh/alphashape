@@ -22,8 +22,9 @@
 ///                         selected); class 0 resets the classification
 ///
 /// Shapes are read in the chunk frame; a polygon may carry `min_altitude` / `max_altitude`
-/// attributes (chunk-frame Z) that bound the volume it selects. A shape that declares an
-/// `EPSG` attribute is rejected rather than silently misplaced.
+/// attributes that bound the volume it selects. A shape without an `EPSG` attribute is read
+/// in the chunk frame; one with an `EPSG` attribute is read in that CRS (altitude limits in
+/// its vertical units), which needs a georeferenced chunk.
 ///
 /// All of these are explicit actions: no existing task changes behaviour.
 
@@ -46,10 +47,25 @@ class Chunk;
 /// cameras with a valid mask take part; a mask of another size is sampled by scaling.
 std::vector<std::uint8_t> select_points_by_mask(const Chunk& chunk, bool require_all);
 
+/// A polygon of a shapes layer with the CRS its coordinates are expressed in.
+struct ShapeRegion {
+    cloud::PolygonRegion region;
+    /// 0 = chunk frame; otherwise the shape's EPSG code. Vertex X/Y and the altitude
+    /// limits are then in that CRS (its horizontal and vertical units).
+    int epsg = 0;
+};
+
 /// The polygon regions of the shapes in `layer` (polygons, and closed polylines of three
-/// or more vertices). Throws ValueError for a malformed altitude attribute or an EPSG
-/// attribute. An empty result means the layer holds no polygon.
-std::vector<cloud::PolygonRegion> shape_regions(const Chunk& chunk, const std::string& layer);
+/// or more vertices). Throws ValueError for a malformed altitude or EPSG attribute. An
+/// empty result means the layer holds no polygon.
+std::vector<ShapeRegion> shape_regions(const Chunk& chunk, const std::string& layer);
+
+/// Points inside (or outside) the union of the layer's polygons. A polygon with an EPSG
+/// attribute is tested in that CRS: the points are converted into it exactly through the
+/// chunk transform and the CRS engine. Throws ValueError for such a shape on an
+/// unreferenced chunk (no transform, so no CRS to convert through).
+std::vector<std::uint8_t> select_points_by_shapes(const Chunk& chunk, const std::string& layer,
+                                                  bool inside);
 
 /// Base of the point-cloud edit tasks: chunk-targeted, one stage.
 class PointCloudEditTask : public AbstractTask {

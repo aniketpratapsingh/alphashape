@@ -14,6 +14,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/algorithm/point_cloud/point_classification.hpp"
 #include "common/algorithm/point_cloud/sampling.hpp"
 #include "common/commands/cloud_commands.hpp"
@@ -194,8 +195,8 @@ std::vector<std::uint8_t> select_points_by_mask(const Chunk& chunk, bool require
     return hits;
 }
 
-std::vector<cloud::PolygonRegion> shape_regions(const Chunk& chunk, const std::string& layer) {
-    std::vector<cloud::PolygonRegion> regions;
+std::vector<ShapeRegion> shape_regions(const Chunk& chunk, const std::string& layer) {
+    std::vector<ShapeRegion> regions;
     for (const Shape& shape : chunk.shapes().features) {
         if (shape.layer != layer) {
             continue;
@@ -205,20 +206,74 @@ std::vector<cloud::PolygonRegion> shape_regions(const Chunk& chunk, const std::s
         if (!ring_like || shape.vertices.size() < 3) {
             continue;
         }
-        if (shape.attributes.count("EPSG") != 0) {
-            throw ValueError("shape '" + shape.label + "' declares an EPSG; only shapes stored "
-                             "in the chunk frame can select points");
+        ShapeRegion item;
+        const auto epsg = shape.attributes.find("EPSG");
+        if (epsg != shape.attributes.end()) {
+            try {
+                std::size_t used = 0;
+                item.epsg = std::stoi(epsg->second, &used);
+                if (used != epsg->second.size() || item.epsg <= 0) {
+                    item.epsg = -1;
+                }
+            } catch (const std::exception&) {
+                item.epsg = -1;
+            }
+            if (item.epsg < 0) {
+                throw ValueError("shape '" + shape.label + "': EPSG is not a positive code");
+            }
         }
-        cloud::PolygonRegion region;
-        region.ring.reserve(shape.vertices.size());
+        item.region.ring.reserve(shape.vertices.size());
         for (const Eigen::Vector3d& v : shape.vertices) {
-            region.ring.emplace_back(v.x(), v.y());
+            item.region.ring.emplace_back(v.x(), v.y());
         }
-        parse_altitude(shape, "min_altitude", region.z_min);
-        parse_altitude(shape, "max_altitude", region.z_max);
-        regions.push_back(std::move(region));
+        parse_altitude(shape, "min_altitude", item.region.z_min);
+        parse_altitude(shape, "max_altitude", item.region.z_max);
+        regions.push_back(std::move(item));
     }
     return regions;
+}
+
+std::vector<std::uint8_t> select_points_by_shapes(const Chunk& chunk, const std::string& layer,
+                                                  bool inside) {
+    const PointCloud& cloud = chunk.point_cloud();
+    const std::vector<ShapeRegion> regions = shape_regions(chunk, layer);
+    std::vector<std::uint8_t> in_any(cloud.points.size(), 0);
+    std::vector<int> codes;
+    for (const ShapeRegion& item : regions) {
+        if (std::find(codes.begin(), codes.end(), item.epsg) == codes.end()) {
+            codes.push_back(item.epsg);
+        }
+    }
+    for (const int code : codes) {
+        std::vector<cloud::PolygonRegion> group;
+        for (const ShapeRegion& item : regions) {
+            if (item.epsg == code) {
+                group.push_back(item.region);
+            }
+        }
+        std::vector<std::uint8_t> hits;
+        if (code == 0) {
+            hits = cloud::select_in_polygons(cloud, group, true);
+        } else {
+            // Throws ValueError on an unreferenced chunk.
+            const elevation::SurfaceFrame frame = elevation::SurfaceFrame::for_chunk(chunk, code);
+            PointCloud converted;
+            converted.points.reserve(cloud.points.size());
+            for (const Eigen::Vector3d& p : cloud.points) {
+                converted.points.push_back(frame.to_plane(p));
+            }
+            hits = cloud::select_in_polygons(converted, group, true);
+        }
+        for (std::size_t i = 0; i < hits.size(); ++i) {
+            in_any[i] = (in_any[i] != 0 || hits[i] != 0) ? 1 : 0;
+        }
+    }
+    if (!inside) {
+        for (std::uint8_t& flag : in_any) {
+            flag = flag != 0 ? 0 : 1;
+        }
+    }
+    return in_any;
 }
 
 std::unique_ptr<AbstractCommand> make_crop_selected_points_command(const Chunk& chunk) {
@@ -345,12 +400,10 @@ void SelectPointsByShapesTask::apply(Document& document, Params& params,
     const std::string layer = params.get_string("shapes_layer");
     Chunk& chunk = cloud_chunk(document, "SelectPointsByShapes");
     progress.update("select", 0.0);
-    const std::vector<cloud::PolygonRegion> regions = shape_regions(chunk, layer);
-    if (regions.empty() && Log::enabled(LogLevel::Warn)) {
+    if (shape_regions(chunk, layer).empty() && Log::enabled(LogLevel::Warn)) {
         log(LogLevel::Warn) << "SelectPointsByShapes: layer '" << layer << "' holds no polygon";
     }
-    const std::vector<std::uint8_t> hits =
-        cloud::select_in_polygons(chunk.point_cloud(), regions, inside);
+    const std::vector<std::uint8_t> hits = select_points_by_shapes(chunk, layer, inside);
     apply_hits(document, chunk, hits, params.get_string("combine"), "Select Points by Shapes",
                "SelectPointsByShapes");
     progress.update("select", 1.0);
