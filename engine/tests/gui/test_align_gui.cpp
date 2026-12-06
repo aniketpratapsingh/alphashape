@@ -257,7 +257,9 @@ TEST_F(ToolsMenu, HasReduceOverlapAndRenderImages) {
     open_menu();
     EXPECT_TRUE(reduce->isEnabled());
     EXPECT_TRUE(graph->isEnabled());
-    EXPECT_TRUE(graph->toolTip().isEmpty());
+    // QAction::toolTip() falls back to the action text when none is set, so check
+    // that the disabled reason is gone rather than that the tooltip is empty.
+    EXPECT_FALSE(graph->toolTip().contains(QStringLiteral("no matches")));
     EXPECT_FALSE(render->isEnabled());
 
     // A model enables Render Images.
