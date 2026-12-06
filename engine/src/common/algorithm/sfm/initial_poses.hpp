@@ -16,9 +16,11 @@
 //   * Rotation. The measured attitude when the camera carries one (the same
 //     construction OptimizeCameras and AlignFromReference use); otherwise a
 //     nadir guess with the image's up direction toward north (camera x east,
-//     y south, z down). The yaw of a nadir guess is a guess: the caller checks
-//     the aligned result against the references and falls back to ordinary
-//     incremental alignment when the seeds were not good enough.
+//     y south, z down). A nadir guess is wrong for any block that is not shot
+//     straight down (oblique or ground-level views), and starting the solver
+//     from it does not converge; the alignment task therefore only starts from
+//     poses whose rotation was measured, and otherwise derives rotations from
+//     the relative geometry of an ordinary solve (see AlignCameras).
 
 #include <cstddef>
 #include <optional>
@@ -41,6 +43,9 @@ struct ReferenceSeeds {
     /// attitude rather than the nadir guess.
     std::size_t seeded = 0;
     std::size_t with_orientation = 0;
+    /// Parallel to chunk.cameras(): 1 where the rotation came from a measured
+    /// attitude, 0 where it is the nadir guess (or the camera got no pose).
+    std::vector<char> from_attitude;
     /// Local -> ECEF of the seed frame (the chunk's own transform when it is
     /// already georeferenced).
     Eigen::Matrix4d local_to_ecef = Eigen::Matrix4d::Identity();

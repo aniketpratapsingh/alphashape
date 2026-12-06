@@ -542,6 +542,20 @@ void write_camera_groups(const Chunk& chunk, XmlNode& node) {
     }
 }
 
+void write_components(const Chunk& chunk, XmlNode& node) {
+    if (chunk.components().empty()) {
+        return;
+    }
+    XmlNode& components = add_child(node, "components");
+    for (const Component& c : chunk.components()) {
+        XmlNode& e = add_child(components, "component");
+        set_attr(e, "id", std::to_string(c.id));
+        set_attr(e, "label", c.label);
+        set_attr(e, "cameras", id_list(c.camera_ids));
+        set_attr(e, "placed", c.placed ? "1" : "0");
+    }
+}
+
 void write_frames(const Chunk& chunk, XmlNode& node, ZipSink& sink,
                   const IoContext& context) {
     if (chunk.frames().empty()) {
@@ -1113,6 +1127,7 @@ void write_chunk(const Chunk& chunk, XmlNode& parent, ZipSink& sink,
     write_sensors(chunk, node);
     write_cameras(chunk, node);
     write_camera_groups(chunk, node);
+    write_components(chunk, node);
     write_frames(chunk, node, sink, context);
     write_markers(chunk, node);
     write_scalebars(chunk, node);
@@ -1477,6 +1492,22 @@ void read_camera_groups(const XmlNode& node, Chunk& chunk, ReadReport* report) {
             g.rig.push_back(offset);
         }
         chunk.camera_groups().push_back(std::move(g));
+    }
+}
+
+void read_components(const XmlNode& node, Chunk& chunk, ReadReport* report) {
+    const XmlNode* components = find_child(node, "components");
+    if (components == nullptr) {
+        return;
+    }
+    for (const XmlNode& e : components->children) {
+        warn_unknown_attrs(e, {"id", "label", "cameras", "placed"}, report);
+        Component c;
+        c.id = parse_i32(require_attr(e, "id"));
+        c.label = attr_or(e, "label", std::string());
+        c.camera_ids = parse_id_list(attr_or(e, "cameras", std::string()));
+        c.placed = attr_or(e, "placed", std::string("0")) == "1";
+        chunk.components().push_back(std::move(c));
     }
 }
 
@@ -2145,6 +2176,7 @@ void read_chunk(const XmlNode& node, Workspace& workspace, const ZipSource& sour
         }
     }
     docxml_detail::read_camera_groups(node, chunk, report);
+    docxml_detail::read_components(node, chunk, report);
     docxml_detail::read_frames(node, chunk, source, report);
     warn_missing_frame_files(chunk.frames(), report);
     docxml_detail::read_markers(node, chunk, report);

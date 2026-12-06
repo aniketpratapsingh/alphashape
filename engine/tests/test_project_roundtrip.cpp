@@ -283,6 +283,39 @@ TEST_F(TempDir, RoundTripPreservesEverything) {
     EXPECT_EQ(loaded->global_crs(), original.global_crs());
 }
 
+TEST_F(TempDir, RoundTripPreservesComponents) {
+    Document original = build_rich_document();
+    Chunk& chunk = *original.workspace().chunks().front();
+    Component a;
+    a.id = 0;
+    a.label = "Component 1";
+    a.camera_ids = {0, 1, 2};
+    a.placed = true;
+    Component b;
+    b.id = 1;
+    b.label = "Component <2> & more";
+    b.camera_ids = {3, 5};
+    b.placed = false;
+    chunk.components() = {a, b};
+    const std::string psx = path("components.psx");
+    ProjectIO::save(original, psx);
+
+    std::shared_ptr<Document> loaded = ProjectIO::load(psx);
+    const Chunk& got = *loaded->workspace().chunks().front();
+    ASSERT_EQ(got.components().size(), 2U);
+    EXPECT_EQ(got.components()[0], a);
+    EXPECT_EQ(got.components()[1], b);
+}
+
+TEST_F(TempDir, ProjectWithoutComponentsLoadsWithAnEmptyList) {
+    Document original = build_rich_document();
+    ASSERT_TRUE(original.workspace().chunks().front()->components().empty());
+    const std::string psx = path("nocomponents.psx");
+    ProjectIO::save(original, psx);
+    std::shared_ptr<Document> loaded = ProjectIO::load(psx);
+    EXPECT_TRUE(loaded->workspace().chunks().front()->components().empty());
+}
+
 TEST_F(TempDir, LoadDirectlyFromProjectZipPath) {
     Document original = build_rich_document();
     ProjectIO::save(original, path("x.psx"));

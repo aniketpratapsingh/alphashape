@@ -159,6 +159,11 @@ TEST(AlignOps, ByReferenceConverges) {
     ASSERT_EQ(chunk.cameras().size(), 8U);
     EXPECT_GT((chunk.transform() - Transform::Identity()).cwiseAbs().maxCoeff(), 1e-9);
 
+    // The referenced start itself converged; this is not the plain fallback.
+    const std::string* start = chunk.meta().find("align/by_reference_start");
+    ASSERT_NE(start, nullptr);
+    EXPECT_EQ(*start, "used");
+
     // Every camera registered and sits at its GNSS reference to within the
     // fixture's centimetre-level noise.
     double worst = 0.0;

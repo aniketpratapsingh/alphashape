@@ -42,6 +42,7 @@ ReferenceSeeds seed_poses_from_references(const Chunk& chunk,
     ReferenceSeeds seeds;
     seeds.poses.assign(count, std::nullopt);
     seeds.centres.assign(count, std::nullopt);
+    seeds.from_attitude.assign(count, 0);
 
     // Reference positions as lon/lat/ellipsoidal height whatever the camera CRS.
     std::vector<std::optional<Eigen::Vector3d>> geodetic;
@@ -99,6 +100,7 @@ ReferenceSeeds seed_poses_from_references(const Chunk& chunk,
         if (measured.has_value()) {
             R = measured->world_to_camera;
             ++seeds.with_orientation;
+            seeds.from_attitude[index] = 1;
         } else {
             const Eigen::Matrix3d ecef_from_enu = geo::enu_to_ecef(where).block<3, 3>(0, 0);
             R = nadir.transpose() * ecef_from_enu.transpose() * ecef_from_local;

@@ -46,6 +46,7 @@
 #include "common/algorithm/sfm/components.hpp"
 #include "common/algorithm/sfm/georeference.hpp"
 #include "common/algorithm/sfm/initial_poses.hpp"
+#include "common/algorithm/sfm/similarity.hpp"
 #include "common/algorithm/sfm/structure_builder.hpp"
 #include "common/io/camera_image.hpp"
 
@@ -377,6 +378,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     // the plain input: if the seeded run does not reproject, it is run as is.
     std::optional<sfm::BuilderInput> seeded_input;
     std::vector<std::optional<Eigen::Vector3d>> seed_centres;
+    bool relative_start = false;
     if (by_reference) {
         std::unordered_map<std::int32_t, std::size_t> chunk_index;
         for (std::size_t i = 0; i < chunk->cameras().size(); ++i) {
@@ -413,14 +415,25 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
             for (std::size_t k = 0; k < candidate.cameras.size(); ++k) {
                 const std::size_t index = chunk_index.at(candidate.cameras[k].id);
                 if (candidate.cameras[k].initial_pose.has_value() ||
-                    !seeds.poses[index].has_value()) {
-                    continue;
+                    !seeds.poses[index].has_value() || seeds.from_attitude[index] == 0) {
+                    continue;  // a nadir guess is not a usable start: let it resect
                 }
                 candidate.cameras[k].initial_pose = *seeds.poses[index];
                 seed_centres[k] = seeds.centres[index];
                 ++added;
             }
-            if (added > 0) {
+            if (!any_posed) {
+                // Every reference centre is kept for the check, seeded or not.
+                for (std::size_t k = 0; k < candidate.cameras.size(); ++k) {
+                    const std::size_t index = chunk_index.at(candidate.cameras[k].id);
+                    seed_centres[k] = seeds.centres[index];
+                }
+            }
+            // Without a measured attitude on every camera a block cannot be
+            // started from the references alone: the rotations are derived from
+            // the relative geometry of an ordinary solve instead (below).
+            relative_start = !any_posed && seeds.with_orientation < seeds.seeded;
+            if (added >= 2 && !relative_start) {
                 if (!any_posed) {
                     for (Track& track : candidate.tracks) {
                         track.point = std::nullopt;  // points of an old frame
@@ -442,18 +455,8 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     std::vector<std::vector<std::int32_t>> component_cameras;
     sfm::BuilderResult result;
     bool used_references = false;
-    if (seeded_input.has_value()) {
-        result = sfm::build_incremental(*seeded_input, builder_options, cancelled);
-        used_references = matches_references(*seeded_input, result, seed_centres,
-                                              builder_options.max_reprojection_px);
-        if (!used_references) {
-            log(LogLevel::Warn)
-                << "AlignCameras: referenced start did not reproject (registered "
-                << result.registered << ", RMS " << result.final_rms_px
-                << " px); falling back to incremental alignment";
-        }
-    }
-    if (!used_references) {
+    bool have_result = false;
+    const auto run_plain = [&]() {
         if (group_size > 0) {
             sfm::HierarchyOptions hierarchy;
             hierarchy.group_size = static_cast<std::size_t>(group_size);
@@ -464,6 +467,71 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
         } else {
             result = sfm::build_incremental(input, builder_options, cancelled);
         }
+        have_result = true;
+    };
+    if (seeded_input.has_value()) {
+        result = sfm::build_incremental(*seeded_input, builder_options, cancelled);
+        used_references = matches_references(*seeded_input, result, seed_centres,
+                                              builder_options.max_reprojection_px);
+        have_result = used_references;  // a rejected start is solved again, plainly
+        if (!used_references) {
+            log(LogLevel::Warn)
+                << "AlignCameras: referenced start did not reproject (registered "
+                << result.registered << ", RMS " << result.final_rms_px
+                << " px); falling back to incremental alignment";
+        }
+    } else if (relative_start) {
+        // No measured attitude: solve the block in its own frame first, fit that
+        // frame to the reference centres with a similarity, and start the metric
+        // solve from the poses carried into the reference frame. The rotations
+        // come from the image geometry, so any viewing direction works.
+        run_plain();
+        std::vector<Eigen::Vector3d> solved;
+        std::vector<Eigen::Vector3d> wanted_centres;
+        for (std::size_t k = 0; k < input.cameras.size(); ++k) {
+            if (result.poses[k].has_value() && seed_centres[k].has_value()) {
+                solved.push_back(-result.poses[k]->R.transpose() * result.poses[k]->t);
+                wanted_centres.push_back(*seed_centres[k]);
+            }
+        }
+        const std::optional<sfm::Similarity> fit =
+            sfm::estimate_similarity(solved, wanted_centres);
+        if (fit.has_value() && fit->scale > 0.0 && std::isfinite(fit->scale)) {
+            sfm::BuilderInput candidate = input;
+            std::size_t placed = 0;
+            for (std::size_t k = 0; k < candidate.cameras.size(); ++k) {
+                if (!result.poses[k].has_value()) {
+                    continue;
+                }
+                // X_cam = R X + t becomes, for X = Q^T (X' - u) / s:
+                // R' = R Q^T, t' = s t - R' u (camera coordinates scaled by s).
+                sfm::AbsolutePose pose;
+                pose.R = result.poses[k]->R * fit->R.transpose();
+                pose.t = fit->scale * result.poses[k]->t - pose.R * fit->t;
+                candidate.cameras[k].initial_pose = pose;
+                ++placed;
+            }
+            for (Track& track : candidate.tracks) {
+                track.point = std::nullopt;
+            }
+            if (placed >= 2) {
+                sfm::BuilderResult seeded_result =
+                    sfm::build_incremental(candidate, builder_options, cancelled);
+                if (matches_references(candidate, seeded_result, seed_centres,
+                                       builder_options.max_reprojection_px)) {
+                    result = std::move(seeded_result);
+                    used_references = true;
+                }
+            }
+        }
+        if (!used_references) {
+            log(LogLevel::Warn)
+                << "AlignCameras: referenced start did not reproject; "
+                   "using the plain incremental alignment";
+        }
+    }
+    if (!have_result) {
+        run_plain();
     }
     progress.update("align", 1.0);
 
@@ -577,6 +645,11 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     }
     const StaleReport stale =
         mark_derived_stale(staged, changed_cameras, reset_alignment && !subset);
+
+    if (by_reference) {
+        // Whether the referenced start was kept or the plain solve was used.
+        staged.meta().set("align/by_reference_start", used_references ? "used" : "fallback");
+    }
 
     if (group_size > 0) {
         sfm::store_components(staged, component_cameras);
