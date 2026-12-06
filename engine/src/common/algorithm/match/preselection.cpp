@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -13,6 +15,7 @@
 #endif
 
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "common/algorithm/match/hamming_matcher.hpp"
 
 namespace alphashape::match {
@@ -81,95 +84,195 @@ std::vector<CameraPair> sequential_pairs(const std::vector<std::int32_t>& camera
     return normalise(std::move(pairs));
 }
 
-std::vector<CameraPair> reference_pairs(
-    const std::vector<std::pair<std::int32_t, Eigen::Vector3d>>& locations,
-    const std::vector<std::int32_t>& unreferenced, int neighbors) {
-    if (neighbors < 1) {
+namespace {
+
+/// Distance between two placed cameras. Horizontal only when either altitude is
+/// unknown (NaN).
+double placed_distance(const Eigen::Vector3d& p, const Eigen::Vector3d& q) {
+    const double dx = p.x() - q.x();
+    const double dy = p.y() - q.y();
+    if (std::isnan(p.z()) || std::isnan(q.z())) {
+        return std::sqrt(dx * dx + dy * dy);
+    }
+    const double dz = p.z() - q.z();
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+}  // namespace
+
+std::vector<CameraPair> unfiltered_pairs(const std::vector<std::int32_t>& camera_ids) {
+    if (camera_ids.size() > kExhaustiveWarnCameras && Log::enabled(LogLevel::Warn)) {
+        const std::size_t n = camera_ids.size();
+        log(LogLevel::Warn) << "preselection is disabled: matching all " << n * (n - 1) / 2
+                            << " pairs of " << n
+                            << " cameras; enable generic or reference preselection to cut the cost";
+    }
+    return exhaustive_pairs(camera_ids);
+}
+
+std::vector<CameraPair> intersect_pairs(const std::vector<CameraPair>& x,
+                                        const std::vector<CameraPair>& y) {
+    const auto less = [](const CameraPair& l, const CameraPair& r) {
+        if (l.a != r.a) return l.a < r.a;
+        return l.b < r.b;
+    };
+    std::vector<CameraPair> result;
+    std::set_intersection(x.begin(), x.end(), y.begin(), y.end(), std::back_inserter(result), less);
+    return result;
+}
+
+Eigen::Vector3d camera_center(const Transform& pose) {
+    const Eigen::Matrix3d rotation = pose.block<3, 3>(0, 0);
+    const Eigen::Vector3d translation = pose.block<3, 1>(0, 3);
+    return -(rotation.transpose() * translation);
+}
+
+Eigen::Vector3d camera_view_direction(const Transform& pose) {
+    // World-from-camera rotation is R^T; its third column is the third row of R.
+    return Eigen::Vector3d(pose(2, 0), pose(2, 1), pose(2, 2));
+}
+
+double auto_capture_distance(const std::vector<PlacedCamera>& cameras) {
+    const std::size_t n = cameras.size();
+    if (n < 2) return kDefaultCaptureDistanceM;
+    std::vector<double> nearest(n, std::numeric_limits<double>::infinity());
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = i + 1; j < n; ++j) {
+            const double d = placed_distance(cameras[i].position, cameras[j].position);
+            if (d < nearest[i]) nearest[i] = d;
+            if (d < nearest[j]) nearest[j] = d;
+        }
+    }
+    const std::size_t mid = n / 2;
+    std::nth_element(nearest.begin(), nearest.begin() + static_cast<std::ptrdiff_t>(mid),
+                     nearest.end());
+    const double median = nearest[mid];
+    if (!std::isfinite(median) || !(median > 0.0)) return kDefaultCaptureDistanceM;
+    return median;
+}
+
+std::vector<CameraPair> reference_pairs(const std::vector<PlacedCamera>& cameras,
+                                        const std::vector<std::int32_t>& unplaced,
+                                        const ReferenceOptions& options) {
+    if (options.neighbors < 1) {
         throw ValueError("reference_pairs neighbors must be >= 1");
+    }
+    if (!(options.capture_distance_m >= 0.0)) {
+        throw ValueError("reference_pairs capture_distance_m must be >= 0");
+    }
+    if (!(options.max_view_angle_deg >= 0.0) || options.max_view_angle_deg > 180.0) {
+        throw ValueError("reference_pairs max_view_angle_deg must be in [0, 180]");
     }
 
     std::vector<std::int32_t> all_ids;
-    all_ids.reserve(locations.size() + unreferenced.size());
-    for (const auto& entry : locations) all_ids.push_back(entry.first);
-    for (const std::int32_t id : unreferenced) all_ids.push_back(id);
+    all_ids.reserve(cameras.size() + unplaced.size());
+    for (const PlacedCamera& camera : cameras) all_ids.push_back(camera.id);
+    for (const std::int32_t id : unplaced) all_ids.push_back(id);
     check_unique(all_ids);
-    check_unique(unreferenced);
 
     std::vector<CameraPair> pairs;
 
-    // Each unreferenced camera (no GPS) is paired with every other camera: the
-    // safe fallback, since we cannot reason about its position.
-    for (const std::int32_t id : unreferenced) {
+    // Each unplaced camera (no position) is paired with every other camera: the
+    // safe fallback, since we cannot reason about where it is.
+    for (const std::int32_t id : unplaced) {
         for (const std::int32_t other : all_ids) {
             if (other != id) pairs.push_back(make_pair(id, other));
         }
     }
 
-    // Referenced cameras: build the local tangent plane about the centroid.
-    const std::size_t n = locations.size();
+    const std::size_t n = cameras.size();
     if (n < 2) return normalise(std::move(pairs));
 
-    double lon_sum = 0.0;
-    double lat_sum = 0.0;
-    for (const auto& entry : locations) {
-        lon_sum += entry.second.x();
-        lat_sum += entry.second.y();
+    const bool use_distance = options.cone_factor > 0.0;
+    double max_distance = std::numeric_limits<double>::infinity();
+    if (use_distance) {
+        const double capture = options.capture_distance_m > 0.0 ? options.capture_distance_m
+                                                                 : auto_capture_distance(cameras);
+        max_distance = capture * options.cone_factor;
     }
-    const double lon0 = lon_sum / static_cast<double>(n);
-    const double lat0 = lat_sum / static_cast<double>(n);
-    // Equirectangular projection: longitude scaled by cos(lat0); WGS84 mean
-    // radius. Valid for scenes small relative to the Earth (our use case) and
-    // documented here as the required approximation. A scene straddling the
-    // antimeridian is not supported by this simple mean.
-    const double cos_lat0 = std::cos(lat0 * kPi / 180.0);
+    const bool use_angle = options.max_view_angle_deg > 0.0;
+    const double cos_max_angle = std::cos(options.max_view_angle_deg * kPi / 180.0);
 
-    // Local metric coordinates; z is altitude (NaN allowed).
-    std::vector<Eigen::Vector3d> local(n);
+    std::vector<std::pair<double, std::size_t>> ranked;
+    ranked.reserve(n);
+    const auto nearer = [](const std::pair<double, std::size_t>& x,
+                           const std::pair<double, std::size_t>& y) {
+        if (x.first != y.first) return x.first < y.first;
+        return x.second < y.second;
+    };
     for (std::size_t i = 0; i < n; ++i) {
-        const Eigen::Vector3d& p = locations[i].second;
-        const double x = (p.x() - lon0) * kPi / 180.0 * cos_lat0 * kEarthMeanRadiusM;
-        const double y = (p.y() - lat0) * kPi / 180.0 * kEarthMeanRadiusM;
-        local[i] = Eigen::Vector3d(x, y, p.z());
-    }
-
-    for (std::size_t i = 0; i < n; ++i) {
-        std::vector<std::pair<double, std::size_t>> ranked;
-        ranked.reserve(n - 1);
+        ranked.clear();
+        const double norm_i = cameras[i].view_direction.norm();
         for (std::size_t j = 0; j < n; ++j) {
             if (j == i) continue;
-            const double dx = local[i].x() - local[j].x();
-            const double dy = local[i].y() - local[j].y();
-            // Horizontal distance only when either altitude is unknown.
-            double distance = 0.0;
-            if (std::isnan(local[i].z()) || std::isnan(local[j].z())) {
-                distance = std::sqrt(dx * dx + dy * dy);
-            } else {
-                const double dz = local[i].z() - local[j].z();
-                distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+            const double distance = placed_distance(cameras[i].position, cameras[j].position);
+            if (use_distance && distance > max_distance) continue;
+            if (use_angle && norm_i > 0.0) {
+                const double norm_j = cameras[j].view_direction.norm();
+                if (norm_j > 0.0) {
+                    const double cosine =
+                        cameras[i].view_direction.dot(cameras[j].view_direction) / (norm_i * norm_j);
+                    if (cosine < cos_max_angle) continue;
+                }
             }
             ranked.emplace_back(distance, j);
         }
-        // Nearest first; ties broken by position in `locations` for determinism.
-        std::sort(ranked.begin(), ranked.end(),
-                  [](const std::pair<double, std::size_t>& x,
-                     const std::pair<double, std::size_t>& y) {
-                      if (x.first != y.first) return x.first < y.first;
-                      return x.second < y.second;
-                  });
-        const std::size_t take = std::min(ranked.size(), static_cast<std::size_t>(neighbors));
+        // Nearest first; ties broken by position in `cameras` for determinism.
+        const std::size_t take = std::min(ranked.size(), static_cast<std::size_t>(options.neighbors));
+        std::partial_sort(ranked.begin(), ranked.begin() + static_cast<std::ptrdiff_t>(take),
+                          ranked.end(), nearer);
         for (std::size_t k = 0; k < take; ++k) {
-            pairs.push_back(make_pair(locations[i].first, locations[ranked[k].second].first));
+            pairs.push_back(make_pair(cameras[i].id, cameras[ranked[k].second].id));
         }
     }
 
     return normalise(std::move(pairs));
 }
 
+std::vector<CameraPair> reference_pairs(
+    const std::vector<std::pair<std::int32_t, Eigen::Vector3d>>& locations,
+    const std::vector<std::int32_t>& unreferenced, const ReferenceOptions& options) {
+    check_unique(unreferenced);
+
+    // Local tangent plane about the centroid. Equirectangular projection:
+    // longitude scaled by cos(lat0); WGS84 mean radius. Valid for scenes small
+    // relative to the Earth (our use case); a scene straddling the antimeridian
+    // is not supported by this simple mean.
+    const std::size_t n = locations.size();
+    double lon_sum = 0.0;
+    double lat_sum = 0.0;
+    for (const auto& entry : locations) {
+        lon_sum += entry.second.x();
+        lat_sum += entry.second.y();
+    }
+    const double lon0 = n > 0 ? lon_sum / static_cast<double>(n) : 0.0;
+    const double lat0 = n > 0 ? lat_sum / static_cast<double>(n) : 0.0;
+    const double cos_lat0 = std::cos(lat0 * kPi / 180.0);
+
+    std::vector<PlacedCamera> placed(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const Eigen::Vector3d& p = locations[i].second;
+        placed[i].id = locations[i].first;
+        placed[i].position =
+            Eigen::Vector3d((p.x() - lon0) * kPi / 180.0 * cos_lat0 * kEarthMeanRadiusM,
+                            (p.y() - lat0) * kPi / 180.0 * kEarthMeanRadiusM, p.z());
+    }
+    return reference_pairs(placed, unreferenced, options);
+}
+
+std::vector<CameraPair> reference_pairs(
+    const std::vector<std::pair<std::int32_t, Eigen::Vector3d>>& locations,
+    const std::vector<std::int32_t>& unreferenced, int neighbors) {
+    ReferenceOptions options;
+    options.neighbors = neighbors;
+    return reference_pairs(locations, unreferenced, options);
+}
+
 namespace {
 
 /// The coarse feature set for one camera: the indices of its largest-scale
 /// keypoints, at most `limit`, ordered by (scale desc, index asc). Ours.
-std::vector<std::uint32_t> coarse_indices(const KeypointSet& set, int limit) {
+std::vector<std::uint32_t> coarse_indices(const KeypointSet& set, std::size_t limit) {
     std::vector<std::uint32_t> order(set.keypoints.size());
     for (std::size_t i = 0; i < order.size(); ++i) {
         order[i] = static_cast<std::uint32_t>(i);
@@ -181,13 +284,31 @@ std::vector<std::uint32_t> coarse_indices(const KeypointSet& set, int limit) {
                   if (sl != sr) return sl > sr;
                   return lhs < rhs;
               });
-    if (limit >= 0 && order.size() > static_cast<std::size_t>(limit)) {
-        order.resize(static_cast<std::size_t>(limit));
-    }
+    if (order.size() > limit) order.resize(limit);
     return order;
 }
 
 }  // namespace
+
+std::size_t coarse_keypoint_count(std::size_t keypoint_count, const GenericOptions& options) {
+    if (options.level < -1 || options.level > 2) {
+        throw ValueError("generic preselection level must be -1, 0, 1 or 2");
+    }
+    if (options.reduce < 1) {
+        throw ValueError("generic preselection reduce must be >= 1");
+    }
+    std::size_t count = keypoint_count;
+    if (options.level == -1) {
+        if (options.prematch_keypoints >= 0) {
+            count = std::min(count, static_cast<std::size_t>(options.prematch_keypoints));
+        }
+    } else if (options.level > 0) {
+        const std::size_t divisor = options.level == 1 ? 3 : 6;
+        count = (count + divisor - 1) / divisor;  // ceil
+    }
+    const std::size_t reduce = static_cast<std::size_t>(options.reduce);
+    return (count + reduce - 1) / reduce;
+}
 
 std::vector<CameraPair> generic_pairs(const std::vector<KeypointSet>& keypoint_sets,
                                       const std::vector<CameraPair>& candidates,
@@ -202,7 +323,7 @@ std::vector<CameraPair> generic_pairs(const std::vector<KeypointSet>& keypoint_s
     // holds the reduced descriptors in the same order as `coarse_indices`.
     std::unordered_map<std::int32_t, std::vector<Descriptor>> coarse_descriptors;
     for (const KeypointSet& set : keypoint_sets) {
-        const std::vector<std::uint32_t> indices = coarse_indices(set, options.prematch_keypoints);
+        const std::vector<std::uint32_t> indices = coarse_indices(set, coarse_keypoint_count(set.keypoints.size(), options));
         std::vector<Descriptor> subset;
         subset.reserve(indices.size());
         for (const std::uint32_t index : indices) {
