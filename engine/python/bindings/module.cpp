@@ -4263,7 +4263,9 @@ void alphashape_python_bind_module(py::module_& m) {
              py::arg("name"))
         .def(
             "merge_chunks",
-            [](py::object self, py::object chunks, const std::string& label) -> py::object {
+            [](py::object self, py::object chunks, const std::string& label,
+               bool merge_tracks, double merge_tiepoint_tolerance,
+               bool optimize_after_merge) -> py::object {
                 Document& d = self.cast<Document&>();
                 std::vector<std::string> ids;
                 for (const py::object& item :
@@ -4285,6 +4287,10 @@ void alphashape_python_bind_module(py::module_& m) {
                 }
                 py::dict kwargs;
                 kwargs[py::str("label")] = py::str(label);
+                kwargs[py::str("merge_tracks")] = py::bool_(merge_tracks);
+                kwargs[py::str("merge_tiepoint_tolerance")] =
+                    py::float_(merge_tiepoint_tolerance);
+                kwargs[py::str("optimize_after_merge")] = py::bool_(optimize_after_merge);
                 py::list id_list;
                 for (const std::string& id : ids) {
                     id_list.append(py::str(id));
@@ -4294,9 +4300,15 @@ void alphashape_python_bind_module(py::module_& m) {
                 return attach_document(self, d.workspace().chunks().back());
             },
             py::arg("chunks"),
-            py::arg("label") = "Merged chunk",
+            py::arg("label") = "Merged chunk", py::arg("merge_tracks") = false,
+            py::arg("merge_tiepoint_tolerance") = 0.0,
+            py::arg("optimize_after_merge") = false,
             "Concatenate the given chunks (ids or Chunk objects) into one new "
-            "chunk and return it. Refuses chunks with different non-local CRSs.")
+            "chunk and return it. Refuses chunks with different non-local CRSs. "
+            "merge_tracks=True joins tie-point tracks of different chunks that "
+            "lie within merge_tiepoint_tolerance of each other (0 = 1e-3 x the "
+            "scene diagonal); optimize_after_merge=True runs a bundle "
+            "adjustment on the merged chunk.")
         .def(
             "append_project",
             [](py::object self, const std::string& path, py::object chunks,
@@ -4355,7 +4367,7 @@ void alphashape_python_bind_module(py::module_& m) {
         .def(
             "align_chunks",
             [](py::object self, py::object reference, const std::string& method,
-               int min_common_markers, double accuracy_m) {
+               int min_common_markers, double accuracy_m, double point_tolerance) {
                 std::int32_t id = -1;
                 if (!reference.is_none()) {
                     if (py::isinstance<Chunk>(reference)) {
@@ -4372,15 +4384,19 @@ void alphashape_python_bind_module(py::module_& m) {
                 kwargs[py::str("method")] = py::str(method);
                 kwargs[py::str("min_common_markers")] = py::int_(min_common_markers);
                 kwargs[py::str("accuracy_m")] = py::float_(accuracy_m);
+                kwargs[py::str("point_tolerance")] = py::float_(point_tolerance);
                 run_task_kwargs(self, "AlignChunks", kwargs);
             },
             py::arg("reference") = py::none(),
             py::arg("method") = "markers", py::arg("min_common_markers") = 3,
-            py::arg("accuracy_m") = 0.0,
+            py::arg("accuracy_m") = 0.0, py::arg("point_tolerance") = 0.0,
             "Align the ACTIVE chunk onto `reference` (a Chunk, an id, or None "
             "for the first other chunk in the workspace). method=\"markers\" "
             "fits a similarity from markers with matching labels and estimated "
-            "positions; method=\"reference\" places both chunks by their shared "
+            "positions; method=\"points\" matches the chunks' tie points by their "
+            "stored keypoint descriptors (needs store_keypoints) and fits a "
+            "similarity, with inlier distance point_tolerance (0 = 1% of the "
+            "matched extent); method=\"reference\" places both chunks by their shared "
             "CRS. The applied 4x4 is recorded in both chunks' meta under "
             "AlignChunks/<other id>/matrix.")
         .def(

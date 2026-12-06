@@ -50,6 +50,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/sfm/chunk_align.hpp"
 #include "common/algorithm/sfm/similarity.hpp"
 #include "common/commands/model_commands.hpp"
 #include "common/core/chunk_geometry.hpp"
@@ -191,14 +192,20 @@ void AlignChunksTask::declare_params(Params& params) const {
                     "the first other chunk in the workspace."});
     params.declare({"method", ParamType::String, std::string("markers"),
                     "Alignment method: \"markers\" (label-matched marker "
-                    "positions) or \"reference\" (both chunks georeferenced in "
-                    "the same CRS; only the CRS placement is recorded)."});
+                    "positions), \"points\" (tie points matched by their stored "
+                    "keypoint descriptors) or \"reference\" (both chunks "
+                    "georeferenced in the same CRS; only the CRS placement is "
+                    "recorded)."});
     params.declare({"min_common_markers", ParamType::Int, std::int64_t{3},
                     "Refuse an alignment that matches fewer than this many "
                     "labelled markers with an estimated position."});
     params.declare({"accuracy_m", ParamType::Float, 0.0,
                     "Maximum accepted RMS of the marker residuals, in metres. "
                     "0 selects the RANSAC threshold (3 x median marker sigma)."});
+    params.declare({"point_tolerance", ParamType::Float, 0.0,
+                    "method=points: inlier distance of the tie-point similarity "
+                    "fit, in the reference chunk's units. 0 selects 1% of the "
+                    "diagonal of the matched reference points."});
 }
 
 std::vector<Stage> AlignChunksTask::stages() const {
@@ -475,9 +482,13 @@ void AlignChunksTask::apply(Document& document, Params& params,
         throw ValueError("AlignChunks: the reference chunk must not be the active chunk");
     }
     const std::string method = params.get_string("method");
-    if (method != "markers" && method != "reference") {
+    if (method != "markers" && method != "reference" && method != "points") {
         throw ValueError("AlignChunks: unknown method '" + method +
-                         "' (use \"markers\" or \"reference\")");
+                         "' (use \"markers\", \"points\" or \"reference\")");
+    }
+    const double point_tolerance = params.get_float("point_tolerance");
+    if (!(point_tolerance >= 0.0) || !std::isfinite(point_tolerance)) {
+        throw ValueError("AlignChunks: point_tolerance must be finite and >= 0");
     }
     const std::int64_t min_common = params.get_int("min_common_markers");
     if (min_common < 0) {
@@ -512,6 +523,18 @@ void AlignChunksTask::apply(Document& document, Params& params,
                         ", reference epsg " + std::to_string(reference->crs().epsg) + ")");
         }
         reason = "reference CRS";
+    } else if (method == "points") {
+        sfm::ChunkPointAlignOptions point_options;
+        point_options.inlier_tolerance = point_tolerance;
+        const sfm::ChunkPointAlignment estimate =
+            sfm::estimate_chunk_alignment_by_points(*active, *reference, point_options);
+        if (!estimate.ok) {
+            throw Error(estimate.reason);
+        }
+        similarity = estimate.similarity;
+        markers_used = estimate.inliers;
+        rms_m = estimate.rms;
+        reason = "points";
     } else {
         const MarkerAlignmentEstimate estimate = estimate_marker_alignment(
             *active, *reference,

@@ -1,5 +1,6 @@
 #include "common/algorithm/chunk/merge_chunks_task.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -8,8 +9,10 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/sfm/chunk_align.hpp"
 #include "common/core/chunk_ops.hpp"
 #include "common/core/document.hpp"
+#include "common/tasks/registry.hpp"
 
 namespace alphashape {
 namespace {
@@ -43,6 +46,15 @@ void MergeChunksTask::declare_params(Params& params) const {
                     "leaves at least two; see the task docs."});
     params.declare({"label", ParamType::String, std::string("Merged chunk"),
                     "Label for the merged chunk."});
+    params.declare({"merge_tracks", ParamType::Bool, false,
+                    "Join tie-point tracks of different source chunks that lie "
+                    "within merge_tiepoint_tolerance of each other in 3-D, so a "
+                    "point seen by both chunks becomes one track."});
+    params.declare({"merge_tiepoint_tolerance", ParamType::Float, 0.0,
+                    "Distance for merge_tracks, in chunk units. 0 selects "
+                    "1e-3 x the diagonal of the triangulated points."});
+    params.declare({"optimize_after_merge", ParamType::Bool, false,
+                    "Run OptimizeCameras (bundle adjustment) on the merged chunk."});
 }
 
 std::vector<Stage> MergeChunksTask::stages() const {
@@ -94,6 +106,12 @@ void MergeChunksTask::apply(Document& document, Params& params,
     progress.update("initialize", 1.0);
 
     const std::string label = params.get_string("label");
+    const bool merge_tracks = params.get_bool("merge_tracks");
+    const double tolerance = params.get_float("merge_tiepoint_tolerance");
+    if (!(tolerance >= 0.0) || !std::isfinite(tolerance)) {
+        throw ValueError("MergeChunks: merge_tiepoint_tolerance must be finite and >= 0");
+    }
+    const bool optimize = params.get_bool("optimize_after_merge");
     const std::int32_t new_id = document.workspace().next_chunk_id();
 
     // Build first: a mixed-CRS refusal or a broken source leaves the document
@@ -101,6 +119,23 @@ void MergeChunksTask::apply(Document& document, Params& params,
     progress.update("merge", 0.0);
     std::shared_ptr<Chunk> merged =
         std::make_shared<Chunk>(merge_chunks(sources, new_id, label));
+    if (merge_tracks) {
+        // The sources' tracks are appended in source order, so the owning
+        // source of each merged track follows from the per-source counts.
+        std::vector<std::size_t> source_of_track;
+        for (std::size_t i = 0; i < sources.size(); ++i) {
+            source_of_track.insert(source_of_track.end(),
+                                   sources[i]->tie_points().tracks.size(), i);
+        }
+        const sfm::TrackMergeResult joined =
+            sfm::merge_tracks_by_proximity(merged->tie_points(), source_of_track, tolerance);
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "MergeChunks: joined " << joined.merged_groups
+                                << " tracks (" << joined.tracks_before << " -> "
+                                << joined.tracks_after << ", tolerance " << joined.tolerance
+                                << ")";
+        }
+    }
     progress.update("merge", 1.0);
 
     progress.update("finalize", 0.0);
@@ -111,6 +146,11 @@ void MergeChunksTask::apply(Document& document, Params& params,
     document.workspace().chunks().push_back(std::move(merged));
     document.workspace().set_next_chunk_id(new_id + 1);
     document.set_active_chunk_id(new_id);
+    if (optimize) {
+        // The merged chunk is active, so the ordinary task path adjusts it.
+        Params adjust = make_params(builtin_registry().require("OptimizeCameras"));
+        run_task(builtin_registry(), document, "OptimizeCameras", adjust);
+    }
     progress.update("finalize", 1.0);
 
     if (Log::enabled(LogLevel::Info)) {

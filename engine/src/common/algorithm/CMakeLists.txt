@@ -85,6 +85,7 @@ add_library(alphashape_algorithms STATIC
     sfm/update_transform_task.cpp
     sfm/georeference.cpp
     sfm/similarity.cpp
+    sfm/chunk_align.cpp
     stereo/view_selection.cpp
     stereo/census.cpp
     stereo/depth_pyramid.cpp
