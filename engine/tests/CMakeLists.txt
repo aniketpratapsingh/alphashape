@@ -39,6 +39,7 @@ add_executable(alphashape_tests
     test_guided_matching.cpp
     test_absolute_pose.cpp
     test_triangulation.cpp
+    test_rig_constraints.cpp
     test_bundle_adjustment.cpp
     test_covariance.cpp
     test_structure_builder.cpp

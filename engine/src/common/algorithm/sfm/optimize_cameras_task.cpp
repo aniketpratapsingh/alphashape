@@ -64,6 +64,7 @@
 #include "common/algorithm/sfm/adaptive_fit.hpp"
 #include "common/algorithm/sfm/bundle_adjustment.hpp"
 #include "common/algorithm/sfm/bundle_adjustment_detail.hpp"
+#include "common/algorithm/sfm/rig_constraints.hpp"
 #include "common/algorithm/sfm/triangulation.hpp"
 #include "common/core/reference_settings.hpp"
 #include "common/io/camera_image.hpp"
@@ -218,6 +219,13 @@ void OptimizeCamerasTask::declare_params(Params& params) const {
     // its own sigma, which is typically much looser than pitch and roll.
     params.declare({"use_orientation", ParamType::Bool, true,
                     "Use measured camera attitudes as rotation priors."});
+    // Rigs: the cameras of a fixed camera group keep their relative pose. Off by
+    // default, so a solve without it is bit-identical to one with no groups.
+    params.declare({"fit_rig", ParamType::Bool, false,
+                    "Hold the cameras of each fixed camera group at a constant relative pose."});
+    params.declare({"camera_groups", ParamType::StringList, std::vector<std::string>{},
+                    "Labels or ids of the camera groups treated as rigs; empty means every "
+                    "fixed group. Only used with fit_rig."});
 }
 
 std::vector<Stage> OptimizeCamerasTask::stages() const {
@@ -849,6 +857,63 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
         }
         log(LogLevel::Info) << "OptimizeCameras: adaptive_fitting auto-selected for "
                             << control_markers << " control point(s)";
+    }
+    if (params.get_bool("fit_rig")) {
+        // One star of constraints per selected fixed group: the first aligned
+        // member is the free master, every other aligned member is tied to it.
+        const std::vector<std::string> wanted = params.get_string_list("camera_groups");
+        std::unordered_map<std::int32_t, std::size_t> ba_camera_by_id;
+        for (std::size_t i = 0; i < camera_index.size(); ++i) {
+            ba_camera_by_id[chunk->cameras()[camera_index[i]].id] = i;
+        }
+        for (const CameraGroup& group : chunk->camera_groups()) {
+            if (group.type != CameraGroupType::Fixed) {
+                continue;
+            }
+            if (!wanted.empty() &&
+                std::find(wanted.begin(), wanted.end(), group.label) == wanted.end() &&
+                std::find(wanted.begin(), wanted.end(), std::to_string(group.id)) ==
+                    wanted.end()) {
+                continue;
+            }
+            std::vector<std::size_t> members;
+            std::vector<std::int32_t> member_ids;
+            for (const std::int32_t id : group.members) {
+                const auto it = ba_camera_by_id.find(id);
+                if (it != ba_camera_by_id.end()) {
+                    members.push_back(it->second);
+                    member_ids.push_back(id);
+                }
+            }
+            if (members.size() < 2) {
+                continue;
+            }
+            std::vector<sfm::BARigConstraint> constraints =
+                sfm::rig_constraints_from_poses(problem.poses, members);
+            // Stored offsets (relative to the group's first member) replace the
+            // reference taken from the starting poses.
+            if (!group.rig.empty() && group.members.front() == member_ids.front()) {
+                for (std::size_t k = 0; k < constraints.size(); ++k) {
+                    for (const RigOffset& offset : group.rig) {
+                        if (offset.camera_id != member_ids[k + 1]) {
+                            continue;
+                        }
+                        Eigen::Matrix3d R;
+                        for (int r = 0; r < 3; ++r) {
+                            for (int c = 0; c < 3; ++c) {
+                                R(r, c) = offset.rotation[static_cast<std::size_t>(r * 3 + c)];
+                            }
+                        }
+                        const Eigen::Vector3d t(offset.translation[0], offset.translation[1],
+                                                offset.translation[2]);
+                        constraints[k] = sfm::make_rig_constraint(constraints[k].camera_a,
+                                                                  constraints[k].camera_b, R, t);
+                    }
+                }
+            }
+            problem.rig_constraints.insert(problem.rig_constraints.end(), constraints.begin(),
+                                           constraints.end());
+        }
     }
     const bool camera_covariance = params.get_bool("camera_covariance");
     sfm::BAOptions ba_options;

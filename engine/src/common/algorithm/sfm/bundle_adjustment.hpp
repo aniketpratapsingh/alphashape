@@ -64,6 +64,21 @@ struct BACentrePrior {
     Eigen::Vector3d lever_arm = Eigen::Vector3d::Zero();
 };
 
+/// A fixed relative pose between two cameras of a rig (camera `a` is the rig's
+/// free master). With X_b = R_ab X_a + t_ab for X_a in camera a's frame, the
+/// solve adds six residuals: the log of the relative-rotation error divided by
+/// `sigma_rotation` (rad), and the relative-translation difference, expressed
+/// in a's frame, divided by `sigma_translation` (problem units). See
+/// rig_constraints.hpp for the builders and the default weights.
+struct BARigConstraint {
+    std::size_t camera_a = 0;  ///< index into BAProblem::poses
+    std::size_t camera_b = 0;
+    Eigen::Matrix3d R_ab = Eigen::Matrix3d::Identity();
+    Eigen::Vector3d t_ab = Eigen::Vector3d::Zero();
+    double sigma_rotation = 1e-4;
+    double sigma_translation = 1e-4;
+};
+
 /// The position a centre prior measures for `pose`: the camera centre, or the
 /// mounted antenna when a lever arm is supplied. With C = -R^T t (the camera
 /// centre) the modelled antenna is A = C + R^T * lever_arm, in the same frame
@@ -181,6 +196,11 @@ struct BAProblem {
     /// Attitude priors. Empty => no rotation priors (pre-existing behaviour).
     /// See BARotationPrior. These do not affect the gauge.
     std::vector<BARotationPrior> rotation_priors;
+
+    /// Rig (relative pose) constraints. Empty => none (pre-existing behaviour,
+    /// bit-identical). They constrain only the relation between two poses, so
+    /// they never affect the gauge.
+    std::vector<BARigConstraint> rig_constraints;
 
     /// Known 3-D positions. Marker observations are ordinary BAObservations of
     /// the marker's point; no separate observation type is needed.

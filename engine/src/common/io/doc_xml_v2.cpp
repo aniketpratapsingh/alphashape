@@ -531,6 +531,14 @@ void write_camera_groups(const Chunk& chunk, XmlNode& node) {
         if (!g.folder.empty()) {
             set_attr(e, "folder", g.folder);
         }
+        for (const RigOffset& offset : g.rig) {
+            XmlNode& r = add_child(e, "rig");
+            set_attr(r, "camera", std::to_string(offset.camera_id));
+            double values[12];
+            for (std::size_t k = 0; k < 9; ++k) values[k] = offset.rotation[k];
+            for (std::size_t k = 0; k < 3; ++k) values[9 + k] = offset.translation[k];
+            set_attr(r, "pose", join(values, 12));
+        }
     }
 }
 
@@ -1454,6 +1462,20 @@ void read_camera_groups(const XmlNode& node, Chunk& chunk, ReadReport* report) {
         g.type = parse_camera_group_type(attr_or(e, "type", "none"));
         g.members = parse_id_list(attr_or(e, "members", std::string()));
         g.folder = attr_or(e, "folder", std::string());
+        for (const XmlNode& r : e.children) {
+            if (r.name != "rig") {
+                continue;
+            }
+            RigOffset offset;
+            offset.camera_id = parse_i32(require_attr(r, "camera"));
+            const std::vector<double> v = parse_doubles(require_attr(r, "pose"));
+            if (v.size() != 12) {
+                throw ProjectIOError("doc.xml: a camera group rig pose needs 12 numbers");
+            }
+            std::copy(v.begin(), v.begin() + 9, offset.rotation.begin());
+            std::copy(v.begin() + 9, v.end(), offset.translation.begin());
+            g.rig.push_back(offset);
+        }
         chunk.camera_groups().push_back(std::move(g));
     }
 }
