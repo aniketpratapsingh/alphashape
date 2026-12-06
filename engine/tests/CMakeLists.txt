@@ -42,6 +42,7 @@ add_executable(alphashape_tests
     test_covariance.cpp
     test_structure_builder.cpp
     test_align_cameras.cpp
+    test_align_ops.cpp
     test_optimize_cameras.cpp
     test_antenna.cpp
     test_attitude_prior.cpp

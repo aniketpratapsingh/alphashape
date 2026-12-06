@@ -29,9 +29,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -42,11 +44,83 @@
 #include "common/algorithm/feature/detect_features_task.hpp"  // keypoint_to_pixel
 #include "common/algorithm/sfm/absolute_pose.hpp"
 #include "common/algorithm/sfm/georeference.hpp"
+#include "common/algorithm/sfm/initial_poses.hpp"
 #include "common/algorithm/sfm/structure_builder.hpp"
 #include "common/io/camera_image.hpp"
 
 namespace alphashape {
 namespace {
+
+/// Fraction of the aligned cameras that must carry a usable reference for a
+/// by-reference start.
+constexpr double kMinReferencedFraction = 0.8;
+
+/// A by-reference start is accepted when the aligned block's centres stay within
+/// this fraction of the references' own extent (RMS radius about their mean)
+/// at the median. A start from a nadir guess with the wrong yaw, or from a bad
+/// GNSS set, ends far from it.
+constexpr double kMaxMedianCentreErrorFraction = 0.25;
+
+/// The camera a `cameras` entry names: a label first, else a numeric id.
+const Camera& resolve_camera(const Chunk& chunk, const std::string& text) {
+    for (const Camera& camera : chunk.cameras()) {
+        if (camera.label == text) {
+            return camera;
+        }
+    }
+    try {
+        std::size_t used = 0;
+        const long value = std::stol(text, &used);
+        if (used == text.size()) {
+            for (const Camera& camera : chunk.cameras()) {
+                if (camera.id == value) {
+                    return camera;
+                }
+            }
+        }
+    } catch (const std::exception&) {
+        // fall through to the error below
+    }
+    throw ValueError("AlignCameras: no camera '" + text + "'");
+}
+
+/// True when the by-reference result stayed near the references it started from.
+bool matches_references(const sfm::BuilderInput& input, const sfm::BuilderResult& result,
+                        const std::vector<std::optional<Eigen::Vector3d>>& centre_by_builder_index,
+                        double max_rms_px) {
+    if (result.registered < 2 || result.final_rms_px > max_rms_px) {
+        return false;
+    }
+    std::vector<Eigen::Vector3d> reference_centres;
+    std::vector<double> errors;
+    for (std::size_t k = 0; k < input.cameras.size(); ++k) {
+        if (!centre_by_builder_index[k].has_value() || !result.poses[k].has_value()) {
+            continue;
+        }
+        const Eigen::Vector3d solved = -result.poses[k]->R.transpose() * result.poses[k]->t;
+        reference_centres.push_back(*centre_by_builder_index[k]);
+        errors.push_back((solved - *centre_by_builder_index[k]).norm());
+    }
+    if (errors.size() < 2) {
+        return false;
+    }
+    Eigen::Vector3d mean = Eigen::Vector3d::Zero();
+    for (const Eigen::Vector3d& c : reference_centres) {
+        mean += c;
+    }
+    mean /= static_cast<double>(reference_centres.size());
+    double extent2 = 0.0;
+    for (const Eigen::Vector3d& c : reference_centres) {
+        extent2 += (c - mean).squaredNorm();
+    }
+    const double extent = std::sqrt(extent2 / static_cast<double>(reference_centres.size()));
+    if (!(extent > 0.0)) {
+        return true;  // coincident references carry no geometry to check against
+    }
+    std::sort(errors.begin(), errors.end());
+    const double median = errors[errors.size() / 2];
+    return median <= kMaxMedianCentreErrorFraction * extent;
+}
 
 /// The 4x4 [R t; 0 1] form of an absolute pose (X_cam = R X_world + t).
 Transform pose_to_transform(const sfm::AbsolutePose& pose) {
@@ -67,8 +141,21 @@ sfm::AbsolutePose transform_to_pose(const Transform& transform) {
 }  // namespace
 
 void AlignCamerasTask::declare_params(Params& params) const {
+    params.declare({"cameras", ParamType::StringList, std::vector<std::string>{},
+                    "Labels (or numeric ids) of the cameras to align. Empty aligns every "
+                    "camera. A non-empty list is an incremental add: the listed cameras are "
+                    "resected against the existing tie points and every other aligned camera "
+                    "keeps its pose exactly; unaligned cameras that are not listed are left "
+                    "alone."});
+    params.declare({"by_reference", ParamType::Bool, false,
+                    "Start from the cameras' reference positions (and attitudes where "
+                    "present) instead of choosing an initial image pair. Needs references "
+                    "on at least 80% of the cameras; falls back to ordinary alignment, with "
+                    "a warning, when the referenced start does not reproject."});
     params.declare({"reset_alignment", ParamType::Bool, false,
-                    "Discard the existing alignment and realign every camera from scratch."});
+                    "Discard the existing alignment and realign every camera from scratch. "
+                    "Derived products (depth maps, point clouds, models) are marked stale, "
+                    "not deleted."});
     params.declare({"fit_intrinsics", ParamType::Bool, false,
                     "Refine each sensor's focal length, principal point and lens distortion "
                     "during alignment (self-calibration). Use it when the input calibration "
@@ -84,6 +171,9 @@ std::vector<Stage> AlignCamerasTask::stages() const {
 void AlignCamerasTask::apply(Document& document, Params& params, const Progress& progress) {
     const bool reset_alignment = params.get_bool("reset_alignment");
     const bool fit_intrinsics = params.get_bool("fit_intrinsics");
+    const bool by_reference = params.get_bool("by_reference");
+    const std::vector<std::string> selection = params.get_string_list("cameras");
+    const bool subset = !selection.empty();
 
     // -- validate everything before touching the chunk -----------------------
     progress.update("prepare", 0.0);
@@ -108,6 +198,43 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
         set_by_id[set.camera_id] = &set;
     }
 
+    // An incremental add (`cameras` given) works on the selected cameras plus the
+    // cameras that are already aligned; every other camera is out of the solve.
+    // The selected ones are re-resected, so they never keep a pose of their own.
+    std::unordered_set<std::int32_t> selected_ids;
+    for (const std::string& text : selection) {
+        selected_ids.insert(resolve_camera(*chunk, text).id);
+    }
+    const auto in_solve = [&](std::int32_t id) {
+        if (!subset) {
+            return true;
+        }
+        const auto camera = camera_by_id.find(id);
+        return selected_ids.count(id) != 0 ||
+               (camera != camera_by_id.end() && camera->second->enabled);
+    };
+    // Matches and tracks restricted to the cameras in the solve. Track order and
+    // count are preserved (a track that loses observations stays, so result
+    // indices still line up with the chunk's tracks).
+    std::vector<PairMatches> subset_matches;
+    std::vector<Track> subset_tracks;
+    if (subset) {
+        for (const PairMatches& pair : tie_points.matches) {
+            if (in_solve(pair.camera_a) && in_solve(pair.camera_b)) {
+                subset_matches.push_back(pair);
+            }
+        }
+        subset_tracks = tie_points.tracks;
+        for (Track& track : subset_tracks) {
+            track.observations.erase(
+                std::remove_if(track.observations.begin(), track.observations.end(),
+                               [&](const Observation& o) { return !in_solve(o.camera_id); }),
+                track.observations.end());
+        }
+    }
+    const std::vector<PairMatches>& solve_matches = subset ? subset_matches : tie_points.matches;
+    const std::vector<Track>& solve_tracks = subset ? subset_tracks : tie_points.tracks;
+
     // Every camera a match or a track references must be ready to align.
     const auto require_ready = [&](std::int32_t id) {
         const auto camera = camera_by_id.find(id);
@@ -124,25 +251,43 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
                              " has no keypoint set");
         }
     };
-    for (const PairMatches& pair : tie_points.matches) {
+    for (const PairMatches& pair : solve_matches) {
         require_ready(pair.camera_a);
         require_ready(pair.camera_b);
     }
-    for (const Track& track : tie_points.tracks) {
+    for (const Track& track : solve_tracks) {
         for (const Observation& observation : track.observations) {
             require_ready(observation.camera_id);
         }
+    }
+    for (const std::int32_t id : selected_ids) {
+        require_ready(id);  // a selected camera must be alignable, even with no matches
     }
 
     // -- build the builder input --------------------------------------------
     // One BuilderCamera per camera that has a keypoint set, in camera-id order.
     std::vector<std::int32_t> input_ids;
     for (const Camera& camera : chunk->cameras()) {
-        if (set_by_id.find(camera.id) != set_by_id.end()) {
+        if (set_by_id.find(camera.id) != set_by_id.end() && in_solve(camera.id)) {
             input_ids.push_back(camera.id);
         }
     }
     std::sort(input_ids.begin(), input_ids.end());
+
+    // An incremental add keeps the already-aligned unselected cameras exactly. It
+    // needs two of them to hold the gauge; with fewer, the selected cameras are
+    // simply aligned together with whatever is there.
+    std::unordered_set<std::int32_t> held_ids;
+    if (subset) {
+        for (const std::int32_t id : input_ids) {
+            if (selected_ids.count(id) == 0 && camera_by_id.at(id)->enabled) {
+                held_ids.insert(id);
+            }
+        }
+        if (held_ids.size() < 2) {
+            held_ids.clear();
+        }
+    }
 
     sfm::BuilderInput input;
     input.cameras.reserve(input_ids.size());
@@ -167,8 +312,14 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
         for (const Keypoint& keypoint : set.keypoints) {
             builder_camera.pixels.push_back(keypoint_to_pixel(keypoint));
         }
-        // Continue from the existing alignment unless explicitly resetting.
-        if (!reset_alignment && camera.enabled) {
+        // Continue from the existing alignment unless explicitly resetting. An
+        // incremental add holds its aligned unselected cameras exactly.
+        if (subset) {
+            if (held_ids.count(id) != 0) {
+                builder_camera.initial_pose = transform_to_pose(camera.pose);
+                builder_camera.hold_pose = true;
+            }
+        } else if (!reset_alignment && camera.enabled) {
             builder_camera.initial_pose = transform_to_pose(camera.pose);
         }
         input.cameras.push_back(std::move(builder_camera));
@@ -187,11 +338,72 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
             chunk->sensors()[static_cast<std::size_t>(effective)].fixed_params;
         input.sensors.push_back(std::move(sensor));
     }
-    input.matches = tie_points.matches;
-    input.tracks = tie_points.tracks;
-    if (reset_alignment) {
+    input.matches = solve_matches;
+    input.tracks = solve_tracks;
+    // A reset recomputes every point; so does an incremental add with too few
+    // held cameras to anchor the existing points.
+    if (reset_alignment || (subset && held_ids.empty())) {
         for (Track& track : input.tracks) {
-            track.point = std::nullopt;  // a reset recomputes every point
+            track.point = std::nullopt;
+        }
+    }
+
+    // -- by-reference start --------------------------------------------------
+    // Seed the cameras that have no pose yet from their references. `input` stays
+    // the plain input: if the seeded run does not reproject, it is run as is.
+    std::optional<sfm::BuilderInput> seeded_input;
+    std::vector<std::optional<Eigen::Vector3d>> seed_centres;
+    if (by_reference) {
+        std::unordered_map<std::int32_t, std::size_t> chunk_index;
+        for (std::size_t i = 0; i < chunk->cameras().size(); ++i) {
+            chunk_index[chunk->cameras()[i].id] = i;
+        }
+        std::vector<std::size_t> wanted;
+        wanted.reserve(input_ids.size());
+        for (const std::int32_t id : input_ids) {
+            wanted.push_back(chunk_index.at(id));
+        }
+        sfm::ReferenceSeeds seeds;
+        try {
+            seeds = sfm::seed_poses_from_references(*chunk, wanted);
+        } catch (const Error& error) {
+            throw ValueError(std::string("AlignCameras: ") + error.what());
+        }
+        if (static_cast<double>(seeds.seeded) <
+            kMinReferencedFraction * static_cast<double>(input_ids.size())) {
+            throw ValueError(
+                "by-reference alignment needs references on at least 80% of cameras");
+        }
+        const bool any_posed =
+            std::any_of(input.cameras.begin(), input.cameras.end(),
+                        [](const sfm::BuilderCamera& c) { return c.initial_pose.has_value(); });
+        if (any_posed && !seeds.existing_frame) {
+            // Existing poses live in an arbitrary SfM frame the references cannot
+            // be placed in; keep them and continue normally.
+            log(LogLevel::Warn)
+                << "AlignCameras: by_reference ignored: existing alignment is not georeferenced";
+        } else {
+            sfm::BuilderInput candidate = input;
+            seed_centres.assign(candidate.cameras.size(), std::nullopt);
+            std::size_t added = 0;
+            for (std::size_t k = 0; k < candidate.cameras.size(); ++k) {
+                const std::size_t index = chunk_index.at(candidate.cameras[k].id);
+                if (candidate.cameras[k].initial_pose.has_value() ||
+                    !seeds.poses[index].has_value()) {
+                    continue;
+                }
+                candidate.cameras[k].initial_pose = *seeds.poses[index];
+                seed_centres[k] = seeds.centres[index];
+                ++added;
+            }
+            if (added > 0) {
+                if (!any_posed) {
+                    for (Track& track : candidate.tracks) {
+                        track.point = std::nullopt;  // points of an old frame
+                    }
+                }
+                seeded_input = std::move(candidate);
+            }
         }
     }
     progress.update("prepare", 1.0);
@@ -202,9 +414,23 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     progress.update("align", 0.0);
     sfm::BuilderOptions builder_options;
     builder_options.fit_intrinsics = fit_intrinsics;
-    const sfm::BuilderResult result =
-        sfm::build_incremental(input, builder_options,
-                               [&progress]() { return progress.is_cancelled(); });
+    const auto cancelled = [&progress]() { return progress.is_cancelled(); };
+    sfm::BuilderResult result;
+    bool used_references = false;
+    if (seeded_input.has_value()) {
+        result = sfm::build_incremental(*seeded_input, builder_options, cancelled);
+        used_references = matches_references(*seeded_input, result, seed_centres,
+                                              builder_options.max_reprojection_px);
+        if (!used_references) {
+            log(LogLevel::Warn)
+                << "AlignCameras: referenced start did not reproject (registered "
+                << result.registered << ", RMS " << result.final_rms_px
+                << " px); falling back to incremental alignment";
+        }
+    }
+    if (!used_references) {
+        result = sfm::build_incremental(input, builder_options, cancelled);
+    }
     progress.update("align", 1.0);
 
     // -- compute the new chunk contents into locals --------------------------
@@ -218,6 +444,9 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     }
     for (std::size_t k = 0; k < input_ids.size(); ++k) {
         Camera& camera = new_cameras[camera_position.at(input_ids[k])];
+        if (held_ids.count(input_ids[k]) != 0) {
+            continue;  // an incremental add keeps a held camera's pose and covariance
+        }
         if (result.poses[k].has_value()) {
             camera.pose = pose_to_transform(*result.poses[k]);
             camera.enabled = true;
@@ -233,6 +462,9 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
 
     std::vector<Track> new_tracks = tie_points.tracks;
     for (std::size_t t = 0; t < new_tracks.size(); ++t) {
+        if (subset && solve_tracks[t].observations.size() < 2) {
+            continue;  // the solve saw (almost) none of this track: keep its point
+        }
         new_tracks[t].point = result.points[t];
         // A re-triangulated point invalidates the covariance of the old one.
         new_tracks[t].covariance.reset();
@@ -278,8 +510,32 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
         }
     }
     // Place the reconstruction into a metric ENU frame when the cameras carry
-    // GNSS references; otherwise it stays in the builder's arbitrary frame.
-    const sfm::GeoreferenceReport geo_report = sfm::georeference_chunk(staged);
+    // GNSS references; otherwise it stays in the builder's arbitrary frame. An
+    // incremental add to an already-georeferenced chunk keeps that frame: a
+    // refit would nudge every held camera.
+    sfm::GeoreferenceReport geo_report;
+    const bool keep_frame =
+        subset && (staged.transform() - Transform::Identity()).cwiseAbs().maxCoeff() > 1e-12;
+    if (keep_frame) {
+        geo_report.reason = "incremental add keeps the existing georeferenced frame";
+    } else {
+        geo_report = sfm::georeference_chunk(staged);
+    }
+
+    // -- staleness ------------------------------------------------------------
+    // Derived products built from a pose that changed no longer match the
+    // geometry: mark them (never delete). A reset of the whole alignment marks
+    // everything.
+    std::vector<std::int32_t> changed_cameras;
+    for (std::size_t i = 0; i < staged.cameras().size(); ++i) {
+        const Camera& before = chunk->cameras()[i];
+        const Camera& after = staged.cameras()[i];
+        if (before.enabled != after.enabled || before.pose != after.pose) {
+            changed_cameras.push_back(after.id);
+        }
+    }
+    const StaleReport stale =
+        mark_derived_stale(staged, changed_cameras, reset_alignment && !subset);
 
     // -- commit atomically ---------------------------------------------------
     *chunk = std::move(staged);
@@ -293,6 +549,11 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
                                 << " references, RMS " << geo_report.rms_error_m << " m";
         } else {
             log(LogLevel::Info) << "AlignCameras: not georeferenced (" << geo_report.reason << ")";
+        }
+        if (stale.any()) {
+            log(LogLevel::Info) << "AlignCameras: marked stale " << stale.depth_map_sets
+                                << " depth-map set(s), " << stale.point_clouds
+                                << " point cloud(s), " << stale.models << " model(s)";
         }
     }
 }

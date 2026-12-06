@@ -635,4 +635,38 @@ void stamp_depth_map_set(DepthMapsAsset& set, std::int64_t revision,
 /// The current UTC time as "YYYY-MM-DDTHH:MM:SSZ".
 std::string utc_timestamp_now();
 
+/// Staleness of derived assets. A depth-map set, point cloud or model built from
+/// cameras whose alignment has since changed no longer matches the geometry; it
+/// is marked, never deleted, by setting the asset meta key "stale" to "1". A
+/// fresh build produces a new asset (or, for a depth-map set replaced in place,
+/// stamp_depth_map_set clears the mark), so the flag lasts until the product is
+/// rebuilt. The mark rides the asset's existing meta, so it persists in the
+/// project file and needs no format change.
+inline constexpr const char* kAssetStaleKey = "stale";
+
+/// True when `meta` carries the stale mark.
+bool meta_is_stale(const Meta& meta);
+
+/// Set or clear the stale mark. Clearing removes the key, so a never-stale
+/// asset's meta stays byte-identical to one written before this existed.
+void set_meta_stale(Meta& meta, bool stale);
+
+/// What mark_derived_stale touched.
+struct StaleReport {
+    std::size_t depth_map_sets = 0;
+    std::size_t point_clouds = 0;
+    std::size_t models = 0;
+    bool any() const { return depth_map_sets + point_clouds + models != 0; }
+};
+
+/// Mark the chunk's derived products stale after an alignment change.
+///   * a depth-map set is stale when it holds a map for one of `changed_cameras`
+///     (the map was estimated from a pose that is no longer current), or when
+///     `everything` is set;
+///   * point clouds and models record no per-camera provenance, so any changed
+///     camera (or `everything`) marks every one of them.
+/// Products that do not exist are simply skipped; nothing is removed.
+StaleReport mark_derived_stale(Chunk& chunk, const std::vector<std::int32_t>& changed_cameras,
+                               bool everything);
+
 }  // namespace alphashape
