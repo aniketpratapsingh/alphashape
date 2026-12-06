@@ -21,6 +21,7 @@
 // the CPU's sequential sweep) and the arithmetic precision (float32) differ,
 // so the result matches the CPU in quality, not bit for bit.
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -53,6 +54,34 @@ bool patch_match_gpu_prefers_host_memory();
 PatchMatchResult run_patch_match_device(const PMView& reference,
                                         const std::vector<PMView>& neighbours,
                                         const PatchMatchOptions& options);
+
+/// Storage-buffer bindings per compute stage the ZNCC kernels use today.
+constexpr int kPatchMatchKernelStorageBuffers = 14;
+
+/// Bindings a census run would need for `view_count` views (reference plus
+/// neighbours): the ZNCC kernels' own plus two more per view (the descriptor
+/// buffers). Compare with DeviceInfo::max_storage_buffers_per_stage.
+int patch_match_census_binding_need(std::size_t view_count);
+
+/// The GPU's decision about a census run: accepted, or declined with the reason
+/// (the device's storage-buffer limit, or no kernel for the configuration).
+struct CensusDecision {
+    bool accepted = false;
+    std::string reason;
+};
+
+/// Pure decision from the device limit; no device access, so it is testable.
+/// `device_limit` is DeviceInfo::max_storage_buffers_per_stage (0 = unknown).
+CensusDecision decide_census_on_gpu(std::size_t view_count, std::uint32_t device_limit);
+
+/// How many census declines have been reported. A decline is explained and
+/// counted ONCE per process however many maps are answered by the CPU, so a
+/// 300-camera block neither floods the log nor inflates the count. Not a device
+/// failure: gpu::failure_count() is not advanced.
+std::uint64_t patch_match_census_decline_count();
+
+/// The reason of the reported decline (empty before one has been reported).
+std::string patch_match_census_decline_reason();
 
 /// Forces the GPU path to fail once, at the next call that would run it. Test
 /// hook: the failure is absorbed by the fallback and counted by gpu::failure_count().

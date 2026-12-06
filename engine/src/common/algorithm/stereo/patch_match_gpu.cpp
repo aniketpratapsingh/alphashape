@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -288,6 +289,24 @@ bool fits_kernel_limits(const PMView& reference, const std::vector<PMView>& neig
     // least two window radii across.
     return reference.image->width() > 2 * options.window_radius &&
            reference.image->height() > 2 * options.window_radius;
+}
+
+std::atomic<bool> g_census_reported{false};
+std::atomic<std::uint64_t> g_census_declines{0};
+std::mutex g_census_reason_mutex;
+std::string g_census_reason;
+
+/// Logs and counts the first census decline of the process; later ones are no-ops.
+void report_census_decline(const std::string& reason) {
+    if (g_census_reported.exchange(true)) {
+        return;
+    }
+    {
+        const std::lock_guard<std::mutex> lock(g_census_reason_mutex);
+        g_census_reason = reason;
+    }
+    g_census_declines.fetch_add(1);
+    log(LogLevel::Info) << "PatchMatch: the census cost runs on the CPU (" << reason << ")";
 }
 
 /// One level of the GPU search: everything the dispatches need, with the
@@ -837,6 +856,38 @@ bool patch_match_gpu_supported(const PMView& reference, const std::vector<PMView
     return fits_kernel_limits(reference, neighbours, options);
 }
 
+int patch_match_census_binding_need(std::size_t view_count) {
+    return kPatchMatchKernelStorageBuffers + 2 * static_cast<int>(view_count);
+}
+
+CensusDecision decide_census_on_gpu(std::size_t view_count, std::uint32_t device_limit) {
+    CensusDecision decision;
+    const int need = patch_match_census_binding_need(view_count);
+    if (device_limit == 0) {
+        decision.reason = "the device did not report its storage-buffer limit, so the census "
+                          "buffers cannot be budgeted";
+    } else if (static_cast<std::uint32_t>(need) > device_limit) {
+        decision.reason = "the census buffers need " + std::to_string(need) +
+                          " storage-buffer bindings per stage for " + std::to_string(view_count) +
+                          " views but the device allows " + std::to_string(device_limit);
+    } else {
+        // The budget would hold (a census kernel variant would fit the device),
+        // but the shipped kernels implement ZNCC only: say so rather than claim
+        // a device limit that is not the cause.
+        decision.reason = "the device could bind the census buffers (" + std::to_string(need) +
+                          " of " + std::to_string(device_limit) +
+                          " storage buffers) but this build has no census kernel variant";
+    }
+    return decision;
+}
+
+std::uint64_t patch_match_census_decline_count() { return g_census_declines.load(); }
+
+std::string patch_match_census_decline_reason() {
+    const std::lock_guard<std::mutex> lock(g_census_reason_mutex);
+    return g_census_reason;
+}
+
 int patch_match_gpu_max_samples() { return kMaxSamples; }
 int patch_match_gpu_max_neighbours() { return kMaxNeighbours; }
 bool patch_match_gpu_prefers_host_memory() { return true; }
@@ -852,17 +903,18 @@ PatchMatchResult run_patch_match_device(const PMView& reference,
                                         const std::vector<PMView>& neighbours,
                                         const PatchMatchOptions& options) {
     validate_inputs(reference, neighbours, options);
-    // The census decline is a decision, not a failure: it is explained once per
-    // process (a per-map line on a 300-camera block would drown the log) and
-    // never counted, because nothing was dispatched.
+    // The census decline is a decision, not a failure: it is explained and
+    // counted once per process (a per-map line on a 300-camera block would drown
+    // the log) and never counted as a device failure, because nothing was
+    // dispatched.
     if (options.cost_type == CostType::Census) {
-        static std::atomic<bool> logged{false};
-        if (!logged.exchange(true)) {
-            log(LogLevel::Info)
-                << "PatchMatch: the census cost runs on the CPU (the GPU kernels' "
-                   "binding budget cannot hold a per-view census buffer); "
-                << (g::available() && g::enabled() ? "the device is left unused for this stage"
-                                                  : "no GPU is in use anyway");
+        if (g::available() && g::enabled()) {
+            std::uint32_t limit = 0;
+            if (const auto context = g::default_context()) {
+                limit = context->info().max_storage_buffers_per_stage;
+            }
+            const CensusDecision decision = decide_census_on_gpu(neighbours.size() + 1, limit);
+            report_census_decline(decision.reason);
         }
         return run_patch_match(reference, neighbours, options);
     }

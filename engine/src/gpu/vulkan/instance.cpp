@@ -248,6 +248,8 @@ std::vector<DeviceRecord> list_devices(const Instance& instance) {
                                           properties.limits.maxComputeWorkGroupSize[2]};
         record.info.max_workgroup_invocations = properties.limits.maxComputeWorkGroupInvocations;
         record.info.max_shared_memory = properties.limits.maxComputeSharedMemorySize;
+        record.info.max_storage_buffers_per_stage =
+            properties.limits.maxPerStageDescriptorStorageBuffers;
         // Subgroup size is filled from VkPhysicalDeviceSubgroupProperties by the
         // backend once the device is created; the limit here is a safe fallback.
         record.info.subgroup_size = 32;
