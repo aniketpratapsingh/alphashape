@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QDialog>
@@ -38,6 +39,7 @@
 #include "apps/gui/jobs/estimate.hpp"
 #include "common/tasks/registry.hpp"
 
+class QComboBox;
 class QDialogButtonBox;
 class QFormLayout;
 class QGroupBox;
@@ -60,6 +62,18 @@ public:
 
     /// Number of parameters shown in "General"; the rest go to "Advanced".
     static constexpr std::size_t kGeneralCount = 8;
+
+    /// A named bundle of parameter values (Draft, Standard, ...). Selecting it writes every
+    /// value into its editor; editing any editor afterwards switches the label to "Custom".
+    struct Preset {
+        QString name;
+        std::vector<std::pair<std::string, ParamValue>> values;
+    };
+    /// The presets a task offers (empty for tasks without any). MatchPhotos gets Draft /
+    /// Standard / High detail, BuildDepthMaps gets Preview / Balanced / Dense / Ultra.
+    static std::vector<Preset> presets_for(const std::string& task_name);
+    /// The label shown when the values match no preset.
+    static QString custom_preset_name();
 
     /// Throws alphashape::UnsupportedTaskError for an unknown task.
     TaskDialog(const std::string& task_name, const TaskRegistry& registry, QSettings& settings,
@@ -87,6 +101,13 @@ public:
     void set_path_filter(const std::string& param, const QString& filter);
     /// The filter set for a parameter ("" when none).
     QString path_filter(const std::string& param) const;
+
+    /// The preset selector, or nullptr when the task has no presets.
+    QComboBox* preset_combo() const { return preset_combo_; }
+    /// The selected preset's name ("Custom" when the values match none; "" without presets).
+    QString current_preset() const;
+    /// Write a preset's values into the editors and select it. False for an unknown name.
+    bool select_preset(const QString& name);
 
     /// The editor widget of a parameter, or nullptr. For path and list editors this is the
     /// line edit.
@@ -149,6 +170,10 @@ private:
     void set_error(Field& field, const QString& text);
     QString constraint_problem(const Field& field) const;
     void refresh_estimate();
+    /// An editor changed by hand: the preset label becomes "Custom".
+    void note_edit();
+    /// Select the preset whose values the editors currently hold, else "Custom".
+    void sync_preset();
 
     std::string task_name_;
     QSettings& settings_;
@@ -161,6 +186,8 @@ private:
     const ThroughputHistory* estimate_history_ = nullptr;
     const TaskRegistry* registry_ = nullptr;
     std::uint64_t memory_budget_ = 0;
+    QComboBox* preset_combo_ = nullptr;
+    std::vector<Preset> presets_;
 };
 
 }  // namespace alphashape::gui

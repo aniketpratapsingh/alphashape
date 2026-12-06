@@ -2,9 +2,11 @@
 
 #include <cstdint>
 #include <exception>
+#include <map>
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <QAction>
 #include <QActionGroup>
@@ -39,6 +41,7 @@
 #include "apps/gui/docks/console_pane.hpp"
 #include "apps/gui/log_pane.hpp"
 #include "apps/gui/marker_tools_dialogs.hpp"
+#include "apps/gui/match_graph_dialog.hpp"
 #include "apps/gui/modal_hooks.hpp"
 #include "apps/gui/photo_view.hpp"
 #include "apps/gui/photos_pane.hpp"
@@ -685,6 +688,8 @@ void MainWindow::create_menus() {
          QT_TR_NOOP("&Locate Reflectance Panels...")},
         {"CalibrateReflectance", "action.tools.calibrate_reflectance",
          QT_TR_NOOP("Calibrate &Reflectance...")},
+        {"ReduceOverlap", "action.tools.reduce_overlap", QT_TR_NOOP("Reduce &Overlap...")},
+        {"RenderImages", "action.tools.render_images", QT_TR_NOOP("Render I&mages...")},
     };
     for (const auto& entry : photo_tasks) {
         if (builtin_registry().find(entry.task) == nullptr) {
@@ -697,6 +702,12 @@ void MainWindow::create_menus() {
                 [this, task = std::string(entry.task)]() { workflow_->run(task); });
         photo_task_actions_.emplace_back(entry.task, photo_action);
     }
+    // The matching graph is read-only and never touches the document.
+    tools_menu->addSeparator();
+    match_graph_action_ = make_action(QStringLiteral("action.tools.show_match_graph"),
+                                      tr("Show Matc&hing Graph..."));
+    tools_menu->addAction(match_graph_action_);
+    connect(match_graph_action_, &QAction::triggered, this, &MainWindow::show_match_graph);
     // The Photos pane's mask menu opens the Generate Masks dialog, or the same dialog preset to
     // the "file" mode for importing.
     connect(photos_pane_, &PhotosPane::generate_masks_requested, this,
@@ -859,6 +870,25 @@ void MainWindow::update_marker_actions() {
     // A job or an empty workspace ends a gizmo session: the region it edited may be gone.
     if (!can_edit) {
         set_region_mode(RegionGizmoMode::None);
+    }
+    if (match_graph_action_ != nullptr) {
+        bool has_matches = false;
+        if (!busy) {
+            has_matches = app_.read_document([](const Document& document) {
+                const std::int32_t active = document.active_chunk_id();
+                for (const std::shared_ptr<Chunk>& chunk : document.workspace().chunks()) {
+                    if (chunk != nullptr && chunk->id() == active) {
+                        return !chunk->tie_points().matches.empty();
+                    }
+                }
+                return false;
+            });
+        }
+        match_graph_action_->setEnabled(has_matches);
+        match_graph_action_->setToolTip(busy ? tr("A job is running.")
+                                        : has_matches ? QString()
+                                                      : tr("There are no matches yet. Match "
+                                                           "photos first."));
     }
     if (workflow_ != nullptr) {
         for (const auto& [task, action] : photo_task_actions_) {
@@ -1035,6 +1065,34 @@ void MainWindow::run_marker_task(const std::string& task) {
     } catch (const std::exception& error) {
         error_handler_(tr("Could not start task"), QString::fromUtf8(error.what()));
     }
+}
+
+void MainWindow::show_match_graph() {
+    // Copy what the dialog shows under the lock; the dialog never sees a Chunk.
+    std::vector<PairMatches> pairs;
+    std::vector<std::int32_t> camera_ids;
+    std::map<std::int32_t, QString> labels;
+    const bool found = app_.read_document([&](const Document& document) {
+        const std::int32_t active = document.active_chunk_id();
+        for (const std::shared_ptr<Chunk>& chunk : document.workspace().chunks()) {
+            if (chunk == nullptr || chunk->id() != active) {
+                continue;
+            }
+            pairs = chunk->tie_points().matches;
+            for (const Camera& camera : chunk->cameras()) {
+                camera_ids.push_back(camera.id);
+                labels[camera.id] = QString::fromStdString(camera.label);
+            }
+            return true;
+        }
+        return false;
+    });
+    if (!found || pairs.empty()) {
+        statusBar()->showMessage(tr("There are no matches to show."), 4000);
+        return;
+    }
+    MatchGraphDialog dialog(match::MatchGraph::build(pairs, camera_ids), labels, this);
+    dialog.exec();
 }
 
 void MainWindow::show_print_markers() {
