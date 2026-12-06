@@ -56,6 +56,13 @@ Copyright (C) PROJ contributors. License: MIT (X/MIT).
   share\proj. https://proj.org/
 
 
+laz-perf
+--------
+Copyright (C) Martin Isenburg (rapidlasso), Uday Verma and Hobu, Inc.
+License: Apache-2.0. Compiled into alphashape (LAZ point-cloud codec).
+  https://github.com/hobuinc/laz-perf
+
+
 Ceres Solver
 ------------
 Copyright (C) Google Inc. and the Ceres Solver contributors.

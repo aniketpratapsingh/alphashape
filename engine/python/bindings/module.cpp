@@ -4054,6 +4054,20 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("exportMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ExportMarkers", std::move(kwargs));
         })
+        // LAS / LAZ point-cloud import and export: the same run_task calls. `progress`
+        // is accepted for Metashape compatibility and ignored.
+        .def("importPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ImportPointCloud", std::move(kwargs));
+        })
+        .def("exportPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ExportPointCloud", std::move(kwargs));
+        })
         // Masks (WP-15.5): the same run_task calls. `progress` is accepted for
         // Metashape compatibility and ignored (tasks run with an empty Progress).
         .def("generateMasks", [](py::object self, py::kwargs kwargs) {

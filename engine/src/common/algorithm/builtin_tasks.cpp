@@ -42,6 +42,7 @@
 #include "common/algorithm/point_cloud/thin_tiepoints_task.hpp"
 #include "common/algorithm/reference/align_from_reference_task.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
+#include "common/algorithm/io/import_point_cloud_task.hpp"
 #include "common/algorithm/reference/export_markers_task.hpp"
 #include "common/algorithm/reference/export_reference_task.hpp"
 #include "common/algorithm/reference/import_markers_task.hpp"
@@ -122,6 +123,8 @@ void register_builtin_tasks(TaskRegistry& registry) {
     // exist only in a PROJ build (the sources are compiled in the same guard).
     registry.register_task(std::make_shared<ImportReferenceTask>());
     registry.register_task(std::make_shared<ExportReferenceTask>());
+    // LAS / LAZ point-cloud import (the codec reads CRS records through the CRS engine).
+    registry.register_task(std::make_shared<ImportPointCloudTask>());
 #endif
     // Later milestones append here: ...
 }
