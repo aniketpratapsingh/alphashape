@@ -1,3 +1,0 @@
-Added
-
-- **`eval_sfm` developer tool and real-data SfM tests.** A new offline tool scores an estimated camera block against a benchmark's reference cameras in COLMAP text or binary format: it pairs cameras by image name, fits a robust similarity on the camera centres, and reports registration recall, median reprojection of the reference points, camera-centre error (absolute and relative to scene extent) and rotation error, as text and JSON. Synthetic unit tests cover the COLMAP readers and the evaluator; the ETH3D, Tanks and Temples and thousand-image tests carry the label `real` and skip unless their dataset directory variable is set. Nothing in the shipped application changes.
