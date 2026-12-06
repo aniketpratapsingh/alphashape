@@ -170,6 +170,11 @@ alphashape_add_python_test(python_update_transform
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_update_transform.py
     TIMEOUT 600)
 
+# Tie-point clean-up / thinning / filtering shortcuts and TiePoints.Filter.
+alphashape_add_python_test(python_tiepoint_ops
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tiepoint_ops.py
+    TIMEOUT 600)
+
 # WP-12.11: the Python CoordinateSystem surface, the undoable Chunk.crs setter,
 # the geoid registry and BuildDem's `projection` parameter. Skips itself when
 # the module was built without PROJ (the binding does not exist then).

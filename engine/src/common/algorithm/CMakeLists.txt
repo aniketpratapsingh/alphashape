@@ -79,6 +79,10 @@ add_library(alphashape_algorithms STATIC
     sfm/align_cameras_task.cpp
     sfm/optimize_cameras_task.cpp
     sfm/triangulate_tie_points_task.cpp
+    sfm/tiepoint_ops.cpp
+    point_cloud/clean_tiepoints_task.cpp
+    point_cloud/thin_tiepoints_task.cpp
+    point_cloud/filter_tiepoints_task.cpp
     sfm/update_transform_task.cpp
     sfm/georeference.cpp
     sfm/similarity.cpp
