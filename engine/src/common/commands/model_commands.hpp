@@ -118,6 +118,11 @@ std::unique_ptr<AbstractCommand> make_set_chunk_pose_state_command(
 std::unique_ptr<AbstractCommand> make_set_model_mesh_command(std::int32_t chunk_id, Mesh after,
                                                              std::string label);
 
+/// Replace the active point cloud's normals with `normals` (empty removes them;
+/// otherwise one per point). The previous normals come back on revert.
+std::unique_ptr<AbstractCommand> make_set_point_normals_command(
+    std::int32_t chunk_id, std::vector<Eigen::Vector3f> normals, std::string label);
+
 /// Set one chunk-meta property, restoring the previous value (or removing the
 /// key when it was absent) on revert. Used for records that live beside a
 /// geometry edit, e.g. AlignChunks writing the applied similarity into the

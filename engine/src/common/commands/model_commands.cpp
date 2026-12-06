@@ -808,6 +808,51 @@ private:
     Mesh previous_;
 };
 
+/// Replace the active point cloud's normals (possibly with none), restoring the
+/// previous ones on revert.
+class SetPointNormalsCommand : public StagedMutation {
+public:
+    SetPointNormalsCommand(std::int32_t chunk_id, std::vector<Eigen::Vector3f> after,
+                           std::string label)
+        : chunk_id_(chunk_id), after_(std::move(after)), label_(std::move(label)) {}
+
+    std::string name() const override { return label_; }
+
+    std::size_t retained_bytes() const override {
+        return (after_.size() + previous_.size()) * sizeof(Eigen::Vector3f);
+    }
+
+protected:
+    void validate(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        if (chunk.point_cloud().points.empty()) {
+            throw ValueError("set point normals: chunk " + std::to_string(chunk_id_) +
+                             " has no point cloud");
+        }
+        if (!after_.empty() && after_.size() != chunk.point_cloud().points.size()) {
+            throw ValueError("set point normals: expected one normal per point");
+        }
+    }
+
+    void stage(Document& document) override {
+        previous_ = require_chunk(document, chunk_id_).point_cloud().normals;
+    }
+
+    void commit(Document& document) override {
+        require_chunk(document, chunk_id_).point_cloud().normals = after_;
+    }
+
+    void restore(Document& document) override {
+        require_chunk(document, chunk_id_).point_cloud().normals = previous_;
+    }
+
+private:
+    std::int32_t chunk_id_;
+    std::vector<Eigen::Vector3f> after_;
+    std::string label_;
+    std::vector<Eigen::Vector3f> previous_;
+};
+
 /// Set one meta property, restoring the previous value (or absence) on revert.
 class SetChunkMetaCommand : public StagedMutation {
 public:
@@ -3894,6 +3939,12 @@ std::unique_ptr<AbstractCommand> make_set_chunk_pose_state_command(
 std::unique_ptr<AbstractCommand> make_set_model_mesh_command(std::int32_t chunk_id, Mesh after,
                                                              std::string label) {
     return std::make_unique<SetModelMeshCommand>(chunk_id, std::move(after), std::move(label));
+}
+
+std::unique_ptr<AbstractCommand> make_set_point_normals_command(
+    std::int32_t chunk_id, std::vector<Eigen::Vector3f> normals, std::string label) {
+    return std::make_unique<SetPointNormalsCommand>(chunk_id, std::move(normals),
+                                                    std::move(label));
 }
 
 std::unique_ptr<AbstractCommand> make_set_chunk_meta_command(std::int32_t chunk_id,
