@@ -12,6 +12,7 @@
 #include <omp.h>
 #endif
 
+#include "base/platform/env.hpp"
 #include "base/platform/memory.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/feature/dog_detector.hpp"
@@ -128,7 +129,10 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
         height = image.height();
         luminance = image.to_luminance();
     }
-    const DogDetector detector;
+    // The device scale space is opt-in (see DogParams::use_gpu).
+    DogParams dog_params;
+    dog_params.use_gpu = platform::get_env("ALPHASHAPE_GPU_DOG") == "1";
+    const DogDetector detector(dog_params);
     const ScaleSpace space = detector.build_scale_space(luminance);
     luminance = FloatImage();
     std::vector<Detection> detections = detector.detect(space);

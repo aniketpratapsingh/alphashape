@@ -54,6 +54,9 @@ std::atomic<bool> g_force_failure{false};
 // DetectFeatures runs several frames at once. One device build at a time keeps
 // the device memory to a single set of buffers and the submissions strictly
 // sequential; the host-side work of the other frames carries on meanwhile.
+// This also works around an undiagnosed hang on llvmpipe when device builds ran
+// concurrently (the TvFusionGpu slow-gpu sanitizer lane); finding the root cause
+// in the GPU layer is a known follow-up.
 std::mutex g_build_mutex;
 
 /// Byte-for-byte the Params block of dog_blur.comp.

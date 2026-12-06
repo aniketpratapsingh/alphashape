@@ -48,6 +48,12 @@ const fs::path kDataDir = fs::path(__FILE__).parent_path().parent_path() / "data
         }                                              \
     } while (false)
 
+DogParams gpu_params() {
+    DogParams params;
+    params.use_gpu = true;
+    return params;
+}
+
 FloatImage load_luminance(const std::string& name) {
     return read_image((kDataDir / name).string()).to_luminance();
 }
@@ -139,7 +145,7 @@ TEST(DetectorGpu, ParallelBlurMatchesSerial) {
     EXPECT_TRUE(same_pixels(serial_large, parallel_large));
 
     // The whole host scale space and its detections are thread-count independent.
-    const DogDetector detector;
+    const DogDetector detector(gpu_params());
 #if defined(ALPHASHAPE_HAVE_OPENMP)
     omp_set_num_threads(1);
 #endif
@@ -155,7 +161,7 @@ TEST(DetectorGpu, ParallelBlurMatchesSerial) {
 }
 
 TEST(DetectorGpu, SupportLimits) {
-    const DogParams params;
+    const DogParams params = gpu_params();
     if (!gpu::available()) {
         EXPECT_FALSE(dog_gpu_supported(480, 360, params));
         return;
@@ -174,7 +180,7 @@ TEST(DetectorGpu, SupportLimits) {
 
 TEST(DetectorGpu, MatchesCpuPyramid) {
     REQUIRE_GPU_DOG();
-    const DogDetector detector;
+    const DogDetector detector(gpu_params());
     for (const std::string& name : fixture_names()) {
         const FloatImage luminance = load_luminance(name);
         const ScaleSpace cpu = build_on_host(detector, luminance);
@@ -200,7 +206,7 @@ TEST(DetectorGpu, MatchesCpuPyramid) {
 
 TEST(DetectorGpu, MatchesCpuKeypointCount) {
     REQUIRE_GPU_DOG();
-    const DogDetector detector;
+    const DogDetector detector(gpu_params());
     for (const std::string& name : fixture_names()) {
         const FloatImage luminance = load_luminance(name);
         const std::vector<Detection> cpu = detector.detect(build_on_host(detector, luminance));
@@ -215,7 +221,7 @@ TEST(DetectorGpu, MatchesCpuKeypointCount) {
 
 TEST(DetectorGpu, MatchesCpuPositions) {
     REQUIRE_GPU_DOG();
-    const DogDetector detector;
+    const DogDetector detector(gpu_params());
     std::size_t shared = 0;
     std::size_t close = 0;
     for (const std::string& name : fixture_names()) {
@@ -244,7 +250,7 @@ TEST(DetectorGpu, MatchesCpuPositions) {
 
 TEST(DetectorGpu, DeterministicRunToRun) {
     REQUIRE_GPU_DOG();
-    const DogDetector detector;
+    const DogDetector detector(gpu_params());
     const FloatImage luminance = load_luminance("scene_1.jpg");
     const ScaleSpace first = detector.build_scale_space(luminance);
     const ScaleSpace second = detector.build_scale_space(luminance);
@@ -259,7 +265,7 @@ TEST(DetectorGpu, DeterministicRunToRun) {
 
 TEST(DetectorGpu, ForcedFailureFallsBackAndCounts) {
     REQUIRE_GPU_DOG();
-    const DogDetector detector;
+    const DogDetector detector(gpu_params());
     const FloatImage luminance = load_luminance("scene_2.jpg");
     ASSERT_TRUE(dog_gpu_supported(luminance.width(), luminance.height(), detector.params()));
 
@@ -284,7 +290,7 @@ TEST(DetectorGpu, TimingAgainstCpu) {
     if (context != nullptr && gpu::is_software_device(context->info())) {
         GTEST_SKIP() << "needs a hardware GPU, found " << context->info().name;
     }
-    const DogDetector detector;
+    const DogDetector detector(gpu_params());
     const FloatImage picture = synthetic_picture(4096, 3072);  // 12.6 Mpx
     const auto seconds = [](auto&& fn) {
         const auto start = std::chrono::steady_clock::now();
@@ -300,8 +306,11 @@ TEST(DetectorGpu, TimingAgainstCpu) {
         cpu_best = std::min(cpu_best, seconds([&] { (void)build_on_host(detector, picture); }));
     }
     const double speedup = cpu_best / device_best;
-    std::printf("[ TIMING ] scale space 12.6 Mpx: cpu %.3f s, device %.3f s, %.2fx\n", cpu_best,
-                device_best, speedup);
+    std::fprintf(stderr, "[ TIMING ] scale space 12.6 Mpx: cpu %.3f s, device %.3f s, %.2fx\n",
+                 cpu_best, device_best, speedup);
+    RecordProperty("cpu_seconds", std::to_string(cpu_best));
+    RecordProperty("device_seconds", std::to_string(device_best));
+    RecordProperty("speedup", std::to_string(speedup));
     if (test::perf_asserts_enabled()) {
         EXPECT_GE(speedup, 1.2);
     }

@@ -27,6 +27,11 @@ struct DogParams {
     int refine_iterations = 5;           ///< Lowe 2004 §4: subpixel fit attempts
     int orientation_bins = 36;           ///< Lowe 2004 §5
     float orientation_peak_ratio = 0.8F; ///< Lowe 2004 §5: secondary peaks become keypoints
+    /// Build the scale space on the GPU when one is usable. Off by default: the
+    /// device result agrees with the CPU within float tolerance but is not
+    /// bit-identical, so keypoints (and alignment) could differ between machines
+    /// with and without a GPU. DetectFeatures turns it on with ALPHASHAPE_GPU_DOG=1.
+    bool use_gpu = false;
 };
 
 /// The Gaussian and DoG pyramids. Built once per image and shared by the

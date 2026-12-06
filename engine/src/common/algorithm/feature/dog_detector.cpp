@@ -147,7 +147,7 @@ ScaleSpace DogDetector::build_scale_space(const FloatImage& luminance) const {
     }
     // The device path runs when it supports this image and falls back to the
     // host build (counted and logged by with_fallback) when it throws.
-    if (dog_gpu_supported(luminance.width(), luminance.height(), params_)) {
+    if (params_.use_gpu && dog_gpu_supported(luminance.width(), luminance.height(), params_)) {
         return gpu::with_fallback<ScaleSpace>(
             "DoG scale space",
             [&] { return build_scale_space_device(luminance, params_); },
