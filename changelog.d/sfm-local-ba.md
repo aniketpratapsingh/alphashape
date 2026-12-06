@@ -1,3 +1,0 @@
-Added
-
-- **SfM: local bundle adjustment, post-BA filters, retriangulation.** `BuilderOptions` gains `local_ba` (refine only the last `local_ba_window` cameras and their points between global solves once `global_ba_small_model` cameras are registered; above `max_global_ba_points` points only local solves run) and `post_ba_filters` (drop observations above `observation_filter_px`, drop points under `track_angle_filter_deg` of parallax, and, with `retriangulate`, re-triangulate tracks from the observations that agree). Both default off, so every existing alignment is unchanged; with `local_ba` on, models under 50 cameras keep today's global schedule bit-for-bit.

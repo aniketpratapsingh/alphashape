@@ -1,3 +1,0 @@
-Added
-
-- **Python alignment surface close-out.** `Sensor.type` (frame, fisheye or spherical) and `Sensor.rolling_shutter` (a dict, or None to disable) are now settable properties on the Python sensor. A new `python_alignment` test drives match, align, depth and cloud on the three-view scene, checks that two identical runs agree to 1e-9 and that the numbers survive a save and load, and checks that every new alignment keyword is declared and has a measured effect or a specific refusal. `LIMITATIONS.md` records the rolling-shutter, spherical, component and hierarchical-alignment limits. Nothing changes for existing scripts.

@@ -1,3 +1,0 @@
-Added
-
-- **Spherical camera type.** `CameraType::Spherical` (doc.xml sensor type `"spherical"`) is an equirectangular panorama: longitude and latitude of the incoming direction are mapped through the usual affine map and an optional polynomial on the angles (`k1`..`k4`, `p1`..`p4`), unprojection is closed form, and a point on the polar axis does not project (`Calibration::try_project` returns false, `project` throws). Alignment, bundle adjustment, tie-point triangulation, calibration files (XML/JSON; the OpenCV pinhole formats refuse it), the calibration dialog and the Python `type` string handle it, and the GPU patch-match path steps aside so depth maps on spherical views run on the CPU. Frame and fisheye results are unchanged.
