@@ -16,6 +16,7 @@
     { "name": "marker-detector-12mp", "tests": ["MarkerDetector.TwelveMegapixelTiming"] },
     { "name": "apriltag-clutter", "tests": ["AprilTag.ClutterSceneHasNoDecodes"] },
     { "name": "mask-pointcloud", "tests": ["Masks.AffectsPointCloud"] },
+    { "name": "local-ba", "tests": ["StructureBuilder.LocalBaMatchesGlobalOnSmall"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
 }
