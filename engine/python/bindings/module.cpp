@@ -435,6 +435,29 @@ void run_task_kwargs(py::object document, const std::string& name, py::kwargs kw
 /// the Document <-> Chunk cycle stays collectable.
 py::object attach_document(py::object document, const std::shared_ptr<alphashape::Chunk>& chunk);
 py::object owning_document_object(py::object chunk_self);
+
+/// Apply `edit` to a Sensor handed out by Chunk.sensors and to the chunk's own
+/// sensor behind it. There is no undoable command for these fields, so the edit
+/// is made in place and the document history is cleared, the same convention as
+/// the other in-place Python edits (assignClass, classifyPoints, tasks).
+template <typename Edit>
+void edit_attached_sensor(py::object self, Edit edit) {
+    if (!py::hasattr(self, "_chunk") || !py::hasattr(self, "_index")) {
+        throw py::type_error("this Sensor is not attached to a Chunk");
+    }
+    py::object chunk_object = self.attr("_chunk");
+    const auto chunk = chunk_object.cast<std::shared_ptr<Chunk>>();
+    const auto index = py::cast<std::int32_t>(self.attr("_index"));
+    alphashape::Sensor& local = self.cast<alphashape::Sensor&>();
+    if (index < 0 || static_cast<std::size_t>(index) >= chunk->sensors().size() ||
+        chunk->sensors()[static_cast<std::size_t>(index)].label != local.label) {
+        throw alphashape::ValueError("the sensor no longer exists in the chunk");
+    }
+    edit(chunk->sensors()[static_cast<std::size_t>(index)]);
+    edit(local);
+    py::object document = owning_document_object(chunk_object);
+    clear_document_history(std::move(document));
+}
 void execute_command(py::object document,
                      std::unique_ptr<alphashape::AbstractCommand> command);
 
@@ -1808,7 +1831,84 @@ void alphashape_python_bind_module(py::module_& m) {
     // stack. The sensor itself is still a value copy.
     py::class_<alphashape::Sensor>(m, "Sensor", py::dynamic_attr())
         .def_property_readonly("label", [](const alphashape::Sensor& s) { return s.label; })
-        .def_property_readonly("type", [](const alphashape::Sensor& s) { return camera_type_name(s.type); })
+        // Camera model: "frame", "fisheye" or "spherical". Settable; the edit is
+        // applied in place to the owning chunk, so set it before alignment.
+        .def_property(
+            "type",
+            [](const alphashape::Sensor& s) { return camera_type_name(s.type); },
+            [](py::object self, const std::string& type) {
+                alphashape::CameraType parsed = alphashape::CameraType::Frame;
+                if (type == "frame") {
+                    parsed = alphashape::CameraType::Frame;
+                } else if (type == "fisheye") {
+                    parsed = alphashape::CameraType::Fisheye;
+                } else if (type == "spherical") {
+                    parsed = alphashape::CameraType::Spherical;
+                } else {
+                    throw alphashape::ValueError(
+                        "Sensor.type must be frame, fisheye or spherical");
+                }
+                edit_attached_sensor(self, [parsed](alphashape::Sensor& sensor) {
+                    sensor.type = parsed;
+                    sensor.calibration.type = parsed;
+                });
+            })
+        // Rolling-shutter exposure as a dict (enabled, readout_time_s,
+        // line_delay_s, direction). Assign a dict (missing keys keep their
+        // defaults; "enabled" defaults to True) or None/False to disable.
+        .def_property(
+            "rolling_shutter",
+            [](const alphashape::Sensor& s) {
+                py::dict d;
+                d[py::str("enabled")] = py::bool_(s.rolling_shutter.enabled);
+                d[py::str("readout_time_s")] = py::float_(s.rolling_shutter.readout_time_s);
+                d[py::str("line_delay_s")] = py::float_(s.rolling_shutter.line_delay_s);
+                d[py::str("direction")] = py::int_(s.rolling_shutter.direction);
+                return d;
+            },
+            [](py::object self, py::object value) {
+                alphashape::RollingShutter rs;
+                if (value.is_none() ||
+                    (py::isinstance<py::bool_>(value) && !value.cast<bool>())) {
+                    // Global shutter: the default description.
+                } else if (py::isinstance<py::dict>(value)) {
+                    const py::dict d = value.cast<py::dict>();
+                    for (auto item : d) {
+                        const std::string key = py::cast<std::string>(item.first);
+                        if (key != "enabled" && key != "readout_time_s" &&
+                            key != "line_delay_s" && key != "direction") {
+                            throw alphashape::ValueError(
+                                "Sensor.rolling_shutter: unknown key '" + key + "'");
+                        }
+                    }
+                    rs.enabled = d.contains("enabled") ? py::cast<bool>(d["enabled"]) : true;
+                    if (d.contains("readout_time_s")) {
+                        rs.readout_time_s = py::cast<double>(d["readout_time_s"]);
+                    }
+                    if (d.contains("line_delay_s")) {
+                        rs.line_delay_s = py::cast<double>(d["line_delay_s"]);
+                    }
+                    if (d.contains("direction")) {
+                        rs.direction = py::cast<int>(d["direction"]);
+                    }
+                    if (!(rs.readout_time_s >= 0.0) || !std::isfinite(rs.readout_time_s) ||
+                        !(rs.line_delay_s >= 0.0) || !std::isfinite(rs.line_delay_s)) {
+                        throw alphashape::ValueError(
+                            "Sensor.rolling_shutter: readout_time_s and line_delay_s must be "
+                            "finite and non-negative");
+                    }
+                    if (rs.direction != 1 && rs.direction != -1) {
+                        throw alphashape::ValueError(
+                            "Sensor.rolling_shutter: direction must be 1 or -1");
+                    }
+                } else {
+                    throw py::type_error(
+                        "Sensor.rolling_shutter expects a dict, None or False");
+                }
+                edit_attached_sensor(self, [rs](alphashape::Sensor& sensor) {
+                    sensor.rolling_shutter = rs;
+                });
+            })
         .def_readonly("width", &alphashape::Sensor::width)
         .def_readonly("height", &alphashape::Sensor::height)
         .def_readonly("pixel_size_um", &alphashape::Sensor::pixel_size_um)

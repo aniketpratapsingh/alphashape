@@ -838,6 +838,23 @@ class TestAlignCamerasParity(unittest.TestCase):
         self.assertEqual(recorded_after, expected)
 
 
+class TestAlignmentParamsDeclared(unittest.TestCase):
+    """The alignment keywords reachable from Python by their public names."""
+
+    EXPECTED = {
+        "AlignCameras": ("cameras", "by_reference", "reset_alignment", "group_size"),
+        "OptimizeCameras": ("fit_rig", "fit_rolling_shutter", "frame_interval_s"),
+        "MergeChunks": ("merge_tracks", "merge_tiepoint_tolerance", "optimize_after_merge"),
+        "AlignChunks": ("method",),
+    }
+
+    def test_names_are_declared(self):
+        for task, names in self.EXPECTED.items():
+            declared = set(alphashape.task_params(task))
+            for name in names:
+                self.assertIn(name, declared)
+
+
 class TestOptimizeCamerasParity(unittest.TestCase):
     """OptimizeCameras through the Python binder on the three-view scene."""
 
