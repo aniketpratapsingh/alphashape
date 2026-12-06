@@ -34,7 +34,9 @@ class PointGrid {
 public:
     explicit PointGrid(double cell_px) : cell_(cell_px) {}
 
-    void insert(std::uint32_t id, float x, float y) { cells_[key(cell_of(x), cell_of(y))].push_back(id); }
+    void insert(std::uint32_t id, float x, float y) { 
+        cells_[key(cell_of(static_cast<double>(x)), cell_of(static_cast<double>(y)))].push_back(id);
+    }
 
     /// Ids in the cells overlapping the square of half-size `radius` around (x, y).
     template <class Visit>
