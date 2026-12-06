@@ -34,9 +34,10 @@ namespace pc = alphashape::point_classification;
 /// that have no class of their own: Building to Manmade, Low Point to HighNoise, Rail
 /// to RoadSurface).
 std::uint8_t class_of_las(std::uint8_t code) {
-    for (std::size_t c = 0; c < alphashape::kPointClassCount; ++c) {
-        if (alphashape::kLasCodes[c] == code && c != 16 && c != 17) {
-            return static_cast<std::uint8_t>(c);
+    if (code != 6 && code != 7) {
+        const auto cls = alphashape::from_las_class(code, alphashape::LasVersion::V1_4);
+        if (cls.has_value() && *cls != PointClass::Car && *cls != PointClass::Manmade) {
+            return alphashape::class_index(*cls);
         }
     }
     switch (code) {
