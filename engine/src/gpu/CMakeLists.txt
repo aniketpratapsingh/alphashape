@@ -55,7 +55,8 @@ if(ALPHASHAPE_GPU)
         shaders/poisson_precond.comp
         shaders/poisson_axpy.comp
         shaders/dog_blur.comp
-        shaders/dog_diff.comp)
+        shaders/dog_diff.comp
+        shaders/hamming_tile.comp)
     set(_spv_files "")
     # Both PatchMatch search kernels are built without the SPIR-V optimiser, on
     # every platform. An optimised module of either one returns different results

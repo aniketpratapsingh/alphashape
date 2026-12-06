@@ -27,9 +27,11 @@ add_executable(alphashape_tests
     test_two_view.cpp
     test_five_point.cpp
     test_matcher.cpp
+    test_descriptor_tree.cpp
     test_preselection.cpp
     test_tracks.cpp
     test_match_photos.cpp
+    test_match_verification.cpp
     test_absolute_pose.cpp
     test_triangulation.cpp
     test_bundle_adjustment.cpp
@@ -49,6 +51,7 @@ add_executable(alphashape_tests
     test_view_selection.cpp
     test_fusion.cpp
     test_depth_filter.cpp
+    test_depth_filter_modes.cpp
     test_patch_match.cpp
     test_patch_match_pyramid.cpp
     test_census.cpp
@@ -66,6 +69,7 @@ add_executable(alphashape_tests
     test_tv_fusion_gpu.cpp
     test_poisson.cpp
     test_poisson_gpu.cpp
+    test_matcher_gpu.cpp
     test_decimate.cpp
     test_build_model.cpp
     test_export.cpp

@@ -114,6 +114,66 @@ TEST_F(ScriptingTest, RunScriptMatchesCli) {
     EXPECT_TRUE(failing.readAllStandardError().contains("boom from a script"));
 }
 
+TEST_F(ScriptingTest, RunModeHonoursSystemExit) {
+    if (!PythonHost::compiled_in()) {
+        GTEST_SKIP() << "built without Python";
+    }
+    struct Case {
+        const char* source;
+        int status;
+        const char* stderr_part;
+    };
+    const Case cases[] = {
+        {"import sys\nsys.exit(0)\n", 0, nullptr},
+        {"import sys\nsys.exit(3)\n", 3, nullptr},
+        {"import sys\nsys.exit(300)\n", 255, nullptr},
+        {"import sys\nsys.exit(-1)\n", 255, nullptr},
+        {"import sys\nsys.exit()\n", 0, nullptr},
+        {"import sys\nsys.exit('exit message')\n", 1, "exit message"},
+        {"raise RuntimeError('raised in run mode')\n", 1, "raised in run mode"},
+        {"x = 1\n", 0, nullptr},
+    };
+    for (const Case& c : cases) {
+        SCOPED_TRACE(c.source);
+        const QString path = scratch(QStringLiteral("exit_case.py"));
+        write_text(path, c.source);
+
+        // Through the real command line: no window, the process status is the script's.
+        QProcess process;
+        process.start(QStringLiteral(ALPHASHAPE_GUI_EXE), {QStringLiteral("-r"), path});
+        ASSERT_TRUE(process.waitForFinished(60000)) << "-r did not finish";
+        EXPECT_EQ(process.exitCode(), c.status);
+        const QByteArray err = process.readAllStandardError();
+        if (c.stderr_part != nullptr) {
+            EXPECT_TRUE(err.contains(c.stderr_part)) << err.toStdString();
+        }
+        EXPECT_FALSE(err.contains("SystemExit ignored")) << err.toStdString();
+
+        // And the host with honor_exit, the way main() calls it.
+        const PythonHost::Output honoured =
+            app().python_host().run_script(path.toStdString(), {}, true);
+        const bool exited = std::string(c.source).find("sys.exit") != std::string::npos;
+        EXPECT_EQ(honoured.exit_code.has_value(), exited);
+        if (exited) {
+            EXPECT_EQ(*honoured.exit_code, c.status);
+        }
+    }
+}
+
+TEST_F(ScriptingTest, ConsoleStillIgnoresSystemExit) {
+    if (!PythonHost::compiled_in()) {
+        GTEST_SKIP() << "built without Python";
+    }
+    // Default run_script (the --gui path) and the interactive console keep running.
+    const PythonHost::Output scripted = run("import sys\nsys.exit(3)\n");
+    EXPECT_FALSE(scripted.exit_code.has_value());
+    EXPECT_NE(scripted.err.find("SystemExit ignored"), std::string::npos) << scripted.err;
+
+    const PythonHost::Output typed = app().python_host().execute("import sys; sys.exit(3)");
+    EXPECT_FALSE(typed.exit_code.has_value());
+    EXPECT_NE(typed.err.find("SystemExit ignored"), std::string::npos) << typed.err;
+}
+
 TEST_F(ScriptingTest, SharesTheConsoleNamespace) {
     if (!PythonHost::compiled_in()) {
         GTEST_SKIP() << "built without Python";

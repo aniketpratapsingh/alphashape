@@ -1,0 +1,78 @@
+#version 450
+// Exact 2-nearest-neighbour search in Hamming space over 504-bit descriptors
+// packed as 16 uint words (63 bytes plus one zero byte; the pad byte is zero on
+// both sides, so it never contributes to a distance).
+//
+// One lane owns one query. A workgroup of 128 lanes walks the candidate set in
+// tiles of 64 descriptors staged in shared memory and scans each tile in
+// ascending candidate order, so the state a lane ends with is exactly what the
+// sequential CPU loop produces: the best is replaced only on a strictly smaller
+// distance (lowest index wins a tie) and an equal distance becomes the second
+// best.
+layout(local_size_x = 128) in;
+
+layout(binding = 0) buffer Queries { uint query_words[]; };
+layout(binding = 1) buffer Keys { uint key_words[]; };
+// Four uints per query: best index, best distance, second distance, unused.
+layout(binding = 2) buffer Result { uint result[]; };
+
+layout(push_constant) uniform Params {
+    uint query_offset;  // first query of this dispatch
+    uint query_total;   // number of queries
+    uint key_total;     // number of candidates
+} pc;
+
+const uint WORDS = 16u;
+const uint TILE = 64u;
+const int NO_DISTANCE = 0x7fffffff;
+
+shared uint tile[64 * 16];
+
+void main() {
+    const uint lane = gl_LocalInvocationID.x;
+    const uint query = pc.query_offset + gl_WorkGroupID.x * 128u + lane;
+    const bool valid = query < pc.query_total;
+
+    uint q[16];
+    for (int w = 0; w < 16; ++w) {
+        q[w] = valid ? query_words[query * WORDS + uint(w)] : 0u;
+    }
+
+    int best = NO_DISTANCE;
+    int second = NO_DISTANCE;
+    uint best_index = 0u;
+
+    // The tile loop bound is uniform across the workgroup, so the barriers sit in
+    // uniform control flow; only the scan itself is guarded by `valid`.
+    for (uint base = 0u; base < pc.key_total; base += TILE) {
+        barrier();
+        for (uint t = lane; t < TILE * WORDS; t += 128u) {
+            const uint candidate = base + (t >> 4u);
+            tile[t] = candidate < pc.key_total ? key_words[candidate * WORDS + (t & 15u)] : 0u;
+        }
+        barrier();
+        if (valid) {
+            const uint count = min(TILE, pc.key_total - base);
+            for (uint c = 0u; c < count; ++c) {
+                int d = 0;
+                for (int w = 0; w < 16; ++w) {
+                    d += bitCount(q[w] ^ tile[c * WORDS + uint(w)]);
+                }
+                if (d < best) {
+                    second = best;
+                    best = d;
+                    best_index = base + c;
+                } else if (d < second) {
+                    second = d;
+                }
+            }
+        }
+    }
+
+    if (valid) {
+        result[query * 4u + 0u] = best_index;
+        result[query * 4u + 1u] = uint(best);
+        result[query * 4u + 2u] = uint(second);
+        result[query * 4u + 3u] = 0u;
+    }
+}
