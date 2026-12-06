@@ -2243,6 +2243,37 @@ private:
     std::int32_t group_id_;
 };
 
+/// Mark a camera group as a rig (type Fixed) or as a plain group (None).
+class SetCameraGroupRigCommand : public ChunkContainersCommand {
+public:
+    SetCameraGroupRigCommand(std::int32_t chunk_id, std::int32_t group_id, bool rig)
+        : ChunkContainersCommand(chunk_id), group_id_(group_id), rig_(rig) {}
+
+    std::string name() const override { return "Set Camera Group Rig"; }
+
+protected:
+    void validate(Document& document) override {
+        if (find_by_id(target_chunk(document).camera_groups(), group_id_) == nullptr) {
+            throw ValueError("no camera group with id " + std::to_string(group_id_));
+        }
+    }
+
+    void commit(Document& document) override {
+        CameraGroup* group = find_by_id(target_chunk(document).camera_groups(), group_id_);
+        if (group == nullptr) {
+            throw ValueError("no camera group with id " + std::to_string(group_id_));
+        }
+        const bool is_rig = group->type == CameraGroupType::Fixed;
+        if (is_rig != rig_) {
+            group->type = rig_ ? CameraGroupType::Fixed : CameraGroupType::None;
+        }
+    }
+
+private:
+    std::int32_t group_id_;
+    bool rig_;
+};
+
 // --- Camera commands -------------------------------------------------------
 
 /// Set a flag ("enabled" or "selected") on a set of cameras in one step.
@@ -3712,6 +3743,11 @@ std::unique_ptr<AbstractCommand> make_move_to_group_command(
     std::int32_t group_id) {
     return std::make_unique<MoveToGroupCommand>(kind, chunk_id, std::move(ids),
                                                 group_id);
+}
+
+std::unique_ptr<AbstractCommand> make_set_camera_group_rig_command(
+    std::int32_t chunk_id, std::int32_t group_id, bool rig) {
+    return std::make_unique<SetCameraGroupRigCommand>(chunk_id, group_id, rig);
 }
 
 std::unique_ptr<AbstractCommand> make_set_camera_enabled_command(

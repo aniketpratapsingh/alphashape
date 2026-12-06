@@ -202,6 +202,13 @@ private:
     void edit_camera_group_rig();
     /// Tools > Reset Alignment: after a confirmation, AlignCameras with reset_alignment on.
     void reset_alignment();
+    /// Tools > Align Selected Cameras / Align by Reference: AlignCameras with `cameras` set to
+    /// the cameras selected in the Workspace, or with by_reference on.
+    void align_selected_cameras();
+    void align_by_reference();
+    /// Cameras selected in the Workspace that belong to the active chunk (empty while busy).
+    std::vector<std::int32_t> selected_camera_ids() const;
+    bool active_chunk_has_reference_locations() const;
     /// Tools > Thin Tie Points...: a warning that it belongs after alignment, then the dialog.
     void thin_tie_points();
     void apply_default_layout();

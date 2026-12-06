@@ -30,6 +30,7 @@
 #include "apps/gui/workspace_model.hpp"
 #include "common/algorithm/match/match_graph.hpp"
 #include "common/core/chunk.hpp"
+#include "common/commands/model_commands.hpp"
 #include "common/core/document.hpp"
 #include "common/tasks/registry.hpp"
 #include "harness.hpp"
@@ -280,10 +281,12 @@ namespace {
 
 /// Matches and one triangulated track: what the tie point tools and Reset Alignment need.
 void add_aligned_tie_points(Chunk& chunk) {
-    Camera camera;
-    camera.id = 0;
-    camera.label = "IMG_0";
-    chunk.cameras().push_back(camera);
+    for (std::int32_t id = 0; id < 2; ++id) {
+        Camera camera;
+        camera.id = id;
+        camera.label = "IMG_" + std::to_string(id);
+        chunk.cameras().push_back(camera);
+    }
     chunk.tie_points().matches.push_back(pair(0, 1, 4));
     Track track;
     track.point = Eigen::Vector3d(0.0, 0.0, 1.0);
@@ -328,15 +331,15 @@ TEST_F(ToolsMenu, TiePointAndAlignmentEntries) {
                              "action.tools.filter_tie_points", "action.tools.reset_alignment"}) {
         EXPECT_TRUE(action(name)->isEnabled()) << name;
     }
-    // The two entries the engine cannot back stay disabled and say why.
+    // Align Selected needs a camera selection and Align by Reference reference locations.
     EXPECT_FALSE(action("action.tools.align_selected_cameras")->isEnabled());
     EXPECT_TRUE(action("action.tools.align_selected_cameras")
                     ->toolTip()
-                    .contains(QStringLiteral("not supported")));
+                    .contains(QStringLiteral("Select one or more cameras")));
     EXPECT_FALSE(action("action.tools.align_by_reference")->isEnabled());
     EXPECT_TRUE(action("action.tools.align_by_reference")
                     ->toolTip()
-                    .contains(QStringLiteral("not supported")));
+                    .contains(QStringLiteral("No camera reference locations.")));
 
     // Components appear once an alignment recorded some.
     EXPECT_FALSE(action("action.tools.components")->isEnabled());
@@ -502,4 +505,92 @@ TEST(CameraGroupDialog, RigToggleWritesTheGroup) {
 
     CameraGroupDialog rig_dialog("Rig", 2, CameraGroupType::Fixed);
     EXPECT_TRUE(rig_dialog.rig());
+}
+
+namespace {
+
+struct SubmittedAlign {
+    std::string task;
+    std::vector<std::string> cameras;
+    bool by_reference = false;
+    bool reset = false;
+};
+
+}  // namespace
+
+TEST_F(ToolsMenu, AlignSelectedSubmitsTheSelectedCameras) {
+    add_aligned_tie_points(chunk());
+    std::vector<SubmittedAlign> submitted;
+    window().set_submit_handler([&](const std::string& task, Params params, std::int32_t) {
+        SubmittedAlign entry;
+        entry.task = task;
+        entry.cameras = params.get_string_list("cameras");
+        entry.by_reference = params.get_bool("by_reference");
+        entry.reset = params.get_bool("reset_alignment");
+        submitted.push_back(entry);
+    });
+    QAction* align = action("action.tools.align_selected_cameras");
+    ASSERT_NE(align, nullptr);
+
+    NodeRef camera;
+    camera.kind = NodeKind::Camera;
+    camera.chunk_id = chunk().id();
+    camera.item_id = 1;
+    window().workspace_selection()->set({camera}, camera);
+    open_menu();
+    ASSERT_TRUE(align->isEnabled());
+    align->trigger();
+    ASSERT_EQ(submitted.size(), 1U);
+    EXPECT_EQ(submitted[0].task, "AlignCameras");
+    // Cameras are named by their (unique) labels, which the task resolves first.
+    EXPECT_EQ(submitted[0].cameras, (std::vector<std::string>{"IMG_1"}));
+    EXPECT_FALSE(submitted[0].by_reference);
+    EXPECT_FALSE(submitted[0].reset);
+
+    // No matches: disabled with the Align Cameras reason, even with a selection.
+    chunk().tie_points().matches.clear();
+    open_menu();
+    EXPECT_FALSE(align->isEnabled());
+    EXPECT_TRUE(align->toolTip().contains(QStringLiteral("Match photos")));
+}
+
+TEST_F(ToolsMenu, AlignByReference) {
+    add_aligned_tie_points(chunk());
+    std::vector<SubmittedAlign> submitted;
+    window().set_submit_handler([&](const std::string& task, Params params, std::int32_t) {
+        SubmittedAlign entry;
+        entry.task = task;
+        entry.cameras = params.get_string_list("cameras");
+        entry.by_reference = params.get_bool("by_reference");
+        submitted.push_back(entry);
+    });
+    QAction* by_reference = action("action.tools.align_by_reference");
+    ASSERT_NE(by_reference, nullptr);
+
+    open_menu();
+    EXPECT_FALSE(by_reference->isEnabled());
+    EXPECT_TRUE(by_reference->toolTip().contains(QStringLiteral("No camera reference locations.")));
+
+    chunk().cameras()[0].reference.location = Eigen::Vector3d(1.0, 2.0, 3.0);
+    open_menu();
+    ASSERT_TRUE(by_reference->isEnabled());
+    by_reference->trigger();
+    ASSERT_EQ(submitted.size(), 1U);
+    EXPECT_EQ(submitted[0].task, "AlignCameras");
+    EXPECT_TRUE(submitted[0].by_reference);
+    EXPECT_TRUE(submitted[0].cameras.empty());
+}
+
+TEST_F(ToolsMenu, RigToggleIsUndoable) {
+    CameraGroup group;
+    group.id = 3;
+    group.label = "Rig A";
+    group.members = {0, 1};
+    chunk().camera_groups().push_back(group);
+    app().execute(make_set_camera_group_rig_command(chunk().id(), 3, true));
+    EXPECT_TRUE(camera_group_is_rig(chunk(), 3));
+    app().undo();
+    EXPECT_FALSE(camera_group_is_rig(chunk(), 3));
+    app().redo();
+    EXPECT_TRUE(camera_group_is_rig(chunk(), 3));
 }

@@ -747,9 +747,8 @@ void MainWindow::create_menus() {
     tools_menu->addAction(camera_group_rig_action_);
     connect(camera_group_rig_action_, &QAction::triggered, this,
             &MainWindow::edit_camera_group_rig);
-    // Alignment resets and subsets. Reset Alignment is a plain AlignCameras run; the engine's
-    // AlignCameras has no camera subset and no reference-driven mode, so those two entries are
-    // listed but stay disabled (and say why) rather than pretending to do something.
+    // Alignment resets and subsets: each submits AlignCameras directly with the one parameter
+    // it is about, so none of them opens the parameter dialog.
     tools_menu->addSeparator();
     reset_alignment_action_ = make_action(QStringLiteral("action.tools.reset_alignment"),
                                           tr("Reset Ali&gnment"));
@@ -757,12 +756,14 @@ void MainWindow::create_menus() {
     connect(reset_alignment_action_, &QAction::triggered, this, &MainWindow::reset_alignment);
     align_selected_action_ = make_action(QStringLiteral("action.tools.align_selected_cameras"),
                                          tr("Align Selected Cameras"));
-    align_selected_action_->setEnabled(false);
     tools_menu->addAction(align_selected_action_);
+    connect(align_selected_action_, &QAction::triggered, this,
+            &MainWindow::align_selected_cameras);
     align_by_reference_action_ = make_action(QStringLiteral("action.tools.align_by_reference"),
                                              tr("Align by Re&ference"));
-    align_by_reference_action_->setEnabled(false);
     tools_menu->addAction(align_by_reference_action_);
+    connect(align_by_reference_action_, &QAction::triggered, this,
+            &MainWindow::align_by_reference);
     // The Photos pane's mask menu opens the Generate Masks dialog, or the same dialog preset to
     // the "file" mode for importing.
     connect(photos_pane_, &PhotosPane::generate_masks_requested, this,
@@ -945,15 +946,25 @@ void MainWindow::update_marker_actions() {
                                                       : tr("There are no matches yet. Match "
                                                            "photos first."));
     }
-    if (align_selected_action_ != nullptr) {
-        align_selected_action_->setEnabled(false);
+    if (align_selected_action_ != nullptr && workflow_ != nullptr) {
+        QString reason = workflow_->unavailable_reason("AlignCameras");
+        if (reason.isEmpty() && selected_camera_ids().empty()) {
+            reason = tr("Select one or more cameras first.");
+        }
+        align_selected_action_->setEnabled(reason.isEmpty());
         align_selected_action_->setToolTip(
-            tr("Aligning only some cameras is not supported by the alignment engine yet."));
+            reason.isEmpty() ? tr("Align the selected cameras, keeping the aligned ones.")
+                             : reason);
     }
-    if (align_by_reference_action_ != nullptr) {
-        align_by_reference_action_->setEnabled(false);
+    if (align_by_reference_action_ != nullptr && workflow_ != nullptr) {
+        QString reason = workflow_->unavailable_reason("AlignCameras");
+        if (reason.isEmpty() && !active_chunk_has_reference_locations()) {
+            reason = tr("No camera reference locations.");
+        }
+        align_by_reference_action_->setEnabled(reason.isEmpty());
         align_by_reference_action_->setToolTip(
-            tr("Aligning by reference is not supported by the alignment engine yet."));
+            reason.isEmpty() ? tr("Start the alignment from the cameras' reference positions.")
+                             : reason);
     }
     if (reset_alignment_action_ != nullptr && workflow_ != nullptr) {
         const QString reason = workflow_->unavailable_reason("AlignCameras");
@@ -1247,9 +1258,105 @@ void MainWindow::edit_camera_group_rig() {
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
-    Chunk* chunk = app_.document().workspace().find_chunk(ref.chunk_id);
-    if (chunk != nullptr && set_camera_group_rig(*chunk, ref.item_id, dialog.rig())) {
-        app_.mark_dirty();
+    // Through the undo stack, like the other workspace edits.
+    try {
+        app_.execute(make_set_camera_group_rig_command(ref.chunk_id, ref.item_id, dialog.rig()));
+    } catch (const std::exception& error) {
+        error_handler_(tr("Camera Group"), QString::fromUtf8(error.what()));
+    }
+}
+
+std::vector<std::int32_t> MainWindow::selected_camera_ids() const {
+    if (app_.jobs().busy() || workspace_pane_ == nullptr) {
+        return {};
+    }
+    std::int32_t chunk_id = -1;
+    std::vector<std::int32_t> ids = workspace_pane_->selected_cameras(chunk_id);
+    const std::int32_t active =
+        app_.read_document([](const Document& document) { return document.active_chunk_id(); });
+    if (chunk_id != active) {
+        return {};
+    }
+    return ids;
+}
+
+bool MainWindow::active_chunk_has_reference_locations() const {
+    if (app_.jobs().busy()) {
+        return false;
+    }
+    return app_.read_document([](const Document& document) {
+        const std::int32_t active = document.active_chunk_id();
+        for (const std::shared_ptr<Chunk>& chunk : document.workspace().chunks()) {
+            if (chunk == nullptr || chunk->id() != active) {
+                continue;
+            }
+            for (const Camera& camera : chunk->cameras()) {
+                if (camera.reference.location.has_value()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    });
+}
+
+void MainWindow::align_selected_cameras() {
+    if (workflow_ == nullptr || !workflow_->unavailable_reason("AlignCameras").isEmpty()) {
+        return;
+    }
+    const std::vector<std::int32_t> ids = selected_camera_ids();
+    if (ids.empty()) {
+        return;
+    }
+    // The task resolves an entry as a label first, then as an id, so a camera is named by its
+    // label when that is unique and by its id otherwise (a label that is another camera's id
+    // would otherwise capture it).
+    std::vector<std::string> names;
+    std::int32_t chunk_id = -1;
+    app_.read_document([&](const Document& document) {
+        chunk_id = document.active_chunk_id();
+        for (const std::shared_ptr<Chunk>& chunk : document.workspace().chunks()) {
+            if (chunk == nullptr || chunk->id() != chunk_id) {
+                continue;
+            }
+            for (const std::int32_t id : ids) {
+                for (const Camera& camera : chunk->cameras()) {
+                    if (camera.id != id) {
+                        continue;
+                    }
+                    int same = 0;
+                    for (const Camera& other : chunk->cameras()) {
+                        same += other.label == camera.label ? 1 : 0;
+                    }
+                    names.push_back(same == 1 && !camera.label.empty() ? camera.label
+                                                                         : std::to_string(id));
+                }
+            }
+        }
+        return 0;
+    });
+    try {
+        Params params = make_params(builtin_registry().require("AlignCameras"));
+        params.set("cameras", ParamValue{std::move(names)});
+        submit_handler_("AlignCameras", std::move(params), chunk_id);
+    } catch (const std::exception& error) {
+        error_handler_(tr("Could not start task"), QString::fromUtf8(error.what()));
+    }
+}
+
+void MainWindow::align_by_reference() {
+    if (workflow_ == nullptr || !workflow_->unavailable_reason("AlignCameras").isEmpty() ||
+        !active_chunk_has_reference_locations()) {
+        return;
+    }
+    const std::int32_t chunk_id =
+        app_.read_document([](const Document& document) { return document.active_chunk_id(); });
+    try {
+        Params params = make_params(builtin_registry().require("AlignCameras"));
+        params.set("by_reference", ParamValue{true});
+        submit_handler_("AlignCameras", std::move(params), chunk_id);
+    } catch (const std::exception& error) {
+        error_handler_(tr("Could not start task"), QString::fromUtf8(error.what()));
     }
 }
 
