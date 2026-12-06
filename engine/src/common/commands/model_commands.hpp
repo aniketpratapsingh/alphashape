@@ -118,6 +118,13 @@ std::unique_ptr<AbstractCommand> make_set_chunk_pose_state_command(
 std::unique_ptr<AbstractCommand> make_set_model_mesh_command(std::int32_t chunk_id, Mesh after,
                                                              std::string label);
 
+/// Replace the active point cloud's payload with `after` (filtering, sampling and
+/// other whole-cloud edits). The command keeps the previous cloud for revert; the
+/// chunk must already have a non-empty point cloud and `after` must not be empty.
+std::unique_ptr<AbstractCommand> make_set_point_cloud_command(std::int32_t chunk_id,
+                                                              PointCloud after,
+                                                              std::string label);
+
 /// Set one chunk-meta property, restoring the previous value (or removing the
 /// key when it was absent) on revert. Used for records that live beside a
 /// geometry edit, e.g. AlignChunks writing the applied similarity into the

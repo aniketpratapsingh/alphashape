@@ -4302,6 +4302,14 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "FilterTiePoints", std::move(kwargs));
         })
+        // Thin the active point cloud to a minimum spacing (undoable edit behind
+        // the task; the same run_task call as doc.run_task).
+        .def("filterPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "FilterPointCloud", std::move(kwargs));
+        })
 #if defined(ALPHASHAPE_USE_PROJ)
         // Convert the camera/marker reference positions into another CRS
         // (WP-12.7). `target` is an EPSG code; `kind` is "cameras", "markers"
