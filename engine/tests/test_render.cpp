@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include <Eigen/Core>
+#include <Eigen/Geometry>
 
 #include "base/utils/error.hpp"
 #include "common/algorithm/point_cloud/render.hpp"
