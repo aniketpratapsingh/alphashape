@@ -43,6 +43,7 @@
 #include "common/tasks/params.hpp"
 #include "common/tasks/registry.hpp"
 #include "model/camera/calibration.hpp"
+#include "perf_gate.hpp"
 
 namespace alphashape {
 namespace {
@@ -385,7 +386,9 @@ TEST(ChunkAlign, PerfTwoHundredCameras) {
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     ASSERT_TRUE(estimate.ok) << estimate.reason;
     expect_similarity_near(estimate.similarity, expected);
-    EXPECT_LE(seconds, 10.0);
+    if (test::perf_asserts_enabled()) {
+        EXPECT_LE(seconds, 10.0);
+    }
 }
 
 // -- merging -----------------------------------------------------------------
