@@ -227,7 +227,8 @@ def _prepared_document(task):
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel"):
+                "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel",
+                "FilterPointCloud"):
         doc, chunk = make_document_with_images(*SCENE)
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
         doc.run_task("AlignCameras")
@@ -240,7 +241,7 @@ def _prepared_document(task):
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                      "RenderImages", "SmoothModel", "DecimateModel"):
+                      "RenderImages", "SmoothModel", "DecimateModel", "FilterPointCloud"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -249,7 +250,7 @@ def _prepared_document(task):
             doc.run_task("BuildDepthMaps", filter_mode="mild")
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
                         "ExportModel", "ExportPointCloud", "RenderImages",
-                        "SmoothModel", "DecimateModel"):
+                        "SmoothModel", "DecimateModel", "FilterPointCloud"):
                 doc.run_task("BuildPointCloud")
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
                         "RenderImages", "SmoothModel", "DecimateModel"):
@@ -259,6 +260,10 @@ def _prepared_document(task):
                              face_count_custom=2000)
             if task in ("SmoothModel", "DecimateModel"):
                 doc.run_task(task)
+            if task == "FilterPointCloud":
+                # A spacing far below the cloud's resolution keeps every point;
+                # the parity check only needs the task to run and record.
+                doc.run_task(task, point_spacing=1e-9)
             if task in ("BuildUV", "BuildTexture"):
                 # BuildTexture needs a UV layout, so BuildUV runs first.
                 doc.run_task("BuildUV", texture_size=256)
