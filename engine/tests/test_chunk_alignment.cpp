@@ -417,7 +417,8 @@ TEST(MergeChunks, CamerasAndAssets) {
         camera_ids.insert(camera.id);
     }
     EXPECT_EQ(camera_ids.size(), 9U);
-    EXPECT_EQ(merged.sensors().size(), 2U);
+    // Both chunks use the same sensor model, which the merge shares.
+    EXPECT_EQ(merged.sensors().size(), 1U);
     EXPECT_EQ(merged.markers().size(), 2U);
     EXPECT_EQ(merged.point_clouds().size(), 2U);
     EXPECT_EQ(merged.tie_points().keypoint_sets.size(), 9U);
