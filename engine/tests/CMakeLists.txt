@@ -150,6 +150,7 @@ add_executable(alphashape_tests
     test_eval_sfm.cpp
     real/test_eth3d_sfm.cpp
     real/test_tanks_and_temples.cpp
+    real/test_vaihingen_classify.cpp
 )
 
 # WP-15.6: the ONNX Runtime wrapper tests (the library itself is dlopen'd, so they
@@ -319,7 +320,7 @@ file(WRITE "${_alphashape_serial_tests}"
     "set_tests_properties(Board.OneFrameUnderHalfSecond PROPERTIES RUN_SERIAL TRUE)\n"
     # Real-dataset validation: each test skips itself unless its ALPHASHAPE_*_DIR
     # environment variable is set, so the label only selects them (ctest -L real).
-    "set_tests_properties(Sfm.Eth3dMedianReprojection Sfm.Eth3dRegistrationRate Sfm.TanksAndTemples Sfm.HierarchicalThousand PROPERTIES LABELS real)\n")
+    "set_tests_properties(Sfm.Eth3dMedianReprojection Sfm.Eth3dRegistrationRate Sfm.TanksAndTemples Sfm.HierarchicalThousand ClassifyPoints.VaihingenHoldout PROPERTIES LABELS real)\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_alphashape_serial_tests}")
 
 # M12 WP-12.8: geo::Projection (the hand-written Transverse Mercator selector)
