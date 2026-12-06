@@ -1171,7 +1171,7 @@ TEST_F(TempDir, UnknownSensorTypeFailsOnLoad) {
     std::string xml = ZipArchive::parse(bytes).get_text("doc.xml");
     const std::size_t at = xml.find("type=\"fisheye\"");
     ASSERT_NE(at, std::string::npos);
-    xml.replace(at, std::string("type=\"fisheye\"").size(), "type=\"spherical\"");
+    xml.replace(at, std::string("type=\"fisheye\"").size(), "type=\"hologram\"");
     rewrite_zip_entry(zip_path, "doc.xml", xml);
 
     EXPECT_THROW(ProjectIO::load(psx), ProjectIOError);

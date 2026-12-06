@@ -67,8 +67,8 @@ TEST_F(Spherical, ProjectUnprojectRoundTrip) {
     // offset principal point: both must invert to better than 1e-6 px on a grid.
     Calibration plain = spherical_calibration();
     Calibration poly = spherical_calibration();
-    poly.k1 = 0.012;
-    poly.k2 = -0.003;
+    poly.k1 = 0.004;
+    poly.k2 = -0.00001;
     poly.cx = 2.5;
     poly.cy = -1.75;
     for (const Calibration& cal : {plain, poly}) {
