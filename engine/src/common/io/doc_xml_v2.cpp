@@ -2129,7 +2129,7 @@ void read_tiled_models(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
 /// silently.
 void check_chunk_vocabulary(const XmlNode& node) {
     static const char* const kAllowed[] = {
-        "sensors",   "cameras",    "camera_groups", "frames",     "markers",
+        "sensors",   "cameras",    "camera_groups", "components", "frames",     "markers",
         "scalebars", "tie_points", "mask_sets",     "depth_map_sets",
         "dense_clouds", "models",  "tiled_models",  "elevations", "orthomosaics",
         "trajectories", "shapes",  "panorama",      "region",     "transform",
