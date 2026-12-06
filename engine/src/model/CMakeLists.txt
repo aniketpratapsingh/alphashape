@@ -8,6 +8,7 @@ add_library(alphashape_model STATIC
     camera/rolling_shutter.cpp
     camera/film_geometry.cpp
     camera/vignetting.cpp
+    cloud/normals.cpp
     cloud/point_attributes.cpp
     geo/geodesy.cpp
     mesh/marching_tetrahedra.cpp
