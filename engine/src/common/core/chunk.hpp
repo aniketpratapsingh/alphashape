@@ -450,6 +450,11 @@ public:
     std::vector<CameraGroup>& camera_groups() { return camera_groups_; }
     const std::vector<CameraGroup>& camera_groups() const { return camera_groups_; }
 
+    /// Camera components recorded by a hierarchical alignment (in memory only;
+    /// empty after a default alignment). Sorted by id.
+    std::vector<Component>& components() { return components_; }
+    const std::vector<Component>& components() const { return components_; }
+
     /// One mask per camera; keyed by `Mask::camera_id`, sorted by it.
     std::vector<Mask>& masks() { return masks_; }
     const std::vector<Mask>& masks() const { return masks_; }
@@ -605,6 +610,7 @@ private:
     std::vector<MarkerGroup> marker_groups_;
     std::vector<Scalebar> scalebars_;
     std::vector<CameraGroup> camera_groups_;
+    std::vector<Component> components_;
     std::vector<Mask> masks_;
     Shapes shapes_;
     std::vector<Trajectory> trajectories_;
