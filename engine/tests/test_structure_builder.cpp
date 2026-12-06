@@ -826,6 +826,261 @@ TEST(StructureBuilder, FitIntrinsicsFalseKeepsLens) {
         << "no sensor may be refined when fit_intrinsics is false";
 }
 
+// ---------------------------------------------------------------------------
+// Local bundle adjustment, post-BA filters, retriangulation
+// ---------------------------------------------------------------------------
+
+/// Bit-for-bit equality of two builds (poses, points, counters).
+void expect_identical(const BuilderResult& a, const BuilderResult& b) {
+    ASSERT_EQ(a.poses.size(), b.poses.size());
+    ASSERT_EQ(a.points.size(), b.points.size());
+    EXPECT_EQ(a.registered, b.registered);
+    EXPECT_EQ(a.final_rms_px, b.final_rms_px);
+    for (std::size_t c = 0; c < a.poses.size(); ++c) {
+        ASSERT_EQ(a.poses[c].has_value(), b.poses[c].has_value());
+        if (a.poses[c].has_value()) {
+            EXPECT_TRUE(a.poses[c]->R == b.poses[c]->R) << "camera " << c;
+            EXPECT_TRUE(a.poses[c]->t == b.poses[c]->t) << "camera " << c;
+        }
+    }
+    for (std::size_t t = 0; t < a.points.size(); ++t) {
+        ASSERT_EQ(a.points[t].has_value(), b.points[t].has_value());
+        if (a.points[t].has_value()) {
+            EXPECT_TRUE(*a.points[t] == *b.points[t]) << "track " << t;
+        }
+    }
+}
+
+/// Reprojection error of observation (camera index == id in the arc scene).
+double observation_error(const GtScene& scene, const BuilderResult& result, const Track& track,
+                         const Observation& o, std::size_t t) {
+    const std::size_t c = static_cast<std::size_t>(o.camera_id);
+    (void)track;
+    const AbsolutePose& pose = *result.poses[c];
+    const Eigen::Vector3d p_cam = pose.R * *result.points[t] + pose.t;
+    const Eigen::Vector2d px = scene.cal.project(p_cam);
+    return (px - scene.input.cameras[c].pixels[o.keypoint_index]).norm();
+}
+
+/// Median reprojection error over every observation of every triangulated track
+/// seen by a registered camera.
+double median_reprojection(const GtScene& scene, const BuilderResult& result) {
+    std::vector<double> errors;
+    for (std::size_t t = 0; t < scene.input.tracks.size(); ++t) {
+        if (!result.points[t].has_value()) {
+            continue;
+        }
+        for (const Observation& o : scene.input.tracks[t].observations) {
+            if (result.poses[static_cast<std::size_t>(o.camera_id)].has_value()) {
+                errors.push_back(observation_error(scene, result, scene.input.tracks[t], o, t));
+            }
+        }
+    }
+    if (errors.empty()) {
+        return 0.0;
+    }
+    std::sort(errors.begin(), errors.end());
+    return errors[errors.size() / 2];
+}
+
+std::size_t point_total(const BuilderResult& result) {
+    std::size_t n = 0;
+    for (const std::optional<Eigen::Vector3d>& p : result.points) {
+        n += p.has_value() ? std::size_t{1} : std::size_t{0};
+    }
+    return n;
+}
+
+struct CorruptedObservation {
+    std::size_t track = 0;
+    std::int32_t camera_id = -1;
+    std::uint32_t keypoint = 0;
+};
+
+/// Displace ~`one_in` observations by 15-40 px in a random direction. Returns the
+/// corrupted observations of tracks that have exactly one and at least
+/// `min_obs` observations.
+std::vector<CorruptedObservation> corrupt_observations(GtScene& scene, std::uint32_t seed,
+                                                       std::uint32_t one_in, std::size_t min_obs) {
+    std::mt19937 g(seed);
+    std::vector<CorruptedObservation> single;
+    for (std::size_t t = 0; t < scene.input.tracks.size(); ++t) {
+        std::vector<CorruptedObservation> here;
+        for (const Observation& o : scene.input.tracks[t].observations) {
+            if ((g() % one_in) != 0) {
+                continue;
+            }
+            const double magnitude = rng::uniform_real(g, 15.0, 40.0);
+            const double angle = rng::uniform_real(g, 0.0, 6.283185307179586);
+            BuilderCamera& cam = scene.input.cameras[static_cast<std::size_t>(o.camera_id)];
+            cam.pixels[o.keypoint_index] +=
+                Eigen::Vector2d(magnitude * std::cos(angle), magnitude * std::sin(angle));
+            here.push_back(CorruptedObservation{t, o.camera_id, o.keypoint_index});
+        }
+        if (here.size() == 1 && scene.input.tracks[t].observations.size() >= min_obs) {
+            single.push_back(here.front());
+        }
+    }
+    return single;
+}
+
+TEST(StructureBuilder, LocalBaIsInertOnSmallModels) {
+    // A model below global_ba_small_model keeps today's global schedule whether
+    // or not local BA is enabled, even with a tiny window and point cap.
+    const GtScene scene = make_arc_scene(11, 0.5);
+    const BuilderOptions base;
+    BuilderOptions local;
+    local.local_ba = true;
+    local.local_ba_window = 4;
+    local.max_global_ba_points = 10;
+
+    const BuilderResult a = build_incremental(scene.input, base);
+    const BuilderResult b = build_incremental(scene.input, local);
+    EXPECT_EQ(a.local_ba_runs, 0u);
+    EXPECT_EQ(b.local_ba_runs, 0u);
+    EXPECT_EQ(a.global_ba_runs, b.global_ba_runs);
+    expect_identical(a, b);
+}
+
+TEST(StructureBuilder, FiltersOffByDefault) {
+    // The post-BA filters are opt-in: the default build drops nothing.
+    const GtScene scene = make_arc_scene(12, 0.5);
+    const BuilderResult result = build_incremental(scene.input, BuilderOptions{});
+    EXPECT_EQ(result.observations_dropped, 0u);
+    EXPECT_EQ(result.tracks_pruned, 0u);
+    EXPECT_EQ(result.tracks_retriangulated, 0u);
+}
+
+TEST(StructureBuilder, LocalBaMatchesGlobalOnSmall) {
+    // 40 cameras: the model is "small" for the schedule only because we lower the
+    // threshold, so the local-window path runs between the global solves. The
+    // result must converge to the all-global schedule's error.
+    const GtScene scene = make_arc_scene(13, 0.5, /*n_cameras=*/40, /*arc_deg=*/60.0,
+                                         /*n_points=*/400);
+    const BuilderOptions global_options;
+    BuilderOptions local_options;
+    local_options.local_ba = true;
+    local_options.global_ba_small_model = 12;
+    local_options.local_ba_window = 8;
+
+    const BuilderResult global = build_incremental(scene.input, global_options);
+    const BuilderResult local = build_incremental(scene.input, local_options);
+    std::printf("[structure_builder] 40 cams: global rms=%.4f (%zu global BAs), local rms=%.4f "
+                "(%zu local, %zu global BAs)\n",
+                global.final_rms_px, global.global_ba_runs, local.final_rms_px,
+                local.local_ba_runs, local.global_ba_runs);
+    EXPECT_GT(local.local_ba_runs, 0u);
+    EXPECT_LT(local.global_ba_runs, global.global_ba_runs);
+    EXPECT_EQ(global.registered, scene.input.cameras.size());
+    EXPECT_EQ(local.registered, scene.input.cameras.size());
+    EXPECT_LE(local.final_rms_px, global.final_rms_px * 1.05 + 1e-3);
+
+    // Geometry: the local schedule is as accurate as the global one (the dense
+    // 40-camera arc is itself looser than the 12-camera one, so compare, do not
+    // reuse the 12-camera bounds).
+    const AlignmentReport global_report = evaluate(scene, global);
+    const AlignmentReport local_report = evaluate(scene, local);
+    std::printf("[structure_builder] 40 cams: worst rot global %.4f local %.4f deg, worst centre "
+                "global %.4f local %.4f\n",
+                global_report.worst_rotation_deg, local_report.worst_rotation_deg,
+                global_report.worst_centre, local_report.worst_centre);
+    EXPECT_LE(local_report.worst_rotation_deg, global_report.worst_rotation_deg * 1.05 + 0.005);
+    EXPECT_LE(local_report.worst_centre, global_report.worst_centre * 1.05 + 0.002);
+}
+
+TEST(StructureBuilder, FiltersReduceError) {
+    GtScene scene = make_arc_scene(14, 0.5);
+    corrupt_observations(scene, 777, 33, 3);
+
+    const BuilderOptions off;
+    BuilderOptions on;
+    on.post_ba_filters = true;
+    const BuilderResult before = build_incremental(scene.input, off);
+    const BuilderResult after = build_incremental(scene.input, on);
+
+    const double median_before = median_reprojection(scene, before);
+    const double median_after = median_reprojection(scene, after);
+    std::printf("[structure_builder] median reprojection: filters off %.4f, on %.4f "
+                "(dropped %zu observations)\n",
+                median_before, median_after, after.observations_dropped);
+    EXPECT_GT(after.observations_dropped, 0u);
+    EXPECT_LE(median_after, median_before * 1.05);
+    EXPECT_LE(after.final_rms_px, before.final_rms_px * 1.05 + 1e-3);
+    EXPECT_EQ(after.registered, scene.input.cameras.size());
+}
+
+TEST(StructureBuilder, Retriangulates) {
+    GtScene scene = make_arc_scene(15, 0.5);
+    const std::vector<CorruptedObservation> single = corrupt_observations(scene, 4321, 40, 5);
+
+    const BuilderOptions off;
+    BuilderOptions on;
+    on.post_ba_filters = true;
+    const BuilderResult before = build_incremental(scene.input, off);
+    const BuilderResult after = build_incremental(scene.input, on);
+
+    // Tracks that failed without the filters (one bad observation among >= 5)
+    // and how many the retriangulation brought back.
+    std::vector<CorruptedObservation> failed;
+    for (const CorruptedObservation& c : single) {
+        if (!before.points[c.track].has_value()) {
+            failed.push_back(c);
+        }
+    }
+    std::size_t recovered = 0;
+    double clean_error_sum = 0.0;
+    std::size_t clean_error_count = 0;
+    for (const CorruptedObservation& c : failed) {
+        if (!after.points[c.track].has_value()) {
+            continue;
+        }
+        ++recovered;
+        for (const Observation& o : scene.input.tracks[c.track].observations) {
+            if (o.camera_id == c.camera_id && o.keypoint_index == c.keypoint) {
+                continue;
+            }
+            clean_error_sum += observation_error(scene, after, scene.input.tracks[c.track], o,
+                                                 c.track);
+            ++clean_error_count;
+        }
+    }
+    std::printf("[structure_builder] retriangulation: %zu of %zu failed tracks recovered "
+                "(%zu retriangulated in total)\n",
+                recovered, failed.size(), after.tracks_retriangulated);
+    ASSERT_GE(failed.size(), 10u);
+    EXPECT_GE(recovered * 10, failed.size() * 9);
+    ASSERT_GT(clean_error_count, 0u);
+    EXPECT_LT(clean_error_sum / static_cast<double>(clean_error_count), 2.0);
+
+    // With retriangulation off the same corrupted tracks are only pruned.
+    BuilderOptions no_retri = on;
+    no_retri.retriangulate = false;
+    const BuilderResult pruned = build_incremental(scene.input, no_retri);
+    EXPECT_EQ(pruned.tracks_retriangulated, 0u);
+    EXPECT_LT(point_total(pruned), point_total(after));
+}
+
+TEST(StructureBuilder, ArcWithinM10Bounds) {
+    // Every new option on: the arc keeps the bounds RecoversArcScene holds.
+    const GtScene scene = make_arc_scene(1, 0.5);
+    BuilderOptions options;
+    options.local_ba = true;
+    options.post_ba_filters = true;
+
+    const BuilderResult result = build_incremental(scene.input, options);
+    EXPECT_EQ(result.registered, scene.input.cameras.size());
+    EXPECT_LT(result.final_rms_px, 0.8);
+
+    const AlignmentReport report = evaluate(scene, result);
+    std::printf("[structure_builder] arc with local BA + filters: worst rot = %.4f deg, "
+                "worst centre = %.4f rms=%.4f\n",
+                report.worst_rotation_deg, report.worst_centre, result.final_rms_px);
+    EXPECT_LT(report.worst_rotation_deg, 0.1);
+    EXPECT_LT(report.worst_centre, 0.005 * kArcRadius);
+    const std::size_t total = scene.input.tracks.size();
+    EXPECT_GE(report.aligned_points, total * 9 / 10) << report.aligned_points << " / " << total;
+}
+
 // TESTS
 
 }  // namespace

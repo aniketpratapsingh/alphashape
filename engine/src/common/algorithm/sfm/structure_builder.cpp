@@ -100,6 +100,16 @@ struct Scene {
     std::vector<std::optional<Eigen::Vector3d>> point;
 
     std::size_t index_a = kNoIndex, index_b = kNoIndex;  ///< gauge cameras
+
+    std::vector<std::size_t> order;     ///< cameras in registration order (after the seed)
+    std::vector<std::size_t> retri_at;  ///< track -> registered count at its last retriangulation try
+
+    // Diagnostics copied into BuilderResult.
+    std::size_t global_ba_runs = 0;
+    std::size_t local_ba_runs = 0;
+    std::size_t observations_dropped = 0;
+    std::size_t tracks_pruned = 0;
+    std::size_t tracks_retriangulated = 0;
 };
 
 // --- helpers (definitions below) ---
@@ -127,6 +137,9 @@ struct BAIndex {
 };
 BAIndex build_ba(Scene& s);
 void run_global_ba(Scene& s);
+bool run_local_ba(Scene& s);
+void apply_post_ba_filters(Scene& s);
+std::size_t point_count(const Scene& s);
 bool choose_initial_pair(Scene& s);
 std::size_t resection_point_count(const Scene& s, std::size_t cam);
 bool resect_camera(Scene& s, std::size_t cam);
@@ -689,6 +702,261 @@ void run_global_ba(Scene& s) {
     }
 }
 
+/// Number of tracks that currently have a triangulated point.
+std::size_t point_count(const Scene& s) {
+    std::size_t n = 0;
+    for (const std::optional<Eigen::Vector3d>& p : s.point) {
+        n += p.has_value() ? std::size_t{1} : std::size_t{0};
+    }
+    return n;
+}
+
+/// Remove observation `d` of track ti (and the camera's back-reference).
+void drop_observation(Scene& s, std::size_t ti, const std::pair<std::size_t, std::uint32_t>& d) {
+    auto& list = s.track_obs[ti];
+    const auto it = std::find(list.begin(), list.end(), d);
+    if (it != list.end()) {
+        list.erase(it);
+    }
+    auto& ct = s.cam_tracks[d.first];
+    const auto at = std::find(ct.begin(), ct.end(), ti);
+    if (at != ct.end()) {
+        ct.erase(at);
+    }
+}
+
+/// Local bundle adjustment: refine the `local_ba_window` most recently
+/// registered cameras and every point they observe, with all other cameras that
+/// see those points held fixed (they supply the gauge, so no scale anchor is
+/// needed). Intrinsics stay fixed. Returns false, leaving the scene untouched,
+/// when there is nothing to solve or no camera outside the window to hold fixed.
+bool run_local_ba(Scene& s) {
+    std::vector<std::uint8_t> in_window(s.ncams, 0);
+    std::size_t taken = 0;
+    for (auto it = s.order.rbegin(); it != s.order.rend() && taken < s.opt->local_ba_window;
+         ++it) {
+        if (s.registered[*it] == 0 || *it == s.index_a) {
+            continue;
+        }
+        in_window[*it] = 1;
+        ++taken;
+    }
+    if (taken == 0) {
+        return false;
+    }
+
+    // Points seen by a window camera, and every registered camera that sees one.
+    std::vector<std::uint8_t> track_in(s.ntracks, 0);
+    std::vector<std::uint8_t> cam_in = in_window;
+    for (std::size_t c = 0; c < s.ncams; ++c) {
+        if (in_window[c] == 0) {
+            continue;
+        }
+        for (std::size_t ti : s.cam_tracks[c]) {
+            if (s.point[ti].has_value()) {
+                track_in[ti] = 1;
+            }
+        }
+    }
+    for (std::size_t ti = 0; ti < s.ntracks; ++ti) {
+        if (track_in[ti] == 0) {
+            continue;
+        }
+        for (const auto& [cam, kp] : s.track_obs[ti]) {
+            (void)kp;
+            if (s.registered[cam] != 0) {
+                cam_in[cam] = 1;
+            }
+        }
+    }
+
+    BAProblem problem;
+    std::vector<std::size_t> cam_ba(s.ncams, kNoIndex);
+    std::vector<std::size_t> ba_to_cam;
+    std::vector<std::size_t> slot_ba(s.sensor_id.size(), kNoIndex);
+    bool any_fixed = false;
+    for (std::size_t c = 0; c < s.ncams; ++c) {
+        if (cam_in[c] == 0) {
+            continue;
+        }
+        const std::size_t slot = s.cam_sensor[c];
+        if (slot_ba[slot] == kNoIndex) {
+            slot_ba[slot] = problem.calibrations.size();
+            problem.calibrations.push_back(s.sensor_cal[slot]);
+        }
+        cam_ba[c] = problem.poses.size();
+        ba_to_cam.push_back(c);
+        problem.camera_sensor.push_back(slot_ba[slot]);
+        BAPose pose;
+        pose.R = s.pose[c].R;
+        pose.t = s.pose[c].t;
+        problem.poses.push_back(pose);
+        const bool fixed = in_window[c] == 0;
+        problem.fixed_pose.push_back(fixed ? std::uint8_t{1} : std::uint8_t{0});
+        any_fixed = any_fixed || fixed;
+    }
+    if (!any_fixed) {
+        return false;  // the window is the whole model: that is the global BA's job
+    }
+    std::vector<std::size_t> ba_to_track;
+    for (std::size_t ti = 0; ti < s.ntracks; ++ti) {
+        if (track_in[ti] == 0) {
+            continue;
+        }
+        const std::size_t p = problem.points.size();
+        ba_to_track.push_back(ti);
+        problem.points.push_back(*s.point[ti]);
+        for (const auto& [cam, kp] : s.track_obs[ti]) {
+            if (cam_ba[cam] == kNoIndex) {
+                continue;
+            }
+            BAObservation obs;
+            obs.camera = cam_ba[cam];
+            obs.point = p;
+            obs.pixel = s.in->cameras[cam].pixels[kp];
+            problem.observations.push_back(obs);
+        }
+    }
+    if (problem.points.empty()) {
+        return false;
+    }
+
+    BAOptions options;
+    options.loss_scale_px = s.opt->ba_loss_scale_px;
+    options.num_threads = 1;
+    bundle_adjust(problem, options);
+
+    for (std::size_t i = 0; i < ba_to_cam.size(); ++i) {
+        if (in_window[ba_to_cam[i]] != 0) {
+            s.pose[ba_to_cam[i]].R = problem.poses[i].R;
+            s.pose[ba_to_cam[i]].t = problem.poses[i].t;
+        }
+    }
+    for (std::size_t i = 0; i < ba_to_track.size(); ++i) {
+        s.point[ba_to_track[i]] = problem.points[i];
+    }
+    ++s.local_ba_runs;
+    return true;
+}
+
+/// Re-triangulate track ti, which has no point, from its registered
+/// observations, dropping the worst reprojecting one while any exceeds
+/// max_reprojection_px (at most a quarter of the observations, and never below
+/// two remaining). On success the point is set and the dropped observations are
+/// removed from the track; on failure the track is left exactly as it was.
+bool refit_track(Scene& s, std::size_t ti) {
+    std::vector<std::pair<std::size_t, std::uint32_t>> obs;
+    for (const auto& o : s.track_obs[ti]) {
+        if (s.registered[o.first] != 0) {
+            obs.push_back(o);
+        }
+    }
+    if (obs.size() < 3) {
+        return false;  // two views give no redundancy to reject against
+    }
+    const std::size_t max_drops = std::max<std::size_t>(1, obs.size() / 4);
+    std::vector<std::pair<std::size_t, std::uint32_t>> dropped;
+    TriangulationOptions topt;
+    topt.min_parallax_rad = deg2rad(s.opt->triangulation_min_parallax_deg);
+    while (obs.size() >= 2) {
+        std::vector<AbsolutePose> poses;
+        std::vector<Eigen::Vector3d> bearings;
+        for (const auto& [cam, kp] : obs) {
+            poses.push_back(s.pose[cam]);
+            bearings.push_back(s.bearings[cam][kp]);
+        }
+        const std::optional<Eigen::Vector3d> x = triangulate_multiview(poses, bearings, topt);
+        if (!x.has_value()) {
+            return false;
+        }
+        std::size_t worst = 0;
+        double worst_err = -1.0;
+        for (std::size_t k = 0; k < obs.size(); ++k) {
+            const double e = reprojection_error_px(s, obs[k].first, obs[k].second, *x);
+            if (e > worst_err) {
+                worst_err = e;
+                worst = k;
+            }
+        }
+        if (worst_err <= s.opt->max_reprojection_px) {
+            s.point[ti] = *x;
+            for (const auto& d : dropped) {
+                drop_observation(s, ti, d);
+            }
+            s.observations_dropped += dropped.size();
+            return true;
+        }
+        if (dropped.size() >= max_drops || obs.size() <= 2) {
+            return false;
+        }
+        dropped.push_back(obs[worst]);
+        obs.erase(obs.begin() + static_cast<std::ptrdiff_t>(worst));
+    }
+    return false;
+}
+
+/// Post-BA filtering (the SfM Revisited loop), opt-in via post_ba_filters:
+///   1. observations of a point that reproject worse than observation_filter_px
+///      are dropped from the track; with `retriangulate` the point is re-fitted
+///      from the remaining observations, otherwise it is dropped;
+///   2. points whose largest triangulation angle is below track_angle_filter_deg
+///      are dropped;
+///   3. with `retriangulate`, tracks without a point are re-triangulated by
+///      refit_track, once per registered-camera count.
+void apply_post_ba_filters(Scene& s) {
+    const double min_angle = deg2rad(s.opt->track_angle_filter_deg);
+    for (std::size_t ti = 0; ti < s.ntracks; ++ti) {
+        if (!s.point[ti].has_value()) {
+            continue;
+        }
+        const Eigen::Vector3d x = *s.point[ti];
+        std::vector<std::pair<std::size_t, std::uint32_t>> bad;
+        std::vector<AbsolutePose> poses;
+        for (const auto& [cam, kp] : s.track_obs[ti]) {
+            if (s.registered[cam] == 0) {
+                continue;
+            }
+            poses.push_back(s.pose[cam]);
+            if (reprojection_error_px(s, cam, kp, x) > s.opt->observation_filter_px) {
+                bad.emplace_back(cam, kp);
+            }
+        }
+        if (!bad.empty()) {
+            for (const auto& d : bad) {
+                drop_observation(s, ti, d);
+            }
+            s.observations_dropped += bad.size();
+            s.point[ti] = std::nullopt;
+            if (s.opt->retriangulate) {
+                triangulate_track(s, ti);
+                if (s.point[ti].has_value()) {
+                    ++s.tracks_retriangulated;
+                    continue;
+                }
+            }
+            ++s.tracks_pruned;
+            continue;
+        }
+        if (max_parallax(poses, x) < min_angle) {
+            s.point[ti] = std::nullopt;
+            ++s.tracks_pruned;
+        }
+    }
+    if (!s.opt->retriangulate) {
+        return;
+    }
+    const std::size_t now = registered_count(s);
+    for (std::size_t ti = 0; ti < s.ntracks; ++ti) {
+        if (s.point[ti].has_value() || s.retri_at[ti] >= now) {
+            continue;
+        }
+        s.retri_at[ti] = now;
+        if (refit_track(s, ti)) {
+            ++s.tracks_retriangulated;
+        }
+    }
+}
+
 // --- initial pair and resection ---
 
 /// Rank the verified pairs by match count, evaluate the top candidates, and
@@ -873,6 +1141,7 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
     s.in = &input;
     s.opt = &options;
     init_scene(s, id_to_index);
+    s.retri_at.assign(s.ntracks, 0);
 
     BuilderResult result;
     result.poses.assign(s.ncams, std::nullopt);
@@ -901,6 +1170,10 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         }
         triangulate_new_tracks(s);
         run_global_ba(s);  // two-camera BA, camera a fixed, scale anchored on b
+        ++s.global_ba_runs;
+        if (options.post_ba_filters) {
+            apply_post_ba_filters(s);
+        }
     }
     result.initial_camera_a = s.camera_id[s.index_a];
     result.initial_camera_b = s.camera_id[s.index_b];
@@ -936,23 +1209,49 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         // A successful registration starts a new round: cameras that could not
         // be resected earlier may now see more triangulated points.
         std::fill(s.failed.begin(), s.failed.end(), 0);
+        s.order.push_back(best);
 
         triangulate_new_tracks(s);
 
         const std::size_t registered_now = registered_count(s);
-        const std::size_t interval = registered_now < 50
+        const bool small_model = registered_now < options.global_ba_small_model;
+        const std::size_t interval = small_model
                                          ? std::max<std::size_t>(1, options.global_ba_every)
                                          : std::max<std::size_t>(1, registered_now / 10);
         ++since_ba;
+        bool ran_ba = false;
         if (since_ba >= interval) {
-            run_global_ba(s);
+            // Above max_global_ba_points the global solve is too costly: keep
+            // refining locally instead (only when local BA is enabled).
+            if (options.local_ba && !small_model &&
+                point_count(s) > options.max_global_ba_points) {
+                ran_ba = run_local_ba(s);
+            } else {
+                run_global_ba(s);
+                ++s.global_ba_runs;
+                ran_ba = true;
+            }
             since_ba = 0;
+        } else if (options.local_ba && !small_model) {
+            ran_ba = run_local_ba(s);
+        }
+        if (ran_ba && options.post_ba_filters) {
+            apply_post_ba_filters(s);
         }
         filter_points(s);
     }
 
     // Step 4: final BA, final filter, RMS.
-    run_global_ba(s);
+    if (options.local_ba && registered_count(s) >= options.global_ba_small_model &&
+        point_count(s) > options.max_global_ba_points) {
+        run_local_ba(s);
+    } else {
+        run_global_ba(s);
+        ++s.global_ba_runs;
+    }
+    if (options.post_ba_filters) {
+        apply_post_ba_filters(s);
+    }
     filter_points(s);
 
     BAIndex final_index = build_ba(s);
@@ -977,6 +1276,11 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         }
     }
     result.registered = registered_count(s);
+    result.global_ba_runs = s.global_ba_runs;
+    result.local_ba_runs = s.local_ba_runs;
+    result.observations_dropped = s.observations_dropped;
+    result.tracks_pruned = s.tracks_pruned;
+    result.tracks_retriangulated = s.tracks_retriangulated;
     return result;
 }
 
