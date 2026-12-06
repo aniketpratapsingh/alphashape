@@ -40,6 +40,11 @@ struct BuilderCamera {
     std::vector<Eigen::Vector2d> pixels;
     /// Already-aligned camera to keep when continuing an alignment.
     std::optional<AbsolutePose> initial_pose;
+    /// Keep `initial_pose` exactly: the camera is a constant in every bundle
+    /// adjustment (an incremental add of new cameras to a settled block). Only
+    /// meaningful with an initial_pose; when any camera is held the held cameras
+    /// supply the whole gauge, so no scale anchor is added.
+    bool hold_pose = false;
     /// Sensor grouping key. Cameras that share a non-negative `sensor_id` share
     /// one calibration in bundle adjustment, so self-calibration refines one
     /// lens per physical sensor rather than one per photo. A negative value

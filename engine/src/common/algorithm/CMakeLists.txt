@@ -78,6 +78,7 @@ add_library(alphashape_algorithms STATIC
     sfm/covariance.cpp
     sfm/adaptive_fit.cpp
     sfm/structure_builder.cpp
+    sfm/initial_poses.cpp
     sfm/hierarchical_builder.cpp
     sfm/graph_partition.cpp
     sfm/components.cpp

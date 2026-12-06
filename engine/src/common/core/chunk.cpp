@@ -774,11 +774,62 @@ void stamp_depth_map_set(DepthMapsAsset& set, std::int64_t revision,
     char hash_text[17];
     std::snprintf(hash_text, sizeof hash_text, "%016llx",
                   static_cast<unsigned long long>(params_hash));
+    set_meta_stale(set.meta, false);  // a (re)stamped set is a fresh build
     set.meta.set(kSetRevisionKey, std::to_string(revision));
     set.meta.set(kSetCamerasKey,
                  std::to_string(set.data != nullptr ? set.data->size() : std::size_t{0}));
     set.meta.set(kSetParamsKey, hash_text);
     set.meta.set(kSetCreatedKey, created.empty() ? utc_timestamp_now() : created);
+}
+
+bool meta_is_stale(const Meta& meta) {
+    const std::string* value = meta.find(kAssetStaleKey);
+    return value != nullptr && *value == "1";
+}
+
+void set_meta_stale(Meta& meta, bool stale) {
+    if (stale) {
+        meta.set(kAssetStaleKey, "1");
+        return;
+    }
+    meta.items.erase(std::remove_if(meta.items.begin(), meta.items.end(),
+                                    [](const std::pair<std::string, std::string>& item) {
+                                        return item.first == kAssetStaleKey;
+                                    }),
+                     meta.items.end());
+}
+
+StaleReport mark_derived_stale(Chunk& chunk, const std::vector<std::int32_t>& changed_cameras,
+                               bool everything) {
+    StaleReport report;
+    const bool any_change = everything || !changed_cameras.empty();
+    for (DepthMapsAsset& set : chunk.depth_map_sets()) {
+        bool stale = everything;
+        if (!stale && set.data != nullptr) {
+            for (const DepthMap& map : *set.data) {
+                if (std::find(changed_cameras.begin(), changed_cameras.end(), map.camera_id) !=
+                    changed_cameras.end()) {
+                    stale = true;
+                    break;
+                }
+            }
+        }
+        if (stale) {
+            set_meta_stale(set.meta, true);
+            ++report.depth_map_sets;
+        }
+    }
+    if (any_change) {
+        for (PointCloudAsset& cloud : chunk.point_clouds()) {
+            set_meta_stale(cloud.meta, true);
+            ++report.point_clouds;
+        }
+        for (ModelAsset& model : chunk.models()) {
+            set_meta_stale(model.meta, true);
+            ++report.models;
+        }
+    }
+    return report;
 }
 
 }  // namespace alphashape

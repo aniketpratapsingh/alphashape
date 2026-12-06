@@ -556,6 +556,19 @@ BAIndex build_ba(Scene& s) {
             idx.problem.scale_anchor_axis = choose_scale_anchor_axis(pose0, pose1);
         }
     }
+    // Held cameras (an incremental add) are constants too. Two or more of them
+    // fix the whole similarity gauge, so the scale anchor is dropped: it would
+    // otherwise freeze one translation component of a camera that should move.
+    bool any_held = false;
+    for (std::size_t c = 0; c < s.ncams; ++c) {
+        if (idx.cam_ba[c] != kNoIndex && s.in->cameras[c].hold_pose) {
+            idx.problem.fixed_pose[idx.cam_ba[c]] = 1;
+            any_held = true;
+        }
+    }
+    if (any_held) {
+        idx.problem.scale_anchor_camera = -1;
+    }
     return idx;
 }
 

@@ -566,6 +566,7 @@ struct AssetSlotBase {
     std::string label;
     std::int32_t group_id = -1;
     bool enabled = true;
+    bool stale = false;
 };
 
 /// One asset of any kind, addressed by (chunk, kind, id) and resolved on
@@ -589,6 +590,7 @@ AssetSlotBase slot_fields(const Slot& slot) {
     fields.label = slot.label;
     fields.group_id = slot.group_id;
     fields.enabled = slot.enabled;
+    fields.stale = alphashape::meta_is_stale(slot.meta);
     return fields;
 }
 
@@ -2438,6 +2440,10 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         .def_property_readonly(
             "enabled", [](const AssetRef& r) { return r.fields().enabled; })
+        // True when the cameras this asset was built from have been re-aligned
+        // since (AlignCameras marks, never deletes); rebuild the asset to clear.
+        .def_property_readonly(
+            "stale", [](const AssetRef& r) { return r.fields().stale; })
         .def_property_readonly("active", [](const AssetRef& r) {
             return r.id == r.active_id();
         })

@@ -27,6 +27,21 @@
 //     pose. A camera that could not be aligned is therefore never left with a
 //     stale pose.
 //   * The chunk transform is left alone: georeferencing it is the next milestone.
+//
+// Parameters beyond the basic run:
+//   * cameras: an incremental add. The listed cameras are resected against the
+//     existing tie points; every other already-aligned camera is held exactly
+//     (constant in bundle adjustment, its pose copied back bit for bit) and the
+//     georeferenced frame is kept; unaligned cameras that are not listed are left
+//     out of the solve and untouched. An empty list (the default) aligns all.
+//   * by_reference: poses of cameras without one are seeded from their GNSS
+//     references (sfm/initial_poses.hpp). Needs references on >= 80% of the
+//     cameras; the result must stay near the references, otherwise the task runs
+//     the ordinary alignment instead and logs a warning.
+//   * reset_alignment: discards the existing poses and points. Derived products
+//     (depth-map sets, point clouds, models) are marked stale, never deleted;
+//     any alignment that changes a camera's pose or enabled state marks the
+//     products built from it (mark_derived_stale in core/chunk.hpp).
 
 #include "common/tasks/task.hpp"
 
