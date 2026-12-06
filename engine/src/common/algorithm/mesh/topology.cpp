@@ -257,16 +257,22 @@ std::size_t orient_faces(Mesh& mesh) {
     const std::vector<EdgeUse> uses = edge_uses(mesh);
     const std::size_t count = mesh.faces.size();
     constexpr std::size_t kNone = static_cast<std::size_t>(-1);
+    // Neighbour per face edge, stored with the edge key rather than the slot:
+    // flipping a face reorders its slots, the keys stay valid.
     std::vector<std::array<std::size_t, 3>> neighbour(count, {kNone, kNone, kNone});
+    std::vector<std::array<std::uint64_t, 3>> neighbour_key(count);
     for (std::size_t i = 0; i + 1 < uses.size();) {
         std::size_t j = i;
         while (j < uses.size() && uses[j].key == uses[i].key) {
             ++j;
         }
         if (j - i == 2 && uses[i].face != uses[i + 1].face) {
-            neighbour[uses[i].face][static_cast<std::size_t>(uses[i].slot)] = uses[i + 1].face;
-            neighbour[uses[i + 1].face][static_cast<std::size_t>(uses[i + 1].slot)] =
-                uses[i].face;
+            const std::size_t sa = static_cast<std::size_t>(uses[i].slot);
+            const std::size_t sb = static_cast<std::size_t>(uses[i + 1].slot);
+            neighbour[uses[i].face][sa] = uses[i + 1].face;
+            neighbour_key[uses[i].face][sa] = uses[i].key;
+            neighbour[uses[i + 1].face][sb] = uses[i].face;
+            neighbour_key[uses[i + 1].face][sb] = uses[i].key;
         }
         i = j;
     }
@@ -295,8 +301,16 @@ std::size_t orient_faces(Mesh& mesh) {
             const std::size_t f = queue.back();
             queue.pop_back();
             members.push_back(f);
+            const Eigen::Vector3i current = mesh.faces[f];
             for (int e = 0; e < 3; ++e) {
-                const std::size_t g = neighbour[f][static_cast<std::size_t>(e)];
+                const std::uint64_t key = edge_key(current[e], current[(e + 1) % 3]);
+                std::size_t g = kNone;
+                for (std::size_t slot = 0; slot < 3; ++slot) {
+                    if (neighbour[f][slot] != kNone && neighbour_key[f][slot] == key) {
+                        g = neighbour[f][slot];
+                        break;
+                    }
+                }
                 if (g == kNone) {
                     closed = false;
                     continue;
@@ -305,8 +319,8 @@ std::size_t orient_faces(Mesh& mesh) {
                     continue;
                 }
                 visited[g] = 1;
-                const int a = mesh.faces[f][e];
-                const int b = mesh.faces[f][(e + 1) % 3];
+                const int a = current[e];
+                const int b = current[(e + 1) % 3];
                 if (has_directed(g, a, b)) {
                     flip_face(mesh, g);
                     ++flipped;
