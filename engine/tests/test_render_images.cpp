@@ -223,8 +223,8 @@ TEST(RenderImages, TaskWritesOneFilePerCameraAtScale) {
     EXPECT_EQ(half.height(), kHeight / 2);
 
     // Without render_texture the pixel is a neutral grey.
-    scene.run({{"render_texture", ParamValue{false}}, {"image_format", ParamValue{std::string("bmp")}}});
-    const Image grey = read_image((scene.out_dir / "cam.bmp").string());
+    scene.run({{"render_texture", ParamValue{false}}});
+    const Image grey = read_image((scene.out_dir / "cam.png").string());
     EXPECT_EQ(grey.at(kWidth / 2, kHeight / 2, 0), grey.at(kWidth / 2, kHeight / 2, 2));
 }
 
