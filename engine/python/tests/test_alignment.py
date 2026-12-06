@@ -149,7 +149,7 @@ class TestParameters(unittest.TestCase):
 
     def test_unknown_camera_label_is_refused(self):
         doc, _ = aligned_document()
-        with self.assertRaises(ValueError):
+        with self.assertRaises(alphashape.ValueError):
             doc.run_task("AlignCameras", cameras=["no_such_camera"])
 
     def test_by_reference_uses_the_gps_start(self):
@@ -165,7 +165,7 @@ class TestParameters(unittest.TestCase):
     def test_by_reference_without_references_is_refused(self):
         doc, _ = scene_document()
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
-        with self.assertRaises(ValueError) as ctx:
+        with self.assertRaises(alphashape.ValueError) as ctx:
             doc.run_task("AlignCameras", by_reference=True)
         self.assertIn("at least 80% of cameras", str(ctx.exception))
 
@@ -184,7 +184,7 @@ class TestParameters(unittest.TestCase):
     def test_group_size_below_three_is_refused(self):
         doc, _ = scene_document()
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
-        with self.assertRaises(ValueError) as ctx:
+        with self.assertRaises(alphashape.ValueError) as ctx:
             doc.run_task("AlignCameras", group_size=2)
         self.assertIn("group_size must be 0 (incremental) or at least 3", str(ctx.exception))
 
@@ -203,7 +203,7 @@ class TestParameters(unittest.TestCase):
         doc, chunk = aligned_document()
         sensor = chunk.sensors[0]
         sensor.rolling_shutter = {"readout_time_s": 0.02}
-        with self.assertRaises(ValueError) as ctx:
+        with self.assertRaises(alphashape.ValueError) as ctx:
             doc.run_task("OptimizeCameras", fit_rolling_shutter=True)
         self.assertIn("needs frame_interval_s or a capture_time_s", str(ctx.exception))
 
@@ -227,7 +227,7 @@ class TestParameters(unittest.TestCase):
     def test_merge_tiepoint_tolerance_is_validated(self):
         doc, chunk = aligned_document()
         copy = doc.duplicate_chunk(chunk, "copy")
-        with self.assertRaises(ValueError) as ctx:
+        with self.assertRaises(alphashape.ValueError) as ctx:
             doc.merge_chunks([chunk.id, copy.id], merge_tracks=True,
                              merge_tiepoint_tolerance=-1.0)
         self.assertIn("merge_tiepoint_tolerance must be finite and >= 0", str(ctx.exception))
@@ -249,7 +249,7 @@ class TestParameters(unittest.TestCase):
         doc, chunk = aligned_document()
         copy = doc.duplicate_chunk(chunk, "copy")
         doc.active_chunk = chunk
-        with self.assertRaises(ValueError) as ctx:
+        with self.assertRaises(alphashape.ValueError) as ctx:
             doc.run_task("AlignChunks", reference_chunk_id=copy.id, method="icp")
         self.assertIn("unknown method 'icp'", str(ctx.exception))
 
@@ -282,11 +282,11 @@ class TestSensorProperties(unittest.TestCase):
     def test_rolling_shutter_validation(self):
         _, chunk = scene_document()
         sensor = chunk.sensors[0]
-        with self.assertRaises(ValueError):
+        with self.assertRaises(alphashape.ValueError):
             sensor.rolling_shutter = {"readout_time_s": -1.0}
-        with self.assertRaises(ValueError):
+        with self.assertRaises(alphashape.ValueError):
             sensor.rolling_shutter = {"direction": 2}
-        with self.assertRaises(ValueError):
+        with self.assertRaises(alphashape.ValueError):
             sensor.rolling_shutter = {"bogus": 1}
         with self.assertRaises(TypeError):
             sensor.rolling_shutter = 3
@@ -299,7 +299,7 @@ class TestSensorProperties(unittest.TestCase):
         self.assertEqual(chunk.sensors[0].calibration.type, "spherical")
         _, loaded = reload(doc)
         self.assertEqual(loaded.sensors[0].type, "spherical")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(alphashape.ValueError):
             chunk.sensors[0].type = "pinhole"
 
     def test_assignment_updates_the_handle_in_hand(self):
