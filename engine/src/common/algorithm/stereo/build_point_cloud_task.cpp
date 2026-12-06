@@ -12,6 +12,7 @@
 
 #include "common/algorithm/stereo/build_point_cloud_task.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -24,6 +25,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/point_cloud/sampling.hpp"
 #include "common/algorithm/stereo/fusion.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/frame.hpp"
@@ -48,6 +50,12 @@ void BuildPointCloudTask::declare_params(Params& params) const {
                     "Store a per-point confidence derived from the depth-map support."});
     params.declare({"min_confidence", ParamType::Float, 0.0,
                     "Keep only depth samples whose confidence is at least this value."});
+    params.declare({"uniform_sampling", ParamType::Bool, false,
+                    "Thin the fused cloud to one point per cell of points_spacing (the point "
+                    "nearest the cell centre is kept)."});
+    params.declare({"points_spacing", ParamType::Float, 0.0,
+                    "Cell edge for uniform_sampling in chunk units. 0 = automatic (the median "
+                    "distance to the 6th nearest neighbour)."});
     params.declare({"label", ParamType::String, std::string{},
                     "Label for the new point-cloud asset. Empty selects \"Point Cloud <n>\". "
                     "Each run creates a new asset."});
@@ -62,6 +70,11 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
     const bool point_colors = params.get_bool("point_colors");
     const bool point_confidence = params.get_bool("point_confidence");
     const double min_confidence = params.get_float("min_confidence");
+    const bool uniform_sampling = params.get_bool("uniform_sampling");
+    const double points_spacing = params.get_float("points_spacing");
+    if (!std::isfinite(points_spacing) || points_spacing < 0.0) {
+        throw ValueError("BuildPointCloud: points_spacing must be 0 (automatic) or positive");
+    }
 
     progress.update("validate", 0.0);
     Chunk* chunk = document.active_chunk();
@@ -162,6 +175,13 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
     options.min_confidence = static_cast<float>(min_confidence);
     PointCloud cloud = stereo::fuse_depth_maps(inputs, options);
     progress.update("fuse", 1.0);
+    if (uniform_sampling && !cloud.points.empty()) {
+        const double spacing =
+            points_spacing > 0.0 ? points_spacing : cloud::estimate_spacing(cloud);
+        if (spacing > 0.0) {
+            cloud::uniform_sample(cloud, spacing);
+        }
+    }
 
     // -- commit atomically ---------------------------------------------------
     progress.update("finalize", 0.0);

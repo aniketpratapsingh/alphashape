@@ -38,6 +38,7 @@
 #include "common/algorithm/photos/convert_images_task.hpp"
 #include "common/algorithm/photos/reduce_overlap_task.hpp"
 #include "common/algorithm/point_cloud/clean_tiepoints_task.hpp"
+#include "common/algorithm/point_cloud/filter_task.hpp"
 #include "common/algorithm/point_cloud/filter_tiepoints_task.hpp"
 #include "common/algorithm/point_cloud/thin_tiepoints_task.hpp"
 #include "common/algorithm/reference/align_from_reference_task.hpp"
@@ -84,6 +85,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<CleanTiePointsTask>());
     registry.register_task(std::make_shared<ThinTiePointsTask>());
     registry.register_task(std::make_shared<FilterTiePointsTask>());
+    registry.register_task(std::make_shared<FilterPointCloudTask>());
     registry.register_task(std::make_shared<UpdateTransformTask>());
     registry.register_task(std::make_shared<BuildDepthMapsTask>());
     registry.register_task(std::make_shared<BuildPointCloudTask>());
