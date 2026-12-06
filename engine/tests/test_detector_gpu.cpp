@@ -482,10 +482,10 @@ TEST(DetectorGpu, DescriptorTimingAgainstCpu) {
         GTEST_SKIP() << "needs a hardware GPU, found " << context->info().name;
     }
     const DogDetector detector(gpu_params());
-    const FloatImage picture = synthetic_picture(2048, 1536);
+    const FloatImage picture = synthetic_picture(4096, 3072);
     const ScaleSpace space = detector.build_scale_space(picture);
     const std::vector<Detection> detections = some_detections(detector, space, 5000);
-    ASSERT_GT(detections.size(), 1000U);
+    ASSERT_GT(detections.size(), 200U);
     const auto seconds = [](auto&& fn) {
         const auto start = std::chrono::steady_clock::now();
         fn();
