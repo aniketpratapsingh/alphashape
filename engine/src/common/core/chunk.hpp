@@ -221,6 +221,19 @@ std::uint64_t depth_map_fingerprint_fold_string(std::uint64_t h, const std::stri
 /// itself (the task folds in a chunk's camera geometry before the per-map part).
 std::uint64_t depth_map_fingerprint_seed();
 
+/// Bookkeeping stored in a depth-map set's `meta` (keys "depth/revision",
+/// "depth/camera_count", "depth/params_hash", "depth/created"), so it rides the
+/// existing per-asset metadata in the project file. A set saved before this
+/// existed has none of the keys: `stamped` is false, `revision` and
+/// `params_hash` are 0 and `camera_count` falls back to the number of maps.
+struct DepthMapSetInfo {
+    bool stamped = false;
+    std::int64_t revision = 0;      ///< 1 on creation, +1 each time the set is replaced
+    std::int64_t camera_count = 0;  ///< cameras that have a map in the set
+    std::uint64_t params_hash = 0;  ///< FNV-1a over the run's depth parameters; 0 = unknown
+    std::string created;            ///< UTC, ISO 8601, e.g. 2026-12-06T10:15:00Z
+};
+
 // PointCloud and Mesh are declared in `alphashape_model` (model/mesh/) and
 // included above, so the meshing library can consume geometry without
 // depending on common/. Their container slots on Chunk are below.
@@ -610,5 +623,16 @@ private:
     std::optional<CRS> marker_crs_;
     std::optional<CRS> world_crs_;
 };
+
+/// Read a depth-map set's bookkeeping out of its meta (see DepthMapSetInfo).
+DepthMapSetInfo depth_map_set_info(const DepthMapsAsset& set);
+
+/// Write a set's bookkeeping into its meta. `revision` is 1 for a new set and
+/// previous+1 for a replaced one; `created` is kept when non-empty, else now.
+void stamp_depth_map_set(DepthMapsAsset& set, std::int64_t revision,
+                         std::uint64_t params_hash, const std::string& created = {});
+
+/// The current UTC time as "YYYY-MM-DDTHH:MM:SSZ".
+std::string utc_timestamp_now();
 
 }  // namespace alphashape

@@ -1,8 +1,10 @@
 #include "common/core/chunk.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <utility>
@@ -671,6 +673,110 @@ bool Chunk::remove_mask(std::int32_t camera_id) {
     }
     masks_.erase(it);
     return true;
+}
+
+namespace {
+
+constexpr const char* kSetRevisionKey = "depth/revision";
+constexpr const char* kSetCamerasKey = "depth/camera_count";
+constexpr const char* kSetParamsKey = "depth/params_hash";
+constexpr const char* kSetCreatedKey = "depth/created";
+
+bool parse_decimal(const std::string& text, std::int64_t& out) {
+    if (text.empty() || text.size() > 18) {
+        return false;
+    }
+    std::int64_t value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9') {
+            return false;
+        }
+        value = value * 10 + (c - '0');
+    }
+    out = value;
+    return true;
+}
+
+bool parse_hex64(const std::string& text, std::uint64_t& out) {
+    if (text.empty() || text.size() > 16) {
+        return false;
+    }
+    std::uint64_t value = 0;
+    for (const char c : text) {
+        std::uint64_t digit = 0;
+        if (c >= '0' && c <= '9') {
+            digit = static_cast<std::uint64_t>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            digit = static_cast<std::uint64_t>(c - 'a' + 10);
+        } else {
+            return false;
+        }
+        value = (value << 4U) | digit;
+    }
+    out = value;
+    return true;
+}
+
+}  // namespace
+
+std::string utc_timestamp_now() {
+    const std::int64_t seconds = std::chrono::duration_cast<std::chrono::seconds>(
+                                     std::chrono::system_clock::now().time_since_epoch())
+                                     .count();
+    // Civil-from-days (Hinnant), so no gmtime / gmtime_s portability split.
+    const std::int64_t days = seconds / 86400 - (seconds % 86400 < 0 ? 1 : 0);
+    const std::int64_t rest = seconds - days * 86400;
+    const std::int64_t z = days + 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const std::int64_t doe = z - era * 146097;
+    const std::int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const std::int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const std::int64_t mp = (5 * doy + 2) / 153;
+    const std::int64_t day = doy - (153 * mp + 2) / 5 + 1;
+    const std::int64_t month = mp < 10 ? mp + 3 : mp - 9;
+    const std::int64_t year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+    char buffer[96];
+    std::snprintf(buffer, sizeof buffer, "%04lld-%02lld-%02lldT%02lld:%02lld:%02lldZ",
+                  static_cast<long long>(year), static_cast<long long>(month),
+                  static_cast<long long>(day), static_cast<long long>(rest / 3600),
+                  static_cast<long long>(rest % 3600 / 60), static_cast<long long>(rest % 60));
+    return buffer;
+}
+
+DepthMapSetInfo depth_map_set_info(const DepthMapsAsset& set) {
+    DepthMapSetInfo info;
+    info.camera_count = set.data != nullptr ? static_cast<std::int64_t>(set.data->size()) : 0;
+    if (const std::string* v = set.meta.find(kSetRevisionKey)) {
+        info.stamped = parse_decimal(*v, info.revision);
+    }
+    if (const std::string* v = set.meta.find(kSetCamerasKey)) {
+        std::int64_t count = 0;
+        if (parse_decimal(*v, count)) {
+            info.camera_count = count;
+        }
+    }
+    if (const std::string* v = set.meta.find(kSetParamsKey)) {
+        std::uint64_t hash = 0;
+        if (parse_hex64(*v, hash)) {
+            info.params_hash = hash;
+        }
+    }
+    if (const std::string* v = set.meta.find(kSetCreatedKey)) {
+        info.created = *v;
+    }
+    return info;
+}
+
+void stamp_depth_map_set(DepthMapsAsset& set, std::int64_t revision,
+                         std::uint64_t params_hash, const std::string& created) {
+    char hash_text[17];
+    std::snprintf(hash_text, sizeof hash_text, "%016llx",
+                  static_cast<unsigned long long>(params_hash));
+    set.meta.set(kSetRevisionKey, std::to_string(revision));
+    set.meta.set(kSetCamerasKey,
+                 std::to_string(set.data != nullptr ? set.data->size() : std::size_t{0}));
+    set.meta.set(kSetParamsKey, hash_text);
+    set.meta.set(kSetCreatedKey, created.empty() ? utc_timestamp_now() : created);
 }
 
 }  // namespace alphashape
