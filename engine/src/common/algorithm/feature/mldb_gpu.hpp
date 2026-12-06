@@ -34,6 +34,4 @@ std::vector<Descriptor> describe_device(const ScaleSpace& space,
 /// is absorbed by the fallback and counted by gpu::failure_count().
 void mldb_gpu_force_failure(bool value);
 
-std::vector<std::uint32_t> mldb_gpu_debug_words();
-
 }  // namespace alphashape

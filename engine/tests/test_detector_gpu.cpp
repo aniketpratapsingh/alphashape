@@ -12,7 +12,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -394,26 +393,6 @@ TEST(DetectorGpu, DescriptorsBitIdenticalToCpu) {
                     if (all_zero) ++zero;
                 }
                 std::fprintf(stderr, "[ MLDB    ] %zu all-zero device descriptors; first pair:\n", zero);
-                {
-                    const std::vector<std::uint32_t> dbg = mldb_gpu_debug_words();
-                    const auto f = [&](std::size_t i) {
-                        float v;
-                        std::memcpy(&v, &dbg[i], sizeof(v));
-                        return static_cast<double>(v);
-                    };
-                    std::fprintf(stderr, "DBG means:");
-                    for (std::size_t k = 0; k < 98; ++k) std::fprintf(stderr, " %.6g", f(k));
-                    std::fprintf(stderr, "\nDBG patch:");
-                    for (std::size_t k = 0; k < 24; ++k) std::fprintf(stderr, " %.6g", f(100 + k));
-                    std::fprintf(stderr, "\nDBG du:");
-                    for (std::size_t k = 0; k < 24; ++k) std::fprintf(stderr, " %.6g", f(130 + k));
-                    std::fprintf(stderr, "\nDBG dv:");
-                    for (std::size_t k = 0; k < 24; ++k) std::fprintf(stderr, " %.6g", f(160 + k));
-                    std::fprintf(stderr, "\nDBG t0 rcp64 kp:");
-                    std::fprintf(stderr, " %.6g %.6g", f(190), f(191));
-                    for (std::size_t k = 192; k < 198; ++k) std::fprintf(stderr, " %.6g", f(k));
-                    std::fprintf(stderr, "\n");
-                }
                 for (const Descriptor* d : {&cpu[0], &device[0]}) {
                     for (const std::uint8_t byte : d->bytes) std::fprintf(stderr, "%02x", byte);
                     std::fprintf(stderr, "\n");

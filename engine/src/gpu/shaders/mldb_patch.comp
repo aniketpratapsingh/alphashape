@@ -146,10 +146,11 @@ float patch_mean(int ch) {
 
 // Cell-pair ordering of the host: for a = 0.., for b = a + 1..
 void pair_of(int cells, int p, out int a, out int b) {
+    int count = cells * cells;  // the grid has cells x cells cells
     a = 0;
     b = 1;
-    for (int k = 0; k < 4; ++k) {
-        int remaining = cells - 1 - k;
+    for (int k = 0; k < 16; ++k) {
+        int remaining = count - 1 - k;
         if (remaining <= 0) {
             break;
         }
@@ -264,27 +265,6 @@ void main() {
     }
     memoryBarrierShared();
     barrier();
-
-    // DEBUG (temporary): dump the first keypoint's intermediates past the output.
-    if (pc.first == 0u && local_kp == 0u && lane == 0) {
-        uint o = pc.out_slots * 16u;
-        for (int k = 0; k < TASKS; ++k) {
-            words[o + uint(k)] = floatBitsToUint(means[k]);
-        }
-        for (int k = 0; k < 24; ++k) {
-            words[o + 100u + uint(k)] = floatBitsToUint(chan[k]);
-            words[o + 130u + uint(k)] = floatBitsToUint(chan[PATCH + k]);
-            words[o + 160u + uint(k)] = floatBitsToUint(chan[2 * PATCH + k]);
-        }
-        words[o + 190u] = floatBitsToUint(table_value(0));
-        words[o + 191u] = floatBitsToUint(table_value(25));
-        words[o + 192u] = aux[28];
-        words[o + 193u] = aux[29];
-        words[o + 194u] = aux[30];
-        words[o + 195u] = aux[31];
-        words[o + 196u] = aux[32];
-        words[o + 197u] = aux[33];
-    }
 
     // Phase 4: bytes. Lane l builds bytes l and l + 32 (63 bytes in all).
     for (int bi = lane; bi < 64; bi += 32) {
