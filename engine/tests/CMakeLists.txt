@@ -81,6 +81,7 @@ add_executable(alphashape_tests
     test_matcher_gpu.cpp
     test_decimate.cpp
     test_mesh_smoothing.cpp
+    test_point_normals.cpp
     test_point_cloud_sampling.cpp
     test_build_model.cpp
     test_export.cpp
