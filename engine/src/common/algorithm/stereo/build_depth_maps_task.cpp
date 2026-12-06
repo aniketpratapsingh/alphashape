@@ -48,6 +48,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <memory>
@@ -91,6 +92,16 @@ constexpr std::int64_t kMaxRepairArea = 1000000;
 /// It is how a later run recognises the set to merge into (further cancels) or
 /// to replace (on success) instead of appending yet another set. Persisted with
 /// the asset's <meta>, so it survives a save/load.
+/// FNV-1a, 64 bit, over the bytes of `text`.
+std::uint64_t fnv1a64(const std::string& text) {
+    std::uint64_t h = 14695981039346656037ULL;
+    for (const char c : text) {
+        h ^= static_cast<std::uint8_t>(c);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 constexpr const char* kPartialStatusKey = "status";
 constexpr const char* kPartialStatusValue = "partial";
 
@@ -239,7 +250,13 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
                     "map from before a re-alignment is rebuilt rather than reused."});
     params.declare({"label", ParamType::String, std::string{},
                     "Label for the new depth-map set. Empty selects \"Depth Maps <n>\". Each "
-                    "run creates a new set."});
+                    "run creates a new set unless replace_active is on."});
+    // Off by default: today's behaviour is one new set per run, so "try
+    // downscale 4, then rebuild at 2" keeps the first set.
+    params.declare({"replace_active", ParamType::Bool, false,
+                    "Overwrite the active depth-map set in place (its revision is bumped) "
+                    "instead of adding a new set. With no active set a new one is added. "
+                    "Other sets are never touched."});
 
     // Coarse-to-fine search (WP-17.14). Automatic is the default because it is
     // what makes the stage faster: the coarse levels decide the basin at a
@@ -365,6 +382,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     const std::string filter_mode_text = params.get_string("filter_mode");
     const std::int64_t max_neighbors = params.get_int("max_neighbors");
     const bool reuse_depth = params.get_bool("reuse_depth");
+    const bool replace_active = params.get_bool("replace_active");
     const std::int64_t pyramid_levels_value = params.get_int("pyramid_levels");
     const std::int64_t pyramid_min_size = params.get_int("pyramid_min_size");
     const std::string cost_type_text = params.get_string("cost_type");
@@ -1175,6 +1193,45 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     Chunk staged = std::move(*chunk);
     std::string written_label;
     DepthMapsAsset* set = find_asset(staged.depth_map_sets(), partial_id);
+    DepthMapsAsset* active_set =
+        find_asset(staged.depth_map_sets(), staged.active_depth_maps_id());
+    // Bookkeeping carried over when a set is completed or replaced in place.
+    const DepthMapsAsset* revised = set != nullptr ? set : active_set;
+    const DepthMapSetInfo previous_info =
+        revised != nullptr ? depth_map_set_info(*revised) : DepthMapSetInfo{};
+    const std::int64_t previous_revision = previous_info.revision;
+    const std::string previous_created = previous_info.created;
+    // FNV-1a over the parameters that shape the maps (not reuse_depth, label or
+    // replace_active, which do not).
+    std::string params_text;
+    {
+        const auto add = [&](const char* key, const std::string& value) {
+            params_text += key;
+            params_text += '=';
+            params_text += value;
+            params_text += ';';
+        };
+        const auto number = [](double v) {
+            char buffer[40];
+            std::snprintf(buffer, sizeof buffer, "%.17g", v);
+            return std::string(buffer);
+        };
+        add("downscale", std::to_string(downscale));
+        add("filter_mode", filter_mode_text);
+        add("max_neighbors", std::to_string(max_neighbors));
+        add("pyramid_levels", std::to_string(pyramid_levels_value));
+        add("pyramid_min_size", std::to_string(pyramid_min_size));
+        add("cost_type", cost_type_text);
+        add("max_cost", number(max_cost_value));
+        add("repair_holes", repair_holes ? "1" : "0");
+        add("repair_max_area", std::to_string(repair_max_area));
+        add("best_k", std::to_string(best_k_value));
+        add("cost_margin", number(cost_margin_value));
+        add("min_texture_stddev", number(min_texture_stddev_value));
+        add("apply_masks", apply_masks ? "1" : "0");
+        add("filter_mask", filter_mask ? "1" : "0");
+    }
+    const std::uint64_t params_hash = fnv1a64(params_text);
     if (set != nullptr) {
         // This run RESUMED from a partial set a cancelled run left behind. A
         // successful run completes that set rather than adding a second one
@@ -1190,11 +1247,23 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                            [](const auto& item) { return item.first == kPartialStatusKey; }),
             set->meta.items.end());
         staged.set_active_depth_maps_id(set->id);
+        stamp_depth_map_set(*set, previous_revision + 1, params_hash, previous_created);
+    } else if (replace_active && active_set != nullptr) {
+        // replace_active: overwrite the active set in place. Its id and (unless
+        // a label is given) its name stay, its revision moves on, and every
+        // other set is untouched.
+        active_set->data = std::make_shared<std::vector<DepthMap>>(std::move(filtered));
+        if (!params.get_string("label").empty()) {
+            active_set->label = params.get_string("label");
+        }
+        stamp_depth_map_set(*active_set, previous_revision + 1, params_hash, previous_created);
+        set = active_set;
     } else {
         // No partial set to complete: append a NEW depth-map set; earlier sets
         // are kept.
         DepthMapsAsset& added = staged.add_depth_maps(params.get_string("label"));
         *added.data = std::move(filtered);
+        stamp_depth_map_set(added, 1, params_hash);
         set = &added;
     }
     written_label = set->label;

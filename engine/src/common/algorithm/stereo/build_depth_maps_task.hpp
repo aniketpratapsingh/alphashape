@@ -45,6 +45,13 @@
 // because each was derived from maps that are no longer the active ones; a
 // cancellation leaves them alone. Cameras left without a neighbourhood simply
 // have no map. `label` names the new set.
+//
+// Sets. Every committed set carries bookkeeping in its meta (DepthMapSetInfo in
+// chunk.hpp): revision, camera count, a parameter hash (FNV-1a) and a creation
+// time. `replace_active` (default off) overwrites the active set in place and
+// bumps its revision instead of adding one; other sets are never touched.
+// BuildPointCloud and BuildModel read the active set. A set without the
+// bookkeeping (a project saved before it existed) loads as is.
 
 #include <cstdint>
 
