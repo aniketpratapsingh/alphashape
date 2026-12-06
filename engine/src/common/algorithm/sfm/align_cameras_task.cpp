@@ -56,10 +56,12 @@ namespace {
 constexpr double kMinReferencedFraction = 0.8;
 
 /// A by-reference start is accepted when the aligned block's centres stay within
-/// this fraction of the references' own extent (RMS radius about their mean)
-/// at the median. A start from a nadir guess with the wrong yaw, or from a bad
-/// GNSS set, ends far from it.
-constexpr double kMaxMedianCentreErrorFraction = 0.25;
+/// this fraction of the references' own extent (RMS radius about their mean),
+/// measured as the RMS distance between solved centre and reference. The seed
+/// frame is metric, so a sound solution stays close to it. A start from a nadir
+/// guess on a block that is not nadir, or from a bad GNSS set, can converge to
+/// a low-residual but displaced solution; this rejects it.
+constexpr double kMaxCentreRmsFraction = 0.1;
 
 /// The camera a `cameras` entry names: a label first, else a numeric id.
 const Camera& resolve_camera(const Chunk& chunk, const std::string& text) {
@@ -117,9 +119,12 @@ bool matches_references(const sfm::BuilderInput& input, const sfm::BuilderResult
     if (!(extent > 0.0)) {
         return true;  // coincident references carry no geometry to check against
     }
-    std::sort(errors.begin(), errors.end());
-    const double median = errors[errors.size() / 2];
-    return median <= kMaxMedianCentreErrorFraction * extent;
+    double sum2 = 0.0;
+    for (const double e : errors) {
+        sum2 += e * e;
+    }
+    const double rms = std::sqrt(sum2 / static_cast<double>(errors.size()));
+    return rms <= kMaxCentreRmsFraction * extent;
 }
 
 /// The 4x4 [R t; 0 1] form of an absolute pose (X_cam = R X_world + t).
@@ -213,23 +218,29 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
         return selected_ids.count(id) != 0 ||
                (camera != camera_by_id.end() && camera->second->enabled);
     };
-    // Matches and tracks restricted to the cameras in the solve. Track order and
-    // count are preserved (a track that loses observations stays, so result
-    // indices still line up with the chunk's tracks).
+    // Matches and tracks restricted to the cameras in the solve. A track left
+    // with fewer than two views is dropped from the solve; subset_track_index
+    // maps the remaining ones back to the chunk's tracks.
     std::vector<PairMatches> subset_matches;
     std::vector<Track> subset_tracks;
+    std::vector<std::size_t> subset_track_index;  ///< subset track -> chunk track
     if (subset) {
         for (const PairMatches& pair : tie_points.matches) {
             if (in_solve(pair.camera_a) && in_solve(pair.camera_b)) {
                 subset_matches.push_back(pair);
             }
         }
-        subset_tracks = tie_points.tracks;
-        for (Track& track : subset_tracks) {
+        for (std::size_t t = 0; t < tie_points.tracks.size(); ++t) {
+            Track track = tie_points.tracks[t];
             track.observations.erase(
                 std::remove_if(track.observations.begin(), track.observations.end(),
                                [&](const Observation& o) { return !in_solve(o.camera_id); }),
                 track.observations.end());
+            if (track.observations.size() < 2) {
+                continue;  // the builder rejects a track with fewer than two views
+            }
+            subset_tracks.push_back(std::move(track));
+            subset_track_index.push_back(t);
         }
     }
     const std::vector<PairMatches>& solve_matches = subset ? subset_matches : tie_points.matches;
@@ -461,13 +472,20 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     }
 
     std::vector<Track> new_tracks = tie_points.tracks;
-    for (std::size_t t = 0; t < new_tracks.size(); ++t) {
-        if (subset && solve_tracks[t].observations.size() < 2) {
-            continue;  // the solve saw (almost) none of this track: keep its point
+    if (subset) {
+        // Only the tracks the solve saw (two or more views among its cameras) get
+        // a new point; the rest keep theirs.
+        for (std::size_t i = 0; i < subset_track_index.size(); ++i) {
+            Track& track = new_tracks[subset_track_index[i]];
+            track.point = result.points[i];
+            track.covariance.reset();
         }
-        new_tracks[t].point = result.points[t];
-        // A re-triangulated point invalidates the covariance of the old one.
-        new_tracks[t].covariance.reset();
+    } else {
+        for (std::size_t t = 0; t < new_tracks.size(); ++t) {
+            new_tracks[t].point = result.points[t];
+            // A re-triangulated point invalidates the covariance of the old one.
+            new_tracks[t].covariance.reset();
+        }
     }
 
     // The chunk region: ours. Fitted to the triangulated points; fewer than

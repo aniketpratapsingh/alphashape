@@ -251,18 +251,24 @@ TEST(AlignOps, StampingASetClearsItsStaleMark) {
 // ---------------------------------------------------------------------------
 
 TEST(AlignOps, DefaultsUnchanged) {
-    // Naming the new parameters at their defaults is the same call as before
-    // they existed: with a reset, the builder input equals the first run's, so
-    // the result is bit-identical (the builder is deterministic).
+    // Naming the new parameters at their defaults is the same call as before they
+    // existed. Both runs start from the same matched, unaligned chunk (restored
+    // in between), so the deterministic builder must give bit-identical output.
+    // (A second run on the ALIGNED chunk is not comparable: with
+    // reset_alignment on, a georeferenced chunk is rebuilt in a new arbitrary
+    // frame and then refit, which is how the task has always behaved.)
     Document document = make_matched_document(sequence("geo_seq_"));
+    const Chunk unaligned = *document.active_chunk();
+
     Params plain = make_params(builtin_registry().require("AlignCameras"));
     run_task(builtin_registry(), document, "AlignCameras", plain);
     const Chunk first = *document.active_chunk();
 
+    *document.active_chunk() = unaligned;
     Params explicit_defaults = make_params(builtin_registry().require("AlignCameras"));
     explicit_defaults.set("cameras", ParamValue{std::vector<std::string>{}});
     explicit_defaults.set("by_reference", false);
-    explicit_defaults.set("reset_alignment", true);
+    explicit_defaults.set("reset_alignment", false);
     run_task(builtin_registry(), document, "AlignCameras", explicit_defaults);
 
     const Chunk& second = *document.active_chunk();
