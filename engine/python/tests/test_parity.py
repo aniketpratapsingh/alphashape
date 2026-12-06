@@ -259,7 +259,7 @@ def _prepared_document(task):
                 # ExportModel needs a mesh, ExportPointCloud only the cloud.
                 doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
                              face_count_custom=2000)
-            if task in ("SmoothModel", "DecimateModel"):
+            if task in ("SmoothModel", "DecimateModel", "CalculatePointNormals"):
                 doc.run_task(task)
             if task in ("BuildUV", "BuildTexture"):
                 # BuildTexture needs a UV layout, so BuildUV runs first.
