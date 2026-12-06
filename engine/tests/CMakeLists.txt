@@ -29,6 +29,9 @@ add_executable(alphashape_tests
     test_descriptor_tree.cpp
     test_preselection.cpp
     test_tracks.cpp
+    test_match_graph.cpp
+    test_reduce_overlap.cpp
+    test_render_images.cpp
     test_match_photos.cpp
     test_match_verification.cpp
     test_absolute_pose.cpp

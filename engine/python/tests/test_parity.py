@@ -226,15 +226,21 @@ def _prepared_document(task):
         return doc, chunk
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ExportPointCloud",
-                "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic"):
+                "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
+                "ReduceOverlap", "RenderImages"):
         doc, chunk = make_document_with_images(*SCENE)
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
         doc.run_task("AlignCameras")
         if task == "OptimizeCameras":
             doc.run_task("OptimizeCameras")
+        elif task == "ReduceOverlap":
+            # Needs the tracks MatchPhotos built; the cameras it may disable
+            # are the ones AlignCameras enabled.
+            doc.run_task(task)
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ExportPointCloud",
-                      "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic"):
+                      "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
+                      "RenderImages"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -242,9 +248,10 @@ def _prepared_document(task):
             # which starves the small BuildModel volume used below.
             doc.run_task("BuildDepthMaps", filter_mode="mild")
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
-                        "ExportModel", "ExportPointCloud"):
+                        "ExportModel", "ExportPointCloud", "RenderImages"):
                 doc.run_task("BuildPointCloud")
-            if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel"):
+            if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
+                        "RenderImages"):
                 # Small volume + face target keep the parity run quick;
                 # ExportModel needs a mesh, ExportPointCloud only the cloud.
                 doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
@@ -266,6 +273,11 @@ def _prepared_document(task):
                 # The export tasks need a real destination path.
                 with tempfile.TemporaryDirectory() as tmp:
                     doc.run_task(task, path=os.path.join(tmp, "export.ply"))
+            if task == "RenderImages":
+                # Needs a destination directory; the renders are discarded.
+                with tempfile.TemporaryDirectory() as tmp:
+                    doc.run_task(task, path=os.path.join(tmp, "renders"),
+                                 resolution=0.5)
             if task in ("ExportDem", "ExportOrthomosaic"):
                 with tempfile.TemporaryDirectory() as tmp:
                     doc.run_task(task, path=os.path.join(tmp, "export.tif"))

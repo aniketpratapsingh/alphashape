@@ -3848,6 +3848,29 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("convertImages", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ConvertImages", std::move(kwargs));
         })
+        // Disable redundant cameras. `overlap` is the public spelling of the
+        // task's `min_views`; passing both is ambiguous, so it is refused.
+        .def("reduceOverlap", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            if (kwargs.contains("overlap") && kwargs.contains("min_views")) {
+                throw alphashape::ValueError(
+                    "reduceOverlap: pass either overlap or min_views, not both");
+            }
+            if (kwargs.contains("overlap")) {
+                kwargs[py::str("min_views")] = kwargs.attr("pop")(py::str("overlap"));
+            }
+            run_chunk_task(self, "ReduceOverlap", std::move(kwargs));
+        })
+        // Render the model from each camera into image files.
+        .def("renderImages", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "RenderImages", std::move(kwargs));
+        })
         // Reflectance panels (WP-15.13): the same run_task calls. calibrateReflectance
         // raises ValueError when no panel is given.
         .def("locateReflectancePanels", [](py::object self, py::kwargs kwargs) {

@@ -25,6 +25,7 @@
 #include "common/algorithm/match/match_photos_task.hpp"
 #include "common/algorithm/mesh/build_model_task.hpp"
 #include "common/algorithm/mesh/export_tasks.hpp"
+#include "common/algorithm/mesh/render_images_task.hpp"
 #include "common/algorithm/ml/download_models_task.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
@@ -33,6 +34,7 @@
 #include "common/algorithm/photos/calibrate_reflectance_task.hpp"
 #include "common/algorithm/photos/locate_panels_task.hpp"
 #include "common/algorithm/photos/convert_images_task.hpp"
+#include "common/algorithm/photos/reduce_overlap_task.hpp"
 #include "common/algorithm/reference/align_from_reference_task.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
 #include "common/algorithm/reference/export_markers_task.hpp"
@@ -72,6 +74,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<ConvertImagesTask>());
     registry.register_task(std::make_shared<LocateReflectancePanelsTask>());
     registry.register_task(std::make_shared<CalibrateReflectanceTask>());
+    registry.register_task(std::make_shared<ReduceOverlapTask>());
     registry.register_task(std::make_shared<UpdateTransformTask>());
     registry.register_task(std::make_shared<BuildDepthMapsTask>());
     registry.register_task(std::make_shared<BuildPointCloudTask>());
@@ -83,6 +86,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<BuildOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportModelTask>());
+    registry.register_task(std::make_shared<RenderImagesTask>());
     registry.register_task(std::make_shared<ExportPointCloudTask>());
     registry.register_task(std::make_shared<DuplicateChunkTask>());
     registry.register_task(std::make_shared<MergeChunksTask>());
