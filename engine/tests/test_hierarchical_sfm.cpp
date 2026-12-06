@@ -501,10 +501,10 @@ TEST(HierarchicalComponents, DefaultAlignCamerasMatchesTheIncrementalBuilder) {
     for (std::size_t c = 0; c < chunk.cameras().size(); ++c) {
         ASSERT_TRUE(direct.poses[c].has_value());
         EXPECT_TRUE(chunk.cameras()[c].enabled);
-        EXPECT_TRUE(chunk.cameras()[c].pose.block<3, 3>(0, 0) == direct.poses[c]->R)
-            << "camera " << c;
-        EXPECT_TRUE(chunk.cameras()[c].pose.block<3, 1>(0, 3) == direct.poses[c]->t)
-            << "camera " << c;
+        const Eigen::Matrix3d R = chunk.cameras()[c].pose.block<3, 3>(0, 0);
+        const Eigen::Vector3d t = chunk.cameras()[c].pose.block<3, 1>(0, 3);
+        EXPECT_TRUE(R == direct.poses[c]->R) << "camera " << c;
+        EXPECT_TRUE(t == direct.poses[c]->t) << "camera " << c;
     }
 }
 
