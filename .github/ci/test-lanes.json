@@ -20,6 +20,7 @@
     { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
     { "name": "point-normals-perf", "tests": ["PointNormals.PerfThreeHundredThousand"] },
     { "name": "point-cloud-sampling-perf", "tests": ["Sampling.PerfFiveMillionPoints"] },
+    { "name": "cloud-merge", "tests": ["Merge.PerfTwoFiveMillion", "BuildCloudFromCameras.ProducesPoints"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
 }

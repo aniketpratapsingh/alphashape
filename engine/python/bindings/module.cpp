@@ -4374,6 +4374,39 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "FilterPointCloud", std::move(kwargs));
         })
+        // Asset actions: each adds new assets and leaves the originals untouched.
+        .def("mergeAssets", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "MergeAssets", std::move(kwargs));
+        })
+        .def("splitPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "SplitPointCloud", std::move(kwargs));
+        })
+        .def("duplicateAsset", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "DuplicateAsset", std::move(kwargs));
+        })
+        // Triangulated tie points as a point-cloud asset, and the one-step dense
+        // cloud for chunks with imported or aligned camera poses.
+        .def("buildTiePoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "BuildTiePoints", std::move(kwargs));
+        })
+        .def("buildPointCloudFromCameras", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "BuildPointCloudFromCameras", std::move(kwargs));
+        })
 #if defined(ALPHASHAPE_USE_PROJ)
         // Convert the camera/marker reference positions into another CRS
         // (WP-12.7). `target` is an EPSG code; `kind` is "cameras", "markers"
