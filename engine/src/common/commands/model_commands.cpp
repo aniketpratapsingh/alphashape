@@ -757,6 +757,57 @@ private:
     ChunkPoseState previous_;
 };
 
+/// Replace the active model's mesh, keeping the previous mesh for revert.
+class SetModelMeshCommand : public StagedMutation {
+public:
+    SetModelMeshCommand(std::int32_t chunk_id, Mesh after, std::string label)
+        : chunk_id_(chunk_id), after_(std::move(after)), label_(std::move(label)) {}
+
+    std::string name() const override { return label_; }
+
+    std::size_t retained_bytes() const override {
+        return mesh_bytes(after_) + mesh_bytes(previous_);
+    }
+
+protected:
+    void validate(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        if (chunk.model().empty()) {
+            throw ValueError("set model mesh: chunk " + std::to_string(chunk_id_) +
+                             " has no model");
+        }
+        if (after_.empty()) {
+            throw ValueError("set model mesh: the replacement mesh is empty");
+        }
+    }
+
+    void stage(Document& document) override {
+        previous_ = require_chunk(document, chunk_id_).model();
+    }
+
+    void commit(Document& document) override {
+        require_chunk(document, chunk_id_).model() = after_;
+    }
+
+    void restore(Document& document) override {
+        require_chunk(document, chunk_id_).model() = previous_;
+    }
+
+private:
+    static std::size_t mesh_bytes(const Mesh& mesh) {
+        return mesh.vertices.size() * sizeof(Eigen::Vector3d) +
+               mesh.faces.size() * sizeof(Eigen::Vector3i) +
+               mesh.uv_faces.size() * sizeof(Eigen::Vector3i) +
+               mesh.uvs.size() * sizeof(Eigen::Vector2f) + mesh.colours.size() +
+               mesh.confidence.size() * sizeof(float);
+    }
+
+    std::int32_t chunk_id_;
+    Mesh after_;
+    std::string label_;
+    Mesh previous_;
+};
+
 /// Set one meta property, restoring the previous value (or absence) on revert.
 class SetChunkMetaCommand : public StagedMutation {
 public:
@@ -3838,6 +3889,11 @@ std::unique_ptr<AbstractCommand> make_set_chunk_pose_state_command(
     std::int32_t chunk_id, ChunkPoseState after, std::string label) {
     return std::make_unique<SetChunkPoseStateCommand>(chunk_id, std::move(after),
                                                       std::move(label));
+}
+
+std::unique_ptr<AbstractCommand> make_set_model_mesh_command(std::int32_t chunk_id, Mesh after,
+                                                             std::string label) {
+    return std::make_unique<SetModelMeshCommand>(chunk_id, std::move(after), std::move(label));
 }
 
 std::unique_ptr<AbstractCommand> make_set_chunk_meta_command(std::int32_t chunk_id,

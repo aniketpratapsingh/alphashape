@@ -4154,6 +4154,20 @@ void alphashape_python_bind_module(py::module_& m) {
             normalise_mask_cameras(kwargs);
             run_chunk_task(self, "RenderImages", std::move(kwargs));
         })
+        // Smooth / decimate the active model (undoable single-command edits
+        // behind the task; the same run_task call as doc.run_task).
+        .def("smoothModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "SmoothModel", std::move(kwargs));
+        })
+        .def("decimateModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "DecimateModel", std::move(kwargs));
+        })
         // Reflectance panels (WP-15.13): the same run_task calls. calibrateReflectance
         // raises ValueError when no panel is given.
         .def("locateReflectancePanels", [](py::object self, py::kwargs kwargs) {

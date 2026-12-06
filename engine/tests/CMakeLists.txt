@@ -80,6 +80,7 @@ add_executable(alphashape_tests
     test_poisson_gpu.cpp
     test_matcher_gpu.cpp
     test_decimate.cpp
+    test_mesh_smoothing.cpp
     test_build_model.cpp
     test_export.cpp
     test_obj.cpp

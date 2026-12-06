@@ -17,6 +17,7 @@
     { "name": "apriltag-clutter", "tests": ["AprilTag.ClutterSceneHasNoDecodes"] },
     { "name": "mask-pointcloud", "tests": ["Masks.AffectsPointCloud"] },
     { "name": "local-ba", "tests": ["StructureBuilder.LocalBaMatchesGlobalOnSmall"] },
+    { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
 }
