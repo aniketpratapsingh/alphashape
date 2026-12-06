@@ -159,7 +159,10 @@ std::vector<HoleLoop> find_hole_loops(const Mesh& mesh) {
 }
 
 std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
-                        const std::vector<char>* vertex_filter) {
+                        const std::vector<char>* vertex_filter, std::size_t* faces_added) {
+    if (faces_added != nullptr) {
+        *faces_added = 0;
+    }
     if (max_hole_size < 3 || mesh.faces.empty()) {
         return 0;
     }
@@ -169,12 +172,23 @@ std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
     }
     std::unordered_set<std::uint64_t> existing_edges;
     std::set<std::array<int, 3>> face_sets;
-    for (const Eigen::Vector3i& f : mesh.faces) {
+    const bool textured = !mesh.uvs.empty() && mesh.uv_faces.size() == mesh.faces.size();
+    if (!textured && !mesh.uv_faces.empty()) {  // mismatched: cannot be kept in step
+        mesh.uvs.clear();
+        mesh.uv_faces.clear();
+    }
+    // Texture index of a directed edge's origin corner, in the face using it.
+    std::unordered_map<std::uint64_t, int> edge_uv;
+    for (std::size_t fi = 0; fi < mesh.faces.size(); ++fi) {
+        const Eigen::Vector3i& f = mesh.faces[fi];
         if (!valid_face(mesh, f)) {
             continue;
         }
         for (int e = 0; e < 3; ++e) {
             existing_edges.insert(edge_key(f[e], f[(e + 1) % 3]));
+            if (textured) {
+                edge_uv.emplace(directed_key(f[e], f[(e + 1) % 3]), mesh.uv_faces[fi][e]);
+            }
         }
         std::array<int, 3> key{f[0], f[1], f[2]};
         std::sort(key.begin(), key.end());
@@ -185,6 +199,7 @@ std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
     const bool has_confidence = mesh.confidence.size() == mesh.vertices.size();
     std::size_t closed = 0;
     std::vector<Eigen::Vector3i> added;
+    std::vector<Eigen::Vector3i> added_uv;
     for (const HoleLoop& loop : loops) {
         if (loop.size() < 3 || loop.size() > max_hole_size) {
             continue;
@@ -247,6 +262,26 @@ std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
                 patch.emplace_back(polygon[i], polygon[(i + 1) % polygon.size()], hub);
             }
         }
+        if (textured) {
+            std::unordered_map<int, int> corner_uv;
+            Eigen::Vector2d uv_sum = Eigen::Vector2d::Zero();
+            for (std::size_t i = 0; i < loop.size(); ++i) {
+                const auto it = edge_uv.find(directed_key(loop[i], loop[(i + 1) % loop.size()]));
+                const int uv = it != edge_uv.end() ? it->second : 0;
+                corner_uv[loop[i]] = uv;
+                uv_sum += mesh.uvs[static_cast<std::size_t>(uv)].cast<double>();
+            }
+            for (const Eigen::Vector3i& f : patch) {
+                for (int c = 0; c < 3; ++c) {
+                    if (corner_uv.count(f[c]) == 0) {  // the centroid cap vertex
+                        corner_uv[f[c]] = static_cast<int>(mesh.uvs.size());
+                        mesh.uvs.push_back(
+                            (uv_sum / static_cast<double>(loop.size())).cast<float>());
+                    }
+                }
+                added_uv.emplace_back(corner_uv[f[0]], corner_uv[f[1]], corner_uv[f[2]]);
+            }
+        }
         for (const Eigen::Vector3i& f : patch) {
             for (int e = 0; e < 3; ++e) {
                 existing_edges.insert(edge_key(f[e], f[(e + 1) % 3]));
@@ -257,8 +292,12 @@ std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
     }
     if (!added.empty()) {
         mesh.faces.insert(mesh.faces.end(), added.begin(), added.end());
-        mesh.uvs.clear();
-        mesh.uv_faces.clear();
+        if (textured) {
+            mesh.uv_faces.insert(mesh.uv_faces.end(), added_uv.begin(), added_uv.end());
+        }
+        if (faces_added != nullptr) {
+            *faces_added = added.size();
+        }
     }
     return closed;
 }

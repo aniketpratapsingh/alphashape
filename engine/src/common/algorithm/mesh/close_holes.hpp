@@ -14,9 +14,11 @@
 ///
 /// New faces are wound opposite to the boundary edges they attach to, so the
 /// patch is consistently oriented with the surrounding surface. Loops that
-/// touch the same vertex twice (pinched) are left open. Texture coordinates
-/// cannot be extended across a patch, so a mesh that gains faces loses its
-/// uvs / uv_faces.
+/// touch the same vertex twice (pinched) are left open. On a textured mesh each
+/// new face corner takes the texture coordinate its vertex has in the adjacent
+/// original boundary face (a centroid vertex gets the mean of its boundary
+/// corners, appended to `uvs`), so the texture is roughly continued across the
+/// patch; original uv_faces entries are untouched.
 
 #include <cstddef>
 #include <vector>
@@ -39,8 +41,10 @@ std::vector<HoleLoop> find_hole_loops(const Mesh& mesh);
 /// Close every loop with at most `max_hole_size` edges (loops of fewer than 3
 /// edges and the three-edge rim of a lone triangle are skipped). When
 /// `vertex_filter` is given (one flag per vertex), only loops whose vertices
-/// are all flagged are considered. Returns the number of loops closed.
+/// are all flagged are considered. Returns the number of loops closed;
+/// `faces_added`, when given, receives the number of new faces.
 std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
-                        const std::vector<char>* vertex_filter = nullptr);
+                        const std::vector<char>* vertex_filter = nullptr,
+                        std::size_t* faces_added = nullptr);
 
 }  // namespace alphashape

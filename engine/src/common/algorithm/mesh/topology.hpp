@@ -28,13 +28,14 @@ struct FixTopologyReport {
     std::size_t split_vertices = 0;      ///< vertices cloned to separate sheets
     std::size_t flipped_faces = 0;
     std::size_t filled_holes = 0;
+    std::size_t filled_faces = 0;        ///< faces added by the fill
 };
 
 /// Weld vertices, drop degenerate and duplicate faces, split non-manifold
 /// edges into manifold sheets (vertices shared by sheets are cloned), orient
 /// every sheet consistently (closed sheets point outward by signed volume) and
-/// optionally fill the cracks the split opened. A mesh whose faces change loses
-/// no uvs unless faces are added; removed faces take their uv_faces entries
+/// optionally fill the cracks the split opened (new faces get approximate texture
+/// coordinates, see close_holes). Removed faces take their uv_faces entries
 /// with them.
 FixTopologyReport fix_topology(Mesh& mesh, const FixTopologyOptions& options);
 

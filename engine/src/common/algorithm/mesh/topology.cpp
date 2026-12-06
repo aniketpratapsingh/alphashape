@@ -434,7 +434,8 @@ FixTopologyReport fix_topology(Mesh& mesh, const FixTopologyOptions& options) {
     report.split_vertices = split_sheets(mesh, touched);
     report.flipped_faces = orient_faces(mesh);
     if (options.fix_and_fill && report.split_vertices > 0) {
-        report.filled_holes = close_holes(mesh, options.fill_max_hole_size, &touched);
+        report.filled_holes = close_holes(mesh, options.fill_max_hole_size, &touched,
+                                         &report.filled_faces);
     }
     return report;
 }

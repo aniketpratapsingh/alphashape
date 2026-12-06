@@ -155,6 +155,18 @@ void erase_faces(Mesh& mesh, const std::set<std::size_t>& drop) {
     mesh.faces = std::move(kept);
 }
 
+/// Like erase_faces, keeping uv_faces in step.
+void erase_faces_with_uvs(Mesh& mesh, const std::set<std::size_t>& drop) {
+    std::vector<Eigen::Vector3i> uv_faces;
+    for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
+        if (drop.count(f) == 0) {
+            uv_faces.push_back(mesh.uv_faces[f]);
+        }
+    }
+    erase_faces(mesh, drop);
+    mesh.uv_faces = std::move(uv_faces);
+}
+
 /// Faces that use vertex `v`.
 std::set<std::size_t> star_of(const Mesh& mesh, int v) {
     std::set<std::size_t> faces;
@@ -296,6 +308,50 @@ TEST(CloseHoles, Undo) {
     EXPECT_EQ(scene.chunk->model(), punctured);
     stack.redo();
     EXPECT_EQ(scene.chunk->model(), closed);
+}
+
+TEST(CloseHoles, KeepsTextureCoordinates) {
+    Mesh torus = make_torus(24, 12);
+    for (std::size_t v = 0; v < torus.vertices.size(); ++v) {
+        torus.uvs.emplace_back(static_cast<float>(v / 12) / 24.0f,
+                               static_cast<float>(v % 12) / 12.0f);
+    }
+    torus.uv_faces = torus.faces;
+    erase_faces_with_uvs(torus, star_of(torus, 5 * 12 + 3));
+    ASSERT_EQ(torus.uv_faces.size(), torus.faces.size());
+    const Mesh before = torus;
+
+    std::size_t added = 0;
+    EXPECT_EQ(close_holes(torus, 100, nullptr, &added), 1U);
+    EXPECT_EQ(added, 4U);
+    ASSERT_EQ(torus.uv_faces.size(), torus.faces.size());
+    for (std::size_t f = 0; f < before.faces.size(); ++f) {
+        EXPECT_EQ(torus.uv_faces[f], before.uv_faces[f]);
+    }
+    for (const Eigen::Vector3i& uv : torus.uv_faces) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_GE(uv[c], 0);
+            EXPECT_LT(static_cast<std::size_t>(uv[c]), torus.uvs.size());
+        }
+    }
+    // New corners reuse the texture coordinate of their vertex.
+    for (std::size_t f = before.faces.size(); f < torus.faces.size(); ++f) {
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_EQ(torus.uv_faces[f][c], torus.faces[f][c]);
+        }
+    }
+
+    // A long loop gets a cap vertex whose texture coordinate is appended.
+    Mesh sheet = make_sheet(60);
+    for (const Eigen::Vector3d& v : sheet.vertices) {
+        sheet.uvs.emplace_back(static_cast<float>(v.x()) / 60.0f, static_cast<float>(v.y()) / 60.0f);
+    }
+    sheet.uv_faces = sheet.faces;
+    const std::size_t pool = sheet.uvs.size();
+    close_holes(sheet, 1000);
+    ASSERT_EQ(sheet.uv_faces.size(), sheet.faces.size());
+    EXPECT_EQ(sheet.uvs.size(), pool + 1);
+    EXPECT_NEAR(static_cast<double>(sheet.uvs.back().x()), 0.5, 0.05);
 }
 
 TEST(CloseHoles, NeedsAModel) {

@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "common/algorithm/mesh/close_holes.hpp"
 #include "common/commands/model_commands.hpp"
 #include "common/core/chunk.hpp"
@@ -48,6 +49,14 @@ void run_command(Document& document, std::unique_ptr<AbstractCommand> command,
     progress.update(stage, 1.0);
 }
 
+void note_filled(const Mesh& mesh, std::size_t added, const char* task) {
+    if (added > 0 && !mesh.uv_faces.empty()) {
+        log(LogLevel::Info) << task << ": " << added
+                            << " filled faces carry approximate texture until the texture is "
+                               "rebuilt";
+    }
+}
+
 std::size_t checked_hole_size(std::int64_t value, const char* task) {
     if (value < 0 || value > kHoleSizeMax) {
         throw ValueError(std::string(task) + ": max_hole_size must be within 0.." +
@@ -80,7 +89,9 @@ std::unique_ptr<AbstractCommand> make_clean_model_command(const Chunk& chunk,
         remove_small_components(mesh, options.min_component_faces);
     }
     if (options.max_hole_size > 0 && !mesh.faces.empty()) {
-        close_holes(mesh, options.max_hole_size);
+        std::size_t added = 0;
+        close_holes(mesh, options.max_hole_size, nullptr, &added);
+        note_filled(mesh, added, "CleanModel");
     }
     return finish(chunk, std::move(mesh), "CleanModel", "Clean Model");
 }
@@ -88,14 +99,17 @@ std::unique_ptr<AbstractCommand> make_clean_model_command(const Chunk& chunk,
 std::unique_ptr<AbstractCommand> make_close_holes_command(const Chunk& chunk,
                                                           std::size_t max_hole_size) {
     Mesh mesh = copy_model(chunk, "CloseHoles");
-    close_holes(mesh, max_hole_size);
+    std::size_t added = 0;
+    close_holes(mesh, max_hole_size, nullptr, &added);
+    note_filled(mesh, added, "CloseHoles");
     return finish(chunk, std::move(mesh), "CloseHoles", "Close Holes");
 }
 
 std::unique_ptr<AbstractCommand> make_fix_topology_command(const Chunk& chunk,
                                                            const FixTopologyOptions& options) {
     Mesh mesh = copy_model(chunk, "FixTopology");
-    fix_topology(mesh, options);
+    const FixTopologyReport report = fix_topology(mesh, options);
+    note_filled(mesh, report.filled_faces, "FixTopology");
     return finish(chunk, std::move(mesh), "FixTopology", "Fix Topology");
 }
 
