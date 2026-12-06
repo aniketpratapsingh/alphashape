@@ -31,6 +31,10 @@ namespace alphashape {
 struct MldbParams {
     int samples = 24;           ///< samples per side; divisible by 2, 3 and 4
     float patch_radius = 6.0F;  ///< half-width of the patch, in keypoint sigmas (our choice)
+    /// Describe the detection list on the GPU when one is usable (24 samples per
+    /// side only). Off by default; DetectFeatures ties it to the GPU scale-space
+    /// switch (ALPHASHAPE_GPU_DOG=1). A device failure falls back to the host.
+    bool use_gpu = false;
 };
 
 /// Describe one detection using its octave's Gaussian level.

@@ -56,7 +56,8 @@ if(ALPHASHAPE_GPU)
         shaders/poisson_axpy.comp
         shaders/dog_blur.comp
         shaders/dog_diff.comp
-        shaders/hamming_tile.comp)
+        shaders/hamming_tile.comp
+        shaders/mldb_patch.comp)
     set(_spv_files "")
     # Both PatchMatch search kernels are built without the SPIR-V optimiser, on
     # every platform. An optimised module of either one returns different results
@@ -75,7 +76,9 @@ if(ALPHASHAPE_GPU)
     # cannot be made conditional without shipping two modules. The cost of the
     # unoptimised module is real but acceptable -- pm_refine ran the dense fixture
     # in 4.26 s against the CPU's 32.49 s (7.62x) -- and accuracy outranks it.
-    set(_unoptimised_shaders shaders/pm_init.comp shaders/pm_refine.comp)
+    # mldb_patch is held to bit-identical output with the host descriptor, so it too
+    # keeps the module exactly as written.
+    set(_unoptimised_shaders shaders/pm_init.comp shaders/pm_refine.comp shaders/mldb_patch.comp)
     foreach(_shader IN LISTS _shader_sources)
         if(_shader IN_LIST _unoptimised_shaders)
             alphashape_add_shader("${CMAKE_CURRENT_SOURCE_DIR}/${_shader}" NO_OPTIMIZE)
