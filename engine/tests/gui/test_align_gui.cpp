@@ -222,7 +222,7 @@ protected:
 
     Chunk& chunk() { return *app().document().active_chunk(); }
     /// The Tools menu refreshes its actions as it opens.
-    void open_menu() { emit menu("menu.tools")->aboutToShow(); }
+    void open_menu() { Q_EMIT menu("menu.tools")->aboutToShow(); }
 };
 
 }  // namespace
