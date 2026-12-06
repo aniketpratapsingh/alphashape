@@ -47,6 +47,7 @@
 #include "ceres/ceres.h"
 #include "ceres/rotation.h"
 #include "common/algorithm/sfm/covariance.hpp"
+#include "common/algorithm/sfm/rig_constraints.hpp"
 #if defined(__clang__)
 #pragma clang diagnostic pop
 #elif defined(__GNUC__)
@@ -1042,6 +1043,17 @@ BAReport bundle_adjust(BAProblem& problem, const BAOptions& options) {
         auto* cost = new ceres::AutoDiffCostFunction<RotationPriorCost, 3, 3>(
             new RotationPriorCost(prior.measured, prior.heading_frame, prior.sigma_rad));
         ceres_problem.AddResidualBlock(cost, prior_loss, cam_blocks[prior.camera].data());
+    }
+    for (const BARigConstraint& rig : problem.rig_constraints) {
+        if (rig.camera_a >= num_cameras || rig.camera_b >= num_cameras ||
+            rig.camera_a == rig.camera_b) {
+            throw ValueError("bundle_adjust: rig constraint camera index out of range");
+        }
+        ceres_problem.AddResidualBlock(make_rig_cost(rig), nullptr,
+                                       cam_blocks[rig.camera_a].data(),
+                                       cam_blocks[rig.camera_a].data() + 3,
+                                       cam_blocks[rig.camera_b].data(),
+                                       cam_blocks[rig.camera_b].data() + 3);
     }
 
     // Control points and scale bars share the priors' robust loss (Huber, 3

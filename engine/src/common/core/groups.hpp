@@ -4,6 +4,7 @@
 // grouped by a plain labelled group; cameras use a richer group that records
 // how Metashape would have created it (folder import, station, fixed rig).
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -36,6 +37,17 @@ using ModelGroup = Group<group_tags::ModelTag>;
 /// that share a camera station; `Fixed` groups a rigid multi-camera rig.
 enum class CameraGroupType { None, Folder, Station, Fixed };
 
+/// The stored rigid offset of one rig member relative to the group's master
+/// camera (the first member): X_member = R X_master + t, with X_master in the
+/// master's camera frame. `rotation` is R row-major.
+struct RigOffset {
+    std::int32_t camera_id = -1;
+    std::array<double, 9> rotation = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    std::array<double, 3> translation = {0, 0, 0};
+
+    bool operator==(const RigOffset&) const = default;
+};
+
 /// A camera group. Unlike `Group<Tag>` this carries the group type and, for
 /// `CameraGroupType::Folder`, the source folder path.
 struct CameraGroup {
@@ -44,6 +56,9 @@ struct CameraGroup {
     std::vector<std::int32_t> members;
     CameraGroupType type = CameraGroupType::None;
     std::string folder;
+    /// Rig offsets of the members other than the master, for a `Fixed` group.
+    /// Empty means "take the offsets from the poses at the start of the solve".
+    std::vector<RigOffset> rig;
 
     bool operator==(const CameraGroup&) const = default;
 };
