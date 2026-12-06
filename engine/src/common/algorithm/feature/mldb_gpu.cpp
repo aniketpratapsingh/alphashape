@@ -49,6 +49,7 @@ constexpr long long kMaxPixels = 24LL * 1024 * 1024;
 constexpr std::uint32_t kGroupsPerDispatch = 16384;
 
 std::atomic<bool> g_force_failure{false};
+std::vector<std::uint32_t> g_debug_words;
 
 /// Byte-for-byte the Params block of mldb_patch.comp.
 struct PatchParams {
@@ -121,6 +122,8 @@ bool mldb_gpu_supported(const ScaleSpace& space, const std::vector<Detection>& d
 
 void mldb_gpu_force_failure(bool value) { g_force_failure.store(value); }
 
+std::vector<std::uint32_t> mldb_gpu_debug_words() { return g_debug_words; }
+
 std::vector<Descriptor> describe_device(const ScaleSpace& space,
                                         const std::vector<Detection>& detections,
                                         const MldbParams& params) {
@@ -181,7 +184,7 @@ std::vector<Descriptor> describe_device(const ScaleSpace& space,
         throw g::Error("M-LDB descriptors: no GPU context");
     }
     g::Buffer aux_buffer = g::Buffer::of(*context, aux, g::MemoryKind::DeviceLocal);
-    const std::size_t out_words = detections.size() * kWordsPerDescriptor;
+    const std::size_t out_words = detections.size() * kWordsPerDescriptor + 256;
     g::Buffer out_buffer =
         g::make_buffer(*context, out_words * sizeof(std::uint32_t), g::MemoryKind::DeviceLocal);
     g::Buffer level_buffer =
@@ -210,6 +213,7 @@ std::vector<Descriptor> describe_device(const ScaleSpace& space,
     }
 
     const std::vector<std::uint32_t> words = out_buffer.read<std::uint32_t>(out_words);
+    g_debug_words.assign(words.end() - 256, words.end());
     std::vector<Descriptor> result(detections.size());
     for (std::size_t i = 0; i < detections.size(); ++i) {
         std::memcpy(result[i].bytes.data(), &words[i * kWordsPerDescriptor], Descriptor::kBytes);
