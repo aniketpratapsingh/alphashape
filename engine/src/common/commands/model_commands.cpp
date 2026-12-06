@@ -853,6 +853,56 @@ private:
     std::vector<Eigen::Vector3f> previous_;
 };
 
+/// Replace the active point cloud's payload, keeping the previous one for revert.
+class SetPointCloudCommand : public StagedMutation {
+public:
+    SetPointCloudCommand(std::int32_t chunk_id, PointCloud after, std::string label)
+        : chunk_id_(chunk_id), after_(std::move(after)), label_(std::move(label)) {}
+
+    std::string name() const override { return label_; }
+
+    std::size_t retained_bytes() const override {
+        return cloud_bytes(after_) + cloud_bytes(previous_);
+    }
+
+protected:
+    void validate(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        if (chunk.point_cloud().points.empty()) {
+            throw ValueError("set point cloud: chunk " + std::to_string(chunk_id_) +
+                             " has no point cloud");
+        }
+        if (after_.points.empty()) {
+            throw ValueError("set point cloud: the replacement cloud is empty");
+        }
+    }
+
+    void stage(Document& document) override {
+        previous_ = require_chunk(document, chunk_id_).point_cloud();
+    }
+
+    void commit(Document& document) override {
+        require_chunk(document, chunk_id_).point_cloud() = after_;
+    }
+
+    void restore(Document& document) override {
+        require_chunk(document, chunk_id_).point_cloud() = previous_;
+    }
+
+private:
+    static std::size_t cloud_bytes(const PointCloud& cloud) {
+        return cloud.points.size() * sizeof(Eigen::Vector3d) +
+               cloud.normals.size() * sizeof(Eigen::Vector3f) + cloud.colours.size() +
+               cloud.confidence.size() * sizeof(float) + cloud.classes.size() +
+               cloud.selected.size() + cloud.source_camera.size() * sizeof(std::int32_t);
+    }
+
+    std::int32_t chunk_id_;
+    PointCloud after_;
+    std::string label_;
+    PointCloud previous_;
+};
+
 /// Set one meta property, restoring the previous value (or absence) on revert.
 class SetChunkMetaCommand : public StagedMutation {
 public:
@@ -3945,6 +3995,12 @@ std::unique_ptr<AbstractCommand> make_set_point_normals_command(
     std::int32_t chunk_id, std::vector<Eigen::Vector3f> normals, std::string label) {
     return std::make_unique<SetPointNormalsCommand>(chunk_id, std::move(normals),
                                                     std::move(label));
+}
+
+std::unique_ptr<AbstractCommand> make_set_point_cloud_command(std::int32_t chunk_id,
+                                                              PointCloud after,
+                                                              std::string label) {
+    return std::make_unique<SetPointCloudCommand>(chunk_id, std::move(after), std::move(label));
 }
 
 std::unique_ptr<AbstractCommand> make_set_chunk_meta_command(std::int32_t chunk_id,

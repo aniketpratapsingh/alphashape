@@ -89,6 +89,8 @@ add_library(alphashape_algorithms STATIC
     point_cloud/clean_tiepoints_task.cpp
     point_cloud/thin_tiepoints_task.cpp
     point_cloud/filter_tiepoints_task.cpp
+    point_cloud/sampling.cpp
+    point_cloud/filter_task.cpp
     sfm/update_transform_task.cpp
     sfm/georeference.cpp
     sfm/similarity.cpp

@@ -122,6 +122,12 @@ std::unique_ptr<AbstractCommand> make_set_model_mesh_command(std::int32_t chunk_
 /// otherwise one per point). The previous normals come back on revert.
 std::unique_ptr<AbstractCommand> make_set_point_normals_command(
     std::int32_t chunk_id, std::vector<Eigen::Vector3f> normals, std::string label);
+/// Replace the active point cloud's payload with `after` (filtering, sampling and
+/// other whole-cloud edits). The command keeps the previous cloud for revert; the
+/// chunk must already have a non-empty point cloud and `after` must not be empty.
+std::unique_ptr<AbstractCommand> make_set_point_cloud_command(std::int32_t chunk_id,
+                                                              PointCloud after,
+                                                              std::string label);
 
 /// Set one chunk-meta property, restoring the previous value (or removing the
 /// key when it was absent) on revert. Used for records that live beside a
