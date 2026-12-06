@@ -32,6 +32,7 @@ add_library(alphashape_gui_lib STATIC
     mask_tools.cpp
     transform_dialog.cpp
     marker_tools_dialogs.cpp
+    match_graph_dialog.cpp
     workflow.cpp
     update_checker.cpp
     update_dialog.cpp

@@ -49,3 +49,10 @@ Key handlers of the Photo view while a mask tool is active, not menu actions: Es
 the shape in progress; `[` and `]` shrink and grow the brush by about 10 %; Enter (or a double
 click) closes the intelligent-scissors outline. Holding Shift while drawing adds to the mask,
 Alt subtracts; with neither, the mode chosen in the tools panel applies.
+
+## Tools menu entries without shortcuts
+
+Reduce Overlap, Render Images and Show Matching Graph (`action.tools.reduce_overlap`,
+`action.tools.render_images`, `action.tools.show_match_graph`) have no shortcut; reach them
+with Alt+T and the arrow keys. The Match Photos and Build Depth Maps dialogs have a Preset
+selector (Tab to it, arrow keys change the choice).

@@ -276,6 +276,7 @@ TaskDialog::TaskDialog(const std::string& task_name, const TaskRegistry& registr
     }
     build();
     load_remembered();
+    sync_preset();
 }
 
 TaskDialog::Field* TaskDialog::find(const std::string& param) {
@@ -293,6 +294,26 @@ const TaskDialog::Field* TaskDialog::find(const std::string& param) const {
 
 void TaskDialog::build() {
     auto* root = new QVBoxLayout(this);
+
+    presets_ = presets_for(task_name_);
+    if (!presets_.empty()) {
+        auto* row = new QFormLayout();
+        preset_combo_ = new QComboBox(this);
+        preset_combo_->setObjectName(QStringLiteral("task.preset"));
+        preset_combo_->setToolTip(tr("Fill the parameters with a ready-made combination. "
+                                     "Changing any parameter afterwards switches to Custom."));
+        for (const Preset& preset : presets_) {
+            preset_combo_->addItem(preset.name);
+        }
+        preset_combo_->addItem(custom_preset_name());
+        row->addRow(tr("Preset"), preset_combo_);
+        root->addLayout(row);
+        connect(preset_combo_, qOverload<int>(&QComboBox::activated), this, [this](int index) {
+            if (index >= 0 && index < static_cast<int>(presets_.size())) {
+                select_preset(presets_[static_cast<std::size_t>(index)].name);
+            }
+        });
+    }
 
     auto* general_form = new QFormLayout();
     general_form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
@@ -371,6 +392,7 @@ void TaskDialog::add_field(const ParamSpec& spec, bool is_advanced, QFormLayout*
 
     auto mark_dirty = [this, index]() {
         fields_[index].dirty = true;
+        note_edit();
         refresh_estimate();
     };
 
@@ -715,14 +737,108 @@ void TaskDialog::reset_to_defaults() {
         load(field, schema_default(field));
         set_error(field, QString());
     }
+    sync_preset();
     refresh_estimate();
 }
 
 void TaskDialog::set_value(const std::string& param, const ParamValue& value) {
     if (Field* field = find(param)) {
         load(*field, value);
+        sync_preset();
         refresh_estimate();
     }
+}
+
+std::vector<TaskDialog::Preset> TaskDialog::presets_for(const std::string& task_name) {
+    const auto i = [](std::int64_t v) { return ParamValue(v); };
+    const auto b = [](bool v) { return ParamValue(v); };
+    if (task_name == "MatchPhotos") {
+        return {
+            {tr("Draft"),
+             {{"keypoint_limit", i(10000)},
+              {"generic_preselection", b(false)},
+              {"reference_preselection", b(true)},
+              {"guided_matching", b(false)}}},
+            {tr("Standard"),
+             {{"keypoint_limit", i(40000)},
+              {"generic_preselection", b(true)},
+              {"reference_preselection", b(true)},
+              {"guided_matching", b(false)}}},
+            {tr("High detail"),
+             {{"keypoint_limit", i(40000)},
+              {"generic_preselection", b(true)},
+              {"reference_preselection", b(true)},
+              {"guided_matching", b(true)}}},
+        };
+    }
+    if (task_name == "BuildDepthMaps") {
+        const auto s = [](const char* v) { return ParamValue(std::string(v)); };
+        return {
+            {tr("Preview"), {{"downscale", i(8)}, {"filter_mode", s("disabled")}}},
+            {tr("Balanced"), {{"downscale", i(4)}, {"filter_mode", s("mild")}}},
+            {tr("Dense"), {{"downscale", i(2)}, {"filter_mode", s("moderate")}}},
+            {tr("Ultra"), {{"downscale", i(1)}, {"filter_mode", s("aggressive")}}},
+        };
+    }
+    return {};
+}
+
+QString TaskDialog::custom_preset_name() { return tr("Custom"); }
+
+QString TaskDialog::current_preset() const {
+    return preset_combo_ != nullptr ? preset_combo_->currentText() : QString();
+}
+
+bool TaskDialog::select_preset(const QString& name) {
+    for (std::size_t p = 0; p < presets_.size(); ++p) {
+        if (presets_[p].name != name) {
+            continue;
+        }
+        for (const auto& [param, value] : presets_[p].values) {
+            if (Field* field = find(param)) {
+                load(*field, value);
+                set_error(*field, QString());
+            }
+        }
+        if (preset_combo_ != nullptr) {
+            const QSignalBlocker blocker(preset_combo_);
+            preset_combo_->setCurrentIndex(static_cast<int>(p));
+        }
+        refresh_estimate();
+        return true;
+    }
+    return false;
+}
+
+void TaskDialog::note_edit() {
+    if (preset_combo_ == nullptr) {
+        return;
+    }
+    const QSignalBlocker blocker(preset_combo_);
+    preset_combo_->setCurrentIndex(preset_combo_->count() - 1);
+}
+
+void TaskDialog::sync_preset() {
+    if (preset_combo_ == nullptr) {
+        return;
+    }
+    int chosen = preset_combo_->count() - 1;  // Custom
+    for (std::size_t p = 0; p < presets_.size(); ++p) {
+        bool all = true;
+        for (const auto& [param, value] : presets_[p].values) {
+            const Field* field = find(param);
+            if (field == nullptr || format_param_value(read(*field)) != format_param_value(value)) {
+                all = false;
+                break;
+            }
+        }
+        if (all) {
+            chosen = static_cast<int>(p);
+            break;
+        }
+    }
+    const QSignalBlocker blocker(preset_combo_);
+    preset_combo_->setCurrentIndex(chosen);
 }
 
 void TaskDialog::set_estimate_context(ChunkFacts facts, const ThroughputHistory* history) {

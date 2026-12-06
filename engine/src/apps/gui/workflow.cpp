@@ -97,6 +97,11 @@ ChunkSurvey survey(const Chunk& chunk) {
     return found;
 }
 
+/// Tools-menu tasks with a prerequisite beyond photos (tracks, a model).
+bool is_tools_task(const std::string& task) {
+    return task == "ReduceOverlap" || task == "RenderImages";
+}
+
 /// What `task` needs from the chunk, as the engine checks it when it runs; "" when satisfied.
 /// Tasks that are not Workflow steps but run through the same dialog and submission path, from
 /// the Tools menu and the Photos pane: they only need photos.
@@ -121,6 +126,12 @@ QString missing_input(const std::string& task, const ChunkSurvey& chunk) {
     if (task == "MatchPhotos" || task == "AnalyzeImages" || task == "GenerateMasks" ||
         is_photo_task(task)) {
         return chunk.has_cameras ? none : QObject::tr("Add photos first.");
+    }
+    if (task == "ReduceOverlap") {
+        return chunk.has_tracks ? none : QObject::tr("Match photos first.");
+    }
+    if (task == "RenderImages") {
+        return chunk.has_model ? none : QObject::tr("Build a model first.");
     }
     if (task == "AlignCameras") {
         return chunk.has_matches && chunk.has_tracks ? none : QObject::tr("Match photos first.");
@@ -356,7 +367,7 @@ QString WorkflowController::unavailable_reason(const std::string& task) const {
     // Only the steps this menu offers can be run from here, whatever the registry holds. This
     // is also what stops run() from opening a dialog for an arbitrary task name: it gates on
     // this function.
-    if (action(task) == nullptr && !is_photo_task(task)) {
+    if (action(task) == nullptr && !is_photo_task(task) && !is_tools_task(task)) {
         return tr("This task is not available.");
     }
     if (app_.jobs().busy()) {

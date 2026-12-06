@@ -181,6 +181,8 @@ private:
     void run_marker_task(const std::string& task);
     /// Print Markers is dialog-only: it never touches the document.
     void show_print_markers();
+    /// Tools > Show Matching Graph: a snapshot of the active chunk's matches in a dialog.
+    void show_match_graph();
     void apply_default_layout();
     void update_title();
     void update_undo_actions();
@@ -291,6 +293,7 @@ private:
     QAction* detect_markers_action_ = nullptr;
     QAction* detect_fiducials_action_ = nullptr;
     QAction* print_markers_action_ = nullptr;
+    QAction* match_graph_action_ = nullptr;
     /// Region gizmo modes (exclusive) and the object transform actions.
     QActionGroup* region_mode_group_ = nullptr;
     QAction* region_move_action_ = nullptr;

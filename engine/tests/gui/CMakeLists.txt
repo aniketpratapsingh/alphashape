@@ -1,4 +1,4 @@
-# GUI tests: Theme.*, GuiShell.*, GuiApp.*, CommandLine.*, Jobs.*, TaskDialog.*, Workflow.*,
+# GUI tests: Theme.*, GuiShell.*, GuiApp.*, CommandLine.*, Jobs.*, TaskDialog.*, AlignGui.*, MatchGraphDialog.*, ToolsMenu.*, Workflow.*,
 # StartScreen.*, ExportMenu.*, Accessibility.*, MainWindow.*, WorkspaceTree.*, PhotosPane.*, PhotoView.*,
 # MaskTools.*, ModelManagerPage.*, PreferencesTest.*, Translations.*, ShortcutsTest.*, HelpCrashTest.*,
 # LogPane.*, Console.*, Scripting.*, Undo.*, ViewerCamera.* and ViewerScene.* (MainWindow on the harness in
@@ -25,6 +25,7 @@ add_executable(alphashape_gui_tests
     test_jobs.cpp
     test_estimates.cpp
     test_task_dialog.cpp
+    test_align_gui.cpp
     test_calibration_dialog.cpp
     test_update.cpp
     test_region_gizmo.cpp
