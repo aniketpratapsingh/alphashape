@@ -1786,5 +1786,7 @@ close-out (WP-12.12). The engine guide is
 - **Older engines cannot open some new projects.** A project containing
   `<components>` or `<rolling_shutter>` cannot be opened by 0.4.0, whose reader
   is strict about unknown elements.
-- **Python sensor edits are not undoable.** `set_sensor_rolling_shutter` and
-  `set_sensor_type` change the sensor in place and clear the document history.
+- **Python sensor edits are not undoable.** Assigning `Sensor.type` or
+  `Sensor.rolling_shutter` changes the chunk's sensor in place and clears the
+  document history, like the other in-place Python edits (`assignClass`,
+  `classifyPoints`); no undoable command covers these two fields yet.
