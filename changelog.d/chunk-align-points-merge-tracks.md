@@ -1,0 +1,3 @@
+Added
+
+- **AlignChunks `method="points"` and MergeChunks track merging (opt-in).** `AlignChunks` can match the two chunks' tie points by their stored keypoint descriptors and fit a similarity with RANSAC (new `point_tolerance` parameter); chunks without stored keypoints, or with only a dense cloud, are refused with a message naming the marker and reference alternatives. `MergeChunks` gains `merge_tracks` / `merge_tiepoint_tolerance` (join tracks of different chunks that coincide in 3-D, default tolerance 1e-3 x the scene diagonal) and `optimize_after_merge` (bundle adjustment on the merged chunk); all three default off, so the default merge output is unchanged.
