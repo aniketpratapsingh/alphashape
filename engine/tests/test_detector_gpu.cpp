@@ -385,6 +385,19 @@ TEST(DetectorGpu, DescriptorsBitIdenticalToCpu) {
                          100.0 * static_cast<double>(agreement.identical_bytes) /
                              static_cast<double>(agreement.bytes),
                          agreement.identical_bytes, agreement.bytes);
+            if (agreement.identical_descriptors != agreement.descriptors) {
+                std::size_t zero = 0;
+                for (const Descriptor& d : device) {
+                    bool all_zero = true;
+                    for (const std::uint8_t byte : d.bytes) all_zero = all_zero && byte == 0;
+                    if (all_zero) ++zero;
+                }
+                std::fprintf(stderr, "[ MLDB    ] %zu all-zero device descriptors; first pair:\n", zero);
+                for (const Descriptor* d : {&cpu[0], &device[0]}) {
+                    for (const std::uint8_t byte : d->bytes) std::fprintf(stderr, "%02x", byte);
+                    std::fprintf(stderr, "\n");
+                }
+            }
             total.descriptors += agreement.descriptors;
             total.identical_descriptors += agreement.identical_descriptors;
             total.bytes += agreement.bytes;
