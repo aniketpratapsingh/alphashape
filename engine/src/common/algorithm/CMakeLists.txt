@@ -19,6 +19,7 @@ add_library(alphashape_algorithms STATIC
     photos/reflectance.cpp
     photos/locate_panels_task.cpp
     photos/calibrate_reflectance_task.cpp
+    photos/reduce_overlap_task.cpp
     reference/xmp_reference.cpp
     reference/reference_orientation.cpp
     reference/align_from_reference_task.cpp
@@ -37,6 +38,7 @@ add_library(alphashape_algorithms STATIC
     match/ransac_3d.cpp
     match/guided.cpp
     match/cluster_filter.cpp
+    match/match_graph.cpp
     match/match_photos_task.cpp
     markers/project_markers.cpp
     markers/marker_detector.cpp
@@ -96,6 +98,7 @@ add_library(alphashape_algorithms STATIC
     mesh/poisson_gpu.cpp
     mesh/build_model_task.cpp
     mesh/export_tasks.cpp
+    mesh/render_images_task.cpp
     texture/face_views.cpp
     texture/bake.cpp
     texture/build_uv_task.cpp
