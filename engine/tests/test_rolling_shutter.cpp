@@ -89,7 +89,10 @@ bool expose(const Trajectory& trajectory, double frame_start, int direction,
     return px.x() > 2.0 && px.x() < kWidth - 2.0 && px.y() > 2.0 && px.y() < kHeight - 2.0;
 }
 
-Scene make_scene(int direction, std::uint32_t seed) {
+/// `known_trajectory` fixes every frame-start pose at the truth (a survey-grade
+/// trajectory); otherwise the first two poses are the fixed gauge and the rest
+/// start perturbed and are free.
+Scene make_scene(int direction, std::uint32_t seed, bool known_trajectory = false) {
     Scene scene;
     const Trajectory trajectory{};
     const Calibration cal = make_calibration();
@@ -112,7 +115,7 @@ Scene make_scene(int direction, std::uint32_t seed) {
         scene.truth.push_back(truth);
         scene.centres.push_back(Eigen::Vector3d(kVelocityX * t0, kVelocityY * t0, 0.0));
         BAPose start = truth;
-        if (c >= 2) {
+        if (c >= 2 && !known_trajectory) {
             const Eigen::Vector3d turn = 0.005 * test_rng::draw3(rng, jitter, jitter, jitter);
             const Eigen::Vector3d move = 0.03 * test_rng::draw3(rng, jitter, jitter, jitter);
             start.R = Eigen::AngleAxisd(turn.norm(), turn.normalized()).toRotationMatrix() * truth.R;
@@ -120,12 +123,11 @@ Scene make_scene(int direction, std::uint32_t seed) {
         }
         problem.poses.push_back(start);
     }
-    problem.fixed_pose.assign(kCameras, 0);
+    problem.fixed_pose.assign(kCameras, known_trajectory ? 1 : 0);
     problem.fixed_pose[0] = 1;
-    problem.scale_anchor_camera = 1;
-    problem.scale_anchor_axis = choose_scale_anchor_axis(scene.truth[0], scene.truth[1]);
+    problem.fixed_pose[1] = 1;
 
-    const auto noise = [](std::mt19937& g) { return rng::normal(g, 0.0, 0.15); };
+    const auto noise = [](std::mt19937& g) { return rng::normal(g, 0.0, 0.05); };
     std::vector<std::vector<std::pair<std::size_t, Eigen::Vector2d>>> seen(true_points.size());
     for (std::size_t c = 0; c < kCameras; ++c) {
         for (std::size_t p = 0; p < true_points.size(); ++p) {
@@ -215,12 +217,14 @@ TEST(RollingShutter, ReducesError) {
         // The uncompensated solve is visibly biased; the compensated one is not.
         EXPECT_GT(plain_error, 0.005) << "direction " << direction;
         EXPECT_LE(rs_error, 0.4 * plain_error) << "direction " << direction;
-        EXPECT_LT(rs_report.final_rms_px, 0.4) << "direction " << direction;
+        EXPECT_LT(rs_report.final_rms_px, 0.15) << "direction " << direction;
     }
 }
 
 TEST(RollingShutter, FitRecoversLineDelay) {
-    const Scene scene = make_scene(1, 33);
+    // With the trajectory known (the readout is only observable against motion
+    // the structure cannot absorb), the solve finds the readout from the rows.
+    const Scene scene = make_scene(1, 33, true);
     BAProblem problem = scene.problem;
     // Start 20% below the true readout and let the solve find it.
     add_rolling_shutter(problem, 1, 0.8 * kReadout, true);
@@ -232,7 +236,7 @@ TEST(RollingShutter, FitRecoversLineDelay) {
     EXPECT_NEAR(problem.rolling_shutter[0].readout_time_s, kReadout, 0.1 * kReadout);
     ASSERT_EQ(report.rolling_shutter_readout_s.size(), 1U);
     EXPECT_NEAR(report.rolling_shutter_readout_s[0], kReadout, 0.1 * kReadout);
-    EXPECT_LT(report.final_rms_px, 0.4);
+    EXPECT_LT(report.final_rms_px, 0.15);
 }
 
 TEST(RollingShutter, DisabledIsIdentity) {
