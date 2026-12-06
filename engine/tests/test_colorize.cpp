@@ -177,6 +177,45 @@ TEST(ColorizePointCloud, BackFacingNormalsAreSkipped) {
     EXPECT_EQ(std::count(result.covered.begin(), result.covered.end(), std::uint8_t{0}), 0);
 }
 
+TEST(ColorizePointCloud, MaskedPixelsSupplyNoColour) {
+    const PointCloud cloud = plane_grid(1.0, 0.1);
+    const std::vector<cloud::ColorView> views = {make_view(0.0, 0.0, 5.0)};
+    cloud::ColorizeOptions options;
+    // Mask the left half of the image: points with x < 0 land there.
+    options.excluded = [](std::size_t) {
+        std::vector<std::uint8_t> flags(static_cast<std::size_t>(kWidth) * kHeight, 0);
+        for (int j = 0; j < kHeight; ++j) {
+            for (int i = 0; i < kWidth / 2; ++i) {
+                flags[static_cast<std::size_t>(j) * kWidth + static_cast<std::size_t>(i)] = 1;
+            }
+        }
+        return flags;
+    };
+    const cloud::ColorizeResult result = cloud::colorize_from_views(
+        cloud, views, [&](std::size_t i) { return render_plane(views[i]); }, options);
+    std::size_t masked = 0;
+    std::size_t open = 0;
+    for (std::size_t i = 0; i < cloud.points.size(); ++i) {
+        const double x = cloud.points[i].x();
+        if (x < -0.05) {
+            EXPECT_EQ(result.covered[i], 0);
+            EXPECT_EQ(result.colours[i * 3], 0);
+            ++masked;
+        } else if (x > 0.05) {
+            EXPECT_NE(result.covered[i], 0);
+            ++open;
+        }
+    }
+    EXPECT_GT(masked, 50U);
+    EXPECT_GT(open, 50U);
+
+    options.excluded = [](std::size_t) { return std::vector<std::uint8_t>(3, 1); };
+    EXPECT_THROW(cloud::colorize_from_views(cloud, views,
+                                            [&](std::size_t i) { return render_plane(views[i]); },
+                                            options),
+                 ValueError);
+}
+
 TEST(ColorizePointCloud, RejectsBadOptions) {
     const PointCloud cloud = plane_grid(1.0, 0.5);
     const std::vector<cloud::ColorView> views = {make_view(0.0, 0.0, 5.0)};

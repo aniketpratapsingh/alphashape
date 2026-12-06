@@ -107,6 +107,15 @@ ColorizeResult colorize_from_views(const PointCloud& cloud, const std::vector<Co
         if (cal.width <= 0 || cal.height <= 0) {
             throw ValueError("colorize: a view has an empty calibration");
         }
+        std::vector<std::uint8_t> excluded;
+        if (options.excluded) {
+            excluded = options.excluded(v);
+            if (!excluded.empty() &&
+                excluded.size() != static_cast<std::size_t>(cal.width) *
+                                       static_cast<std::size_t>(cal.height)) {
+                throw ValueError("colorize: a view's exclusion flags have the wrong size");
+            }
+        }
         const Image image = images(v);
         if (image.empty()) {
             throw ValueError("colorize: a view has no image");
@@ -189,6 +198,11 @@ ColorizeResult colorize_from_views(const PointCloud& cloud, const std::vector<Co
                                           static_cast<std::size_t>(cx)];
             if (static_cast<double>(distance[row]) > static_cast<double>(nearest) * occlusion_ratio) {
                 continue;  // a nearer surface hides this point
+            }
+            if (!excluded.empty() &&
+                excluded[static_cast<std::size_t>(w) * static_cast<std::size_t>(cal.width) +
+                         static_cast<std::size_t>(u)] != 0) {
+                continue;  // a masked pixel supplies no colour
             }
             double cosine = 1.0;
             if (has_normals) {

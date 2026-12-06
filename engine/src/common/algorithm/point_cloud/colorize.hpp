@@ -59,6 +59,10 @@ struct ColorizeOptions {
     double min_cosine = 0.05;
     /// Called with the completed fraction in [0, 1], non-decreasing.
     std::function<void(double)> on_progress;
+    /// Optional: exclusion flags of view `index` at its calibration size (width * height
+    /// bytes, nonzero = masked; empty = nothing masked). A masked pixel never supplies a
+    /// colour, though the point still hides what lies behind it.
+    std::function<std::vector<std::uint8_t>(std::size_t index)> excluded;
     /// Polled between views; true aborts with an Error.
     std::function<bool()> cancelled;
 };
