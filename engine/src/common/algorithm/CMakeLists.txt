@@ -33,6 +33,8 @@ add_library(alphashape_algorithms STATIC
     match/hamming_gpu.cpp
     match/preselection.cpp
     match/tracks.cpp
+    match/ransac_3d.cpp
+    match/cluster_filter.cpp
     match/match_photos_task.cpp
     markers/project_markers.cpp
     markers/marker_detector.cpp
