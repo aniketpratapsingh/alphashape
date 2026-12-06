@@ -66,6 +66,15 @@ private:
     DogParams params_;
 };
 
+/// Detections whose input-image position lies inside [x_min, x_max] x [y_min, y_max]
+/// (the detector's keypoint convention), found without scanning the rest of the
+/// image: each octave is cropped to the window plus a margin. The result is
+/// expressed in full-image coordinates, so it can be described with `space`
+/// directly. Orientation near the window edge can differ marginally from a
+/// full-image detect().
+std::vector<Detection> detect_in_window(const DogDetector& detector, const ScaleSpace& space,
+                                        float x_min, float y_min, float x_max, float y_max);
+
 /// Separable Gaussian blur with edge clamping. Exposed for tests and reuse.
 FloatImage gaussian_blur(const FloatImage& image, float sigma);
 

@@ -23,6 +23,7 @@
 #include "common/algorithm/feature/detect_features_task.hpp"
 #include "common/algorithm/mask/mask_application.hpp"
 #include "common/algorithm/match/cluster_filter.hpp"
+#include "common/algorithm/match/guided.hpp"
 #include "common/algorithm/match/hamming_matcher.hpp"
 #include "common/algorithm/match/preselection.hpp"
 #include "common/algorithm/match/ransac_3d.hpp"
@@ -156,10 +157,18 @@ void MatchPhotosTask::declare_params(Params& params) const {
                     "Drop tie points observed by fewer than weak_points_min cameras."});
     params.declare({"weak_points_min", ParamType::Int, std::int64_t{3},
                     "filter_weak_points: fewest observations a tie point needs. Must be >= 2."});
+    params.declare({"guided_matching", ParamType::Bool, false,
+                    "Use the triangulated tie points of an existing alignment to find further "
+                    "matches: project each into the cameras that miss it and match inside a "
+                    "small window, detecting new keypoints there when needed. Skipped, with a "
+                    "log message, when no alignment exists. New matches are checked in 3-D."});
+    params.declare({"guided_matching_neighbors", ParamType::Int, std::int64_t{8},
+                    "guided_matching: nearest aligned cameras that may serve as the reference "
+                    "view for a camera. Must be >= 1."});
 }
 
 std::vector<Stage> MatchPhotosTask::stages() const {
-    // "guided" is reserved for guided matching; it reports complete at once.
+    // "guided" is guided matching; it completes at once when the option is off.
     return {Stage{"initialize", 0}, Stage{"detect", 1},   Stage{"preselect", 0},
             Stage{"match", 1},      Stage{"guided", 0},   Stage{"tracks", 0},
             Stage{"verify3d", 0},   Stage{"clusters", 0}, Stage{"finalize", 0}};
@@ -212,6 +221,8 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     const std::int64_t cluster_max_per_cell = params.get_int("cluster_max_per_cell");
     const bool filter_weak_points = params.get_bool("filter_weak_points");
     const std::int64_t weak_points_min = params.get_int("weak_points_min");
+    const bool guided_matching = params.get_bool("guided_matching");
+    const std::int64_t guided_neighbors = params.get_int("guided_matching_neighbors");
 
     progress.update("initialize", 0.0);
 
@@ -249,6 +260,9 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     }
     if (weak_points_min < 2) {
         throw ValueError("weak_points_min must be >= 2");
+    }
+    if (guided_neighbors < 1) {
+        throw ValueError("guided_matching_neighbors must be >= 1");
     }
 
     Chunk* chunk = document.active_chunk();
@@ -575,7 +589,34 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     }
     sort_pairs(all_matches);
 
-    progress.update("guided", 1.0);  // guided matching is not part of this pipeline yet
+    // -- guided matching: needs an alignment; its matches are 3-D checked inside
+    progress.update("guided", 0.0);
+    std::optional<match::GuidedResult> guided_result;
+    if (guided_matching) {
+        const match::GuidedAvailability available = match::guided_availability(*chunk);
+        if (available.aligned_cameras < 2 || available.triangulated_tracks == 0) {
+            if (Log::enabled(LogLevel::Info)) {
+                log(LogLevel::Info) << "MatchPhotos: guided matching skipped, "
+                                    << available.aligned_cameras << " camera(s) aligned and "
+                                    << available.triangulated_tracks
+                                    << " triangulated tie point(s) (needs an alignment)";
+            }
+        } else {
+            match::GuidedOptions options;
+            options.neighbors = static_cast<int>(guided_neighbors);
+            options.verify.reprojection_px = reprojection_px;
+            guided_result = match::run_guided_matching(document, *chunk, keypoint_sets,
+                                                       all_matches, options, apply_masks, progress);
+            if (Log::enabled(LogLevel::Info)) {
+                log(LogLevel::Info) << "MatchPhotos: guided matching proposed "
+                                    << guided_result->proposed << ", accepted "
+                                    << guided_result->accepted_local << " local and "
+                                    << guided_result->accepted_projected << " projected, added "
+                                    << guided_result->refilled << " keypoint(s)";
+            }
+        }
+    }
+    progress.update("guided", 1.0);
 
     // -- tracks --------------------------------------------------------------
     const std::size_t weak_min = static_cast<std::size_t>(weak_points_min);
@@ -730,6 +771,15 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     tie_points.keypoint_sets = std::move(keypoint_sets);
     tie_points.matches = std::move(all_matches);
     tie_points.tracks = std::move(tracks);
+    if (guided_result.has_value()) {
+        Meta& meta = chunk->meta();
+        meta.set("MatchPhotos/guided/proposed", std::to_string(guided_result->proposed));
+        meta.set("MatchPhotos/guided/accepted_local",
+                 std::to_string(guided_result->accepted_local));
+        meta.set("MatchPhotos/guided/accepted_projected",
+                 std::to_string(guided_result->accepted_projected));
+        meta.set("MatchPhotos/guided/refilled", std::to_string(guided_result->refilled));
+    }
 }
 
 }  // namespace alphashape

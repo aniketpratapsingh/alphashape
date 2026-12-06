@@ -285,4 +285,56 @@ std::vector<Detection> DogDetector::detect(const ScaleSpace& space) const {
     return out;
 }
 
+std::vector<Detection> detect_in_window(const DogDetector& detector, const ScaleSpace& space,
+                                        float x_min, float y_min, float x_max, float y_max) {
+    // Margin (octave pixels) so the detector's border skip, the extremum
+    // neighbourhood and the orientation window all see real pixels.
+    const int margin = detector.params().border + 24;
+    ScaleSpace cropped;
+    cropped.scales_per_octave = space.scales_per_octave;
+    cropped.base_sigma = space.base_sigma;
+    std::vector<int> origin_x;
+    std::vector<int> origin_y;
+    const auto crop = [](const FloatImage& image, int x0, int y0, int w, int h) {
+        FloatImage out(w, h);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) out.at(x, y) = image.at(x0 + x, y0 + y);
+        }
+        return out;
+    };
+    for (int o = 0; o < space.octaves(); ++o) {
+        const auto& gaussians = space.gaussians[static_cast<std::size_t>(o)];
+        const auto& dogs = space.dogs[static_cast<std::size_t>(o)];
+        const float factor = std::ldexp(1.0F, o);
+        const int full_w = dogs[0].width();
+        const int full_h = dogs[0].height();
+        const int x0 = std::clamp(static_cast<int>(std::floor(x_min / factor)) - margin, 0, full_w - 1);
+        const int y0 = std::clamp(static_cast<int>(std::floor(y_min / factor)) - margin, 0, full_h - 1);
+        const int x1 = std::clamp(static_cast<int>(std::ceil(x_max / factor)) + margin + 1, x0 + 1, full_w);
+        const int y1 = std::clamp(static_cast<int>(std::ceil(y_max / factor)) + margin + 1, y0 + 1, full_h);
+        origin_x.push_back(x0);
+        origin_y.push_back(y0);
+        std::vector<FloatImage> g;
+        for (const FloatImage& level : gaussians) g.push_back(crop(level, x0, y0, x1 - x0, y1 - y0));
+        std::vector<FloatImage> d;
+        for (const FloatImage& level : dogs) d.push_back(crop(level, x0, y0, x1 - x0, y1 - y0));
+        cropped.gaussians.push_back(std::move(g));
+        cropped.dogs.push_back(std::move(d));
+    }
+    std::vector<Detection> found = detector.detect(cropped);
+    std::vector<Detection> out;
+    for (Detection& d : found) {
+        const float factor = std::ldexp(1.0F, d.octave);
+        d.octave_x += static_cast<float>(origin_x[static_cast<std::size_t>(d.octave)]);
+        d.octave_y += static_cast<float>(origin_y[static_cast<std::size_t>(d.octave)]);
+        d.keypoint.x = d.octave_x * factor;
+        d.keypoint.y = d.octave_y * factor;
+        if (d.keypoint.x >= x_min && d.keypoint.x <= x_max && d.keypoint.y >= y_min &&
+            d.keypoint.y <= y_max) {
+            out.push_back(d);
+        }
+    }
+    return out;
+}
+
 }  // namespace alphashape
