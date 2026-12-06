@@ -1,6 +1,6 @@
 // Rolling-shutter compensation in bundle adjustment (suite RollingShutter).
 //
-// A synthetic sequence: a camera translates along +X at constant speed while
+// A synthetic sequence: a camera translates along +Y (image down) at constant speed while
 // turning slowly about its vertical axis, and every frame is exposed row by row
 // over a readout time that is a sizeable fraction of the gap to the next frame.
 // The ground truth is the exact trajectory, so the data follow the physical
@@ -31,9 +31,9 @@ namespace {
 constexpr int kWidth = 800;
 constexpr int kHeight = 600;
 constexpr double kFocal = 700.0;
-constexpr double kFrameGap = 0.5;     // seconds between frame starts
-constexpr double kSpeed = 2.0;        // metres per second along +X
-constexpr double kYawRate = 0.01;     // radians per second
+constexpr double kFrameGap = 0.1;     // seconds between frame starts
+constexpr double kSpeed = 10.0;       // metres per second along +Y (image down)
+constexpr double kYawRate = 0.02;     // radians per second
 constexpr double kReadout = 0.05;     // seconds, the true full-frame readout
 constexpr std::size_t kCameras = 12;
 
@@ -43,7 +43,7 @@ struct Trajectory {
     BAPose pose_at(double t) const {
         BAPose pose;
         pose.R = Eigen::AngleAxisd(kYawRate * t, Eigen::Vector3d::UnitY()).toRotationMatrix() * R0;
-        pose.t = -pose.R * Eigen::Vector3d(kSpeed * t, 0.0, 0.0);
+        pose.t = -pose.R * Eigen::Vector3d(0.0, kSpeed * t, 0.0);
         return pose;
     }
 };
@@ -92,8 +92,8 @@ Scene make_scene(int direction, std::uint32_t seed) {
     const Trajectory trajectory{};
     const Calibration cal = make_calibration();
     std::mt19937 rng(seed);
-    const auto dx = [](std::mt19937& g) { return rng::uniform_real(g, -3.0, 14.0); };
-    const auto dy = [](std::mt19937& g) { return rng::uniform_real(g, -4.0, 4.0); };
+    const auto dx = [](std::mt19937& g) { return rng::uniform_real(g, -5.0, 5.0); };
+    const auto dy = [](std::mt19937& g) { return rng::uniform_real(g, -4.0, 16.0); };
     const auto dz = [](std::mt19937& g) { return rng::uniform_real(g, 8.0, 14.0); };
     std::vector<Eigen::Vector3d> true_points;
     for (int i = 0; i < 500; ++i) {
@@ -108,7 +108,7 @@ Scene make_scene(int direction, std::uint32_t seed) {
         const double t0 = kFrameGap * static_cast<double>(c);
         const BAPose truth = trajectory.pose_at(t0);
         scene.truth.push_back(truth);
-        scene.centres.push_back(Eigen::Vector3d(kSpeed * t0, 0.0, 0.0));
+        scene.centres.push_back(Eigen::Vector3d(0.0, kSpeed * t0, 0.0));
         BAPose start = truth;
         if (c >= 2) {
             const Eigen::Vector3d turn = 0.005 * test_rng::draw3(rng, jitter, jitter, jitter);
@@ -286,7 +286,7 @@ TEST(RollingShutter, ExposureTimeFollowsDirection) {
 TEST(RollingShutter, PoseInterpolationEndpoints) {
     const Trajectory trajectory{};
     const BAPose a = trajectory.pose_at(0.0);
-    const BAPose b = trajectory.pose_at(0.5);
+    const BAPose b = trajectory.pose_at(0.1);
     Eigen::Matrix3d R;
     Eigen::Vector3d t;
     interpolate_pose(a.R, a.t, b.R, b.t, 0.0, &R, &t);
@@ -296,7 +296,7 @@ TEST(RollingShutter, PoseInterpolationEndpoints) {
     EXPECT_LT((R - b.R).norm(), 1e-12);
     EXPECT_LT((t - b.t).norm(), 1e-12);
     // Half way equals the pose halfway along the (constant-rate) trajectory.
-    const BAPose mid = trajectory.pose_at(0.25);
+    const BAPose mid = trajectory.pose_at(0.05);
     interpolate_pose(a.R, a.t, b.R, b.t, 0.5, &R, &t);
     EXPECT_LT((R - mid.R).norm(), 1e-9);
     EXPECT_LT((t - mid.t).norm(), 2e-3);
