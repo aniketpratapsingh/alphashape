@@ -222,9 +222,11 @@ void TriangulateTiePointsTask::apply(Document& document, Params& params,
             for (std::size_t i = 0; i < remaining.size(); ++i) {
                 const Eigen::Vector3d x_cam = poses[i].R * (*point) + poses[i].t;
                 double value = std::numeric_limits<double>::infinity();
-                if (x_cam.z() > 0.0) {
-                    const double error =
-                        (calibrations[i]->project(x_cam) - pixels[i]).norm();
+                Eigen::Vector2d projected;
+                const bool spherical = calibrations[i]->type == CameraType::Spherical;
+                if ((x_cam.z() > 0.0 || spherical) &&
+                    calibrations[i]->try_project(x_cam, &projected)) {
+                    const double error = (projected - pixels[i]).norm();
                     if (std::isfinite(error)) {
                         value = error;
                     }
@@ -272,12 +274,14 @@ void TriangulateTiePointsTask::apply(Document& document, Params& params,
                         }
                         const Eigen::Vector3d x_cam =
                             poses[j].R * (*candidate) + poses[j].t;
-                        if (!(x_cam.z() > 0.0)) {
+                        Eigen::Vector2d projected;
+                        const bool spherical = calibrations[j]->type == CameraType::Spherical;
+                        if (!(x_cam.z() > 0.0 || spherical) ||
+                            !calibrations[j]->try_project(x_cam, &projected)) {
                             usable = false;
                             break;
                         }
-                        const double error =
-                            (calibrations[j]->project(x_cam) - pixels[j]).norm();
+                        const double error = (projected - pixels[j]).norm();
                         if (!std::isfinite(error)) {
                             usable = false;
                             break;

@@ -113,7 +113,7 @@ struct CRS {
 /// The raw scan size lives on each Frame, never here.
 struct Sensor {
     std::string label;
-    CameraType type = CameraType::Frame;  ///< doc.xml spells this "frame"/"fisheye"
+    CameraType type = CameraType::Frame;  ///< doc.xml spells this "frame"/"fisheye"/"spherical"
     int width = 0;
     int height = 0;
     double pixel_size_um = 0.0;    ///< micrometres; 0 = unknown

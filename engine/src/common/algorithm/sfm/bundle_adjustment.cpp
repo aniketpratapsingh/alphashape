@@ -127,7 +127,11 @@ struct ReprojectionCost {
         }
 
         T uv[2];
-        project_point<T>(type_, width_, height_, intr, p, uv);
+        // A point where the model is undefined (a spherical point on the polar
+        // axis) rejects the step the same way as the behind-camera test above.
+        if (!try_project_point<T>(type_, width_, height_, intr, p, uv)) {
+            return false;
+        }
         // Whitened by this observation's own sigma: the robust loss attached to
         // the block therefore also acts in sigma units, so a tight marker
         // measurement is not treated as an outlier by a threshold meant for
@@ -792,10 +796,13 @@ double reprojection_rms_px(const BAProblem& problem) {
         } else {
             double uv[2] = {};
             const double p_in[3] = {p_cam.x(), p_cam.y(), p_cam.z()};
-            project_point<double>(cal.type, cal.width, cal.height, params, p_in, uv);
-            const double du = uv[0] - obs.pixel.x();
-            const double dv = uv[1] - obs.pixel.y();
-            err = std::hypot(du, dv);
+            if (try_project_point<double>(cal.type, cal.width, cal.height, params, p_in, uv)) {
+                const double du = uv[0] - obs.pixel.x();
+                const double dv = uv[1] - obs.pixel.y();
+                err = std::hypot(du, dv);
+            } else {
+                err = std::sqrt(2.0) * kBehindCameraErrorPx;  // undefined: charge the fixed error
+            }
         }
         sum_sq += err * err;
     }

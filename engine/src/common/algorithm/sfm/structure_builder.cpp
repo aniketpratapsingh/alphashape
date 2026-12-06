@@ -321,7 +321,10 @@ double reprojection_error_px(const Scene& s, std::size_t cam, std::uint32_t kp,
     if (cal.type == CameraType::Frame && !(p_cam.z() > 0.0)) {
         return kBehindCameraErrorPx;  // behind the image plane: unprojectable
     }
-    const Eigen::Vector2d px = cal.project(p_cam);
+    Eigen::Vector2d px;
+    if (!cal.try_project(p_cam, &px)) {
+        return kBehindCameraErrorPx;  // e.g. a spherical point on the polar axis
+    }
     return (px - s.in->cameras[cam].pixels[kp]).norm();
 }
 
