@@ -29,6 +29,7 @@
 #include "common/core/document.hpp"
 #include "common/core/marker.hpp"
 #include "common/core/scalebar.hpp"
+#include "model/mesh/mesh.hpp"
 
 namespace alphashape {
 
@@ -110,6 +111,12 @@ ChunkPoseState capture_chunk_pose_state(const Chunk& chunk);
 /// and apply -> revert -> apply reproduces the first apply.
 std::unique_ptr<AbstractCommand> make_set_chunk_pose_state_command(
     std::int32_t chunk_id, ChunkPoseState after, std::string label);
+
+/// Replace the active model's mesh with `after` (smoothing, decimation and other
+/// whole-mesh edits). The command keeps the previous mesh for revert; the chunk
+/// must already have a non-empty model.
+std::unique_ptr<AbstractCommand> make_set_model_mesh_command(std::int32_t chunk_id, Mesh after,
+                                                             std::string label);
 
 /// Set one chunk-meta property, restoring the previous value (or removing the
 /// key when it was absent) on revert. Used for records that live beside a
