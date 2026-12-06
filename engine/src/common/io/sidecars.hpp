@@ -104,6 +104,9 @@ constexpr char kDepthMapsMagic2[4] = {'A', 'D', 'M', '2'};  // read-only
 /// pre-repair project meant. ADM1 and ADM2 are both still read.
 constexpr char kDepthMapsMagic3[4] = {'A', 'D', 'M', '3'};  // current
 constexpr char kPointCloudMagic[4] = {'A', 'P', 'C', '1'};
+/// APC2 adds the classes / selected / source_camera flag bits. The encoder writes
+/// APC1 (byte-identical to older versions) unless one of those is present.
+constexpr char kPointCloudMagic2[4] = {'A', 'P', 'C', '2'};
 constexpr char kMeshMagic[4] = {'A', 'M', 'S', '1'};   // legacy, read-only
 constexpr char kMeshMagic2[4] = {'A', 'M', 'S', '2'};  // current
 constexpr char kOrthoLabelsMagic[4] = {'A', 'O', 'L', '1'};

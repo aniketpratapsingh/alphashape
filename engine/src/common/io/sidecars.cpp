@@ -18,6 +18,7 @@
 #include "base/platform/env.hpp"
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
+#include "model/cloud/point_attributes.hpp"
 #include "model/raster/geotiff.hpp"
 
 namespace alphashape::docxml::sidecar {
@@ -451,6 +452,10 @@ std::vector<std::optional<Eigen::Matrix3f>> decode_track_covariance(
 constexpr std::uint8_t kCloudHasNormals = 1U << 0U;
 constexpr std::uint8_t kCloudHasColours = 1U << 1U;
 constexpr std::uint8_t kCloudHasConfidence = 1U << 2U;
+constexpr std::uint8_t kCloudHasClasses = 1U << 3U;        // APC2 only
+constexpr std::uint8_t kCloudHasSelected = 1U << 4U;       // APC2 only
+constexpr std::uint8_t kCloudHasSourceCamera = 1U << 5U;   // APC2 only
+constexpr std::uint8_t kCloudApc2Bits = kCloudHasClasses | kCloudHasSelected | kCloudHasSourceCamera;
 
 std::vector<std::uint8_t> encode_depth_maps(const std::vector<DepthMap>& maps) {
     std::vector<std::uint8_t> out = with_magic(kDepthMapsMagic3);
@@ -567,15 +572,32 @@ std::vector<DepthMap> decode_depth_maps(const std::vector<std::uint8_t>& in) {
 // bit 1 has_colours, bit 2 has_confidence), count * 3 f64 positions and, for
 // each set flag, count * 3 f32 normals, count * 3 u8 colours and count f32
 // confidence.
+//
+// "APC2" is the same record with flag bits 3 has_classes, 4 has_selected and
+// 5 has_source_camera; after the APC1 blocks it appends count u8 classes,
+// count u8 selection flags (0/1) and count i32 camera ids, in that order. The
+// encoder writes "APC1" whenever none of those three is present, so a cloud
+// without the new attributes is byte-identical to what older versions wrote
+// and older readers still open it; "APC2" is used only when needed. Both
+// revisions are read.
 // ---------------------------------------------------------------------------
 std::vector<std::uint8_t> encode_point_cloud(const PointCloud& cloud) {
-    std::vector<std::uint8_t> out = with_magic(kPointCloudMagic);
+    const bool apc2 = !cloud.classes.empty() || !cloud.selected.empty() ||
+                      !cloud.source_camera.empty();
+    if (apc2) {
+        alphashape::cloud::validate_attributes(cloud);
+    }
+    std::vector<std::uint8_t> out = with_magic(apc2 ? kPointCloudMagic2 : kPointCloudMagic);
     put_u32(out, static_cast<std::uint32_t>(cloud.points.size()));
     std::uint8_t flags = 0;
     if (!cloud.normals.empty()) flags |= kCloudHasNormals;
     if (!cloud.colours.empty()) flags |= kCloudHasColours;
     if (!cloud.confidence.empty()) flags |= kCloudHasConfidence;
+    if (!cloud.classes.empty()) flags |= kCloudHasClasses;
+    if (!cloud.selected.empty()) flags |= kCloudHasSelected;
+    if (!cloud.source_camera.empty()) flags |= kCloudHasSourceCamera;
     out.push_back(flags);
+    out.reserve(out.size() + cloud.points.size() * 24U + cloud.points.size() * 8U);
     for (const Eigen::Vector3d& p : cloud.points) {
         put_f64(out, p.x());
         put_f64(out, p.y());
@@ -594,17 +616,29 @@ std::vector<std::uint8_t> encode_point_cloud(const PointCloud& cloud) {
     if (!cloud.confidence.empty()) {
         for (const float c : cloud.confidence) put_f32(out, c);
     }
+    if (!cloud.classes.empty()) {
+        out.insert(out.end(), cloud.classes.begin(), cloud.classes.end());
+    }
+    if (!cloud.selected.empty()) {
+        for (const std::uint8_t s : cloud.selected) out.push_back(s != 0 ? 1U : 0U);
+    }
+    if (!cloud.source_camera.empty()) {
+        for (const std::int32_t c : cloud.source_camera) put_i32(out, c);
+    }
     return out;
 }
 
 PointCloud decode_point_cloud(const std::vector<std::uint8_t>& in) {
-    if (!magic_is(in, kPointCloudMagic) || in.size() < 9) {
+    const bool is_apc2 = magic_is(in, kPointCloudMagic2);
+    if ((!is_apc2 && !magic_is(in, kPointCloudMagic)) || in.size() < 9) {
         throw ProjectIOError("point cloud file: bad header");
     }
     ByteReader r(in, 4, "point cloud file");
     const std::uint32_t count = r.count(1);  // at least the flags byte follows
     const std::uint8_t flags = r.u8();
-    if ((flags & ~(kCloudHasNormals | kCloudHasColours | kCloudHasConfidence)) != 0) {
+    const std::uint8_t known = static_cast<std::uint8_t>(
+        kCloudHasNormals | kCloudHasColours | kCloudHasConfidence | (is_apc2 ? kCloudApc2Bits : 0));
+    if ((flags & ~known) != 0) {
         throw ProjectIOError("point cloud file: unknown flag bits");
     }
     PointCloud cloud;
@@ -628,6 +662,21 @@ PointCloud decode_point_cloud(const std::vector<std::uint8_t>& in) {
     }
     if ((flags & kCloudHasConfidence) != 0) {
         r.f32s(count, cloud.confidence);
+    }
+    if ((flags & kCloudHasClasses) != 0) {
+        r.u8s(count, cloud.classes);
+    }
+    if ((flags & kCloudHasSelected) != 0) {
+        r.u8s(count, cloud.selected);
+        for (std::uint8_t& s : cloud.selected) {
+            s = s != 0 ? 1U : 0U;
+        }
+    }
+    if ((flags & kCloudHasSourceCamera) != 0) {
+        cloud.source_camera.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            cloud.source_camera.push_back(r.i32());
+        }
     }
     if (!r.at_end()) {
         throw ProjectIOError("point cloud file: trailing bytes");

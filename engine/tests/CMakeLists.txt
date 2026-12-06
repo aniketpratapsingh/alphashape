@@ -142,6 +142,7 @@ add_executable(alphashape_tests
     test_lightgbm.cpp
     test_point_features.cpp
     test_classifier.cpp
+    test_point_attributes.cpp
     test_eval_sfm.cpp
     real/test_eth3d_sfm.cpp
     real/test_tanks_and_temples.cpp
