@@ -54,7 +54,9 @@ TEST(PointAttributes, LasMappingRoundTrip) {
             const std::uint8_t code = to_las_class(c, version);
             const auto back = from_las_class(code, version);
             ASSERT_TRUE(back.has_value()) << i;
-            EXPECT_EQ(*back, c) << i;
+            const bool lossy = version == LasVersion::V1_2 &&
+                               (c == PointClass::Car || c == PointClass::Manmade);
+            EXPECT_EQ(*back, lossy ? PointClass::Unclassified : c) << i;
             const auto parsed = parse_point_class(to_string(c));
             ASSERT_TRUE(parsed.has_value());
             EXPECT_EQ(*parsed, c);

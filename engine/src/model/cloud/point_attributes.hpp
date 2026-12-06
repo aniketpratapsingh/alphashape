@@ -49,9 +49,9 @@ constexpr std::uint8_t class_index(PointClass c) { return static_cast<std::uint8
 enum class LasVersion { V1_2, V1_4 };
 
 /// The class code written to a LAS file of the given revision. The ASPRS codes
-/// 0..18 are shared; Car and Manmade have no ASPRS code, so they use 19 / 20
-/// (reserved, but inside the 5-bit class field) for 1.2 and the user-definable
-/// 64 / 65 for 1.4. Every class therefore round-trips through from_las_class.
+/// 0..18 are shared. Car and Manmade have no ASPRS code: LAS 1.4 writes them as the
+/// user-definable 64 / 65; LAS 1.2 reserves 13..31, so they are exported as 1
+/// (Unclassified) -- a lossy mapping, they read back as Unclassified.
 std::uint8_t to_las_class(PointClass c, LasVersion version = LasVersion::V1_4);
 
 /// The class for a LAS code, or nullopt for a code with no counterpart. For 1.4

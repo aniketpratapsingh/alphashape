@@ -15,8 +15,8 @@ constexpr std::uint8_t kSharedCodes[kPointClassCount] = {
     0, 1, 2, 3, 4, 5, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 0, 0,
 };
 
-constexpr std::uint8_t car_code(LasVersion v) { return v == LasVersion::V1_2 ? 19 : 64; }
-constexpr std::uint8_t manmade_code(LasVersion v) { return v == LasVersion::V1_2 ? 20 : 65; }
+constexpr std::uint8_t car_code(LasVersion v) { return v == LasVersion::V1_2 ? 1 : 64; }
+constexpr std::uint8_t manmade_code(LasVersion v) { return v == LasVersion::V1_2 ? 1 : 65; }
 
 constexpr const char* kNames[kPointClassCount] = {
     "Created",         "Unclassified",      "Ground",       "LowVegetation",
@@ -53,10 +53,10 @@ std::optional<PointClass> from_las_class(std::uint8_t code, LasVersion version) 
     if (version == LasVersion::V1_2 && code > 31) {
         return std::nullopt;
     }
-    if (code == car_code(version)) {
+    if (version == LasVersion::V1_4 && code == car_code(version)) {
         return PointClass::Car;
     }
-    if (code == manmade_code(version)) {
+    if (version == LasVersion::V1_4 && code == manmade_code(version)) {
         return PointClass::Manmade;
     }
     for (std::size_t i = 0; i < kPointClassCount; ++i) {
