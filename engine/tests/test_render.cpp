@@ -168,7 +168,18 @@ TEST(Render, MeshDepthMatchesRaycast) {
             }
             const std::size_t k = static_cast<std::size_t>(y) * kWidth + static_cast<std::size_t>(x);
             ASSERT_GE(depth.face[k], 0);
-            EXPECT_NEAR(static_cast<double>(depth.depth[k]), hit, 1e-3);
+            // The rendered depth must equal the ray's intersection with the facet the
+            // renderer reports. The faceted sphere itself lies up to ~1.2e-3 inside the
+            // analytic sphere along these rays (64 x 128 tessellation, rays up to 60
+            // degrees off the normal), so the analytic hit is only a loose check.
+            const Eigen::Vector3i& f = mesh.faces[static_cast<std::size_t>(depth.face[k])];
+            const Eigen::Vector3d& v0 = mesh.vertices[static_cast<std::size_t>(f[0])];
+            const Eigen::Vector3d& v1 = mesh.vertices[static_cast<std::size_t>(f[1])];
+            const Eigen::Vector3d& v2 = mesh.vertices[static_cast<std::size_t>(f[2])];
+            const Eigen::Vector3d facet_normal = (v1 - v0).cross(v2 - v0);
+            const double facet_hit = facet_normal.dot(v0) / facet_normal.dot(ray);
+            EXPECT_NEAR(static_cast<double>(depth.depth[k]), facet_hit, 1e-4);
+            EXPECT_NEAR(static_cast<double>(depth.depth[k]), hit, 3e-3);
             ++checked;
         }
     }
