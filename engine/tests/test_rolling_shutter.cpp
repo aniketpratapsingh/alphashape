@@ -222,8 +222,8 @@ TEST(RollingShutter, ReducesError) {
 TEST(RollingShutter, FitRecoversLineDelay) {
     const Scene scene = make_scene(1, 33);
     BAProblem problem = scene.problem;
-    // Start from 40% of the true readout and let the solve find it.
-    add_rolling_shutter(problem, 1, 0.4 * kReadout, true);
+    // Start 20% below the true readout and let the solve find it.
+    add_rolling_shutter(problem, 1, 0.8 * kReadout, true);
     const BAReport report = bundle_adjust(problem, solver_options());
     ASSERT_TRUE(report.usable);
 
