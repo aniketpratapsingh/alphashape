@@ -52,7 +52,12 @@ Alt subtracts; with neither, the mode chosen in the tools panel applies.
 
 ## Tools menu entries without shortcuts
 
-Reduce Overlap, Render Images and Show Matching Graph (`action.tools.reduce_overlap`,
-`action.tools.render_images`, `action.tools.show_match_graph`) have no shortcut; reach them
+Reduce Overlap, Render Images, Show Matching Graph, Clean / Thin / Filter Tie Points, Reset
+Alignment, Align Selected Cameras, Align by Reference, Camera Components and Camera Group Rig
+(`action.tools.reduce_overlap`, `action.tools.render_images`, `action.tools.show_match_graph`,
+`action.tools.clean_tie_points`, `action.tools.thin_tie_points`,
+`action.tools.filter_tie_points`, `action.tools.reset_alignment`,
+`action.tools.align_selected_cameras`, `action.tools.align_by_reference`,
+`action.tools.components`, `action.tools.camera_group_rig`) have no shortcut; reach them
 with Alt+T and the arrow keys. The Match Photos and Build Depth Maps dialogs have a Preset
 selector (Tab to it, arrow keys change the choice).

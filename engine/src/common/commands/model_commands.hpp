@@ -207,6 +207,11 @@ std::unique_ptr<AbstractCommand> make_move_to_group_command(
     GroupKind kind, std::int32_t chunk_id, std::vector<std::int32_t> ids,
     std::int32_t group_id);
 
+/// Mark a camera group as a rig (CameraGroupType::Fixed) or a plain group (None).
+std::unique_ptr<AbstractCommand> make_set_camera_group_rig_command(std::int32_t chunk_id,
+                                                                   std::int32_t group_id,
+                                                                   bool rig);
+
 // --- Assets (WP-11.5c) -----------------------------------------------------
 
 /// Add an empty slot of `kind` with `label` (empty -> the next default name,

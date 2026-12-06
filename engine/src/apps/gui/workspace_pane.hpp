@@ -59,6 +59,10 @@ public:
     /// or sensor does not exist or a job owns the document.
     bool open_calibration(std::int32_t chunk_id, std::int32_t sensor_index);
 
+    /// Cameras covered by the selection (camera nodes, camera groups, the Cameras group), all
+    /// from one chunk. Empty when the selection spans chunks or holds no cameras.
+    std::vector<std::int32_t> selected_cameras(std::int32_t& chunk_id) const;
+
     /// The context menu for the current selection (or for empty space when it is empty).
     /// Entries are named "action.workspace.<verb>"; disabled ones stay listed.
     std::unique_ptr<QMenu> build_context_menu();
@@ -67,9 +71,6 @@ private:
     void on_tree_selection_changed();
     void on_context_menu_requested(const QPoint& pos);
     void on_activated(const QModelIndex& index);
-    /// Cameras covered by the selection (camera nodes, camera groups, the Cameras group), all
-    /// from one chunk. Empty when the selection spans chunks or holds no cameras.
-    std::vector<std::int32_t> selected_cameras(std::int32_t& chunk_id) const;
     void report(const QString& title, const QString& message);
     /// Reports and returns true when a job is active (the document must not be touched).
     bool refuse_while_busy(const QString& title);
