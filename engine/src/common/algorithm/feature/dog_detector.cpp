@@ -8,6 +8,8 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/omp.hpp"
+#include "common/algorithm/feature/dog_gpu.hpp"
+#include "gpu/gpu.hpp"
 
 namespace alphashape {
 
@@ -15,7 +17,7 @@ namespace {
 
 constexpr float kTwoPi = 2.0F * std::numbers::pi_v<float>;
 
-FloatImage downsample_half(const FloatImage& in) {
+FloatImage downsample_half_impl(const FloatImage& in) {
     FloatImage out(std::max(1, in.width() / 2), std::max(1, in.height() / 2));
     for (int y = 0; y < out.height(); ++y) {
         for (int x = 0; x < out.width(); ++x) {
@@ -49,10 +51,7 @@ bool is_extremum(const std::vector<FloatImage>& dogs, int s, int x, int y, float
 
 }  // namespace
 
-FloatImage gaussian_blur(const FloatImage& image, float sigma) {
-    if (sigma <= 0.0F || image.empty()) {
-        return image;
-    }
+std::vector<float> gaussian_kernel(float sigma) {
     const int radius = std::max(1, static_cast<int>(std::ceil(3.0F * sigma)));
     std::vector<float> kernel(static_cast<std::size_t>(2 * radius + 1));
     float sum = 0.0F;
@@ -62,6 +61,44 @@ FloatImage gaussian_blur(const FloatImage& image, float sigma) {
         sum += w;
     }
     for (float& w : kernel) w /= sum;
+    return kernel;
+}
+
+int dog_octave_count(int width, int height, const DogParams& params) {
+    // Stop while the smallest octave still has room for the border and a 3x3x3
+    // neighbourhood.
+    const int min_side = std::min(width, height);
+    int octaves = 0;
+    for (int side = min_side; side >= 2 * params.border + 3 && octaves < params.max_octaves; side /= 2) {
+        ++octaves;
+    }
+    return octaves;
+}
+
+std::vector<float> dog_level_sigmas(const DogParams& params) {
+    const int s_count = params.scales_per_octave;
+    const float k = std::pow(2.0F, 1.0F / static_cast<float>(s_count));
+    std::vector<float> sigmas;
+    sigmas.reserve(static_cast<std::size_t>(s_count + 3));
+    sigmas.push_back(std::sqrt(params.base_sigma * params.base_sigma -
+                               params.assumed_blur * params.assumed_blur));
+    float previous = params.base_sigma;
+    for (int i = 1; i < s_count + 3; ++i) {
+        const float total = params.base_sigma * std::pow(k, static_cast<float>(i));
+        sigmas.push_back(std::sqrt(total * total - previous * previous));
+        previous = total;
+    }
+    return sigmas;
+}
+
+FloatImage dog_downsample_half(const FloatImage& in) { return downsample_half_impl(in); }
+
+FloatImage gaussian_blur(const FloatImage& image, float sigma) {
+    if (sigma <= 0.0F || image.empty()) {
+        return image;
+    }
+    const std::vector<float> kernel = gaussian_kernel(sigma);
+    const int radius = static_cast<int>(kernel.size() / 2);
 
     // Both passes are parallel over output rows: each row reads (never writes)
     // its neighbours and writes only its own output row, so every pixel is
@@ -102,36 +139,43 @@ DogDetector::DogDetector(DogParams params) : params_(params) {
 }
 
 ScaleSpace DogDetector::build_scale_space(const FloatImage& luminance) const {
+    ScaleSpace space;
+    space.scales_per_octave = params_.scales_per_octave;
+    space.base_sigma = params_.base_sigma;
+    if (dog_octave_count(luminance.width(), luminance.height(), params_) == 0) {
+        return space;  // image too small to detect anything
+    }
+    // The device path runs when it supports this image and falls back to the
+    // host build (counted and logged by with_fallback) when it throws.
+    if (params_.use_gpu && dog_gpu_supported(luminance.width(), luminance.height(), params_)) {
+        return gpu::with_fallback<ScaleSpace>(
+            "DoG scale space",
+            [&] { return build_scale_space_device(luminance, params_); },
+            [&] { return build_scale_space_cpu(luminance); });
+    }
+    return build_scale_space_cpu(luminance);
+}
+
+ScaleSpace DogDetector::build_scale_space_cpu(const FloatImage& luminance) const {
     const int s_count = params_.scales_per_octave;
     ScaleSpace space;
     space.scales_per_octave = s_count;
     space.base_sigma = params_.base_sigma;
 
-    // Stop while the smallest octave still has room for the border and a 3x3x3
-    // neighbourhood.
-    const int min_side = std::min(luminance.width(), luminance.height());
-    int octaves = 0;
-    for (int side = min_side; side >= 2 * params_.border + 3 && octaves < params_.max_octaves; side /= 2) {
-        ++octaves;
-    }
+    const int octaves = dog_octave_count(luminance.width(), luminance.height(), params_);
     if (octaves == 0) {
         return space;  // image too small to detect anything
     }
 
-    const float k = std::pow(2.0F, 1.0F / static_cast<float>(s_count));
-    const float first = std::sqrt(params_.base_sigma * params_.base_sigma -
-                                  params_.assumed_blur * params_.assumed_blur);
-    FloatImage base = gaussian_blur(luminance, first);
+    const std::vector<float> sigmas = dog_level_sigmas(params_);
+    FloatImage base = gaussian_blur(luminance, sigmas[0]);
 
     for (int o = 0; o < octaves; ++o) {
         std::vector<FloatImage> levels;
         levels.reserve(static_cast<std::size_t>(s_count + 3));
         levels.push_back(base);
-        float previous = params_.base_sigma;
         for (int i = 1; i < s_count + 3; ++i) {
-            const float total = params_.base_sigma * std::pow(k, static_cast<float>(i));
-            levels.push_back(gaussian_blur(levels.back(), std::sqrt(total * total - previous * previous)));
-            previous = total;
+            levels.push_back(gaussian_blur(levels.back(), sigmas[static_cast<std::size_t>(i)]));
         }
         std::vector<FloatImage> dogs;
         dogs.reserve(static_cast<std::size_t>(s_count + 2));
@@ -140,7 +184,7 @@ ScaleSpace DogDetector::build_scale_space(const FloatImage& luminance) const {
         }
         // Level S has twice the base blur, so halving it gives the next
         // octave's base at exactly base_sigma in the new pixel units.
-        base = downsample_half(levels[static_cast<std::size_t>(s_count)]);
+        base = downsample_half_impl(levels[static_cast<std::size_t>(s_count)]);
         space.gaussians.push_back(std::move(levels));
         space.dogs.push_back(std::move(dogs));
     }

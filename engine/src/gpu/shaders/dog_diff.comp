@@ -1,0 +1,25 @@
+#version 450
+// out = b - a over a w x h row-major float image: one DoG level from two
+// neighbouring Gaussian levels.
+layout(local_size_x = 64) in;
+
+layout(binding = 0) buffer A { float a[]; };
+layout(binding = 1) buffer B { float b[]; };
+layout(binding = 2) buffer Out { float diff[]; };
+
+layout(push_constant) uniform Params {
+    uint w;
+    uint h;
+} pc;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    int w = int(pc.w);
+    int h = int(pc.h);
+    if (w <= 0 || h <= 0 || x >= w || y >= h) {
+        return;
+    }
+    int idx = y * w + x;
+    diff[idx] = b[idx] - a[idx];
+}

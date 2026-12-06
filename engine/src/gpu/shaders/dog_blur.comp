@@ -1,0 +1,46 @@
+#version 450
+// One separable Gaussian pass over a row-major float image (clamp-to-edge).
+// pc.vertical == 0 blurs along x, otherwise along y. The weights are the host's
+// normalised kernel (2 * radius + 1 floats at weights[pc.weight_offset]);
+// summation runs from the lowest tap to the highest, exactly as the host does.
+layout(local_size_x = 64) in;
+
+layout(binding = 0) buffer Src { float src[]; };
+layout(binding = 1) buffer Dst { float dst[]; };
+layout(binding = 2) buffer Weights { float weights[]; };
+
+layout(push_constant) uniform Params {
+    uint w;
+    uint h;
+    uint radius;
+    uint vertical;
+    uint weight_offset;
+    uint weight_count;
+} pc;
+
+// Upper bound of the tap loop; the host clamps the radius to it as well.
+const int MAX_RADIUS = 16;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    int w = int(pc.w);
+    int h = int(pc.h);
+    if (w <= 0 || h <= 0 || x >= w || y >= h) {
+        return;
+    }
+    int r = clamp(int(pc.radius), 0, MAX_RADIUS);
+    precise float acc = 0.0;
+    for (int i = -r; i <= r; ++i) {
+        uint wi = pc.weight_offset + uint(i + r);
+        float weight = wi < pc.weight_count ? weights[wi] : 0.0;
+        int idx;
+        if (pc.vertical == 0u) {
+            idx = y * w + clamp(x + i, 0, w - 1);
+        } else {
+            idx = clamp(y + i, 0, h - 1) * w + x;
+        }
+        acc += weight * src[idx];
+    }
+    dst[y * w + x] = acc;
+}

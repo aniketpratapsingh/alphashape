@@ -16,6 +16,7 @@ add_executable(alphashape_tests
     test_job_db.cpp
     test_run_script.cpp
     test_detector.cpp
+    test_detector_gpu.cpp
     test_image_io.cpp
     test_exif.cpp
     test_xmp.cpp
