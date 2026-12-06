@@ -57,9 +57,9 @@ class TestTiePointOps(unittest.TestCase):
             self.assertEqual(tie_filter.selectPoints(1.0), 0)
             self.assertEqual(tie_filter.selected, [])
             self.assertEqual(tie_filter.removePoints(1.0), 0)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(alphashape.ValueError):
             alphashape.TiePoints.Filter().init(chunk, criterion=17)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(alphashape.ValueError):
             alphashape.TiePoints.Filter().selectPoints(1.0)
 
     def test_triangulate_accepts_metashape_spellings(self):
@@ -67,7 +67,7 @@ class TestTiePointOps(unittest.TestCase):
         chunk.triangulateTiePoints(max_error=3.0, min_image=2)
         self.assertEqual(
             float(chunk.meta["TriangulateTiePoints/max_reprojection_error_px"]), 3.0)
-        with self.assertRaises(ValueError):
+        with self.assertRaises(alphashape.ValueError):
             chunk.triangulateTiePoints(max_error=3.0, max_reprojection_error_px=3.0)
 
 
