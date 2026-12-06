@@ -138,6 +138,9 @@ add_executable(alphashape_tests
     test_lightgbm.cpp
     test_point_features.cpp
     test_classifier.cpp
+    test_eval_sfm.cpp
+    real/test_eth3d_sfm.cpp
+    real/test_tanks_and_temples.cpp
 )
 
 # WP-15.6: the ONNX Runtime wrapper tests (the library itself is dlopen'd, so they
@@ -180,6 +183,7 @@ target_link_libraries(alphashape_tests PRIVATE TIFF::TIFF)
 target_link_libraries(alphashape_tests PRIVATE
     alphashape_algorithms
     alphashape_update
+    alphashape_sfm_eval
     Ceres::ceres
     GTest::gtest
     GTest::gtest_main)
@@ -303,7 +307,10 @@ file(WRITE "${_alphashape_serial_tests}"
     "set_tests_properties(MarkerDetector.TwelveMegapixelTiming PROPERTIES RUN_SERIAL TRUE)\n"
     "set_tests_properties(Markers.AprilTagDecodeRenderedSet PROPERTIES RUN_SERIAL TRUE)\n"
     "set_tests_properties(Markers.DetectCircularTiming PROPERTIES RUN_SERIAL TRUE)\n"
-    "set_tests_properties(Board.OneFrameUnderHalfSecond PROPERTIES RUN_SERIAL TRUE)\n")
+    "set_tests_properties(Board.OneFrameUnderHalfSecond PROPERTIES RUN_SERIAL TRUE)\n"
+    # Real-dataset validation: each test skips itself unless its ALPHASHAPE_*_DIR
+    # environment variable is set, so the label only selects them (ctest -L real).
+    "set_tests_properties(Sfm.Eth3dMedianReprojection Sfm.Eth3dRegistrationRate Sfm.TanksAndTemples Sfm.HierarchicalThousand PROPERTIES LABELS real)\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_alphashape_serial_tests}")
 
 # M12 WP-12.8: geo::Projection (the hand-written Transverse Mercator selector)
