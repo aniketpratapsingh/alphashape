@@ -32,6 +32,7 @@ add_executable(alphashape_tests
     test_tracks.cpp
     test_match_photos.cpp
     test_match_verification.cpp
+    test_guided_matching.cpp
     test_absolute_pose.cpp
     test_triangulation.cpp
     test_bundle_adjustment.cpp
