@@ -235,6 +235,17 @@ Eigen::Vector2d Calibration::project(const Eigen::Vector3d& p_cam) const {
     return Eigen::Vector2d(out[0], out[1]);
 }
 
+bool Calibration::try_project(const Eigen::Vector3d& p_cam, Eigen::Vector2d* pixel) const {
+    const double params[kCalibrationParamCount] = {f,  cx, cy, b1, b2, k1, k2,
+                                                   k3, k4, p1, p2, p3, p4};
+    double out[2] = {0.0, 0.0};
+    if (!try_project_point<double>(type, width, height, params, p_cam.data(), out)) {
+        return false;
+    }
+    *pixel = Eigen::Vector2d(out[0], out[1]);
+    return true;
+}
+
 Eigen::Vector3d Calibration::unproject(const Eigen::Vector2d& pixel) const {
     // 1. Invert the affine map exactly. From
     //        u = W/2 + cx + x'(f + b1) + y' b2
@@ -262,6 +273,15 @@ Eigen::Vector3d Calibration::unproject(const Eigen::Vector2d& pixel) const {
     if (type == CameraType::Frame) {
         // (xs, ys) are X/Z, Y/Z. The z = 1 point normalises to the ray.
         return Eigen::Vector3d(xs, ys, 1.0).normalized();
+    }
+
+    if (type == CameraType::Spherical) {
+        // (xs, ys) are longitude and latitude: the closed-form inverse of the
+        // equirectangular map. A latitude beyond +-pi/2 (a pixel outside the
+        // panorama) simply folds over the pole, which is still a valid ray.
+        const double cos_lat = std::cos(ys);
+        return Eigen::Vector3d(cos_lat * std::sin(xs), std::sin(ys), cos_lat * std::cos(xs))
+            .normalized();
     }
 
     // Fisheye: r0 = theta. Build the ray from the angle and the azimuth so it

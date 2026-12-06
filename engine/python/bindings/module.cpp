@@ -87,7 +87,15 @@ const char* type_name(alphashape::ParamType type) {
 }
 
 const char* camera_type_name(alphashape::CameraType type) {
-    return type == alphashape::CameraType::Fisheye ? "fisheye" : "frame";
+    switch (type) {
+        case alphashape::CameraType::Fisheye:
+            return "fisheye";
+        case alphashape::CameraType::Spherical:
+            return "spherical";
+        case alphashape::CameraType::Frame:
+            break;
+    }
+    return "frame";
 }
 
 // Params::specs() returns a copy, so callers must keep that vector alive while

@@ -30,6 +30,20 @@
 //     x   = X theta / r3d,    y = Y theta / r3d      (theta/r0 scaling)
 //     then the Frame polynomial and affine map above, with r^2 = theta^2.
 //
+// Spherical (equirectangular, a full 360 x 180 degree panorama) works on the
+// same pipeline too. The incoming direction is reduced to its longitude and
+// latitude, which take the place of the normalised-plane point:
+//
+//     lon = atan2(X, Z)                 in [-pi, pi]
+//     lat = atan2(Y, sqrt(X^2 + Z^2))   in [-pi/2, pi/2]   (+Y is down)
+//     (x, y) = (lon, lat), then the Frame polynomial and affine map above with
+//     r^2 = lon^2 + lat^2.
+//
+// With every distortion term zero this is u = W/2 + cx + f lon, v = H/2 + cy +
+// f lat, the plain equirectangular map (f = W / (2 pi) covers the full sphere).
+// The optional k1/k2 terms are a polynomial on the angles. The polar axis
+// (X = Z = 0) has no longitude, so a point on it does not project.
+//
 // The forward model has exactly one implementation: the try_project_point()
 // template below. Calibration::project(), Calibration::unproject() and the
 // bundle-adjustment ReprojectionCost all route through it (the last with a
@@ -38,7 +52,7 @@
 //
 // try_project_point() never throws: it returns false exactly where the model
 // is undefined (a Frame point at or behind the image plane, a Fisheye point at
-// the camera origin). A caller can therefore drive it from a hot loop or from
+// the camera origin, a Spherical point on the polar axis). A caller can therefore drive it from a hot loop or from
 // Ceres autodiff without a throw and without a second copy of the maths.
 // project_point() is the thin throwing wrapper kept for callers that want the
 // ValueError semantics.
@@ -54,7 +68,7 @@
 
 namespace alphashape {
 
-enum class CameraType { Frame, Fisheye };  // spherical: later milestone
+enum class CameraType { Frame, Fisheye, Spherical };
 
 /// Intrinsics and lens distortion for one sensor.
 struct Calibration {
@@ -98,8 +112,14 @@ struct Calibration {
     bool same_model(const Calibration& other) const;
 
     /// Project a camera-frame point to pixels. Throws ValueError for a Frame
-    /// sensor when z <= 0. Fisheye accepts z <= 0 (up to the antipode).
+    /// sensor when z <= 0, and for a Spherical sensor on the polar axis. Fisheye
+    /// accepts z <= 0 (up to the antipode); Spherical accepts every direction
+    /// off the polar axis.
     Eigen::Vector2d project(const Eigen::Vector3d& p_cam) const;
+
+    /// project() without the throw: false (leaving `pixel` untouched) exactly
+    /// where the model is undefined.
+    bool try_project(const Eigen::Vector3d& p_cam, Eigen::Vector2d* pixel) const;
 
     /// Recover a unit-length ray (camera frame) through the given pixel.
     /// Never throws: see the inversion notes in calibration.cpp.
@@ -157,7 +177,8 @@ inline constexpr std::array<const char*, kCalibrationParamCount> kCalibrationPar
 /// receives (u, v).
 ///
 /// Returns false (writing nothing) exactly where the model is undefined: a
-/// Frame point with Z <= 0, or a Fisheye point at the camera origin. Never
+/// Frame point with Z <= 0, a Fisheye point at the camera origin, or a
+/// Spherical point on the polar axis (X = Z = 0). Never
 /// throws, so it is safe to call from a hot loop and from Ceres autodiff.
 template <typename T>
 ALPHASHAPE_PROJECT_INLINE bool try_project_point(CameraType type, int width, int height,
@@ -194,6 +215,13 @@ ALPHASHAPE_PROJECT_INLINE bool try_project_point(CameraType type, int width, int
         }
         xs = X / Z;
         ys = Y / Z;
+    } else if (type == CameraType::Spherical) {
+        const T rho2 = X * X + Z * Z;
+        if (!(rho2 > T(0))) {
+            return false;  // on the polar axis (or the origin): no longitude
+        }
+        xs = atan2(X, Z);                // longitude
+        ys = atan2(Y, sqrt(rho2));       // latitude, +Y down
     } else {
         const T r3d = sqrt(X * X + Y * Y);
         if (r3d == T(0)) {
@@ -278,6 +306,9 @@ void project_point(CameraType type, int width, int height, const T* params,
     }
     if (type == CameraType::Frame) {
         throw ValueError("camera model: point is behind the image plane (z <= 0)");
+    }
+    if (type == CameraType::Spherical) {
+        throw ValueError("camera model: spherical point on the polar axis has no longitude");
     }
     throw ValueError("camera model: fisheye point at the origin has no direction");
 }

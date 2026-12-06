@@ -152,6 +152,7 @@ QWidget* CalibrationDialog::build_initial_tab() {
     type_->setObjectName(QStringLiteral("calibration.type"));
     type_->addItem(tr("Frame"));
     type_->addItem(tr("Fisheye"));
+    type_->addItem(tr("Spherical"));
     geometry_form->addRow(tr("Type:"), type_);
     const auto spin = [geometry](const QString& name, double maximum, int decimals) {
         auto* editor = new QDoubleSpinBox(geometry);
@@ -409,7 +410,9 @@ void CalibrationDialog::show_sensor() {
     }
     {
         const QSignalBlocker blocker(type_);
-        type_->setCurrentIndex(calibration.type == CameraType::Fisheye ? 1 : 0);
+        type_->setCurrentIndex(calibration.type == CameraType::Fisheye     ? 1
+                               : calibration.type == CameraType::Spherical ? 2
+                                                                           : 0);
     }
     {
         const QSignalBlocker blocker(pixel_size_);
@@ -569,8 +572,9 @@ void CalibrationDialog::commit_calibration() {
             calibration.*kCalibrationFields[at] = editor->value();
         }
     }
-    calibration.type =
-        type_->currentIndex() == 1 ? CameraType::Fisheye : CameraType::Frame;
+    calibration.type = type_->currentIndex() == 1   ? CameraType::Fisheye
+                       : type_->currentIndex() == 2 ? CameraType::Spherical
+                                                    : CameraType::Frame;
     if (calibration.same_model(sensor_.calibration) &&
         calibration.type == sensor_.calibration.type) {
         return;

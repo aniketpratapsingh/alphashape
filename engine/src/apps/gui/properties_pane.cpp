@@ -72,7 +72,15 @@ QString crs_text(const CRS& crs) {
 }
 
 QString camera_type_text(CameraType type) {
-    return type == CameraType::Fisheye ? QObject::tr("Fisheye") : QObject::tr("Frame");
+    switch (type) {
+        case CameraType::Fisheye:
+            return QObject::tr("Fisheye");
+        case CameraType::Spherical:
+            return QObject::tr("Spherical");
+        case CameraType::Frame:
+            break;
+    }
+    return QObject::tr("Frame");
 }
 
 const Frame* frame_of(const Chunk& chunk, const Camera& camera) {

@@ -21,7 +21,15 @@ using docxml::XmlNode;
 constexpr const char* kPrefix = "calibration file: ";
 
 std::string type_name(CameraType type) {
-    return type == CameraType::Frame ? "frame" : "fisheye";
+    switch (type) {
+        case CameraType::Fisheye:
+            return "fisheye";
+        case CameraType::Spherical:
+            return "spherical";
+        case CameraType::Frame:
+            break;
+    }
+    return "frame";
 }
 
 CameraType parse_type_name(const std::string& s) {
@@ -30,6 +38,9 @@ CameraType parse_type_name(const std::string& s) {
     }
     if (s == "fisheye") {
         return CameraType::Fisheye;
+    }
+    if (s == "spherical") {
+        return CameraType::Spherical;
     }
     throw ValueError(std::string(kPrefix) + "unknown camera type '" + s + "'");
 }
@@ -396,9 +407,9 @@ struct OpenCvModel {
 };
 
 std::vector<std::string> to_opencv(const Calibration& c, OpenCvModel& m) {
-    if (c.type == CameraType::Fisheye) {
-        throw ValueError(std::string(kPrefix) +
-                         "a fisheye calibration is not representable in the OpenCV "
+    if (c.type != CameraType::Frame) {
+        throw ValueError(std::string(kPrefix) + "a " + type_name(c.type) +
+                         " calibration is not representable in the OpenCV "
                          "pinhole format");
     }
     std::vector<std::string> warnings;

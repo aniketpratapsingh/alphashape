@@ -46,6 +46,7 @@
 #include <limits>
 #include <optional>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -191,6 +192,15 @@ void OptimizeCamerasTask::declare_params(Params& params) const {
         {"fit_p3", ParamType::Bool, false, "Adjust the higher-order tangential distortion p3."});
     params.declare(
         {"fit_p4", ParamType::Bool, false, "Adjust the higher-order tangential distortion p4."});
+    // Rolling shutter. A sensor whose `rolling_shutter` is enabled is solved with
+    // its row-by-row exposure modelled at the readout it carries; this flag also
+    // frees that readout. Off by default, and a sensor without rolling-shutter
+    // settings is untouched either way.
+    params.declare({"fit_rolling_shutter", ParamType::Bool, false,
+                    "Estimate the readout time of sensors with a rolling-shutter model."});
+    params.declare({"frame_interval_s", ParamType::Float, 0.0,
+                    "Seconds between consecutive frames of a rolling-shutter sensor. 0 reads "
+                    "each camera's capture_time_s metadata instead."});
     // Adaptive mode treats the fit_* flags above as permission rather than
     // instruction: it frees only the base coefficients plus the higher-order
     // groups whose likelihood-ratio gain pays for their degrees of freedom.
@@ -915,6 +925,89 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
                                            constraints.end());
         }
     }
+    // -- rolling shutter ------------------------------------------------------
+    // Each camera of a rolling-shutter sensor is paired with its neighbour in
+    // capture order (the next frame, or the previous one for the last frame);
+    // the two poses define the trajectory its rows are exposed along.
+    const bool fit_rolling_shutter = params.get_bool("fit_rolling_shutter");
+    bool any_rolling_shutter = false;
+    std::vector<RollingShutter> slot_shutter(problem.calibrations.size());
+    for (std::size_t s = 0; s < problem.calibrations.size(); ++s) {
+        const Sensor& sensor = chunk->sensors()[static_cast<std::size_t>(slot_sensor[s])];
+        slot_shutter[s] = sensor.rolling_shutter;
+        any_rolling_shutter = any_rolling_shutter || sensor.rolling_shutter.enabled;
+    }
+    if (any_rolling_shutter) {
+        const double frame_interval_s = params.get_float("frame_interval_s");
+        if (!(frame_interval_s >= 0.0) || !std::isfinite(frame_interval_s)) {
+            throw ValueError("OptimizeCameras: frame_interval_s must be >= 0");
+        }
+        // Capture time of every BA camera.
+        std::vector<double> capture_s(camera_index.size(), 0.0);
+        std::vector<std::vector<std::size_t>> by_slot(problem.calibrations.size());
+        for (std::size_t b = 0; b < camera_index.size(); ++b) {
+            by_slot[problem.camera_sensor[b]].push_back(b);
+        }
+        for (std::size_t s = 0; s < by_slot.size(); ++s) {
+            if (!slot_shutter[s].enabled) {
+                continue;
+            }
+            std::vector<std::size_t>& members = by_slot[s];
+            for (std::size_t rank = 0; rank < members.size(); ++rank) {
+                const Camera& camera = chunk->cameras()[camera_index[members[rank]]];
+                if (frame_interval_s > 0.0) {
+                    capture_s[members[rank]] = frame_interval_s * static_cast<double>(rank);
+                    continue;
+                }
+                const std::string* text = camera.meta.find("capture_time_s");
+                if (text == nullptr) {
+                    throw ValueError(
+                        "OptimizeCameras: a rolling-shutter sensor needs frame_interval_s or a "
+                        "capture_time_s on every camera (camera " + std::to_string(camera.id) +
+                        " has none)");
+                }
+                try {
+                    capture_s[members[rank]] = std::stod(*text);
+                } catch (const std::exception&) {
+                    throw ValueError("OptimizeCameras: camera " + std::to_string(camera.id) +
+                                     " has an unreadable capture_time_s '" + *text + "'");
+                }
+            }
+            std::stable_sort(members.begin(), members.end(),
+                             [&capture_s](std::size_t a, std::size_t b) {
+                                 return capture_s[a] < capture_s[b];
+                             });
+        }
+        problem.rolling_shutter = slot_shutter;
+        problem.camera_motion.assign(camera_index.size(), sfm::BACameraMotion{});
+        for (std::size_t s = 0; s < by_slot.size(); ++s) {
+            if (!slot_shutter[s].enabled) {
+                continue;
+            }
+            const std::vector<std::size_t>& members = by_slot[s];
+            for (std::size_t rank = 0; rank < members.size(); ++rank) {
+                if (members.size() < 2) {
+                    break;
+                }
+                const std::size_t partner_rank = rank + 1 < members.size() ? rank + 1 : rank - 1;
+                const double dt = capture_s[members[partner_rank]] - capture_s[members[rank]];
+                if (dt == 0.0) {
+                    continue;  // simultaneous frames carry no motion
+                }
+                problem.camera_motion[members[rank]].partner =
+                    static_cast<int>(members[partner_rank]);
+                problem.camera_motion[members[rank]].dt_s = dt;
+            }
+        }
+        problem.fit_rolling_shutter.assign(problem.calibrations.size(), 0);
+        if (fit_rolling_shutter) {
+            for (std::size_t s = 0; s < slot_shutter.size(); ++s) {
+                problem.fit_rolling_shutter[s] = slot_shutter[s].enabled ? 1 : 0;
+            }
+        }
+        log(LogLevel::Info) << "OptimizeCameras: rolling shutter on"
+                            << (fit_rolling_shutter ? " (readout fitted)" : "");
+    }
     const bool camera_covariance = params.get_bool("camera_covariance");
     sfm::BAOptions ba_options;
     ba_options.compute_camera_covariance = camera_covariance;
@@ -964,6 +1057,14 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
             }
         }
     }
+    if (!problem.fit_rolling_shutter.empty()) {
+        for (std::size_t s = 0; s < problem.calibrations.size(); ++s) {
+            if (problem.fit_rolling_shutter[s] != 0) {
+                staged.sensors()[static_cast<std::size_t>(slot_sensor[s])].rolling_shutter =
+                    problem.rolling_shutter[s];
+            }
+        }
+    }
     // Every slave used by an aligned camera receives a copy of its master's
     // solved calibration (and covariance).
     for (const std::int32_t sensor_id : used_sensor) {
@@ -972,6 +1073,8 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
         if (master >= 0) {
             staged.sensors()[static_cast<std::size_t>(sensor_id)].calibration =
                 staged.sensors()[static_cast<std::size_t>(master)].calibration;
+            staged.sensors()[static_cast<std::size_t>(sensor_id)].rolling_shutter =
+                staged.sensors()[static_cast<std::size_t>(master)].rolling_shutter;
         }
     }
     for (std::size_t b = 0; b < camera_index.size(); ++b) {

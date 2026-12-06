@@ -127,7 +127,11 @@ struct ReprojectionCost {
         }
 
         T uv[2];
-        project_point<T>(type_, width_, height_, intr, p, uv);
+        // A point where the model is undefined (a spherical point on the polar
+        // axis) rejects the step the same way as the behind-camera test above.
+        if (!try_project_point<T>(type_, width_, height_, intr, p, uv)) {
+            return false;
+        }
         // Whitened by this observation's own sigma: the robust loss attached to
         // the block therefore also acts in sigma units, so a tight marker
         // measurement is not treated as an outlier by a threshold meant for
@@ -143,6 +147,76 @@ private:
     CameraType type_ = CameraType::Frame;
     int width_ = 0;
     int height_ = 0;
+};
+
+/// Reprojection error of one point in one rolling-shutter camera. The pose the
+/// point is projected with is the camera's pose interpolated to the exposure
+/// time of the observed pixel row:
+///     R(a) = exp(a * log(R_b R_a^T)) R_a,   t(a) = t_a + a (t_b - t_a)
+/// with a = (row fraction) * readout / dt, where (R_a, t_a) is this camera's
+/// pose at the frame start and (R_b, t_b) its partner's, dt seconds later.
+/// Parameter order: own rotation and translation, partner rotation and
+/// translation, 3-D point, intrinsics, readout time (one double, seconds).
+struct RollingShutterReprojectionCost {
+    RollingShutterReprojectionCost(CameraType type, int width, int height,
+                                   const Eigen::Vector2d& pixel, double sigma_px,
+                                   double row_fraction, double dt_s)
+        : pixel_(pixel), sigma_px_(sigma_px > 0.0 && std::isfinite(sigma_px) ? sigma_px : 1.0),
+          type_(type), width_(width), height_(height), scale_(row_fraction / dt_s) {}
+
+    template <typename T>
+    bool operator()(const T* const rotation_a, const T* const translation_a,
+                    const T* const rotation_b, const T* const translation_b,
+                    const T* const point, const T* const intr, const T* const readout,
+                    T* residual) const {
+        const T alpha = T(scale_) * readout[0];
+
+        // Relative rotation R_b R_a^T as a rotation vector, scaled by alpha.
+        T ra[9];
+        T rb[9];
+        ceres::AngleAxisToRotationMatrix(rotation_a, ra);
+        ceres::AngleAxisToRotationMatrix(rotation_b, rb);
+        T delta[9];  // column-major, delta(i, j) = sum_k Rb(i, k) Ra(j, k)
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                T sum = T(0);
+                for (int k = 0; k < 3; ++k) {
+                    sum += rb[k * 3 + i] * ra[k * 3 + j];
+                }
+                delta[j * 3 + i] = sum;
+            }
+        }
+        T w[3];
+        ceres::RotationMatrixToAngleAxis(delta, w);
+        const T step[3] = {alpha * w[0], alpha * w[1], alpha * w[2]};
+
+        T base[3];
+        ceres::AngleAxisRotatePoint(rotation_a, point, base);
+        T p[3];
+        ceres::AngleAxisRotatePoint(step, base, p);
+        for (int k = 0; k < 3; ++k) {
+            p[k] += translation_a[k] + alpha * (translation_b[k] - translation_a[k]);
+        }
+
+        if (type_ == CameraType::Frame && !(p[2] > T(0))) {
+            return false;
+        }
+        T uv[2];
+        if (!try_project_point<T>(type_, width_, height_, intr, p, uv)) {
+            return false;
+        }
+        residual[0] = (uv[0] - T(pixel_[0])) / T(sigma_px_);
+        residual[1] = (uv[1] - T(pixel_[1])) / T(sigma_px_);
+        return true;
+    }
+
+private:
+    Eigen::Vector2d pixel_;
+    double sigma_px_ = 1.0;
+    CameraType type_ = CameraType::Frame;
+    int width_ = 0;
+    int height_ = 0;
+    double scale_ = 0.0;
 };
 
 /// Residual for a GPS-like prior on a camera centre or, when a lever arm is
@@ -414,6 +488,43 @@ private:
 /// index itself (the pre-existing one-calibration-per-camera layout).
 std::size_t sensor_index(const BAProblem& problem, std::size_t camera) {
     return problem.camera_sensor.empty() ? camera : problem.camera_sensor[camera];
+}
+
+/// True when an observation by `camera` is modelled with a rolling shutter:
+/// its sensor has the model enabled with a readout to start from (or free to
+/// fit) and the camera has a usable partner pose.
+bool uses_rolling_shutter(const BAProblem& problem, std::size_t camera) {
+    if (problem.rolling_shutter.empty() || problem.camera_motion.empty()) {
+        return false;
+    }
+    const std::size_t sensor = sensor_index(problem, camera);
+    const RollingShutter& rs = problem.rolling_shutter[sensor];
+    const BACameraMotion& motion = problem.camera_motion[camera];
+    if (!rs.enabled || motion.partner < 0 || !(motion.dt_s != 0.0) ||
+        !std::isfinite(motion.dt_s)) {
+        return false;
+    }
+    const bool fit =
+        !problem.fit_rolling_shutter.empty() && problem.fit_rolling_shutter[sensor] != 0;
+    return fit || rs.effective_readout_s(problem.calibrations[sensor].height) > 0.0;
+}
+
+/// The camera-frame position of a point under the rolling-shutter pose of the
+/// row `v` of `camera` (double precision twin of RollingShutterReprojectionCost).
+Eigen::Vector3d rolling_shutter_camera_point(const BAProblem& problem, std::size_t camera,
+                                             double v, double readout_s,
+                                             const Eigen::Vector3d& p_world) {
+    const std::size_t sensor = sensor_index(problem, camera);
+    const RollingShutter& rs = problem.rolling_shutter[sensor];
+    const BACameraMotion& motion = problem.camera_motion[camera];
+    const BAPose& a = problem.poses[camera];
+    const BAPose& b = problem.poses[static_cast<std::size_t>(motion.partner)];
+    const double alpha =
+        rs.row_fraction(v, problem.calibrations[sensor].height) * readout_s / motion.dt_s;
+    Eigen::Matrix3d R;
+    Eigen::Vector3d t;
+    interpolate_pose(a.R, a.t, b.R, b.t, alpha, &R, &t);
+    return R * p_world + t;
 }
 
 /// Cross-product matrix [v]_x, i.e. [v]_x w == v.cross(w).
@@ -781,7 +892,13 @@ double reprojection_rms_px(const BAProblem& problem) {
 
         const BAPose& pose = problem.poses[obs.camera];
         const Eigen::Vector3d p_world = problem.points[obs.point];
-        const Eigen::Vector3d p_cam = pose.R * p_world + pose.t;
+        Eigen::Vector3d p_cam = pose.R * p_world + pose.t;
+        if (uses_rolling_shutter(problem, obs.camera)) {
+            const std::size_t sensor = sensor_index(problem, obs.camera);
+            p_cam = rolling_shutter_camera_point(
+                problem, obs.camera, obs.pixel.y(),
+                problem.rolling_shutter[sensor].effective_readout_s(cal.height), p_world);
+        }
 
         double err = 0.0;
         if (cal.type == CameraType::Frame && !(p_cam.z() > 0.0)) {
@@ -792,10 +909,13 @@ double reprojection_rms_px(const BAProblem& problem) {
         } else {
             double uv[2] = {};
             const double p_in[3] = {p_cam.x(), p_cam.y(), p_cam.z()};
-            project_point<double>(cal.type, cal.width, cal.height, params, p_in, uv);
-            const double du = uv[0] - obs.pixel.x();
-            const double dv = uv[1] - obs.pixel.y();
-            err = std::hypot(du, dv);
+            if (try_project_point<double>(cal.type, cal.width, cal.height, params, p_in, uv)) {
+                const double du = uv[0] - obs.pixel.x();
+                const double dv = uv[1] - obs.pixel.y();
+                err = std::hypot(du, dv);
+            } else {
+                err = std::sqrt(2.0) * kBehindCameraErrorPx;  // undefined: charge the fixed error
+            }
         }
         sum_sq += err * err;
     }
@@ -834,6 +954,25 @@ BAReport bundle_adjust(BAProblem& problem, const BAOptions& options) {
         for (const std::size_t sensor : problem.camera_sensor) {
             if (sensor >= num_calibrations) {
                 throw ValueError("bundle_adjust: camera_sensor index out of range");
+            }
+        }
+    }
+    if (!problem.rolling_shutter.empty() && problem.rolling_shutter.size() != num_calibrations) {
+        throw ValueError("bundle_adjust: rolling_shutter.size() != calibrations.size()");
+    }
+    if (!problem.fit_rolling_shutter.empty() &&
+        problem.fit_rolling_shutter.size() != num_calibrations) {
+        throw ValueError("bundle_adjust: fit_rolling_shutter.size() != calibrations.size()");
+    }
+    if (!problem.camera_motion.empty()) {
+        if (problem.camera_motion.size() != num_cameras) {
+            throw ValueError("bundle_adjust: camera_motion.size() != poses.size()");
+        }
+        for (std::size_t i = 0; i < num_cameras; ++i) {
+            const int partner = problem.camera_motion[i].partner;
+            if (partner >= 0 && (static_cast<std::size_t>(partner) >= num_cameras ||
+                                 static_cast<std::size_t>(partner) == i)) {
+                throw ValueError("bundle_adjust: camera_motion partner out of range or self");
             }
         }
     }
@@ -964,6 +1103,17 @@ BAReport bundle_adjust(BAProblem& problem, const BAOptions& options) {
         pack_calibration(problem.calibrations[i], intr_blocks[i].data());
     }
 
+    // Rolling-shutter readout times: one double per calibration, a constant
+    // unless the problem asks to fit it.
+    std::vector<std::array<double, 1>> readout_blocks(num_calibrations);
+    for (std::size_t i = 0; i < num_calibrations; ++i) {
+        const double readout =
+            problem.rolling_shutter.empty()
+                ? 0.0
+                : problem.rolling_shutter[i].effective_readout_s(problem.calibrations[i].height);
+        readout_blocks[i] = {readout};
+    }
+
     // The Problem takes ownership of the loss function (allocated once, shared
     // by every residual block, freed by the Problem), so no smart pointer here.
     // Allocate lazily: a problem whose observations are all check points adds no
@@ -1025,10 +1175,26 @@ BAReport bundle_adjust(BAProblem& problem, const BAOptions& options) {
         }
         const std::size_t sensor = sensor_index(problem, obs.camera);
         const Calibration& cal = problem.calibrations[sensor];
-        auto* cost = new ceres::AutoDiffCostFunction<ReprojectionCost, 2, 3, 3, 3, kCalibrationParamCount>(
-            new ReprojectionCost(cal.type, cal.width, cal.height, obs.pixel, obs.sigma_px));
         ceres::LossFunction* obs_loss =
             control_observation[obs.point] != 0 ? control_observation_loss_ptr() : loss_ptr();
+        if (uses_rolling_shutter(problem, obs.camera)) {
+            const BACameraMotion& motion = problem.camera_motion[obs.camera];
+            const std::size_t partner = static_cast<std::size_t>(motion.partner);
+            auto* rs_cost = new ceres::AutoDiffCostFunction<RollingShutterReprojectionCost, 2, 3,
+                                                            3, 3, 3, 3, kCalibrationParamCount, 1>(
+                new RollingShutterReprojectionCost(
+                    cal.type, cal.width, cal.height, obs.pixel, obs.sigma_px,
+                    problem.rolling_shutter[sensor].row_fraction(obs.pixel.y(), cal.height),
+                    motion.dt_s));
+            ceres_problem.AddResidualBlock(
+                rs_cost, obs_loss, cam_blocks[obs.camera].data(),
+                cam_blocks[obs.camera].data() + 3, cam_blocks[partner].data(),
+                cam_blocks[partner].data() + 3, point_blocks[obs.point].data(),
+                intr_blocks[sensor].data(), readout_blocks[sensor].data());
+            continue;
+        }
+        auto* cost = new ceres::AutoDiffCostFunction<ReprojectionCost, 2, 3, 3, 3, kCalibrationParamCount>(
+            new ReprojectionCost(cal.type, cal.width, cal.height, obs.pixel, obs.sigma_px));
         ceres_problem.AddResidualBlock(cost, obs_loss, cam_blocks[obs.camera].data(),
                                        cam_blocks[obs.camera].data() + 3, point_blocks[obs.point].data(),
                                        intr_blocks[sensor].data());
@@ -1094,6 +1260,18 @@ BAReport bundle_adjust(BAProblem& problem, const BAOptions& options) {
         if (fixed && ceres_problem.HasParameterBlock(cam_blocks[i].data())) {
             ceres_problem.SetParameterBlockConstant(cam_blocks[i].data());
             ceres_problem.SetParameterBlockConstant(cam_blocks[i].data() + 3);
+        }
+    }
+    for (std::size_t s = 0; s < num_calibrations; ++s) {
+        if (!ceres_problem.HasParameterBlock(readout_blocks[s].data())) {
+            continue;
+        }
+        const bool fit =
+            !problem.fit_rolling_shutter.empty() && problem.fit_rolling_shutter[s] != 0;
+        if (fit) {
+            ceres_problem.SetParameterLowerBound(readout_blocks[s].data(), 0, 0.0);
+        } else {
+            ceres_problem.SetParameterBlockConstant(readout_blocks[s].data());
         }
     }
     if (problem.scale_anchor_camera >= 0) {
@@ -1206,6 +1384,17 @@ BAReport bundle_adjust(BAProblem& problem, const BAOptions& options) {
             problem.points[i] = Eigen::Vector3d(
                 point_blocks[i][0], point_blocks[i][1], point_blocks[i][2]);
         }
+        // Fitted rolling-shutter readout times.
+        if (!problem.fit_rolling_shutter.empty()) {
+            for (std::size_t s = 0; s < num_calibrations; ++s) {
+                if (problem.fit_rolling_shutter[s] != 0 &&
+                    ceres_problem.HasParameterBlock(readout_blocks[s].data())) {
+                    problem.rolling_shutter[s].readout_time_s = readout_blocks[s][0];
+                    problem.rolling_shutter[s].line_delay_s =
+                        readout_blocks[s][0] / static_cast<double>(problem.calibrations[s].height);
+                }
+            }
+        }
         // Intrinsics: write back only the coefficients marked free, so entries
         // held fixed come back bitwise as given (the block holds them unchanged
         // anyway, but this makes that guarantee explicit).
@@ -1307,6 +1496,12 @@ BAReport bundle_adjust(BAProblem& problem, const BAOptions& options) {
         }
     }
 
+    if (!problem.rolling_shutter.empty()) {
+        for (std::size_t s = 0; s < num_calibrations; ++s) {
+            report.rolling_shutter_readout_s.push_back(
+                problem.rolling_shutter[s].effective_readout_s(problem.calibrations[s].height));
+        }
+    }
     report.final_rms_px = reprojection_rms_px(problem);
     report.prior_rms_sigma = prior_rms_sigma(problem);
     fill_constraint_report(problem, check_mask, &report);

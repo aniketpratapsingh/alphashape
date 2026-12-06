@@ -277,6 +277,16 @@ bool fits_kernel_limits(const PMView& reference, const std::vector<PMView>& neig
     if (reference.image == nullptr || neighbours.empty()) {
         return false;
     }
+    // The kernels implement the Frame and Fisheye maps only; a spherical view
+    // takes the CPU path, which runs the shared forward model.
+    if (reference.calibration.type == CameraType::Spherical) {
+        return false;
+    }
+    for (const PMView& view : neighbours) {
+        if (view.calibration.type == CameraType::Spherical) {
+            return false;
+        }
+    }
     const std::size_t axis_count =
         static_cast<std::size_t>((2 * options.window_radius) / std::max(1, options.window_step) + 2);
     if (axis_count * axis_count > static_cast<std::size_t>(kMaxSamples)) {

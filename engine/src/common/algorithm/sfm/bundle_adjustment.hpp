@@ -21,6 +21,7 @@
 
 #include "common/algorithm/sfm/control_points.hpp"
 #include "model/camera/calibration.hpp"
+#include "model/camera/rolling_shutter.hpp"
 
 namespace alphashape::sfm {
 
@@ -174,12 +175,41 @@ Eigen::Vector3d predicted_rotation_residual(const BAPose& pose,
 /// leave every pose free and set no scale anchor. A single scale bar fixes only
 /// the scale, replacing the scale anchor; the caller still fixes one camera for
 /// the other 6 DoF. As with priors, `bundle_adjust` only obeys the flags.
+/// Where a camera sits in its sensor's capture sequence, for rolling-shutter
+/// compensation: the neighbouring camera whose pose, together with this
+/// camera's own, defines the trajectory the rows are exposed along, and the
+/// signed capture-time gap to it in seconds (negative when the neighbour was
+/// captured earlier). A camera with no partner (`partner < 0`) has no motion
+/// information and is treated as a global shutter.
+struct BACameraMotion {
+    int partner = -1;
+    double dt_s = 0.0;
+};
+
 struct BAProblem {
     std::vector<Calibration> calibrations;  ///< one per camera; fixed unless fit_intrinsics frees terms
     std::vector<BAPose> poses;
     std::vector<Eigen::Vector3d> points;
     std::vector<BAObservation> observations;
     std::vector<std::uint8_t> fixed_pose;  ///< per camera, 1 = constant (gauge); size == poses.size()
+
+    /// Rolling-shutter compensation. Both vectors are empty (the default) for a
+    /// plain global-shutter solve, which is then bit-identical to a solve
+    /// without these fields. `rolling_shutter` is per entry of `calibrations`
+    /// (size 0 or calibrations.size()); `camera_motion` is per camera (size 0 or
+    /// poses.size()). An observation uses the rolling-shutter model only when its
+    /// sensor has `enabled` set with a positive readout (or is asked to fit one)
+    /// and its camera has a partner; the pose it is projected with is then the
+    /// camera's pose interpolated to the exposure time of its pixel row (see
+    /// model/camera/rolling_shutter.hpp). A camera's partner is also a free (or
+    /// fixed) pose in the problem. Check-point re-triangulation and the
+    /// posterior covariance of the poses use the reference (row 0) poses.
+    std::vector<RollingShutter> rolling_shutter;
+    std::vector<BACameraMotion> camera_motion;
+    /// Per entry of `calibrations`: 1 frees that sensor's readout time in the
+    /// solve (estimated from the observations; it stays >= 0). Empty => every
+    /// readout is held at the value given in `rolling_shutter`.
+    std::vector<std::uint8_t> fit_rolling_shutter;
 
     /// Camera -> index into `calibrations`. Empty => calibrations is one per
     /// camera (index = camera), the pre-existing behaviour.
@@ -335,6 +365,11 @@ struct BAReport {
     /// Per calibration: kCalibrationParamCount square in the packed order.
     /// Rows/columns held by a SubsetManifold (or a constant block) are zero.
     std::vector<Eigen::MatrixXd> calibration_covariance;
+
+    /// Per calibration, the readout time (seconds) in force after the solve:
+    /// the fitted value for a sensor whose readout was free, the given one
+    /// otherwise. Empty when the problem carried no rolling-shutter data.
+    std::vector<double> rolling_shutter_readout_s;
 };
 
 /// Validates indices/sizes (ValueError from base/utils/error.hpp on any

@@ -390,6 +390,14 @@ void write_sensors(const Chunk& chunk, XmlNode& node) {
                 set_attr(antenna, "boresight", vec3(*s.antenna.boresight_deg));
             }
         }
+        // Optional rolling-shutter exposure; absent for a global shutter.
+        if (!(s.rolling_shutter == RollingShutter{})) {
+            XmlNode& rs = add_child(e, "rolling_shutter");
+            set_attr(rs, "enabled", fmt_bool(s.rolling_shutter.enabled));
+            set_attr(rs, "readout", fmt(s.rolling_shutter.readout_time_s));
+            set_attr(rs, "line_delay", fmt(s.rolling_shutter.line_delay_s));
+            set_attr(rs, "direction", std::to_string(s.rolling_shutter.direction));
+        }
         // Optional lens falloff model (WP-15.11); absent when none exists.
         if (!s.vignetting.empty()) {
             XmlNode& vig = add_child(e, "vignetting");
@@ -1302,6 +1310,19 @@ void read_sensors(const XmlNode& node, Chunk& chunk, ReadReport* report) {
                     throw ProjectIOError("doc.xml: antenna boresight is not finite");
                 }
                 s.antenna.boresight_deg = angles;
+            }
+        }
+        if (const XmlNode* rs = find_child(e, "rolling_shutter")) {
+            warn_unknown_attrs(*rs, {"enabled", "readout", "line_delay", "direction"}, report);
+            s.rolling_shutter.enabled = parse_bool(require_attr(*rs, "enabled"));
+            s.rolling_shutter.readout_time_s = parse_double(require_attr(*rs, "readout"));
+            s.rolling_shutter.line_delay_s = parse_double(require_attr(*rs, "line_delay"));
+            s.rolling_shutter.direction = parse_int(require_attr(*rs, "direction"));
+            if (!std::isfinite(s.rolling_shutter.readout_time_s) ||
+                !std::isfinite(s.rolling_shutter.line_delay_s) ||
+                s.rolling_shutter.readout_time_s < 0.0 || s.rolling_shutter.line_delay_s < 0.0 ||
+                (s.rolling_shutter.direction != 1 && s.rolling_shutter.direction != -1)) {
+                throw ProjectIOError("doc.xml: rolling_shutter values are invalid");
             }
         }
         if (const XmlNode* vig = find_child(e, "vignetting")) {

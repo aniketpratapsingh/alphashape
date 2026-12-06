@@ -27,6 +27,7 @@
 #include "model/camera/antenna.hpp"
 #include "model/camera/calibration.hpp"
 #include "model/camera/film.hpp"
+#include "model/camera/rolling_shutter.hpp"
 #include "model/camera/vignetting.hpp"
 #include "model/crs/coordinate_system.hpp"
 
@@ -113,7 +114,7 @@ struct CRS {
 /// The raw scan size lives on each Frame, never here.
 struct Sensor {
     std::string label;
-    CameraType type = CameraType::Frame;  ///< doc.xml spells this "frame"/"fisheye"
+    CameraType type = CameraType::Frame;  ///< doc.xml spells this "frame"/"fisheye"/"spherical"
     int width = 0;
     int height = 0;
     double pixel_size_um = 0.0;    ///< micrometres; 0 = unknown
@@ -146,6 +147,11 @@ struct Sensor {
     /// (`Calibration::same_model`, bundle-adjustment change detection) ignores
     /// it. Persisted as the optional `<vignetting>` child of `<sensor>`.
     Vignetting vignetting;
+
+    /// Rolling-shutter exposure of the sensor. Disabled by default (a global
+    /// shutter); persisted as the optional `<rolling_shutter>` child of
+    /// `<sensor>`, written only when it differs from the default.
+    RollingShutter rolling_shutter;
 
     bool operator==(const Sensor& other) const;
 };

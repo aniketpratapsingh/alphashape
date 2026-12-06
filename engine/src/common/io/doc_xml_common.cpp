@@ -412,12 +412,21 @@ bool parse_bool(const std::string& s) {
 std::string fmt_bool(bool v) { return v ? "true" : "false"; }
 
 std::string camera_type_name(CameraType type) {
-    return type == CameraType::Fisheye ? "fisheye" : "frame";
+    switch (type) {
+        case CameraType::Fisheye:
+            return "fisheye";
+        case CameraType::Spherical:
+            return "spherical";
+        case CameraType::Frame:
+            break;
+    }
+    return "frame";
 }
 
 CameraType parse_camera_type(const std::string& s) {
     if (s == "frame") return CameraType::Frame;
     if (s == "fisheye") return CameraType::Fisheye;
+    if (s == "spherical") return CameraType::Spherical;
     throw ProjectIOError("doc.xml: unknown sensor type '" + s + "'");
 }
 

@@ -132,6 +132,8 @@ add_executable(alphashape_tests
     test_reflectance.cpp
     test_calibration_report.cpp
     test_calibration_io.cpp
+    test_spherical_camera.cpp
+    test_rolling_shutter.cpp
     test_model_manager.cpp
     test_http_https.cpp
     test_marker_sheet.cpp
