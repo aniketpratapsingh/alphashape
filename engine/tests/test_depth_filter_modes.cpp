@@ -17,6 +17,7 @@
 
 #include <gtest/gtest.h>
 
+#include "base/utils/portable_rng.hpp"
 #include "common/algorithm/stereo/depth_filter.hpp"
 #include "common/algorithm/stereo/patch_match.hpp"
 #include "common/algorithm/stereo/patch_match_gpu.hpp"
@@ -295,11 +296,10 @@ double residual_std(const DepthMap& filtered, const DepthMap& truth) {
 TEST(DepthFilter, BilateralReducesNoise) {
     std::vector<View> views = scene();
     const DepthMap truth = views[0].map;
-    std::mt19937 rng(20260606);
-    std::normal_distribution<double> gauss(0.0, 0.003);
+    std::mt19937 engine(20260606);
     for (float& d : views[0].map.depths) {
         if (d > 0.0f) {
-            const double noise = gauss(rng);
+            const double noise = rng::normal(engine, 0.0, 0.003);
             d = static_cast<float>(static_cast<double>(d) * (1.0 + noise));
         }
     }
