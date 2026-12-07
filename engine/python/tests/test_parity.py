@@ -339,6 +339,12 @@ def _prepared_document(task):
                 # ExportModel needs a mesh, ExportPointCloud only the cloud.
                 doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
                              face_count_custom=2000)
+                if task == "BuildModel":
+                    # The height-field path: params stay at their defaults except
+                    # for a wide spread limit, so the small scene never trips the
+                    # overhang guard.
+                    doc.run_task("BuildModel", surface_type="height_field",
+                                 source_data="point_cloud", max_height_spread=1e9)
             if task in ("SmoothModel", "DecimateModel", "CalculatePointNormals",
                         "ClassifyGroundPoints"):
                 doc.run_task(task)
