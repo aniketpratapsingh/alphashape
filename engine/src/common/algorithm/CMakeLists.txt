@@ -111,6 +111,7 @@ add_library(alphashape_algorithms STATIC
     stereo/build_point_cloud_task.cpp
     mesh/tv_fusion.cpp
     mesh/tv_fusion_gpu.cpp
+    mesh/tgv_functional.cpp
     mesh/poisson.cpp
     mesh/poisson_gpu.cpp
     mesh/build_model_task.cpp

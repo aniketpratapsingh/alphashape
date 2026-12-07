@@ -20,6 +20,7 @@
     { "name": "mesh-selection-perf", "tests": ["MeshSelection.PerfCropMillionFaces"] },
     { "name": "import-model-perf", "tests": ["ImportModel.ReadsLargeObjStreaming"] },
     { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
+    { "name": "tgv-functional-perf", "tests": ["BuildModelTgv.Perf128Cubed"] },
     { "name": "mesh-repair-perf", "tests": ["MeshRepair.PerfMillionFaces"] },
     { "name": "las-perf", "tests": ["Las.PerfOneMillionPoints", "Laz.RoundTripSynthetic"] },
     { "name": "render-perf", "tests": ["Render.CloudPerfTwoMillionPoints"] },

@@ -348,6 +348,11 @@ def _prepared_document(task):
                     # overhang guard.
                     doc.run_task("BuildModel", surface_type="height_field",
                                  source_data="point_cloud", max_height_spread=1e9)
+                    # The TGV functional on the fused depth-map field.
+                    doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                                 face_count_custom=2000, ooc_functional="tgv",
+                                 functional_lambda_data=1.0, functional_lambda_tv=0.1,
+                                 functional_lambda_tgv=0.2, functional_sigma=1.0)
             if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
                         "FixTopology"):
                 doc.run_task(task)

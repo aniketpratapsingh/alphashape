@@ -30,6 +30,7 @@
 #include "base/utils/log.hpp"
 #include "common/algorithm/mesh/height_field.hpp"
 #include "common/algorithm/mesh/poisson.hpp"
+#include "common/algorithm/mesh/tgv_functional.hpp"
 #include "common/algorithm/mesh/tv_fusion_gpu.hpp"
 #include "common/algorithm/mesh/volume.hpp"
 #include "common/core/assets.hpp"
@@ -213,6 +214,10 @@ struct ResolvedOptions {
     bool height_field = false;
     double height_field_resolution = 0.0;
     double max_height_spread = 0.5;
+    /// ooc_functional: "tv" keeps the TV-L1 histogram fusion; the others run the
+    /// quadratic-data functional solver on the fused median field.
+    bool alternative_functional = false;
+    meshing::FunctionalOptions functional;
 };
 
 /// The depth maps whose camera exists and is enabled, together with the pose
@@ -276,6 +281,10 @@ meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
     }
     meshing::TvFusionOptions options;
     options.max_resolution = static_cast<int>(resolved.volume_resolution);
+    if (resolved.alternative_functional) {
+        return meshing::functional_fusion(set.views, bbox_min, bbox_max, options,
+                                          resolved.functional);
+    }
     // Device path with an automatic per-build CPU fallback (M10). The GPU run
     // differs from the CPU only in arithmetic precision (float32 vs double) and
     // in stopping at a settle threshold; see LIMITATIONS.md.
@@ -559,6 +568,32 @@ void BuildModelTask::declare_params(Params& params) const {
     max_height_spread.minimum = 0.0;
     params.declare(max_height_spread);
 
+    ParamSpec ooc_functional{
+        "ooc_functional", ParamType::String, std::string("tv"),
+        "Regulariser of the depth-map volume: \"tv\" (TV-L1 histogram fusion, the default), "
+        "\"tikhonov\" or \"tgv\" (second-order total generalised variation) on the fused "
+        "median field."};
+    ooc_functional.choices = {"tikhonov", "tv", "tgv"};
+    params.declare(ooc_functional);
+
+    ParamSpec lambda_data{"functional_lambda_data", ParamType::Float, 1.0,
+                          "Data-term weight of the tikhonov / tgv functional."};
+    lambda_data.minimum = 0.0;
+    params.declare(lambda_data);
+    ParamSpec lambda_tv{"functional_lambda_tv", ParamType::Float, 0.1,
+                        "Regularisation weight of the tikhonov functional."};
+    lambda_tv.minimum = 0.0;
+    params.declare(lambda_tv);
+    ParamSpec lambda_tgv{"functional_lambda_tgv", ParamType::Float, 0.2,
+                         "First-order weight alpha1 of the tgv functional (alpha0 is twice it)."};
+    lambda_tgv.minimum = 0.0;
+    params.declare(lambda_tgv);
+    ParamSpec functional_sigma{"functional_sigma", ParamType::Float, 1.0,
+                               "Noise scale of the fused field; the data weight is "
+                               "functional_lambda_data / sigma^2."};
+    functional_sigma.minimum = 0.0;
+    params.declare(functional_sigma);
+
     ParamSpec interpolation{"interpolation", ParamType::String, std::string("enabled"),
                             "How far the surface may bridge unmeasured space: \"disabled\", "
                             "\"enabled\" or \"extrapolated\"."};
@@ -616,6 +651,27 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
                              "\"point_cloud\", \"tie_points\" (got \"" +
                              value + "\")");
         }();
+        const std::string functional = params.get_string("ooc_functional");
+        if (functional == "tikhonov") {
+            r.functional.kind = meshing::FunctionalKind::Tikhonov;
+        } else if (functional == "tgv") {
+            r.functional.kind = meshing::FunctionalKind::Tgv;
+        } else if (functional != "tv") {
+            throw ValueError("BuildModel: ooc_functional must be one of \"tikhonov\", \"tv\", "
+                             "\"tgv\" (got \"" +
+                             functional + "\")");
+        }
+        r.alternative_functional = functional != "tv";
+        r.functional.lambda_data = params.get_float("functional_lambda_data");
+        r.functional.lambda_tv = params.get_float("functional_lambda_tv");
+        r.functional.lambda_tgv = params.get_float("functional_lambda_tgv");
+        r.functional.sigma = params.get_float("functional_sigma");
+        for (const double weight : {r.functional.lambda_data, r.functional.lambda_tv,
+                                    r.functional.lambda_tgv, r.functional.sigma}) {
+            if (!(weight > 0.0) || !std::isfinite(weight)) {
+                throw ValueError("BuildModel: the functional_* weights must be positive");
+            }
+        }
         const std::string surface = params.get_string("surface_type");
         r.height_field = surface == "height_field";
         if (!r.height_field && surface != "arbitrary") {
