@@ -86,6 +86,7 @@ add_executable(alphashape_tests
     test_mesh_repair.cpp
     test_mesh_selection.cpp
     test_point_normals.cpp
+    test_colorize.cpp
     test_classify_points_task.cpp
     test_point_select.cpp
     test_ground_classification.cpp
@@ -187,6 +188,7 @@ if(ALPHASHAPE_USE_PROJ)
         test_import_reference.cpp
         test_marker_reference_prediction.cpp
         test_surface_frame.cpp
+        test_colorize_georef.cpp
         test_point_select_georef.cpp
         test_reproject.cpp
         test_las.cpp)

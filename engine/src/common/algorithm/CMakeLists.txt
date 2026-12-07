@@ -127,6 +127,8 @@ add_library(alphashape_algorithms STATIC
     mesh/topology.cpp
     mesh/repair_tasks.cpp
     point_cloud/calculate_normals_task.cpp
+    point_cloud/colorize.cpp
+    point_cloud/colorize_task.cpp
     point_cloud/classify_points_task.cpp
     point_cloud/classify_overlap_task.cpp
     texture/face_views.cpp

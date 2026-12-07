@@ -4211,6 +4211,15 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         // Smooth / decimate the active model (undoable single-command edits
         // behind the task; the same run_task call as doc.run_task).
+        // Colour the point cloud from the photographs or the orthomosaic
+        // (undoable single-command edit behind the task).
+        .def("colorizePointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "ColorizePointCloud", std::move(kwargs));
+        })
         // Import an OBJ or PLY mesh into a model asset (undoable single-command edit
         // behind the task; the same run_task call as doc.run_task).
         .def("importModel", [](py::object self, py::kwargs kwargs) {
