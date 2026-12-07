@@ -648,19 +648,6 @@ void write_markers(const Chunk& chunk, XmlNode& node) {
     }
 }
 
-void write_model_groups(const Chunk& chunk, XmlNode& node) {
-    if (chunk.model_groups().empty()) {
-        return;
-    }
-    XmlNode& groups = add_child(node, "model_groups");
-    for (const ModelGroup& g : chunk.model_groups()) {
-        XmlNode& e = add_child(groups, "group");
-        set_attr(e, "id", std::to_string(g.id));
-        set_attr(e, "label", g.label);
-        set_attr(e, "members", id_list(g.members));
-    }
-}
-
 void write_scalebars(const Chunk& chunk, XmlNode& node) {
     if (chunk.scalebars().empty()) {
         return;
@@ -774,7 +761,7 @@ void write_point_clouds(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
 }
 
 void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
-    if (chunk.models().empty()) {
+    if (chunk.models().empty() && chunk.model_groups().empty()) {
         return;
     }
     XmlNode& container = add_child(node, "models");
@@ -811,6 +798,14 @@ void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
                 set_attr(add_child(texture, "page"), "path", entry);
             }
         }
+    }
+    // Model groups ride in the same container as <group> elements, after the
+    // models, so a project without groups is byte-identical to before.
+    for (const ModelGroup& g : chunk.model_groups()) {
+        XmlNode& e = add_child(container, "group");
+        set_attr(e, "id", std::to_string(g.id));
+        set_attr(e, "label", g.label);
+        set_attr(e, "members", id_list(g.members));
     }
 }
 
@@ -1157,7 +1152,6 @@ void write_chunk(const Chunk& chunk, XmlNode& parent, ZipSink& sink,
     write_depth_map_sets(chunk, node, sink);
     write_point_clouds(chunk, node, sink);
     write_models(chunk, node, sink);
-    write_model_groups(chunk, node);
     write_tiled_models(chunk, node, sink);
     write_elevations(chunk, node, sink, context);
     write_orthomosaics(chunk, node, sink, context);
@@ -1595,21 +1589,6 @@ void read_frames(const XmlNode& node, Chunk& chunk, const ZipSource& source,
     }
 }
 
-void read_model_groups(const XmlNode& node, Chunk& chunk, ReadReport* report) {
-    const XmlNode* groups = find_child(node, "model_groups");
-    if (groups == nullptr) {
-        return;
-    }
-    for (const XmlNode& g : groups->children) {
-        warn_unknown_attrs(g, {"id", "label", "members"}, report);
-        ModelGroup group;
-        group.id = parse_i32(require_attr(g, "id"));
-        group.label = require_attr(g, "label");
-        group.members = parse_id_list(attr_or(g, "members", std::string()));
-        chunk.model_groups().push_back(std::move(group));
-    }
-}
-
 void read_markers(const XmlNode& node, Chunk& chunk, ReadReport* report) {
     const XmlNode* markers = find_child(node, "markers");
     if (markers == nullptr) {
@@ -1865,6 +1844,15 @@ void read_models(const XmlNode& node, Chunk& chunk, const ZipSource& source,
         return;
     }
     for (const XmlNode& e : container->children) {
+        if (e.name == "group") {
+            warn_unknown_attrs(e, {"id", "label", "members"}, report);
+            ModelGroup group;
+            group.id = parse_i32(require_attr(e, "id"));
+            group.label = require_attr(e, "label");
+            group.members = parse_id_list(attr_or(e, "members", std::string()));
+            chunk.model_groups().push_back(std::move(group));
+            continue;
+        }
         warn_unknown_attrs(e,
                            {"id", "label", "group", "enabled", "active", "path",
                             "source_id", "faceCount", "vertexCount",
@@ -2181,7 +2169,7 @@ void check_chunk_vocabulary(const XmlNode& node) {
     static const char* const kAllowed[] = {
         "sensors",   "cameras",    "camera_groups", "components", "frames",     "markers",
         "scalebars", "tie_points", "mask_sets",     "depth_map_sets",
-        "dense_clouds", "models",  "model_groups", "tiled_models",  "elevations", "orthomosaics",
+        "dense_clouds", "models",  "tiled_models",  "elevations", "orthomosaics",
         "trajectories", "shapes",  "panorama",      "region",     "transform",
         "crs",       "meta",       "camera_crs",    "marker_crs", "world_crs",
         "reference",
@@ -2236,7 +2224,6 @@ void read_chunk(const XmlNode& node, Workspace& workspace, const ZipSource& sour
     docxml_detail::read_depth_map_sets(node, chunk, source, report);
     docxml_detail::read_point_clouds(node, chunk, source, report);
     docxml_detail::read_models(node, chunk, source, report);
-    docxml_detail::read_model_groups(node, chunk, report);
     docxml_detail::read_tiled_models(node, chunk, source, report);
     docxml_detail::read_elevations(node, chunk, source, report, context);
     docxml_detail::read_orthomosaics(node, chunk, source, report, context);
