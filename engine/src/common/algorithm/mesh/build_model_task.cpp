@@ -563,10 +563,11 @@ void BuildModelTask::declare_params(Params& params) const {
 
     ParamSpec algorithm{"algorithm", ParamType::String, std::string("auto"),
                         "Meshing algorithm: \"auto\" (depth maps: TV-L1 fusion; point cloud and "
-                        "tie points: screened Poisson) or \"graph_cuts\" (Delaunay "
+                        "tie points: screened Poisson), \"poisson\" (point_cloud or "
+                        "tie_points), \"tvg\" (depth_maps) or \"graph_cuts\" (Delaunay "
                         "tetrahedralisation labelled by a visibility min-cut; needs a "
                         "point_cloud or tie_points source with normals)."};
-    algorithm.choices = {"auto", "graph_cuts"};
+    algorithm.choices = {"auto", "poisson", "tvg", "graph_cuts"};
     params.declare(algorithm);
 
     ParamSpec graph_cuts_max_points{
@@ -699,9 +700,19 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
             throw ValueError("BuildModel: max_height_spread must be positive");
         }
         const std::string algorithm = params.get_string("algorithm");
-        if (algorithm != "auto" && algorithm != "graph_cuts") {
-            throw ValueError("BuildModel: algorithm must be \"auto\" or \"graph_cuts\" (got \"" +
+        if (algorithm != "auto" && algorithm != "poisson" && algorithm != "tvg" &&
+            algorithm != "graph_cuts") {
+            throw ValueError("BuildModel: algorithm must be one of \"auto\", \"poisson\", "
+                             "\"tvg\", \"graph_cuts\" (got \"" +
                              algorithm + "\")");
+        }
+        if (algorithm == "poisson" && r.source == SourceData::DepthMaps) {
+            throw ValueError("BuildModel: algorithm \"poisson\" needs source_data "
+                             "\"point_cloud\" or \"tie_points\" (depth_maps use \"tvg\")");
+        }
+        if (algorithm == "tvg" && r.source != SourceData::DepthMaps) {
+            throw ValueError("BuildModel: algorithm \"tvg\" needs source_data \"depth_maps\" "
+                             "(point_cloud and tie_points use \"poisson\" or \"graph_cuts\")");
         }
         r.graph_cuts = algorithm == "graph_cuts";
         if (r.graph_cuts) {

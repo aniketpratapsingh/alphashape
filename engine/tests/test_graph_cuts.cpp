@@ -498,6 +498,22 @@ TEST(GraphCuts, BuildModelAlgorithmIsOptIn) {
     EXPECT_TRUE(chunk.model().empty());
 }
 
+TEST(GraphCuts, BuildModelAlgorithmValidation) {
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("Chunk 1");
+    document.set_active_chunk_id(chunk.id());
+    const auto run = [&](const std::string& algorithm, const std::string& source) {
+        Params params = make_params(builtin_registry().require("BuildModel"));
+        params.set("algorithm", ParamValue{algorithm});
+        params.set("source_data", ParamValue{source});
+        run_task(builtin_registry(), document, "BuildModel", params);
+    };
+    EXPECT_THROW(run("poisson", "depth_maps"), ValueError);
+    EXPECT_THROW(run("tvg", "point_cloud"), ValueError);
+    EXPECT_THROW(run("tvg", "tie_points"), ValueError);
+    EXPECT_THROW(run("bogus", "depth_maps"), ValueError);
+}
+
 TEST(GraphCuts, PerfTwoHundredThousandPoints) {
     const GraphCutsInput input = sphere_scene(200000, 24, 4);
     const auto start = std::chrono::steady_clock::now();
