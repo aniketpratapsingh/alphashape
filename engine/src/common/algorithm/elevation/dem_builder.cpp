@@ -35,7 +35,7 @@ TgvOptions make_dem_smoothing_options() {
 }
 
 /// The validated choice of `source`.
-enum class Source { DepthMaps, PointCloud, Model };
+enum class Source { DepthMaps, PointCloud, Model, TiePoints };
 
 /// The validated choice of `interpolation`.
 enum class Interpolation { Disabled, Enabled, Extrapolated };
@@ -55,8 +55,11 @@ Source parse_source(const std::string& value) {
     if (value == "model") {
         return Source::Model;
     }
+    if (value == "tie_points") {
+        return Source::TiePoints;
+    }
     throw ValueError("build_dem: source must be one of \"depth_maps\", \"point_cloud\", "
-                     "\"model\" (got \"" +
+                     "\"model\", \"tie_points\" (got \"" +
                      value + "\")");
 }
 
@@ -154,6 +157,26 @@ std::vector<PlaneSample> collect_point_cloud_samples(const Chunk& chunk,
         s.p = Eigen::Vector2d(plane.x(), plane.y());
         s.h = plane.z();
         s.confidence = has_confidence ? cloud.confidence[i] : 1.0F;
+        samples.push_back(s);
+    }
+    return samples;
+}
+
+/// Map every triangulated tie point into the plane frame (unit confidence).
+std::vector<PlaneSample> collect_tie_point_samples(const Chunk& chunk,
+                                                   const SurfaceFrame& frame) {
+    std::vector<PlaneSample> samples;
+    for (const Track& track : chunk.tie_points().tracks) {
+        if (!track.point.has_value()) {
+            continue;
+        }
+        const Eigen::Vector3d plane = frame.to_plane(*track.point);
+        if (!std::isfinite(plane.x()) || !std::isfinite(plane.y()) || !std::isfinite(plane.z())) {
+            continue;
+        }
+        PlaneSample s;
+        s.p = Eigen::Vector2d(plane.x(), plane.y());
+        s.h = plane.z();
         samples.push_back(s);
     }
     return samples;
@@ -883,6 +906,8 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         source_label = "point_cloud";
     } else if (source == Source::Model) {
         source_label = "model";
+    } else if (source == Source::TiePoints) {
+        source_label = "tie_points";
     }
 
     tick(0.05);
@@ -897,6 +922,8 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
             throw ValueError("No point cloud");
         }
         samples = collect_point_cloud_samples(chunk, frame);
+    } else if (source == Source::TiePoints) {
+        samples = collect_tie_point_samples(chunk, frame);
     } else if (source == Source::DepthMaps) {
         if (chunk.depth_maps().empty()) {
             throw ValueError("No depth maps");
@@ -983,6 +1010,9 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
     const RasterGrid grid = frame_grid(box, resolution);
     const std::size_t count =
         static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height);
+    if (options.spread_flags != nullptr) {
+        options.spread_flags->assign(count, std::uint8_t{0});
+    }
 
     // Cell size in metres (the height unit), for the robust-fusion scale floor.
     // A geographic plane is in degrees, so convert at the grid's latitude, as
@@ -1049,6 +1079,15 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
                 heights.reserve(acc.measured.size());
                 for (const HeightObservation& observation : acc.measured) {
                     heights.push_back(observation.height);
+                }
+                if (options.cell_spread_max > 0.0 && options.spread_flags != nullptr) {
+                    const auto [lo, hi] = std::minmax_element(heights.begin(), heights.end());
+                    if (*hi - *lo > options.cell_spread_max) {
+                        // Wide cell (an overhang or a roof edge): keep the top
+                        // surface, as a DSM does, and flag the cell.
+                        (*options.spread_flags)[index] = std::uint8_t{1};
+                        heights.assign(1, *hi);
+                    }
                 }
                 cell_value = median_of(heights);
                 cell_weight = acc.confidence;

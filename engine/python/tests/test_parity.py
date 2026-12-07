@@ -287,7 +287,7 @@ def _prepared_document(task):
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel",
+                "ReduceOverlap", "RenderImages", "SmoothModel", "ImportModel", "DecimateModel",
                 "FilterPointCloud",
                 "CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints",
                 "ClassifyPoints", "ClassifyOverlapPoints", "CleanModel", "CloseHoles",
@@ -314,7 +314,7 @@ def _prepared_document(task):
                       "CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints",
                       "ClassifyPoints", "ClassifyOverlapPoints", "CleanModel", "CloseHoles",
                       "FixTopology", "RemoveComponents", "MergeAssets", "SplitPointCloud",
-                      "DuplicateAsset"):
+                      "DuplicateAsset", "ImportModel"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -327,7 +327,7 @@ def _prepared_document(task):
                         "CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints",
                         "ClassifyPoints", "ClassifyOverlapPoints", "CleanModel", "CloseHoles",
                         "FixTopology", "RemoveComponents", "MergeAssets", "SplitPointCloud",
-                        "DuplicateAsset"):
+                        "DuplicateAsset", "ImportModel"):
                 doc.run_task("BuildPointCloud")
             if task == "MergeAssets":
                 # A second cloud to merge with the first.
@@ -336,12 +336,18 @@ def _prepared_document(task):
             if task in ("SplitPointCloud", "DuplicateAsset"):
                 doc.run_task(task)
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
-                        "RenderImages", "SmoothModel", "DecimateModel",
-                "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents"):
+                        "RenderImages", "SmoothModel", "ImportModel", "DecimateModel", "CleanModel",
+                        "CloseHoles", "FixTopology", "RemoveComponents"):
                 # Small volume + face target keep the parity run quick;
                 # ExportModel needs a mesh, ExportPointCloud only the cloud.
                 doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
                              face_count_custom=2000)
+                if task == "BuildModel":
+                    # The height-field path: params stay at their defaults except
+                    # for a wide spread limit, so the small scene never trips the
+                    # overhang guard.
+                    doc.run_task("BuildModel", surface_type="height_field",
+                                 source_data="point_cloud", max_height_spread=1e9)
             if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
                         "FixTopology"):
                 doc.run_task(task)
@@ -384,6 +390,12 @@ def _prepared_document(task):
                 # The export tasks need a real destination path.
                 with tempfile.TemporaryDirectory() as tmp:
                     doc.run_task(task, path=os.path.join(tmp, "export.ply"))
+            if task == "ImportModel":
+                # Round-trip the built model through a PLY file in the temp dir.
+                with tempfile.TemporaryDirectory() as tmp:
+                    ply = os.path.join(tmp, "model.ply")
+                    doc.run_task("ExportModel", path=ply)
+                    doc.run_task(task, path=ply)
             if task == "RenderImages":
                 # Needs a destination directory; the renders are discarded.
                 with tempfile.TemporaryDirectory() as tmp:

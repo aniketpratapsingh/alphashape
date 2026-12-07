@@ -114,11 +114,14 @@ add_library(alphashape_algorithms STATIC
     mesh/poisson.cpp
     mesh/poisson_gpu.cpp
     mesh/build_model_task.cpp
+    mesh/height_field.cpp
     mesh/export_tasks.cpp
     mesh/render_images_task.cpp
     mesh/smooth.cpp
     mesh/smooth_task.cpp
     mesh/decimate_task.cpp
+    mesh/transfer.cpp
+    mesh/import_model_task.cpp
     mesh/close_holes.cpp
     mesh/topology.cpp
     mesh/repair_tasks.cpp

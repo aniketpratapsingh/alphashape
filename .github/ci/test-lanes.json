@@ -18,6 +18,7 @@
     { "name": "mask-pointcloud", "tests": ["Masks.AffectsPointCloud"] },
     { "name": "local-ba", "tests": ["StructureBuilder.LocalBaMatchesGlobalOnSmall"] },
     { "name": "mesh-selection-perf", "tests": ["MeshSelection.PerfCropMillionFaces"] },
+    { "name": "import-model-perf", "tests": ["ImportModel.ReadsLargeObjStreaming"] },
     { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
     { "name": "colorize-perf", "tests": ["ColorizePointCloud.PerfMillionPoints"] },
     { "name": "mesh-repair-perf", "tests": ["MeshRepair.PerfMillionFaces"] },
@@ -28,6 +29,7 @@
     { "name": "point-cloud-sampling-perf", "tests": ["Sampling.PerfFiveMillionPoints"] },
     { "name": "cloud-merge", "tests": ["Merge.PerfTwoFiveMillion", "BuildCloudFromCameras.ProducesPoints"] },
     { "name": "ground-perf", "tests": ["Ground.PerfAxelssonOneMillionPoints"] },
+    { "name": "height-field-perf", "tests": ["BuildModelHeightField.PerfLargeGrid"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
 }

@@ -4220,6 +4220,14 @@ void alphashape_python_bind_module(py::module_& m) {
             normalise_mask_cameras(kwargs);
             run_chunk_task(self, "ColorizePointCloud", std::move(kwargs));
         })
+        // Import an OBJ or PLY mesh into a model asset (undoable single-command edit
+        // behind the task; the same run_task call as doc.run_task).
+        .def("importModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ImportModel", std::move(kwargs));
+        })
         .def("smoothModel", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {
                 kwargs.attr("pop")(py::str("progress"));

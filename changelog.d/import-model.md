@@ -1,0 +1,3 @@
+Added
+
+- **ImportModel.** `chunk.importModel(path=..., format="", replace_asset=True, transfer_texture=True, transfer_uv=False, align="none")` reads an OBJ (with its MTL and texture image; negative indices, polygons and `v//vn` corners supported, free-form geometry rejected) or a PLY (ascii or binary little-endian) as a model asset, streaming the file. The active model asset is replaced in place (its id stays) or a new asset is added; one undoable command either way. When the chunk model already has a UV layout over the same faces, the imported texture is re-baked onto it (texel-centre sampling, 2x2 box filter); otherwise the imported UVs are kept. `align="chunk_transform"` maps world coordinates into the chunk. New explicit call; no existing output changes.
