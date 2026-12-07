@@ -291,23 +291,29 @@ def _prepared_document(task):
                 "FilterPointCloud",
                 "CalculatePointNormals", "ClassifyPoints", "ClassifyOverlapPoints",
                 "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
+                "MergeAssets", "SplitPointCloud", "DuplicateAsset", "BuildTiePoints", "BuildPointCloudFromCameras",
                 "ClassifyGroundPoints"):
         doc, chunk = make_document_with_images(*SCENE)
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
         doc.run_task("AlignCameras")
         if task == "OptimizeCameras":
             doc.run_task("OptimizeCameras")
-        elif task == "ReduceOverlap":
+        elif task in ("ReduceOverlap", "BuildTiePoints"):
             # Needs the tracks MatchPhotos built; the cameras it may disable
-            # are the ones AlignCameras enabled.
+            # are the ones AlignCameras enabled. BuildTiePoints exports the
+            # triangulated ones.
             doc.run_task(task)
+        elif task == "BuildPointCloudFromCameras":
+            # Runs the depth maps and the fusion itself; the mild filter is
+            # pinned for the same reason as below.
+            doc.run_task(task, filter_mode="mild")
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "FilterPointCloud",
                       "CalculatePointNormals", "ClassifyPoints", "ClassifyOverlapPoints",
                       "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
-                      "ClassifyGroundPoints"):
+                      "ClassifyGroundPoints", "MergeAssets", "SplitPointCloud", "DuplicateAsset"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -319,8 +325,15 @@ def _prepared_document(task):
                         "SmoothModel", "DecimateModel", "FilterPointCloud",
                         "CalculatePointNormals",
                         "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
-                        "ClassifyGroundPoints", "ClassifyPoints", "ClassifyOverlapPoints"):
+                        "ClassifyGroundPoints", "ClassifyPoints", "ClassifyOverlapPoints",
+                        "MergeAssets", "SplitPointCloud", "DuplicateAsset"):
                 doc.run_task("BuildPointCloud")
+            if task == "MergeAssets":
+                # A second cloud to merge with the first.
+                doc.run_task("BuildPointCloud")
+                doc.run_task(task)
+            if task in ("SplitPointCloud", "DuplicateAsset"):
+                doc.run_task(task)
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
                         "RenderImages", "SmoothModel", "DecimateModel",
                 "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents"):

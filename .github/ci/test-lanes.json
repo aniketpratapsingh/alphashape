@@ -25,6 +25,7 @@
     { "name": "point-normals-perf", "tests": ["PointNormals.PerfThreeHundredThousand"] },
     { "name": "classify-points-perf", "tests": ["ClassifyPoints.PerfOneMillionPoints"] },
     { "name": "point-cloud-sampling-perf", "tests": ["Sampling.PerfFiveMillionPoints"] },
+    { "name": "cloud-merge", "tests": ["Merge.PerfTwoFiveMillion", "BuildCloudFromCameras.ProducesPoints"] },
     { "name": "ground-perf", "tests": ["Ground.PerfAxelssonOneMillionPoints"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
