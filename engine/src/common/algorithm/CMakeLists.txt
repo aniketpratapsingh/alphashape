@@ -150,6 +150,10 @@ add_library(alphashape_algorithms STATIC
     point_cloud/point_classification.cpp
     point_cloud/render.cpp
     point_cloud/statistics.cpp
+    point_cloud/ground_common.cpp
+    point_cloud/ground_axelsson.cpp
+    point_cloud/ground_csf.cpp
+    point_cloud/classify_ground_task.cpp
 )
 
 target_include_directories(alphashape_algorithms PUBLIC ${ALPHASHAPE_INCLUDE_DIR})

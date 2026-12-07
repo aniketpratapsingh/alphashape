@@ -258,7 +258,7 @@ def _prepared_document(task):
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel",
                 "FilterPointCloud",
                 "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
-                "CompactPointCloud", "RestorePoints"):
+                "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints"):
         doc, chunk = make_document_with_images(*SCENE)
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
         doc.run_task("AlignCameras")
@@ -273,7 +273,7 @@ def _prepared_document(task):
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "FilterPointCloud",
                       "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
-                      "CompactPointCloud", "RestorePoints"):
+                      "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -284,7 +284,7 @@ def _prepared_document(task):
                         "ExportModel", "ExportPointCloud", "RenderImages",
                         "SmoothModel", "DecimateModel", "FilterPointCloud",
                         "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
-                        "CompactPointCloud", "RestorePoints"):
+                        "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints"):
                 doc.run_task("BuildPointCloud")
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
                         "RenderImages", "SmoothModel", "DecimateModel"):
@@ -294,7 +294,7 @@ def _prepared_document(task):
                              face_count_custom=2000)
             if task in ("SmoothModel", "DecimateModel", "CalculatePointNormals",
                         "SmoothPointCloud", "CleanPointCloud", "CompactPointCloud",
-                        "RestorePoints"):
+                        "RestorePoints", "ClassifyGroundPoints"):
                 # The defaults of the clean/compact/restore actions change nothing
                 # on a cloud with no weak or selected points; they still record.
                 doc.run_task(task)
