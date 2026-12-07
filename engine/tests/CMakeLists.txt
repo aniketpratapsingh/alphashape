@@ -85,6 +85,8 @@ add_executable(alphashape_tests
     test_decimate.cpp
     test_mesh_smoothing.cpp
     test_refine_model.cpp
+    test_mesh_metrics.cpp
+    test_colorize_model.cpp
     test_import_model.cpp
     test_mesh_repair.cpp
     test_mesh_selection.cpp
@@ -195,6 +197,7 @@ if(ALPHASHAPE_USE_PROJ)
         test_import_reference.cpp
         test_marker_reference_prediction.cpp
         test_surface_frame.cpp
+        test_colorize_crs.cpp
         test_colorize_georef.cpp
         test_point_select_georef.cpp
         test_reproject.cpp

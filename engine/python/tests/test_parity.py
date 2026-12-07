@@ -289,6 +289,7 @@ def _prepared_document(task):
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "ImportModel",
+                "ColorizeModel",
                 "FilterPointCloud",
                 "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
                 "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints", "ClassifyPoints",
@@ -318,7 +319,7 @@ def _prepared_document(task):
                       "ClassifyGroundPoints", "ClassifyPoints", "ClassifyOverlapPoints",
                       "MergeAssets", "SplitPointCloud", "DuplicateAsset", "ImportModel",
                       "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
-                      "ColorizePointCloud"):
+                      "ColorizePointCloud", "ColorizeModel"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -328,6 +329,7 @@ def _prepared_document(task):
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
                         "ExportModel", "ExportPointCloud", "RenderImages",
                         "SmoothModel", "DecimateModel", "RefineModel", "FilterPointCloud",
+                        "ColorizeModel",
                         "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
                         "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints",
                         "ClassifyPoints", "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud",
@@ -342,6 +344,7 @@ def _prepared_document(task):
                 doc.run_task(task)
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
                         "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
+                        "ColorizeModel",
                         "ImportModel", "CleanModel", "CloseHoles", "FixTopology",
                         "RemoveComponents"):
                 # Small volume + face target keep the parity run quick;
@@ -379,8 +382,8 @@ def _prepared_document(task):
                     # Delaunay tetrahedralisation and the min-cut quick.
                     doc.run_task("BuildModel", algorithm="graph_cuts",
                                  source_data="point_cloud", graph_cuts_max_points=4000)
-            if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
-                        "FixTopology"):
+            if task in ("SmoothModel", "DecimateModel", "ColorizeModel", "CleanModel",
+                        "CloseHoles", "FixTopology"):
                 doc.run_task(task)
             if task == "RemoveComponents":
                 doc.run_task(task, min_component_faces=1)
