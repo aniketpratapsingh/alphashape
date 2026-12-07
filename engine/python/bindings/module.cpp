@@ -4211,6 +4211,14 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         // Smooth / decimate the active model (undoable single-command edits
         // behind the task; the same run_task call as doc.run_task).
+        // Import an OBJ or PLY mesh into a model asset (undoable single-command edit
+        // behind the task; the same run_task call as doc.run_task).
+        .def("importModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ImportModel", std::move(kwargs));
+        })
         .def("smoothModel", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {
                 kwargs.attr("pop")(py::str("progress"));
