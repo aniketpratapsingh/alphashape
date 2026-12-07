@@ -210,18 +210,36 @@ TEST(RefineModel, ImprovesSyntheticSphere) {
     const RefineResult result = refine_mesh(mesh, views, options);
     ASSERT_TRUE(result.completed);
 
-    const double mean_before = mean_of(radial_errors(start));
-    const double mean_after = mean_of(radial_errors(mesh));
-    const double median_before = median_of(radial_errors(start));
-    const double median_after = median_of(radial_errors(mesh));
+    const std::vector<double> err_before = radial_errors(start);
+    const std::vector<double> err_after = radial_errors(mesh);
+    const double mean_before = mean_of(err_before);
+    const double mean_after = mean_of(err_after);
+    const double median_before = median_of(err_before);
+    const double median_after = median_of(err_after);
+    const auto quantile = [](std::vector<double> v, double q) {
+        std::sort(v.begin(), v.end());
+        return v[static_cast<std::size_t>(q * static_cast<double>(v.size() - 1))];
+    };
+    const double max_before = quantile(err_before, 1.0);
+    const double max_after = quantile(err_after, 1.0);
+    std::size_t worse = 0;
+    for (std::size_t i = 0; i < err_after.size(); ++i) {
+        if (err_after[i] > err_before[i]) {
+            ++worse;
+        }
+    }
     std::cout << "RefineModel sphere: mean " << mean_before << " -> " << mean_after << ", median "
-              << median_before << " -> " << median_after << ", moved " << result.moved_vertices
-              << " of " << mesh.vertices.size() << std::endl;
+              << median_before << " -> " << median_after << ", p90 "
+              << quantile(err_before, 0.9) << " -> " << quantile(err_after, 0.9) << ", p99 "
+              << quantile(err_before, 0.99) << " -> " << quantile(err_after, 0.99) << ", max "
+              << max_before << " -> " << max_after << ", worse " << worse << ", moved "
+              << result.moved_vertices << " of " << mesh.vertices.size() << std::endl;
 
     EXPECT_GT(result.scored_vertices, mesh.vertices.size() / 2);
     EXPECT_GT(result.moved_vertices, mesh.vertices.size() / 2);
     EXPECT_LT(mean_after, 0.7 * mean_before);
-    EXPECT_LT(median_after, 0.7 * median_before);
+    EXPECT_LT(median_after, 0.6 * median_before);
+    EXPECT_LE(max_after, max_before * 1.05);
 }
 
 TEST(RefineModel, PreservesConnectivity) {

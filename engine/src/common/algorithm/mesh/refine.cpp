@@ -141,6 +141,9 @@ void validate(const Mesh& mesh, const std::vector<RefineView>& views, const Refi
     if (!(o.range_decay > 0.0 && o.range_decay <= 1.0)) {
         throw ValueError("refine_mesh: range_decay must be within (0, 1]");
     }
+    if (!(o.min_cosine >= 0.0 && o.min_cosine < 1.0)) {
+        throw ValueError("refine_mesh: min_cosine must be within [0, 1)");
+    }
     if (o.patch_half < 1 || o.patch_half > 7) {
         throw ValueError("refine_mesh: patch_half must be within 1..7");
     }
@@ -183,7 +186,9 @@ std::vector<int> pick_views(std::size_t v, const Mesh& mesh, const Eigen::Vector
             const Eigen::Vector3d to_cam = view.centre - mesh.vertices[v];
             const double len = to_cam.norm();
             const double cosine = len > 0.0 ? normal.dot(to_cam) / len : 0.0;
-            candidates.push_back({ids[a], count, cosine});
+            if (cosine >= o.min_cosine) {
+                candidates.push_back({ids[a], count, cosine});
+            }
         }
         a = b;
     }
@@ -208,9 +213,24 @@ std::vector<int> pick_views(std::size_t v, const Mesh& mesh, const Eigen::Vector
     return selected;
 }
 
+/// Unit vectors u, w spanning the plane perpendicular to `normal`, built from
+/// the coordinate axis least aligned with it.
+void tangent_frame(const Eigen::Vector3d& normal, Eigen::Vector3d& u, Eigen::Vector3d& w) {
+    Eigen::Vector3d axis = Eigen::Vector3d::UnitX();
+    if (std::abs(normal.y()) < std::abs(normal.x()) && std::abs(normal.y()) <= std::abs(normal.z())) {
+        axis = Eigen::Vector3d::UnitY();
+    } else if (std::abs(normal.z()) < std::abs(normal.x()) &&
+               std::abs(normal.z()) < std::abs(normal.y())) {
+        axis = Eigen::Vector3d::UnitZ();
+    }
+    u = normal.cross(axis).normalized();
+    w = normal.cross(u);
+}
+
 /// Outcome of the line search at one vertex.
 struct Shift {
     double value = 0.0;   ///< signed distance along the normal
+    double centre_cost = 1.0;  ///< cost of the unmoved position
     bool scored = false;  ///< the unmoved position could be evaluated
 };
 
@@ -224,16 +244,9 @@ Shift search_vertex(const std::vector<RefineView>& views, const std::vector<int>
     const int count = 2 * K + 1;
     const double step = range / static_cast<double>(K);
 
-    // Tangent frame from the axis least aligned with the normal.
-    Eigen::Vector3d axis = Eigen::Vector3d::UnitX();
-    if (std::abs(normal.y()) < std::abs(normal.x()) && std::abs(normal.y()) <= std::abs(normal.z())) {
-        axis = Eigen::Vector3d::UnitY();
-    } else if (std::abs(normal.z()) < std::abs(normal.x()) &&
-               std::abs(normal.z()) < std::abs(normal.y())) {
-        axis = Eigen::Vector3d::UnitZ();
-    }
-    const Eigen::Vector3d u = normal.cross(axis).normalized();
-    const Eigen::Vector3d w = normal.cross(u);
+    Eigen::Vector3d u;
+    Eigen::Vector3d w;
+    tangent_frame(normal, u, w);
 
     std::vector<PatchCost> costs(static_cast<std::size_t>(count));
     for (int k = 0; k < count; ++k) {
@@ -247,6 +260,7 @@ Shift search_vertex(const std::vector<RefineView>& views, const std::vector<int>
     }
     shift.scored = true;
     const double centre_cost = costs[static_cast<std::size_t>(K)].cost;
+    shift.centre_cost = centre_cost;
 
     int best = K;
     for (int k = 0; k < count; ++k) {
@@ -274,28 +288,57 @@ Shift search_vertex(const std::vector<RefineView>& views, const std::vector<int>
 }
 
 /// Blend each vertex's shift with the mean of its scored neighbours' shifts.
-/// A vertex no view could score takes lambda times that mean, so unseen
-/// patches follow their neighbours instead of staying behind.
+/// A scored shift that differs from the neighbour median by more than
+/// `outlier` (with at least three scored neighbours) is first replaced by that
+/// median. A vertex no view could score takes lambda times the neighbour mean,
+/// so unseen patches follow their neighbours instead of staying behind. The
+/// result is clamped to +-`limit`.
 std::vector<double> blend_shifts(const std::vector<Shift>& raw, const Topology& topo,
-                                 double lambda) {
+                                 double lambda, double outlier, double limit) {
     const std::size_t nv = raw.size();
+    std::vector<double> cleaned(nv, 0.0);
+    std::vector<double> nb;
+    for (std::size_t v = 0; v < nv; ++v) {
+        cleaned[v] = raw[v].value;
+        if (!raw[v].scored) {
+            continue;
+        }
+        nb.clear();
+        for (std::size_t k = topo.nbr_offsets[v]; k < topo.nbr_offsets[v + 1]; ++k) {
+            const Shift& s = raw[static_cast<std::size_t>(topo.nbr_list[k])];
+            if (s.scored) {
+                nb.push_back(s.value);
+            }
+        }
+        if (nb.size() >= 3) {
+            std::sort(nb.begin(), nb.end());
+            const double median = (nb.size() % 2 == 1)
+                                      ? nb[nb.size() / 2]
+                                      : 0.5 * (nb[nb.size() / 2 - 1] + nb[nb.size() / 2]);
+            if (std::abs(raw[v].value - median) > outlier) {
+                cleaned[v] = median;
+            }
+        }
+    }
     std::vector<double> out(nv, 0.0);
     for (std::size_t v = 0; v < nv; ++v) {
         double sum = 0.0;
         int count = 0;
         for (std::size_t k = topo.nbr_offsets[v]; k < topo.nbr_offsets[v + 1]; ++k) {
-            const Shift& s = raw[static_cast<std::size_t>(topo.nbr_list[k])];
-            if (s.scored) {
-                sum += s.value;
+            const std::size_t n = static_cast<std::size_t>(topo.nbr_list[k]);
+            if (raw[n].scored) {
+                sum += cleaned[n];
                 ++count;
             }
         }
         const double mean = count > 0 ? sum / static_cast<double>(count) : 0.0;
+        double value = 0.0;
         if (raw[v].scored) {
-            out[v] = count > 0 ? (1.0 - lambda) * raw[v].value + lambda * mean : raw[v].value;
+            value = count > 0 ? (1.0 - lambda) * cleaned[v] + lambda * mean : cleaned[v];
         } else {
-            out[v] = lambda * mean;
+            value = lambda * mean;
         }
+        out[v] = std::clamp(value, -limit, limit);
     }
     return out;
 }
@@ -375,7 +418,48 @@ RefineResult refine_mesh(Mesh& mesh, const std::vector<RefineView>& views,
             report(base + span * (0.2 + 0.7 * static_cast<double>(b1) / static_cast<double>(nv)));
         }
 
-        const std::vector<double> shifts = blend_shifts(raw, topo, options.lambda);
+        std::vector<double> shifts =
+            blend_shifts(raw, topo, options.lambda, 0.4 * range, range);
+
+        // Verify: a scored vertex keeps its blended shift only when the cost
+        // there beats the unmoved cost; otherwise try half the shift, then none.
+        for (std::size_t b0 = 0; b0 < nv; b0 += kBlock) {
+            if (stop()) {
+                return result;
+            }
+            const std::size_t b1 = std::min(nv, b0 + kBlock);
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp parallel for schedule(dynamic, 64)
+#endif
+            for (std::int64_t i = static_cast<std::int64_t>(b0); i < static_cast<std::int64_t>(b1);
+                 ++i) {
+                const std::size_t v = static_cast<std::size_t>(i);
+                if (!raw[v].scored || shifts[v] == 0.0) {
+                    continue;
+                }
+                const std::vector<int> selected =
+                    pick_views(v, work, normals[v], topo, face_views, views, options);
+                if (selected.size() < 2) {
+                    shifts[v] = 0.0;
+                    continue;
+                }
+                Eigen::Vector3d u;
+                Eigen::Vector3d w;
+                tangent_frame(normals[v], u, w);
+                double accepted = 0.0;
+                for (const double factor : {1.0, 0.5}) {
+                    const double trial = shifts[v] * factor;
+                    const PatchCost c = evaluate_patch_cost(
+                        views, selected, work.vertices[v] + trial * normals[v], u, w,
+                        options.patch_half, std::max(1, options.min_visibility - 1));
+                    if (c.valid && c.cost < raw[v].centre_cost) {
+                        accepted = trial;
+                        break;
+                    }
+                }
+                shifts[v] = accepted;
+            }
+        }
         for (std::size_t v = 0; v < nv; ++v) {
             if (it == 0 && raw[v].scored) {
                 ++result.scored_vertices;

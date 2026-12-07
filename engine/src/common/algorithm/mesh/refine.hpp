@@ -23,7 +23,11 @@
 ///   3. The shift field is blended with its neighbours' mean (the Laplacian
 ///      term): s' = (1 - lambda) s + lambda mean(s_neighbours), which also
 ///      carries shifts into vertices that no view could score.
-///   4. Vertices move by s' along their normals; normals are recomputed from
+///      A shift that disagrees wildly with the median of its neighbours is
+///      replaced by that median first, so isolated mismatches cannot spike.
+///   4. Each blended shift is verified: the cost at the new position must beat
+///      the unmoved cost, otherwise the shift is halved once and finally
+///      dropped. Vertices move by s' along their normals; normals are recomputed from
 ///      the new positions at the next iteration.
 ///
 /// The search range starts at `search_range` mean edge lengths and shrinks by
@@ -59,6 +63,10 @@ struct RefineOptions {
     int patch_half = 3;
     /// A moved vertex must lower the cost by at least this much.
     double min_gain = 0.02;
+    /// A view must face the vertex normal at least this squarely (cosine of the
+    /// angle between the normal and the direction to the camera) to be used;
+    /// grazing views stretch the patch and are dropped. In [0, 1).
+    double min_cosine = 0.3;
 };
 
 /// What a refinement run did.
