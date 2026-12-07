@@ -255,7 +255,7 @@ def _prepared_document(task):
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel",
+                "ReduceOverlap", "RenderImages", "SmoothModel", "ImportModel", "DecimateModel",
                 "FilterPointCloud",
                 "CalculatePointNormals", "ClassifyGroundPoints"):
         doc, chunk = make_document_with_images(*SCENE)
@@ -270,7 +270,7 @@ def _prepared_document(task):
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                      "RenderImages", "SmoothModel", "DecimateModel", "FilterPointCloud",
+                      "RenderImages", "SmoothModel", "ImportModel", "DecimateModel", "FilterPointCloud",
                       "CalculatePointNormals", "ClassifyGroundPoints"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
@@ -280,11 +280,11 @@ def _prepared_document(task):
             doc.run_task("BuildDepthMaps", filter_mode="mild")
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
                         "ExportModel", "ExportPointCloud", "RenderImages",
-                        "SmoothModel", "DecimateModel", "FilterPointCloud",
+                        "SmoothModel", "ImportModel", "DecimateModel", "FilterPointCloud",
                         "CalculatePointNormals", "ClassifyGroundPoints"):
                 doc.run_task("BuildPointCloud")
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
-                        "RenderImages", "SmoothModel", "DecimateModel"):
+                        "RenderImages", "SmoothModel", "ImportModel", "DecimateModel"):
                 # Small volume + face target keep the parity run quick;
                 # ExportModel needs a mesh, ExportPointCloud only the cloud.
                 doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
@@ -313,6 +313,12 @@ def _prepared_document(task):
                 # The export tasks need a real destination path.
                 with tempfile.TemporaryDirectory() as tmp:
                     doc.run_task(task, path=os.path.join(tmp, "export.ply"))
+            if task == "ImportModel":
+                # Round-trip the built model through a PLY file in the temp dir.
+                with tempfile.TemporaryDirectory() as tmp:
+                    ply = os.path.join(tmp, "model.ply")
+                    doc.run_task("ExportModel", path=ply)
+                    doc.run_task(task, path=ply)
             if task == "RenderImages":
                 # Needs a destination directory; the renders are discarded.
                 with tempfile.TemporaryDirectory() as tmp:
