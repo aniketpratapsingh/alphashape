@@ -105,7 +105,7 @@ TEST_F(MainWindowTest, EveryMenuAndActionExistsWithAStableName) {
     for (QAction* entry : window().menuBar()->actions()) {
         titles << entry->text().remove(QLatin1Char('&'));
     }
-    EXPECT_EQ(titles, (QStringList{"File", "Edit", "View", "Workflow", "Tools", "Help"}));
+    EXPECT_EQ(titles, (QStringList{"File", "Edit", "View", "Workflow", "Point Cloud", "Model", "Tools", "Help"}));
 
     // Preferences now hosts the update settings and is usable.
     EXPECT_TRUE(action("action.edit.preferences")->isEnabled());

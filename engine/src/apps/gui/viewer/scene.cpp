@@ -424,11 +424,26 @@ Scene build_scene(const Chunk& chunk, const SceneStyle& style, const BuildOption
     scene.dense_points.reserve(
         std::min(cloud.points.size(), options.max_dense_points > 0 ? options.max_dense_points
                                                                    : cloud.points.size()));
-    scene.style_colours_points = !cloud.points.empty() && !cloud_has_colours;
+    const bool plain_colours = options.cloud_mode == PointCloudRenderMode::Colors;
+    // Only the flat modes take their colour from the theme alone, so only they follow a theme
+    // change through restyle(); the data-driven modes keep what was computed.
+    scene.style_colours_points =
+        !cloud.points.empty() &&
+        (plain_colours ? !cloud_has_colours : options.cloud_mode == PointCloudRenderMode::Solid);
+    CloudColourScale scale;
+    CloudDisplayColours display_colours;
+    if (!plain_colours) {
+        scale = colour_scale_for(cloud);
+        display_colours.theme = style.point_cloud;
+        display_colours.selection = style.selection;
+    }
     for (std::size_t i = 0; i < cloud.points.size(); i += dense_stride) {
         ScenePointVertex vertex;
         vertex.position = to_float3(cloud.points[i]);
-        if (cloud_has_colours) {
+        if (!plain_colours) {
+            vertex.colour =
+                point_display_colour(cloud, i, options.cloud_mode, scale, display_colours);
+        } else if (cloud_has_colours) {
             const std::size_t base = i * 3U;
             vertex.colour = Eigen::Vector3f(
                 static_cast<float>(cloud.colours[base + 0]) / 255.0F,

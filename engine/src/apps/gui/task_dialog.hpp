@@ -132,6 +132,14 @@ public:
     QLabel* estimate_label() const { return estimate_label_; }
     QLabel* ram_warning_label() const { return ram_warning_label_; }
 
+    /// A one-line status shown above the parameters ("4 218 932 points · 12.4% selected"); an
+    /// empty text hides it. The label is objectName "task.info".
+    void set_info_line(const QString& text);
+    QLabel* info_label() const { return info_label_; }
+    /// Mark the dialog as confirming a destructive action: the OK button takes the
+    /// outline-error ("destructive") role instead of the default one.
+    void set_destructive(bool on);
+
     /// "keypoint_limit" -> "Keypoint limit".
     static QString display_name(const std::string& param);
     /// "BuildDepthMaps" -> "Build Depth Maps".
@@ -180,6 +188,7 @@ private:
     std::vector<Field> fields_;
     QGroupBox* advanced_group_ = nullptr;
     QDialogButtonBox* buttons_ = nullptr;
+    QLabel* info_label_ = nullptr;
     QLabel* estimate_label_ = nullptr;
     QLabel* ram_warning_label_ = nullptr;
     ChunkFacts estimate_facts_;

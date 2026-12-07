@@ -52,7 +52,9 @@ add_library(alphashape_gui_lib STATIC
     log_pane.cpp
     docks/console_pane.cpp
     python_host.cpp
+    model_tools.cpp
     viewer/camera_controller.cpp
+    viewer/cloud_tools.cpp
     viewer/region_gizmo.cpp
     viewer/scene.cpp
     viewer/viewport_renderer.cpp

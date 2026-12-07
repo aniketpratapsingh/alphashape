@@ -17,6 +17,7 @@
 #include <Eigen/Core>
 
 #include "apps/gui/theme/theme_mode.hpp"
+#include "apps/gui/viewer/cloud_tools.hpp"
 
 namespace alphashape {
 
@@ -155,6 +156,9 @@ struct BuildOptions {
     bool axes = true;
     /// Drawn in the active-camera colour when the tree selects a camera.
     std::optional<std::int32_t> highlight_camera;
+    /// How the dense cloud is coloured. Colors (the default) is the original behaviour: the
+    /// stored colours, or the theme colour for an uncoloured cloud.
+    PointCloudRenderMode cloud_mode = PointCloudRenderMode::Colors;
 };
 
 /// Scene for `chunk` (never throws; an empty chunk yields an empty scene).

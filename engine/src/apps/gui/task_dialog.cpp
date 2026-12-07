@@ -292,8 +292,37 @@ const TaskDialog::Field* TaskDialog::find(const std::string& param) const {
     return const_cast<TaskDialog*>(this)->find(param);
 }
 
+void TaskDialog::set_info_line(const QString& text) {
+    if (info_label_ == nullptr) {
+        return;
+    }
+    info_label_->setText(text);
+    info_label_->setVisible(!text.isEmpty());
+}
+
+void TaskDialog::set_destructive(bool on) {
+    if (buttons_ == nullptr) {
+        return;
+    }
+    QPushButton* ok = buttons_->button(QDialogButtonBox::Ok);
+    if (ok == nullptr) {
+        return;
+    }
+    ok->setProperty("role", on ? QStringLiteral("destructive") : QStringLiteral("primary"));
+    ok->style()->unpolish(ok);
+    ok->style()->polish(ok);
+}
+
 void TaskDialog::build() {
     auto* root = new QVBoxLayout(this);
+
+    info_label_ = new QLabel(this);
+    info_label_->setObjectName(QStringLiteral("task.info"));
+    info_label_->setProperty("role", QStringLiteral("secondary"));
+    info_label_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    apply_tabular_figures(info_label_);
+    info_label_->hide();
+    root->addWidget(info_label_);
 
     presets_ = presets_for(task_name_);
     if (!presets_.empty()) {

@@ -21,8 +21,10 @@
 // Rendering is on demand: no timer runs. update() is called only when the scene, the camera, the
 // view options or the theme changed.
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <vector>
 
 #include <QPoint>
 #include <QString>
@@ -30,6 +32,7 @@
 
 #include "apps/gui/theme/theme_mode.hpp"
 #include "apps/gui/viewer/camera_controller.hpp"
+#include "apps/gui/viewer/cloud_tools.hpp"
 #include "apps/gui/viewer/region_gizmo.hpp"
 #include "apps/gui/viewer/scene.hpp"
 #include "apps/gui/viewer/viewport_renderer.hpp"
@@ -46,6 +49,10 @@ namespace alphashape::gui {
 class GuiApp;
 class Theme;
 class WorkspaceSelection;
+
+/// The viewport tools that act on the cloud or the model: a rectangle or lasso selection, and
+/// the classification brush. While one is active the left button belongs to it.
+enum class CloudTool : std::uint8_t { None, Rectangle, Lasso, Brush };
 
 class ViewportWidget : public QWidget {
     Q_OBJECT
@@ -117,7 +124,53 @@ public:
     /// Escape: drop the in-progress edit and restore the original box; no command.
     void cancel_region_drag();
 
+    // --- Point-cloud display and tools --------------------------------------------
+
+    /// How the dense cloud is coloured (default Colors). Rebuilds the scene.
+    void set_cloud_render_mode(PointCloudRenderMode mode);
+    PointCloudRenderMode cloud_render_mode() const { return options_.cloud_mode; }
+
+    /// Select the active viewport tool. Switching drops any gesture or stroke in progress.
+    void set_cloud_tool(CloudTool tool);
+    CloudTool cloud_tool() const { return cloud_tool_; }
+
+    /// The brush's class (0..17) and screen radius (pixels, > 0).
+    void set_brush_class(std::uint8_t class_value);
+    std::uint8_t brush_class() const { return brush_options_.class_value; }
+    void set_brush_radius_px(double pixels);
+    double brush_radius_px() const { return brush_options_.radius_px; }
+
+    /// Brush stroke. begin -> any number of dabs -> end; the end pushes ONE command (one undo
+    /// entry for the stroke). The mouse handlers call these, and so can a test: brush_dab() takes
+    /// a hit in chunk-local coordinates directly, standing in for the pick.
+    bool begin_brush_stroke(bool erase, bool constant_size);
+    /// Paint a sphere of `world_radius` round `hit`; returns the points that changed class.
+    std::size_t brush_dab(const Eigen::Vector3d& hit, double world_radius);
+    /// Pick the dense point nearest the eye under `pixel` and dab there with the brush's screen
+    /// radius projected to the picked depth. False when nothing is under the cursor.
+    bool brush_dab_at_pixel(const Eigen::Vector2d& pixel);
+    /// True when a command was pushed.
+    bool end_brush_stroke();
+    bool brush_stroke_active() const { return brush_.active(); }
+
+    /// Rectangle / lasso gesture in widget pixels. begin/update collect the outline, end applies
+    /// it: the points (or, with no cloud, the model vertices) inside become the selection,
+    /// combined with the current one per `mode`. True when the selection changed.
+    bool begin_selection_gesture(const Eigen::Vector2d& pixel);
+    void update_selection_gesture(const Eigen::Vector2d& pixel);
+    bool end_selection_gesture(cloud::SelectCombine mode);
+    void cancel_selection_gesture();
+    bool selection_gesture_active() const { return gesture_active_; }
+
+    /// Vertex selection of the active model (one flag per vertex; empty = nothing). Set by the
+    /// selection tools when the chunk has no point cloud; consumed by the Model menu. It is view
+    /// state, not part of the document, so it is dropped whenever the document changes.
+    const std::vector<std::uint8_t>& model_selection() const { return model_selection_; }
+    void set_model_selection(std::vector<std::uint8_t> flags);
+
 Q_SIGNALS:
+    /// The model vertex selection changed.
+    void model_selection_changed();
     /// The projection changed (the View menu keeps its checkable entry in step).
     void projection_changed(bool orthographic);
 
@@ -130,6 +183,8 @@ protected:
 private:
     /// The QRhiWidget canvas. Defined in the .cpp, the only file that needs the RHI headers.
     class Canvas;
+    /// Transparent child that draws the selection outline over the canvas.
+    class Overlay;
 
     void rebuild_scene();
     /// Update the camera highlight after the Workspace selection changed: a colour-only change,
@@ -142,6 +197,8 @@ private:
     void on_render_succeeded();
     void on_theme_changed(ThemeMode mode);
     void handle_mouse_press(const QPoint& position, Qt::MouseButton button);
+    /// True when the cloud tool took the press (it owns the left button while one is active).
+    bool cloud_tool_press(const Eigen::Vector2d& pixel);
     void handle_mouse_move(const QPoint& position, Qt::MouseButtons buttons);
     void handle_wheel(int angle_delta);
     void handle_key(int key);
@@ -178,6 +235,15 @@ private:
     QPoint last_mouse_;
     bool dragging_ = false;
     Qt::MouseButton drag_button_ = Qt::NoButton;
+
+    CloudTool cloud_tool_ = CloudTool::None;
+    ClassBrush brush_;
+    BrushOptions brush_options_;
+    std::int32_t brush_chunk_id_ = -1;
+    Overlay* overlay_ = nullptr;
+    bool gesture_active_ = false;
+    std::vector<Eigen::Vector2d> gesture_;
+    std::vector<std::uint8_t> model_selection_;
 
     RegionGizmoMode region_mode_ = RegionGizmoMode::None;
     std::optional<GizmoDrag> region_drag_;
