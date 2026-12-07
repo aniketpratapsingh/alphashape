@@ -52,6 +52,28 @@ _TAG36H11_BITS = [
 ]
 
 
+def write_minimal_las(path, points, scale=0.01):
+    """Write a LAS 1.2, point format 0 file; `points` holds integer lattice coordinates."""
+    import struct
+
+    header_size = 227
+    record = 20
+    header = bytearray(header_size)
+    header[0:4] = b"LASF"
+    header[24] = 1
+    header[25] = 2
+    struct.pack_into("<H", header, 94, header_size)
+    struct.pack_into("<I", header, 96, header_size)
+    header[104] = 0
+    struct.pack_into("<H", header, 105, record)
+    struct.pack_into("<I", header, 107, len(points))
+    struct.pack_into("<3d", header, 131, scale, scale, scale)
+    body = b"".join(struct.pack("<3iHBBbBH", x, y, z, 0, 0x09, 1, 0, 0, 0)
+                    for (x, y, z) in points)
+    with open(path, "wb") as handle:
+        handle.write(bytes(header) + body)
+
+
 def write_reflectance_sheet(path):
     """A 300x420 P6 photo of a reflectance sheet: an upright tag36h11 (id 7,
     12 px cells, border square x 102..198, y 82..178) with a flat grey panel
@@ -188,6 +210,16 @@ def _prepared_document(task):
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write("marker,camera,u,v\nMARK1,fixture_a,10,20\n")
                 doc.run_task(task, path=path)
+        _PREPARED_CACHE[task] = (doc, chunk)
+        return doc, chunk
+    if task == "ImportPointCloud":
+        # Needs a real LAS file: a 1.2 / format 0 file with three points, written with
+        # the standard library only.
+        doc, chunk = make_document_with_images(FIXTURE_A, FIXTURE_B)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "points.las")
+            write_minimal_las(path, [(1, 2, 3), (4, 5, 6), (7, 8, 9)])
+            doc.run_task(task, path=path)
         _PREPARED_CACHE[task] = (doc, chunk)
         return doc, chunk
     if task == "AlignChunks":

@@ -201,6 +201,80 @@ if(ALPHASHAPE_USE_PROJ)
         ALPHASHAPE_PROJECT_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 endif()
 
+# ---------------------------------------------------------------------------
+# laz-perf -- LAZ (compressed LAS) codec, Apache-2.0.
+# Resolution order:
+#   1. an installed copy (a lazperf/readers.hpp header plus the lazperf library), as
+#      Homebrew and vcpkg provide;
+#   2. the pinned 3.4.0 source tarball, fetched once at configure time (SHA-256
+#      checked) and built here as a small static library, because the Debian/Ubuntu
+#      archives carry no laz-perf package. Needs network at configure time only.
+# When neither works the build still succeeds with ALPHASHAPE_HAVE_LAZ=OFF: LAS is
+# unaffected and reading or writing ".laz" throws an Error naming the missing library.
+# -DALPHASHAPE_WITH_LAZ=OFF skips the lookup entirely.
+# ---------------------------------------------------------------------------
+option(ALPHASHAPE_WITH_LAZ "Build LAZ support (laz-perf)" ON)
+set(ALPHASHAPE_HAVE_LAZ OFF)
+add_library(alphashape_lazperf INTERFACE)
+if(ALPHASHAPE_WITH_LAZ)
+    find_path(ALPHASHAPE_LAZPERF_INCLUDE_DIR lazperf/readers.hpp)
+    find_library(ALPHASHAPE_LAZPERF_LIBRARY NAMES lazperf lazperf_s)
+    if(ALPHASHAPE_LAZPERF_INCLUDE_DIR AND ALPHASHAPE_LAZPERF_LIBRARY)
+        target_include_directories(alphashape_lazperf SYSTEM INTERFACE
+            "${ALPHASHAPE_LAZPERF_INCLUDE_DIR}")
+        target_link_libraries(alphashape_lazperf INTERFACE "${ALPHASHAPE_LAZPERF_LIBRARY}")
+        set(ALPHASHAPE_HAVE_LAZ ON)
+        message(STATUS "  laz-perf ......... ${ALPHASHAPE_LAZPERF_LIBRARY}")
+    else()
+        # file(DOWNLOAD) rather than FetchContent: a failed download must leave the
+        # build working without LAZ, and FetchContent turns it into a hard error.
+        set(_lazperf_root "${CMAKE_BINARY_DIR}/_deps/lazperf")
+        set(_lazperf_tgz "${_lazperf_root}/laz-perf-3.4.0.tar.gz")
+        set(alphashape_lazperf_src_SOURCE_DIR "${_lazperf_root}/laz-perf-3.4.0")
+        if(NOT EXISTS "${alphashape_lazperf_src_SOURCE_DIR}/cpp/lazperf/readers.hpp")
+            file(DOWNLOAD
+                https://github.com/hobuinc/laz-perf/archive/refs/tags/3.4.0.tar.gz
+                "${_lazperf_tgz}"
+                EXPECTED_HASH SHA256=ddc1219cac345aee53a33b52dde6b28892e85708b848ab6831dc0c9aa795534d
+                TLS_VERIFY ON
+                STATUS _lazperf_status)
+            list(GET _lazperf_status 0 _lazperf_code)
+            if(_lazperf_code EQUAL 0)
+                file(ARCHIVE_EXTRACT INPUT "${_lazperf_tgz}" DESTINATION "${_lazperf_root}")
+            else()
+                message(STATUS "  laz-perf download failed: ${_lazperf_status}")
+                file(REMOVE "${_lazperf_tgz}")
+            endif()
+        endif()
+        file(GLOB _alphashape_lazperf_sources
+            "${alphashape_lazperf_src_SOURCE_DIR}/cpp/lazperf/*.cpp"
+            "${alphashape_lazperf_src_SOURCE_DIR}/cpp/lazperf/detail/*.cpp")
+        if(_alphashape_lazperf_sources)
+            add_library(alphashape_lazperf_static STATIC ${_alphashape_lazperf_sources})
+            set_target_properties(alphashape_lazperf_static PROPERTIES
+                CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+            target_include_directories(alphashape_lazperf_static SYSTEM PUBLIC
+                "${alphashape_lazperf_src_SOURCE_DIR}/cpp")
+            # LAZPERF_VENDORED turns LAZPERF_EXPORT into nothing for a static build.
+            target_compile_definitions(alphashape_lazperf_static PUBLIC LAZPERF_VENDORED)
+            if(MSVC)
+                target_compile_options(alphashape_lazperf_static PRIVATE /w)
+            else()
+                target_compile_options(alphashape_lazperf_static PRIVATE -w)
+            endif()
+            target_link_libraries(alphashape_lazperf INTERFACE alphashape_lazperf_static)
+            set(ALPHASHAPE_HAVE_LAZ ON)
+            message(STATUS "  laz-perf ......... 3.4.0 (fetched, built in-tree)")
+        else()
+            message(WARNING "alphashape: laz-perf was not found and could not be fetched; "
+                            "this build reads and writes LAS only (LAZ reports a clear "
+                            "error). Install laz-perf or pass -DALPHASHAPE_WITH_LAZ=OFF.")
+        endif()
+    endif()
+else()
+    message(STATUS "  laz-perf ......... disabled (ALPHASHAPE_WITH_LAZ=OFF)")
+endif()
+
 # Image codecs. These are keg-only Homebrew formulae, and CMake's FindJPEG /
 # FindPNG / FindTIFF modules prefer the copies buried in
 # /Library/Frameworks/Mono.framework/Headers when it is on the default search

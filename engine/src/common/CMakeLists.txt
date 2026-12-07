@@ -25,6 +25,7 @@ add_library(alphashape_core STATIC
     commands/command_json.cpp
     commands/undo_stack.cpp
     commands/model_commands.cpp
+    commands/mesh_commands.cpp
     commands/mask_commands.cpp
     commands/cloud_commands.cpp
     io/project_io.cpp
