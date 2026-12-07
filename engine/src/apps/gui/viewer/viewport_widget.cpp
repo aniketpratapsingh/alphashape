@@ -36,6 +36,7 @@
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "model/cloud/cloud_ops.hpp"
+#include "model/cloud/point_attributes.hpp"
 #include "model/mesh/mesh.hpp"
 #include "model/mesh/point_cloud.hpp"
 
