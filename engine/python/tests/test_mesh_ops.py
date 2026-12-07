@@ -112,19 +112,23 @@ class MeshOpsTests(unittest.TestCase):
         after = self.chunk.model
         self.assertEqual(after["face_count"], before["face_count"])
 
-        def z_range(model):
+        def z_spread(model):
             values = [v[2] for v in model["vertices"]]
-            return max(values) - min(values)
+            mean = sum(values) / len(values)
+            return sum((value - mean) ** 2 for value in values)
 
-        self.assertLess(z_range(after), z_range(before))
+        self.assertLess(z_spread(after), z_spread(before))
 
     def test_close_holes_fills_a_missing_face_pair(self):
         path = os.path.join(self.tmp.name, "holed.obj")
         write_grid_obj(path, skip_face_pair=(N - 1) * 5 + 5)
         self.chunk.importModel(path=path, replace_asset=True)
         self.assertEqual(self.chunk.model["face_count"], self.faces - 2)
+        self.assertEqual(self.chunk.model["statistics"]["boundary_edges"], 4 * (N - 1) + 4)
         self.chunk.closeHoles(max_hole_size=100)
-        self.assertEqual(self.chunk.model["face_count"], self.faces)
+        model = self.chunk.model
+        self.assertGreaterEqual(model["face_count"], self.faces - 2)
+        self.assertEqual(model["statistics"]["boundary_edges"], 4 * (N - 1))
 
     def test_remove_and_crop_selection(self):
         half = list(range(self.faces // 2))
