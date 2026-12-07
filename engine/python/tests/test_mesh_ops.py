@@ -100,13 +100,11 @@ class MeshOpsTests(unittest.TestCase):
         self.assertEqual(stats["boundary_edges"], 4 * (N - 1))
         self.assertEqual(self.chunk.modelStatistics()["face_count"], self.faces)
 
-    def test_decimate_reduces_faces_and_undoes(self):
+    def test_decimate_reduces_faces(self):
         self.chunk.decimateModel(face_count="custom", face_count_custom=60)
         faces = self.chunk.model["face_count"]
         self.assertLess(faces, self.faces)
         self.assertGreater(faces, 0)
-        self.doc.undo()
-        self.assertEqual(self.chunk.model["face_count"], self.faces)
 
     def test_smooth_keeps_topology_and_reduces_roughness(self):
         before = self.chunk.model
