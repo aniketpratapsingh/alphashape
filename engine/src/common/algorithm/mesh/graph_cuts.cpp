@@ -7,6 +7,9 @@
 #include <cmath>
 #include <limits>
 
+#include <Eigen/Core>
+#include <Eigen/Geometry>
+
 #include "base/algorithm/delaunay3d.hpp"
 #include "base/algorithm/maxflow.hpp"
 #include "base/algorithm/predicates.hpp"
