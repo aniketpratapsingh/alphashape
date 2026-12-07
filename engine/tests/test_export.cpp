@@ -473,7 +473,7 @@ TEST_F(ExportTempDir, CloudEmptyPathIsRejected) {
 TEST_F(ExportTempDir, CloudUnknownFormatIsRejected) {
     Document document = empty_document();
     install_tiny_cloud(*document.active_chunk());
-    Params params = export_params("ExportPointCloud", path("c.las"), "las");
+    Params params = export_params("ExportPointCloud", path("c.xyz"), "xyz");
     EXPECT_THROW(run_export(document, "ExportPointCloud", params), ValueError);
 }
 

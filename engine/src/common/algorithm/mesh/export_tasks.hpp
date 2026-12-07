@@ -30,7 +30,8 @@ public:
     void apply(Document& document, Params& params, const Progress& progress) override;
 };
 
-/// Write one point-cloud asset as a PLY file: the asset named by `asset_id`, or
+/// Write one point-cloud asset as a PLY file (or, with format "las" / "laz", as LAS 1.2-1.4 /
+/// LAZ; see las_version, compression, save_classes, crs): the asset named by `asset_id`, or
 /// the active cloud when it is -1 (the default). Throws ValueError when an
 /// explicit id names no asset, and "No point cloud" when the selected asset
 /// carries no points.
