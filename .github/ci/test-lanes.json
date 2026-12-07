@@ -18,8 +18,10 @@
     { "name": "mask-pointcloud", "tests": ["Masks.AffectsPointCloud"] },
     { "name": "local-ba", "tests": ["StructureBuilder.LocalBaMatchesGlobalOnSmall"] },
     { "name": "mesh-selection-perf", "tests": ["MeshSelection.PerfCropMillionFaces"] },
+    { "name": "import-model-perf", "tests": ["ImportModel.ReadsLargeObjStreaming"] },
     { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
     { "name": "point-cleaning-perf", "tests": ["PointSmooth.PerfOneMillionPoints", "PointCompact.UndoRestoresOneMillionPoints"] },
+    { "name": "mesh-repair-perf", "tests": ["MeshRepair.PerfMillionFaces"] },
     { "name": "las-perf", "tests": ["Las.PerfOneMillionPoints", "Laz.RoundTripSynthetic"] },
     { "name": "render-perf", "tests": ["Render.CloudPerfTwoMillionPoints"] },
     { "name": "point-normals-perf", "tests": ["PointNormals.PerfThreeHundredThousand"] },
@@ -27,6 +29,7 @@
     { "name": "point-cloud-sampling-perf", "tests": ["Sampling.PerfFiveMillionPoints"] },
     { "name": "cloud-merge", "tests": ["Merge.PerfTwoFiveMillion", "BuildCloudFromCameras.ProducesPoints"] },
     { "name": "ground-perf", "tests": ["Ground.PerfAxelssonOneMillionPoints"] },
+    { "name": "height-field-perf", "tests": ["BuildModelHeightField.PerfLargeGrid"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
 }

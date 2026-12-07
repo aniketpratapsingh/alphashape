@@ -4211,6 +4211,14 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         // Smooth / decimate the active model (undoable single-command edits
         // behind the task; the same run_task call as doc.run_task).
+        // Import an OBJ or PLY mesh into a model asset (undoable single-command edit
+        // behind the task; the same run_task call as doc.run_task).
+        .def("importModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ImportModel", std::move(kwargs));
+        })
         .def("smoothModel", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {
                 kwargs.attr("pop")(py::str("progress"));
@@ -4222,6 +4230,31 @@ void alphashape_python_bind_module(py::module_& m) {
                 kwargs.attr("pop")(py::str("progress"));
             }
             run_chunk_task(self, "DecimateModel", std::move(kwargs));
+        })
+        // Model repair tasks (undoable single-command edits).
+        .def("cleanModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CleanModel", std::move(kwargs));
+        })
+        .def("closeHoles", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CloseHoles", std::move(kwargs));
+        })
+        .def("fixTopology", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "FixTopology", std::move(kwargs));
+        })
+        .def("removeComponents", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "RemoveComponents", std::move(kwargs));
         })
         // Model selection edits (undoable single-command edits of the active model).
         // A selection is a bool mask or a list of indices, per face (default) or per

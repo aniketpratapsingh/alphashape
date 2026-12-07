@@ -20,6 +20,8 @@ add_library(alphashape_model STATIC
     mesh/decimate.cpp
     mesh/ply.cpp
     mesh/obj.cpp
+    mesh/obj_reader.cpp
+    mesh/ply_reader.cpp
     mesh/uv_charts.cpp
     mesh/atlas_pack.cpp
     mesh/rasterize.cpp

@@ -143,10 +143,14 @@ TEST(BuildModelParams, RejectsUnknownSourceData) {
     EXPECT_TRUE(*document.active_chunk() == before);
 }
 
-TEST(BuildModelParams, RejectsHeightFieldSurface) {
+TEST(BuildModelParams, HeightFieldNeedsItsSource) {
+    // height_field is a valid surface_type now; a scene with no depth maps still
+    // fails on the missing source, and leaves the chunk untouched.
     Document document = aligned_document(seq_files(4));
     Params params = build_model_params("depth_maps", "height_field");
+    const Chunk before = *document.active_chunk();
     EXPECT_THROW(run_build_model(document, params), ValueError);
+    EXPECT_TRUE(*document.active_chunk() == before);
 }
 
 TEST(BuildModelParams, RejectsUnknownSurfaceType) {
