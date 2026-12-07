@@ -303,7 +303,8 @@ def _prepared_document(task):
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                      "RenderImages", "SmoothModel", "ImportModel", "DecimateModel", "FilterPointCloud",
+                      "RenderImages", "SmoothModel", "ImportModel", "DecimateModel",
+                      "FilterPointCloud",
                       "CalculatePointNormals", "ClassifyGroundPoints", "ClassifyPoints",
                       "ClassifyOverlapPoints"):
             # filter_mode="mild" is pinned: this file checks the parameter
