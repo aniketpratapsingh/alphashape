@@ -17,11 +17,13 @@
     { "name": "apriltag-clutter", "tests": ["AprilTag.ClutterSceneHasNoDecodes"] },
     { "name": "mask-pointcloud", "tests": ["Masks.AffectsPointCloud"] },
     { "name": "local-ba", "tests": ["StructureBuilder.LocalBaMatchesGlobalOnSmall"] },
+    { "name": "mesh-selection-perf", "tests": ["MeshSelection.PerfCropMillionFaces"] },
     { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
     { "name": "render-perf", "tests": ["Render.CloudPerfTwoMillionPoints"] },
     { "name": "point-normals-perf", "tests": ["PointNormals.PerfThreeHundredThousand"] },
     { "name": "classify-points-perf", "tests": ["ClassifyPoints.PerfOneMillionPoints"] },
     { "name": "point-cloud-sampling-perf", "tests": ["Sampling.PerfFiveMillionPoints"] },
+    { "name": "ground-perf", "tests": ["Ground.PerfAxelssonOneMillionPoints"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
 }
