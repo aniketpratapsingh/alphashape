@@ -9,6 +9,7 @@ add_library(alphashape_model STATIC
     camera/film_geometry.cpp
     camera/vignetting.cpp
     cloud/cleaning.cpp
+    cloud/cloud_ops.cpp
     cloud/normals.cpp
     cloud/point_attributes.cpp
     cloud/smoothing.cpp

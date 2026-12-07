@@ -98,6 +98,14 @@ def make_document_with_images(*paths):
 # mutates geometry, so sharing it cannot change any assertion.
 _PREPARED_CACHE = {}
 
+# The point selection / editing tasks all need the same dense cloud, so one prepared
+# document serves them all (their recorded parameters do not overlap).
+_CLOUD_EDIT_TASKS = (
+    "SelectPointsByMask", "SelectPointsByColor", "SelectPointsByShapes",
+    "SelectPointsByHeight", "SelectPointsByRegion", "InvertSelection",
+    "CropSelectedPoints", "RemoveSelectedPoints", "AssignClass",
+)
+
 
 def _parameter_keys(meta, task):
     """The "<Task>/<param>" keys in `meta` that are PARAMETERS.
@@ -223,6 +231,26 @@ def _prepared_document(task):
                 handle.write("print('runscript parity')\n")
             doc.run_task(task, path=script)
         _PREPARED_CACHE[task] = (doc, chunk)
+        return doc, chunk
+    if task in _CLOUD_EDIT_TASKS:
+        doc, chunk = make_document_with_images(*SCENE)
+        doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
+        doc.run_task("AlignCameras")
+        doc.run_task("BuildDepthMaps", filter_mode="mild")
+        doc.run_task("BuildPointCloud")
+        # Unbounded height selects every point, so the crop keeps them all; the
+        # inversion then leaves nothing selected and the remove is a no-op.
+        doc.run_task("SelectPointsByHeight")
+        doc.run_task("CropSelectedPoints")
+        doc.run_task("InvertSelection")
+        doc.run_task("RemoveSelectedPoints")
+        doc.run_task("SelectPointsByMask")
+        doc.run_task("SelectPointsByColor", colour="#808080", tolerance=255)
+        doc.run_task("SelectPointsByShapes")
+        doc.run_task("SelectPointsByRegion")
+        doc.run_task("AssignClass")
+        for name in _CLOUD_EDIT_TASKS:
+            _PREPARED_CACHE[name] = (doc, chunk)
         return doc, chunk
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ExportPointCloud",

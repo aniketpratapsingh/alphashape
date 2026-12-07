@@ -19,6 +19,7 @@
     { "name": "local-ba", "tests": ["StructureBuilder.LocalBaMatchesGlobalOnSmall"] },
     { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
     { "name": "point-cleaning-perf", "tests": ["PointSmooth.PerfOneMillionPoints", "PointCompact.UndoRestoresOneMillionPoints"] },
+    { "name": "render-perf", "tests": ["Render.CloudPerfTwoMillionPoints"] },
     { "name": "point-normals-perf", "tests": ["PointNormals.PerfThreeHundredThousand"] },
     { "name": "point-cloud-sampling-perf", "tests": ["Sampling.PerfFiveMillionPoints"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
