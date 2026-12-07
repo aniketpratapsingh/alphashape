@@ -4380,6 +4380,69 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "FilterPointCloud", std::move(kwargs));
         })
+        // Select the points that project onto a masked-out pixel (undoable). (undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("selectPointsByMask", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "SelectPointsByMask", std::move(kwargs));
+        })
+        // Select the points whose colour is within `tolerance` of `colour` ("#rrggbb"). (undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("selectPointsByColor", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "SelectPointsByColor", std::move(kwargs));
+        })
+        // Select the points inside (or outside) the polygons of a shapes layer. (undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("selectPointsByShapes", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "SelectPointsByShapes", std::move(kwargs));
+        })
+        // Select the points whose chunk-frame Z lies in [min, max]. (undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("selectPointsByHeight", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "SelectPointsByHeight", std::move(kwargs));
+        })
+        // Select the points inside (or outside) the chunk region. (undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("selectPointsByRegion", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "SelectPointsByRegion", std::move(kwargs));
+        })
+        // Invert the point selection. (undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("invertSelection", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "InvertSelection", std::move(kwargs));
+        })
+        // Keep only the selected points. (undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("cropSelectedPoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CropSelectedPoints", std::move(kwargs));
+        })
+        // Delete the selected points. (undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("removeSelectedPoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "RemoveSelectedPoints", std::move(kwargs));
+        })
+        // Assign `class_value` to the selected points (all points when none is selected; 0 resets). (undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("assignClass", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "AssignClass", std::move(kwargs));
+        })
 #if defined(ALPHASHAPE_USE_PROJ)
         // Convert the camera/marker reference positions into another CRS
         // (WP-12.7). `target` is an EPSG code; `kind` is "cameras", "markers"
