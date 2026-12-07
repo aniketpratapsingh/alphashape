@@ -348,6 +348,13 @@ def _prepared_document(task):
                     # overhang guard.
                     doc.run_task("BuildModel", surface_type="height_field",
                                  source_data="point_cloud", max_height_spread=1e9)
+                    # Block model: a 2x2 grid with a soft trim edge, every new
+                    # param stated so each is recorded.
+                    doc.run_task("BuildModel", surface_type="height_field",
+                                 source_data="point_cloud", max_height_spread=1e9,
+                                 split_in_blocks=True, blocks_width=2, blocks_height=2,
+                                 block_size=50.0, block_overlap=0.0,
+                                 clip_to_boundary=False, trimming_softness=0.5)
             if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
                         "FixTopology"):
                 doc.run_task(task)

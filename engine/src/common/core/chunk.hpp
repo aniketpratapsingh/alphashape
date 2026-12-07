@@ -444,6 +444,11 @@ public:
     std::vector<MarkerGroup>& marker_groups() { return marker_groups_; }
     const std::vector<MarkerGroup>& marker_groups() const { return marker_groups_; }
 
+    /// Groups of model assets (members are model ids; `ModelAsset::group_id`
+    /// is the back-reference). Sorted by id; ids come from allocate_id().
+    std::vector<ModelGroup>& model_groups() { return model_groups_; }
+    const std::vector<ModelGroup>& model_groups() const { return model_groups_; }
+
     std::vector<Scalebar>& scalebars() { return scalebars_; }
     const std::vector<Scalebar>& scalebars() const { return scalebars_; }
 
@@ -608,6 +613,7 @@ private:
 
     std::vector<Marker> markers_;
     std::vector<MarkerGroup> marker_groups_;
+    std::vector<ModelGroup> model_groups_;
     std::vector<Scalebar> scalebars_;
     std::vector<CameraGroup> camera_groups_;
     std::vector<Component> components_;
