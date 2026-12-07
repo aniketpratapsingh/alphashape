@@ -4673,6 +4673,34 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "FilterPointCloud", std::move(kwargs));
         })
+        // Denoise the active point cloud along local normals, keeping creases (undoable edit behind the task).
+        .def("smoothPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "SmoothPointCloud", std::move(kwargs));
+        })
+        // Remove low-confidence points and small isolated components (undoable edit behind the task).
+        .def("cleanPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CleanPointCloud", std::move(kwargs));
+        })
+        // Remove the selected points, keeping a restore record (undoable edit behind the task).
+        .def("compactPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CompactPointCloud", std::move(kwargs));
+        })
+        // Put back the points the last compactPointCloud removed (undoable edit behind the task).
+        .def("restorePoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "RestorePoints", std::move(kwargs));
+        })
         // Asset actions: each adds new assets and leaves the originals untouched.
         .def("mergeAssets", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {

@@ -86,6 +86,7 @@ add_executable(alphashape_tests
     test_mesh_repair.cpp
     test_mesh_selection.cpp
     test_point_normals.cpp
+    test_point_cleaning.cpp
     test_colorize.cpp
     test_classify_points_task.cpp
     test_point_select.cpp

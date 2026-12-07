@@ -138,6 +138,7 @@ void Chunk::copy_from(const Chunk& other) {
     active_elevation_id_ = other.active_elevation_id_;
     orthomosaics_ = clone_slots(other.orthomosaics_);
     active_orthomosaic_id_ = other.active_orthomosaic_id_;
+    compaction_record_ = other.compaction_record_;
 
     next_id_ = other.next_id_;
     markers_ = other.markers_;

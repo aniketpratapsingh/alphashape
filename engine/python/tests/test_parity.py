@@ -289,10 +289,11 @@ def _prepared_document(task):
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "ImportModel", "DecimateModel",
                 "FilterPointCloud",
-                "CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints",
-                "ClassifyPoints", "ClassifyOverlapPoints", "CleanModel", "CloseHoles",
-                "FixTopology", "RemoveComponents", "MergeAssets", "SplitPointCloud",
-                "DuplicateAsset", "BuildTiePoints", "BuildPointCloudFromCameras"):
+                "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
+                "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints", "ClassifyPoints",
+                "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud", "DuplicateAsset",
+                "BuildTiePoints", "BuildPointCloudFromCameras", "CleanModel", "CloseHoles",
+                "FixTopology", "RemoveComponents", "ColorizePointCloud"):
         doc, chunk = make_document_with_images(*SCENE)
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
         doc.run_task("AlignCameras")
@@ -311,10 +312,11 @@ def _prepared_document(task):
                       "BuildTexture", "ExportModel", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "FilterPointCloud",
-                      "CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints",
-                      "ClassifyPoints", "ClassifyOverlapPoints", "CleanModel", "CloseHoles",
-                      "FixTopology", "RemoveComponents", "MergeAssets", "SplitPointCloud",
-                      "DuplicateAsset", "ImportModel"):
+                      "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
+                      "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints",
+                      "ClassifyPoints", "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud",
+                      "DuplicateAsset", "ImportModel", "CleanModel", "CloseHoles", "FixTopology",
+                      "RemoveComponents", "ColorizePointCloud"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -324,10 +326,11 @@ def _prepared_document(task):
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
                         "ExportModel", "ExportPointCloud", "RenderImages",
                         "SmoothModel", "DecimateModel", "FilterPointCloud",
-                        "CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints",
-                        "ClassifyPoints", "ClassifyOverlapPoints", "CleanModel", "CloseHoles",
-                        "FixTopology", "RemoveComponents", "MergeAssets", "SplitPointCloud",
-                        "DuplicateAsset", "ImportModel"):
+                        "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
+                        "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints",
+                        "ClassifyPoints", "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud",
+                        "DuplicateAsset", "ImportModel", "CleanModel", "CloseHoles", "FixTopology",
+                        "RemoveComponents", "ColorizePointCloud"):
                 doc.run_task("BuildPointCloud")
             if task == "MergeAssets":
                 # A second cloud to merge with the first.
@@ -365,7 +368,11 @@ def _prepared_document(task):
                 doc.run_task(task)
             if task == "RemoveComponents":
                 doc.run_task(task, min_component_faces=1)
-            if task in ("CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints"):
+            if task in ("CalculatePointNormals", "ColorizePointCloud", "SmoothPointCloud",
+                        "CleanPointCloud", "CompactPointCloud", "RestorePoints",
+                        "ClassifyGroundPoints"):
+                # The defaults of the clean/compact/restore actions change nothing
+                # on a cloud with no weak or selected points; they still record.
                 doc.run_task(task)
             if task == "FilterPointCloud":
                 # A spacing far below the cloud's resolution keeps every point;

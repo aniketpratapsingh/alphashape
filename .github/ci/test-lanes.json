@@ -20,6 +20,7 @@
     { "name": "mesh-selection-perf", "tests": ["MeshSelection.PerfCropMillionFaces"] },
     { "name": "import-model-perf", "tests": ["ImportModel.ReadsLargeObjStreaming"] },
     { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
+    { "name": "point-cleaning-perf", "tests": ["PointSmooth.PerfOneMillionPoints", "PointCompact.UndoRestoresOneMillionPoints"] },
     { "name": "colorize-perf", "tests": ["ColorizePointCloud.PerfMillionPoints"] },
     { "name": "volumetric-masks-perf", "tests": ["VolumetricMasks.PerfOneTwentyEightCubedTwentyFourMasks"] },
     { "name": "mesh-repair-perf", "tests": ["MeshRepair.PerfMillionFaces"] },
