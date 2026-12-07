@@ -269,7 +269,9 @@ Shift search_vertex(const std::vector<RefineView>& views, const std::vector<int>
             best = k;
         }
     }
-    if (best == K || centre_cost - costs[static_cast<std::size_t>(best)].cost < o.min_gain) {
+    // A minimum on the very edge of the search line is a truncated or aliased
+    // match, not a located surface: leave the vertex where it is.
+    if (best == K || best == 0 || best == count - 1 || centre_cost - costs[static_cast<std::size_t>(best)].cost < o.min_gain) {
         return shift;  // unmoved is as good as anything within the margin
     }
     double fractional = 0.0;
@@ -419,7 +421,7 @@ RefineResult refine_mesh(Mesh& mesh, const std::vector<RefineView>& views,
         }
 
         std::vector<double> shifts =
-            blend_shifts(raw, topo, options.lambda, 0.4 * range, range);
+            blend_shifts(raw, topo, options.lambda, 0.3 * range, range);
 
         // Verify: a scored vertex keeps its blended shift only when the cost
         // there beats the unmoved cost; otherwise try half the shift, then none.

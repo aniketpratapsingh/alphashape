@@ -223,6 +223,12 @@ TEST(RefineModel, ImprovesSyntheticSphere) {
     const double max_before = quantile(err_before, 1.0);
     const double max_after = quantile(err_after, 1.0);
     std::size_t worse = 0;
+    std::size_t worst = 0;
+    for (std::size_t i = 0; i < err_after.size(); ++i) {
+        if (err_after[i] > err_after[worst]) {
+            worst = i;
+        }
+    }
     for (std::size_t i = 0; i < err_after.size(); ++i) {
         if (err_after[i] > err_before[i]) {
             ++worse;
@@ -234,6 +240,9 @@ TEST(RefineModel, ImprovesSyntheticSphere) {
               << quantile(err_before, 0.99) << " -> " << quantile(err_after, 0.99) << ", max "
               << max_before << " -> " << max_after << ", worse " << worse << ", moved "
               << result.moved_vertices << " of " << mesh.vertices.size() << std::endl;
+    std::cout << "RefineModel worst vertex " << worst << ": error " << err_before[worst] << " -> "
+              << err_after[worst] << " at direction " << mesh.vertices[worst].normalized().transpose()
+              << std::endl;
 
     EXPECT_GT(result.scored_vertices, mesh.vertices.size() / 2);
     EXPECT_GT(result.moved_vertices, mesh.vertices.size() / 2);
