@@ -3,9 +3,6 @@
 // Z-buffer rasterisation of the mesh into a camera. Produces the per-pixel
 // depth (and owning face id) that the texturing stage reads to decide which
 // faces a camera actually sees.
-//
-// This header declares the interface only. render_depth() is a stub until the
-// texturing milestone lands its implementation.
 
 #include <cstdint>
 #include <vector>
@@ -38,8 +35,7 @@ struct DepthBuffer {
 /// full calibration (distortion included), triangles are rasterised with linear
 /// interpolation in image space, and the pixel centre (i + 0.5, j + 0.5)
 /// convention is used throughout. Triangles any of whose vertices project
-/// behind the camera are skipped. Throws Error("render_depth: not implemented")
-/// until implemented.
+/// behind the camera are skipped.
 DepthBuffer render_depth(const Mesh& mesh, const Calibration& calibration, const Eigen::Matrix3d& R,
                          const Eigen::Vector3d& t);
 

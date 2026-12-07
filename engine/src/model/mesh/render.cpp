@@ -159,4 +159,70 @@ MeshRender render_mesh_image(const Mesh& mesh, const std::vector<Image>& texture
     return out;
 }
 
+std::vector<std::uint8_t> render_mesh_mask(const Mesh& mesh, const Calibration& calibration,
+                                           const Eigen::Matrix3d& R, const Eigen::Vector3d& t) {
+    check_calibration_values(calibration, "render_mesh_mask");
+    const DepthBuffer zbuffer = render_depth(mesh, calibration, R, t);
+    std::vector<std::uint8_t> mask(zbuffer.face.size(), 0);
+    for (std::size_t k = 0; k < mask.size(); ++k) {
+        mask[k] = zbuffer.face[k] >= 0 ? 1 : 0;
+    }
+    return mask;
+}
+
+MeshRender render_mesh_normal_map(const Mesh& mesh, const Calibration& calibration,
+                                  const Eigen::Matrix3d& R, const Eigen::Vector3d& t,
+                                  const RenderOptions& options) {
+    check_calibration_values(calibration, "render_mesh_normal_map");
+    const DepthBuffer zbuffer = render_depth(mesh, calibration, R, t);
+    MeshRender out;
+    out.image = Image(zbuffer.width, zbuffer.height, 3);
+    out.coverage.assign(zbuffer.face.size(), 0);
+    for (int y = 0; y < zbuffer.height; ++y) {
+        for (int x = 0; x < zbuffer.width; ++x) {
+            const std::size_t index =
+                static_cast<std::size_t>(y) * static_cast<std::size_t>(zbuffer.width) +
+                static_cast<std::size_t>(x);
+            const std::int32_t face_id = zbuffer.face[index];
+            if (face_id < 0) {
+                for (int c = 0; c < 3; ++c) {
+                    out.image.at(x, y, c) = options.background[static_cast<std::size_t>(c)];
+                }
+                continue;
+            }
+            out.coverage[index] = 255;
+            const Eigen::Vector3i& corners = mesh.faces[static_cast<std::size_t>(face_id)];
+            const Eigen::Vector3d a = R * mesh.vertices[static_cast<std::size_t>(corners[0])];
+            const Eigen::Vector3d b = R * mesh.vertices[static_cast<std::size_t>(corners[1])];
+            const Eigen::Vector3d c2 = R * mesh.vertices[static_cast<std::size_t>(corners[2])];
+            Eigen::Vector3d n = (b - a).cross(c2 - a);
+            const double length = n.norm();
+            if (length > 0.0) {
+                n /= length;
+            }
+            const Eigen::Vector3d ray = calibration.unproject(Eigen::Vector2d(x + 0.5, y + 0.5));
+            if (n.dot(ray) > 0.0) {
+                n = -n;
+            }
+            for (int c = 0; c < 3; ++c) {
+                out.image.at(x, y, c) = to_byte((n[c] + 1.0) * 0.5 * 255.0);
+            }
+        }
+    }
+    return out;
+}
+
+MeshRender render_mesh_preview(const Mesh& mesh, const std::vector<Image>& textures,
+                               const Calibration& calibration, const Eigen::Matrix3d& R,
+                               const Eigen::Vector3d& t, int max_size,
+                               const RenderOptions& options) {
+    if (max_size < 1) {
+        throw ValueError("render_mesh_preview: max_size must be at least 1");
+    }
+    check_calibration_values(calibration, "render_mesh_preview");
+    const double longer = static_cast<double>(std::max(calibration.width, calibration.height));
+    const double scale = std::min(1.0, static_cast<double>(max_size) / longer);
+    return render_mesh_image(mesh, textures, scale_calibration(calibration, scale), R, t, options);
+}
+
 }  // namespace alphashape

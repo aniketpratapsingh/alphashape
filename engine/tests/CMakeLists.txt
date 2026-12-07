@@ -34,6 +34,7 @@ add_executable(alphashape_tests
     test_reduce_overlap.cpp
     test_tiepoint_ops.cpp
     test_render_images.cpp
+    test_render.cpp
     test_match_photos.cpp
     test_match_verification.cpp
     test_guided_matching.cpp
@@ -82,6 +83,7 @@ add_executable(alphashape_tests
     test_decimate.cpp
     test_mesh_smoothing.cpp
     test_point_normals.cpp
+    test_point_select.cpp
     test_point_cloud_sampling.cpp
     test_build_model.cpp
     test_export.cpp
@@ -178,6 +180,8 @@ if(ALPHASHAPE_USE_PROJ)
         test_surface_frame.cpp
         test_reproject.cpp
         test_las.cpp)
+        test_point_select_georef.cpp
+        test_reproject.cpp)
     # PROJ is linked PRIVATE by alphashape_crs, and this test includes <proj.h>
     # directly for the raw-API assertions; linking the interface target keeps
     # the include directories available without a second package lookup.
