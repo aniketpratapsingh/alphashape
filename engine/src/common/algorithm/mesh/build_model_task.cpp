@@ -28,6 +28,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/mesh/adaptive_cubes.hpp"
 #include "common/algorithm/mesh/block_model.hpp"
 #include "common/algorithm/mesh/graph_cuts_source.hpp"
 #include "common/algorithm/mesh/height_field.hpp"
@@ -226,6 +227,9 @@ struct ResolvedOptions {
     bool volumetric_masks = false;
     std::int64_t mask_carve_dilation = 0;
     std::int64_t min_carve_votes = 2;
+    bool ooc_tgv_mesh = false;  ///< extract with adaptive_cubes (opt-in)
+    std::int64_t ooc_tgv_level = 0;
+    std::int64_t ooc_block_voxels = 64;
 };
 
 /// The depth maps whose camera exists and is enabled, together with the pose
@@ -440,7 +444,16 @@ Mesh extract_and_clean(const meshing::VolumeResult& volume, const ResolvedOption
     std::vector<std::uint8_t> scratch;
     const std::vector<std::uint8_t>* mask = resolve_mask(volume, resolved.interpolation, scratch);
 
-    Mesh mesh = extract_isosurface(volume.field, volume.iso, mask);
+    Mesh mesh;
+    if (resolved.ooc_tgv_mesh) {
+        meshing::AdaptiveCubesOptions cubes;
+        cubes.iso = volume.iso;
+        cubes.level = static_cast<int>(resolved.ooc_tgv_level);
+        cubes.block_cubes = static_cast<int>(resolved.ooc_block_voxels);
+        mesh = meshing::adaptive_cubes_extract(volume.field, mask, cubes);
+    } else {
+        mesh = extract_isosurface(volume.field, volume.iso, mask);
+    }
     if (mesh.empty()) {
         throw ValueError("BuildModel: the reconstruction volume produced no surface; "
                          "try a larger volume_resolution or a different source_data");
@@ -707,6 +720,20 @@ void BuildModelTask::declare_params(Params& params) const {
                               "before it is carved."};
     min_carve_votes.minimum = std::int64_t{1};
     params.declare(min_carve_votes);
+    params.declare({"ooc_tgv_mesh", ParamType::Bool, false,
+                    "Extract the volume's surface with block-streamed marching cubes "
+                    "(shared-edge vertices, only blocks that cross the surface are "
+                    "visited) instead of marching tetrahedra. Opt-in."});
+    ParamSpec ooc_tgv_level{"ooc_tgv_level", ParamType::Int, std::int64_t{0},
+                            "ooc_tgv_mesh: cube size is 2^level voxels (0 = finest)."};
+    ooc_tgv_level.minimum = std::int64_t{0};
+    ooc_tgv_level.maximum = std::int64_t{12};
+    params.declare(ooc_tgv_level);
+    ParamSpec ooc_block_voxels{"ooc_block_voxels", ParamType::Int, std::int64_t{64},
+                               "ooc_tgv_mesh: cubes per block edge held in memory at once."};
+    ooc_block_voxels.minimum = std::int64_t{1};
+    ooc_block_voxels.maximum = std::int64_t{1024};
+    params.declare(ooc_block_voxels);
     params.declare({"vertex_colors", ParamType::Bool, true,
                     "Colour the mesh vertices from the source images."});
     params.declare({"vertex_confidence", ParamType::Bool, true,
@@ -896,6 +923,20 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         if (r.volumetric_masks && (r.source != SourceData::DepthMaps || r.height_field)) {
             throw ValueError("BuildModel: volumetric_masks needs source_data \"depth_maps\" "
                              "and surface_type \"arbitrary\"");
+        }
+        r.ooc_tgv_mesh = params.get_bool("ooc_tgv_mesh");
+        r.ooc_tgv_level = params.get_int("ooc_tgv_level");
+        r.ooc_block_voxels = params.get_int("ooc_block_voxels");
+        if (r.ooc_tgv_level < 0 || r.ooc_tgv_level > 12) {
+            throw ValueError("BuildModel: ooc_tgv_level must be between 0 and 12");
+        }
+        if (r.ooc_block_voxels < 1 || r.ooc_block_voxels > 1024) {
+            throw ValueError("BuildModel: ooc_block_voxels must be between 1 and 1024");
+        }
+        if (r.ooc_tgv_mesh && (r.height_field || r.graph_cuts)) {
+            throw ValueError("BuildModel: ooc_tgv_mesh extracts a volume; it cannot be "
+                             "combined with surface_type \"height_field\" or algorithm "
+                             "\"graph_cuts\"");
         }
         r.vertex_colors = params.get_bool("vertex_colors");
         r.vertex_confidence = params.get_bool("vertex_confidence");

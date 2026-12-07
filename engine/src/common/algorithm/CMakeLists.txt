@@ -112,6 +112,7 @@ add_library(alphashape_algorithms STATIC
     mesh/tv_fusion.cpp
     mesh/tv_fusion_gpu.cpp
     mesh/tgv_functional.cpp
+    mesh/adaptive_cubes.cpp
     mesh/poisson.cpp
     mesh/poisson_gpu.cpp
     mesh/build_model_task.cpp
