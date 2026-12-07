@@ -4223,6 +4223,31 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "DecimateModel", std::move(kwargs));
         })
+        // Model repair tasks (undoable single-command edits).
+        .def("cleanModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CleanModel", std::move(kwargs));
+        })
+        .def("closeHoles", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CloseHoles", std::move(kwargs));
+        })
+        .def("fixTopology", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "FixTopology", std::move(kwargs));
+        })
+        .def("removeComponents", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "RemoveComponents", std::move(kwargs));
+        })
         // Model selection edits (undoable single-command edits of the active model).
         // A selection is a bool mask or a list of indices, per face (default) or per
         // vertex; for a vertex selection mode "any"/"all" picks the faces it covers.

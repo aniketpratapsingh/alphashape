@@ -27,6 +27,7 @@
 #include "common/algorithm/mesh/decimate_task.hpp"
 #include "common/algorithm/mesh/export_tasks.hpp"
 #include "common/algorithm/mesh/render_images_task.hpp"
+#include "common/algorithm/mesh/repair_tasks.hpp"
 #include "common/algorithm/mesh/smooth_task.hpp"
 #include "common/algorithm/ml/download_models_task.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
@@ -121,6 +122,10 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<RenderImagesTask>());
     registry.register_task(std::make_shared<SmoothModelTask>());
     registry.register_task(std::make_shared<DecimateModelTask>());
+    registry.register_task(std::make_shared<CleanModelTask>());
+    registry.register_task(std::make_shared<CloseHolesTask>());
+    registry.register_task(std::make_shared<FixTopologyTask>());
+    registry.register_task(std::make_shared<RemoveComponentsTask>());
     registry.register_task(std::make_shared<CalculatePointNormalsTask>());
     registry.register_task(std::make_shared<ClassifyPointsTask>());
     registry.register_task(std::make_shared<ClassifyOverlapPointsTask>());
