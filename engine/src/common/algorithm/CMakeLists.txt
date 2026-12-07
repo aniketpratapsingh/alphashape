@@ -114,6 +114,10 @@ add_library(alphashape_algorithms STATIC
     mesh/render_images_task.cpp
     mesh/smooth.cpp
     mesh/smooth_task.cpp
+    mesh/refine_view.cpp
+    mesh/refine_cost.cpp
+    mesh/refine.cpp
+    mesh/refine_task.cpp
     mesh/decimate_task.cpp
     point_cloud/calculate_normals_task.cpp
     texture/face_views.cpp

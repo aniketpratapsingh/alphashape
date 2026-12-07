@@ -4163,6 +4163,12 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "SmoothModel", std::move(kwargs));
         })
+        .def("refineModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "RefineModel", std::move(kwargs));
+        })
         .def("decimateModel", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {
                 kwargs.attr("pop")(py::str("progress"));

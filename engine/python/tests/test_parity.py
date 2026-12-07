@@ -227,7 +227,7 @@ def _prepared_document(task):
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel",
+                "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "FilterPointCloud",
                 "CalculatePointNormals"):
         doc, chunk = make_document_with_images(*SCENE)
@@ -242,8 +242,8 @@ def _prepared_document(task):
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                      "RenderImages", "SmoothModel", "DecimateModel", "FilterPointCloud",
-                      "CalculatePointNormals"):
+                      "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
+                      "FilterPointCloud", "CalculatePointNormals"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -252,17 +252,21 @@ def _prepared_document(task):
             doc.run_task("BuildDepthMaps", filter_mode="mild")
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
                         "ExportModel", "ExportPointCloud", "RenderImages",
-                        "SmoothModel", "DecimateModel", "FilterPointCloud",
+                        "SmoothModel", "DecimateModel", "RefineModel", "FilterPointCloud",
                         "CalculatePointNormals"):
                 doc.run_task("BuildPointCloud")
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
-                        "RenderImages", "SmoothModel", "DecimateModel"):
+                        "RenderImages", "SmoothModel", "DecimateModel", "RefineModel"):
                 # Small volume + face target keep the parity run quick;
                 # ExportModel needs a mesh, ExportPointCloud only the cloud.
                 doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
                              face_count_custom=2000)
             if task in ("SmoothModel", "DecimateModel", "CalculatePointNormals"):
                 doc.run_task(task)
+            if task == "RefineModel":
+                # Low quality keeps the parity run quick; the task needs the
+                # aligned cameras and the model built above.
+                doc.run_task(task, quality="low")
             if task == "FilterPointCloud":
                 # A spacing far below the cloud's resolution keeps every point;
                 # the parity check only needs the task to run and record.
