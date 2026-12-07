@@ -27,6 +27,7 @@
 #include "common/algorithm/mesh/decimate_task.hpp"
 #include "common/algorithm/mesh/export_tasks.hpp"
 #include "common/algorithm/mesh/render_images_task.hpp"
+#include "common/algorithm/mesh/repair_tasks.hpp"
 #include "common/algorithm/mesh/smooth_task.hpp"
 #include "common/algorithm/ml/download_models_task.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
@@ -43,7 +44,9 @@
 #include "common/algorithm/photos/convert_images_task.hpp"
 #include "common/algorithm/photos/reduce_overlap_task.hpp"
 #include "common/algorithm/point_cloud/clean_tiepoints_task.hpp"
+#include "common/algorithm/point_cloud/build_tie_points_task.hpp"
 #include "common/algorithm/point_cloud/filter_task.hpp"
+#include "common/algorithm/point_cloud/merge_task.hpp"
 #include "common/algorithm/point_cloud/select_task.hpp"
 #include "common/algorithm/point_cloud/filter_tiepoints_task.hpp"
 #include "common/algorithm/point_cloud/thin_tiepoints_task.hpp"
@@ -92,6 +95,11 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<ThinTiePointsTask>());
     registry.register_task(std::make_shared<FilterTiePointsTask>());
     registry.register_task(std::make_shared<FilterPointCloudTask>());
+    registry.register_task(std::make_shared<MergeAssetsTask>());
+    registry.register_task(std::make_shared<SplitPointCloudTask>());
+    registry.register_task(std::make_shared<DuplicateAssetTask>());
+    registry.register_task(std::make_shared<BuildTiePointsTask>());
+    registry.register_task(std::make_shared<BuildPointCloudFromCamerasTask>());
     registry.register_task(std::make_shared<SelectPointsByMaskTask>());
     registry.register_task(std::make_shared<SelectPointsByColorTask>());
     registry.register_task(std::make_shared<SelectPointsByShapesTask>());
@@ -115,6 +123,10 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<RenderImagesTask>());
     registry.register_task(std::make_shared<SmoothModelTask>());
     registry.register_task(std::make_shared<DecimateModelTask>());
+    registry.register_task(std::make_shared<CleanModelTask>());
+    registry.register_task(std::make_shared<CloseHolesTask>());
+    registry.register_task(std::make_shared<FixTopologyTask>());
+    registry.register_task(std::make_shared<RemoveComponentsTask>());
     registry.register_task(std::make_shared<CalculatePointNormalsTask>());
     registry.register_task(std::make_shared<ColorizePointCloudTask>());
     registry.register_task(std::make_shared<ClassifyPointsTask>());
