@@ -122,6 +122,60 @@ std::vector<std::uint8_t> classify_cloud(const PointCloud& cloud, const Classifi
     return classes;
 }
 
+std::vector<std::uint8_t> classify_restricted(const PointCloud& cloud,
+                                              const ClassifierModel& model,
+                                              const std::array<bool, kPointClassCount>& allowed,
+                                              double min_confidence, const Selection& candidates,
+                                              const Progress& progress) {
+    if (!(min_confidence >= 0.0 && min_confidence <= 1.0)) {
+        throw ValueError("classify: min_confidence must be in [0, 1]");
+    }
+    const std::size_t n = cloud.points.size();
+    if (!candidates.empty() && candidates.size() != n) {
+        throw ValueError("classify: the candidate list must have one entry per point");
+    }
+    std::vector<std::uint8_t> classes(n, kNoClass);
+    if (n == 0) {
+        return classes;
+    }
+    progress.update("features", 0.0);
+    if (progress.is_cancelled()) {
+        throw CancelledError("classify: cancelled");
+    }
+    const PointFeatures features = compute_features(cloud, FeatureOptions{});
+    progress.update("features", 0.6);
+    for (std::size_t begin = 0; begin < n; begin += kChunk) {
+        if (progress.is_cancelled()) {
+            throw CancelledError("classify: cancelled");
+        }
+        const std::size_t end = std::min(n, begin + kChunk);
+        const std::ptrdiff_t first = static_cast<std::ptrdiff_t>(begin);
+        const std::ptrdiff_t last = static_cast<std::ptrdiff_t>(end);
+#pragma omp parallel for schedule(static)
+        for (std::ptrdiff_t i = first; i < last; ++i) {
+            const std::size_t row = static_cast<std::size_t>(i);
+            if (!candidates.empty() && candidates[row] == 0) {
+                continue;
+            }
+            const ClassProbabilities p = probabilities_of(
+                model.booster(), &features.values[row * static_cast<std::size_t>(kFeatureCount)]);
+            bool found = false;
+            std::size_t best = 0;
+            for (std::size_t c = 0; c < kPointClassCount; ++c) {
+                if (allowed[c] && (!found || p[c] > p[best])) {
+                    best = c;
+                    found = true;
+                }
+            }
+            if (found && static_cast<double>(p[best]) >= min_confidence) {
+                classes[row] = static_cast<std::uint8_t>(best);
+            }
+        }
+        progress.update("predict", 0.6 + 0.4 * static_cast<double>(end) / static_cast<double>(n));
+    }
+    return classes;
+}
+
 ClassifierModel train_classifier(const PointFeatures& features,
                                  const std::vector<std::uint8_t>& labels,
                                  const TrainOptions& options) {
