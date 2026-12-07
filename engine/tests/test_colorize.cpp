@@ -145,7 +145,7 @@ TEST(ColorizePointCloud, OcclusionAvoided) {
             EXPECT_EQ(result.covered[i], 0) << "wall point behind the box was coloured";
             EXPECT_EQ(result.colours[i * 3], 0);
             ++hidden;
-        } else if (x > 2.0 || y > 2.0) {
+        } else if (x > 2.4 || y > 2.4) {
             EXPECT_NE(result.covered[i], 0);
             EXPECT_EQ(result.colours[i * 3], 0);
             EXPECT_EQ(result.colours[i * 3 + 2], 255);

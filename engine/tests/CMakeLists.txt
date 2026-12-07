@@ -34,6 +34,7 @@ add_executable(alphashape_tests
     test_reduce_overlap.cpp
     test_tiepoint_ops.cpp
     test_render_images.cpp
+    test_render.cpp
     test_match_photos.cpp
     test_match_verification.cpp
     test_guided_matching.cpp
