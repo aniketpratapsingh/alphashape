@@ -348,6 +348,11 @@ def _prepared_document(task):
                     # overhang guard.
                     doc.run_task("BuildModel", surface_type="height_field",
                                  source_data="point_cloud", max_height_spread=1e9)
+                    # Volumetric masks: no camera has a mask in this scene, so the
+                    # stage logs and leaves the volume alone; the params are recorded.
+                    doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                                 face_count_custom=2000, volumetric_masks=True,
+                                 mask_carve_dilation=1, min_carve_votes=2)
             if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
                         "FixTopology"):
                 doc.run_task(task)
