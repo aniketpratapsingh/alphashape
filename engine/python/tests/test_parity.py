@@ -287,8 +287,9 @@ def _prepared_document(task):
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel",
-                "ColorizeModel", "ImportModel",
+                "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
+                "ImportModel",
+                "ColorizeModel",
                 "FilterPointCloud",
                 "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
                 "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints", "ClassifyPoints",
@@ -312,13 +313,13 @@ def _prepared_document(task):
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                      "RenderImages", "SmoothModel", "DecimateModel", "ColorizeModel",
-                      "FilterPointCloud",
-                      "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
-                      "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints",
-                      "ClassifyPoints", "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud",
-                      "DuplicateAsset", "ImportModel", "CleanModel", "CloseHoles", "FixTopology",
-                      "RemoveComponents", "ColorizePointCloud"):
+                      "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
+                      "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
+                      "CleanPointCloud", "CompactPointCloud", "RestorePoints",
+                      "ClassifyGroundPoints", "ClassifyPoints", "ClassifyOverlapPoints",
+                      "MergeAssets", "SplitPointCloud", "DuplicateAsset", "ImportModel",
+                      "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
+                      "ColorizePointCloud", "ColorizeModel"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -327,7 +328,8 @@ def _prepared_document(task):
             doc.run_task("BuildDepthMaps", filter_mode="mild")
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
                         "ExportModel", "ExportPointCloud", "RenderImages",
-                        "SmoothModel", "DecimateModel", "ColorizeModel", "FilterPointCloud",
+                        "SmoothModel", "DecimateModel", "RefineModel", "FilterPointCloud",
+                        "ColorizeModel",
                         "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
                         "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints",
                         "ClassifyPoints", "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud",
@@ -341,7 +343,8 @@ def _prepared_document(task):
             if task in ("SplitPointCloud", "DuplicateAsset"):
                 doc.run_task(task)
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
-                        "RenderImages", "SmoothModel", "DecimateModel", "ColorizeModel",
+                        "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
+                        "ColorizeModel",
                         "ImportModel", "CleanModel", "CloseHoles", "FixTopology",
                         "RemoveComponents"):
                 # Small volume + face target keep the parity run quick;
@@ -390,6 +393,10 @@ def _prepared_document(task):
                 # The defaults of the clean/compact/restore actions change nothing
                 # on a cloud with no weak or selected points; they still record.
                 doc.run_task(task)
+            if task == "RefineModel":
+                # Low quality keeps the parity run quick; the task needs the
+                # aligned cameras and the model built above.
+                doc.run_task(task, quality="low")
             if task == "FilterPointCloud":
                 # A spacing far below the cloud's resolution keeps every point;
                 # the parity check only needs the task to run and record.
@@ -1048,6 +1055,33 @@ class TestOptimizeCamerasParity(unittest.TestCase):
         loaded = reloaded.chunk(reloaded.active_chunk.id)
         recorded_after = {key for key in loaded.meta if key.startswith("OptimizeCameras/")}
         self.assertEqual(recorded_after, expected)
+
+
+class TestRefineModelBinding(unittest.TestCase):
+    """chunk.refineModel takes Metashape's `smoothness` for the task's `lambda`."""
+
+    @classmethod
+    def setUpClass(cls):
+        doc, chunk = make_document_with_images(*SCENE)
+        doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
+        doc.run_task("AlignCameras")
+        doc.run_task("BuildDepthMaps", filter_mode="mild")
+        doc.run_task("BuildPointCloud")
+        doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                     face_count_custom=2000)
+        cls.doc, cls.chunk = doc, chunk
+
+    def test_smoothness_keyword_sets_lambda(self):
+        self.chunk.refineModel(quality="low", smoothness=0.25)
+        self.assertAlmostEqual(float(self.chunk.meta["RefineModel/lambda"]), 0.25)
+
+    def test_lambda_keyword_still_works(self):
+        self.chunk.refineModel(quality="low", **{"lambda": 0.75})
+        self.assertAlmostEqual(float(self.chunk.meta["RefineModel/lambda"]), 0.75)
+
+    def test_both_keywords_rejected(self):
+        with self.assertRaises(alphashape.ValueError):
+            self.chunk.refineModel(quality="low", smoothness=0.5, **{"lambda": 0.5})
 
 
 class TestLifetime(unittest.TestCase):
