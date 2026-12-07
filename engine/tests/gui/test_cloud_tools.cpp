@@ -17,6 +17,7 @@
 #include <vector>
 
 #include <QAction>
+#include <QLabel>
 #include <QMenu>
 #include <QSettings>
 #include <QString>
