@@ -145,6 +145,8 @@ add_library(alphashape_algorithms STATIC
     ml/gbdt_trainer.cpp
     point_cloud/features.cpp
     point_cloud/point_classification.cpp
+    point_cloud/render.cpp
+    point_cloud/statistics.cpp
 )
 
 target_include_directories(alphashape_algorithms PUBLIC ${ALPHASHAPE_INCLUDE_DIR})

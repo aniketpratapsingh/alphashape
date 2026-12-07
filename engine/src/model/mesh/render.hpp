@@ -60,6 +60,24 @@ MeshRender render_mesh_image(const Mesh& mesh, const std::vector<Image>& texture
                              const Calibration& calibration, const Eigen::Matrix3d& R,
                              const Eigen::Vector3d& t, const RenderOptions& options = {});
 
+/// Silhouette of `mesh`: one byte per pixel, 1 where a face covers it, else 0.
+std::vector<std::uint8_t> render_mesh_mask(const Mesh& mesh, const Calibration& calibration,
+                                           const Eigen::Matrix3d& R, const Eigen::Vector3d& t);
+
+/// Camera-frame face normals encoded as (n + 1) / 2 * 255 per channel, flipped to
+/// face the camera. Uncovered pixels get `background` and a zero coverage byte.
+MeshRender render_mesh_normal_map(const Mesh& mesh, const Calibration& calibration,
+                                  const Eigen::Matrix3d& R, const Eigen::Vector3d& t,
+                                  const RenderOptions& options = {});
+
+/// render_mesh_image at a size whose longer side is `max_size`, keeping the aspect
+/// ratio (never larger than the calibration's size). Throws ValueError for
+/// max_size < 1.
+MeshRender render_mesh_preview(const Mesh& mesh, const std::vector<Image>& textures,
+                               const Calibration& calibration, const Eigen::Matrix3d& R,
+                               const Eigen::Vector3d& t, int max_size,
+                               const RenderOptions& options = {});
+
 /// The calibration of the same camera rendered at `scale` times its size: width
 /// and height are rounded (at least 1) and the focal length, principal point and
 /// affinity scale with the image; the dimensionless distortion terms are kept.
