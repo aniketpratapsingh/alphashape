@@ -257,6 +257,13 @@ std::unique_ptr<AbstractCommand> make_add_asset_command(
 std::unique_ptr<AbstractCommand> make_add_asset_command(
     std::int32_t chunk_id, Image panorama, std::string label);
 
+/// Replace the active model asset's mesh, texture pages and source link in place
+/// (id, label, group and metadata stay). `after.data` must be a non-empty mesh;
+/// the chunk must have an active model asset. Revert restores the previous payload.
+std::unique_ptr<AbstractCommand> make_replace_model_asset_command(std::int32_t chunk_id,
+                                                                  ModelAsset after,
+                                                                  std::string label);
+
 std::unique_ptr<AbstractCommand> make_remove_asset_command(
     AssetKind kind, std::int32_t chunk_id, std::int32_t asset_id);
 std::unique_ptr<AbstractCommand> make_set_active_asset_command(

@@ -35,6 +35,14 @@
   platforms: [linux, macos, windows]
   note: Ships as the proj library plus coordinate-system data (proj.db and the bundled grid files).
 
+- name: laz-perf
+  version: "3.4.0"
+  copyright: Martin Isenburg (rapidlasso), Uday Verma and Hobu, Inc., and the laz-perf contributors.
+  spdx: Apache-2.0
+  url: https://github.com/hobuinc/laz-perf
+  platforms: [linux, macos, windows]
+  note: LAZ (compressed LAS) codec, compiled into the binaries as a static library built from the pinned 3.4.0 source tarball (or linked from an installed copy when the build machine has one).
+
 - name: Ceres Solver
   copyright: Google Inc. and the Ceres Solver contributors.
   spdx: BSD-3-Clause

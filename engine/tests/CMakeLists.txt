@@ -77,16 +77,31 @@ add_executable(alphashape_tests
     test_mesh_ops.cpp
     test_tv_fusion.cpp
     test_tv_fusion_gpu.cpp
+    test_tgv_mesh.cpp
+    test_adaptive_cubes.cpp
     test_poisson.cpp
     test_poisson_gpu.cpp
     test_matcher_gpu.cpp
     test_decimate.cpp
     test_mesh_smoothing.cpp
     test_mesh_metrics.cpp
-    test_colorize.cpp
+    test_colorize_model.cpp
+    test_import_model.cpp
+    test_mesh_repair.cpp
+    test_mesh_selection.cpp
     test_point_normals.cpp
+    test_point_cleaning.cpp
+    test_colorize.cpp
+    test_classify_points_task.cpp
+    test_point_select.cpp
+    test_ground_classification.cpp
     test_point_cloud_sampling.cpp
+    test_cloud_merge.cpp
     test_build_model.cpp
+    test_build_model_heightfield.cpp
+    test_graph_cuts.cpp
+    test_block_model.cpp
+    test_volumetric_masks.cpp
     test_export.cpp
     test_obj.cpp
     test_uv_charts.cpp
@@ -152,6 +167,7 @@ add_executable(alphashape_tests
     test_eval_sfm.cpp
     real/test_eth3d_sfm.cpp
     real/test_tanks_and_temples.cpp
+    real/test_vaihingen_classify.cpp
 )
 
 # WP-15.6: the ONNX Runtime wrapper tests (the library itself is dlopen'd, so they
@@ -181,6 +197,10 @@ if(ALPHASHAPE_USE_PROJ)
         test_surface_frame.cpp
         test_colorize_crs.cpp
         test_reproject.cpp)
+        test_colorize_georef.cpp
+        test_point_select_georef.cpp
+        test_reproject.cpp
+        test_las.cpp)
     # PROJ is linked PRIVATE by alphashape_crs, and this test includes <proj.h>
     # directly for the raw-API assertions; linking the interface target keeps
     # the include directories available without a second package lookup.
@@ -322,7 +342,7 @@ file(WRITE "${_alphashape_serial_tests}"
     "set_tests_properties(Board.OneFrameUnderHalfSecond PROPERTIES RUN_SERIAL TRUE)\n"
     # Real-dataset validation: each test skips itself unless its ALPHASHAPE_*_DIR
     # environment variable is set, so the label only selects them (ctest -L real).
-    "set_tests_properties(Sfm.Eth3dMedianReprojection Sfm.Eth3dRegistrationRate Sfm.TanksAndTemples Sfm.HierarchicalThousand PROPERTIES LABELS real)\n")
+    "set_tests_properties(Sfm.Eth3dMedianReprojection Sfm.Eth3dRegistrationRate Sfm.TanksAndTemples Sfm.HierarchicalThousand ClassifyPoints.VaihingenHoldout PROPERTIES LABELS real)\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_alphashape_serial_tests}")
 
 # M12 WP-12.8: geo::Projection (the hand-written Transverse Mercator selector)
