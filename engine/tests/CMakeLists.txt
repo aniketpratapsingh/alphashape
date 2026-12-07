@@ -178,10 +178,9 @@ if(ALPHASHAPE_USE_PROJ)
         test_import_reference.cpp
         test_marker_reference_prediction.cpp
         test_surface_frame.cpp
+        test_point_select_georef.cpp
         test_reproject.cpp
         test_las.cpp)
-        test_point_select_georef.cpp
-        test_reproject.cpp)
     # PROJ is linked PRIVATE by alphashape_crs, and this test includes <proj.h>
     # directly for the raw-API assertions; linking the interface target keeps
     # the include directories available without a second package lookup.
