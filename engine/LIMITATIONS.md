@@ -1790,3 +1790,16 @@ close-out (WP-12.12). The engine guide is
   `Sensor.rolling_shutter` changes the chunk's sensor in place and clears the
   document history, like the other in-place Python edits (`assignClass`,
   `classifyPoints`); no undoable command covers these two fields yet.
+
+## M18 — RefineModel (WP-18.21)
+
+- **Face batches are not streamed under `MemoryBudget`.** Refinement runs
+  `select_face_views` over the whole mesh once per iteration, so its occlusion
+  z-buffers and per-face view lists scale with the full model. Only the
+  photographs are bounded (greyscale planes reduced to 2048 px on the long
+  side). The 100 000-vertex, 12-view, 10-minute bound is therefore not tested;
+  the largest measured fixture is the 2562-vertex synthetic sphere.
+- **The shift field is smoothed, not the vertex positions.** The Laplacian term
+  blends each vertex's normal-direction shift with the mean of its neighbours'
+  shifts, so refinement does not shrink the surface; it cannot, by the same
+  token, remove a tangential error.

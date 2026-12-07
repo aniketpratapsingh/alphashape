@@ -935,6 +935,33 @@ class TestOptimizeCamerasParity(unittest.TestCase):
         self.assertEqual(recorded_after, expected)
 
 
+class TestRefineModelBinding(unittest.TestCase):
+    """chunk.refineModel takes Metashape's `smoothness` for the task's `lambda`."""
+
+    @classmethod
+    def setUpClass(cls):
+        doc, chunk = make_document_with_images(*SCENE)
+        doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
+        doc.run_task("AlignCameras")
+        doc.run_task("BuildDepthMaps", filter_mode="mild")
+        doc.run_task("BuildPointCloud")
+        doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                     face_count_custom=2000)
+        cls.doc, cls.chunk = doc, chunk
+
+    def test_smoothness_keyword_sets_lambda(self):
+        self.chunk.refineModel(quality="low", smoothness=0.25)
+        self.assertAlmostEqual(float(self.chunk.meta["RefineModel/lambda"]), 0.25)
+
+    def test_lambda_keyword_still_works(self):
+        self.chunk.refineModel(quality="low", **{"lambda": 0.75})
+        self.assertAlmostEqual(float(self.chunk.meta["RefineModel/lambda"]), 0.75)
+
+    def test_both_keywords_rejected(self):
+        with self.assertRaises(alphashape.ValueError):
+            self.chunk.refineModel(quality="low", smoothness=0.5, **{"lambda": 0.5})
+
+
 class TestLifetime(unittest.TestCase):
     """A Chunk handed to Python must outlive the Document it came from."""
 

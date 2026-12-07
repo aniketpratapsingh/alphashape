@@ -152,6 +152,7 @@ add_executable(alphashape_tests
     test_eval_sfm.cpp
     real/test_eth3d_sfm.cpp
     real/test_tanks_and_temples.cpp
+    real/test_refine_dtu.cpp
 )
 
 # WP-15.6: the ONNX Runtime wrapper tests (the library itself is dlopen'd, so they

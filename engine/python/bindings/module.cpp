@@ -4167,6 +4167,13 @@ void alphashape_python_bind_module(py::module_& m) {
             if (kwargs.contains("progress")) {
                 kwargs.attr("pop")(py::str("progress"));
             }
+            // Metashape-style `smoothness` is the task's `lambda` (a Python keyword).
+            if (kwargs.contains("smoothness")) {
+                if (kwargs.contains("lambda")) {
+                    throw alphashape::ValueError("refineModel: give either smoothness or lambda, not both");
+                }
+                kwargs[py::str("lambda")] = kwargs.attr("pop")(py::str("smoothness"));
+            }
             run_chunk_task(self, "RefineModel", std::move(kwargs));
         })
         .def("decimateModel", [](py::object self, py::kwargs kwargs) {
