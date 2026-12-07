@@ -4190,6 +4190,14 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "CalculatePointNormals", std::move(kwargs));
         })
+        // Label the bare-earth points as class Ground (Axelsson TIN or cloth simulation
+        // filter; undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("classifyGroundPoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ClassifyGroundPoints", std::move(kwargs));
+        })
         // Flip every point normal to face `camera` (a Camera, camera id or label).
         // Direct edit, so the undo history is dropped. Returns the number flipped.
         .def(
