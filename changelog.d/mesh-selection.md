@@ -1,0 +1,3 @@
+Added
+
+- **Model selection edits and vertex transforms.** `chunk.cropSelection(selection, selection_type="face", mode="any")`, `chunk.removeSelection(...)` and `chunk.invertSelection(selection, selection_type="face")` edit the active model by a per-face or per-vertex selection (bool mask or index list; `mode` "any"/"all" reduces a vertex selection to faces); colours, confidence and texture coordinates follow the surviving faces. `chunk.transformVertices(matrix=None, transform=None)` applies a 4x4 affine matrix, or `transform="chunk"` / `"chunk_inverse"` for the chunk transform. Each call is one undoable command; these are new explicit calls and no existing output changes.
