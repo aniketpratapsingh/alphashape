@@ -24,6 +24,7 @@
 #include "common/algorithm/markers/track_markers_task.hpp"
 #include "common/algorithm/match/match_photos_task.hpp"
 #include "common/algorithm/mesh/build_model_task.hpp"
+#include "common/algorithm/mesh/colorize_task.hpp"
 #include "common/algorithm/mesh/decimate_task.hpp"
 #include "common/algorithm/mesh/export_tasks.hpp"
 #include "common/algorithm/mesh/render_images_task.hpp"
@@ -100,6 +101,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<RenderImagesTask>());
     registry.register_task(std::make_shared<SmoothModelTask>());
     registry.register_task(std::make_shared<DecimateModelTask>());
+    registry.register_task(std::make_shared<ColorizeModelTask>());
     registry.register_task(std::make_shared<CalculatePointNormalsTask>());
     registry.register_task(std::make_shared<ExportPointCloudTask>());
     registry.register_task(std::make_shared<DuplicateChunkTask>());

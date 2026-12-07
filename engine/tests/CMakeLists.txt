@@ -82,6 +82,8 @@ add_executable(alphashape_tests
     test_matcher_gpu.cpp
     test_decimate.cpp
     test_mesh_smoothing.cpp
+    test_mesh_metrics.cpp
+    test_colorize.cpp
     test_point_normals.cpp
     test_point_cloud_sampling.cpp
     test_build_model.cpp
@@ -177,6 +179,7 @@ if(ALPHASHAPE_USE_PROJ)
         test_import_reference.cpp
         test_marker_reference_prediction.cpp
         test_surface_frame.cpp
+        test_colorize_crs.cpp
         test_reproject.cpp)
     # PROJ is linked PRIVATE by alphashape_crs, and this test includes <proj.h>
     # directly for the raw-API assertions; linking the interface target keeps
