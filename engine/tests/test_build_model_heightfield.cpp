@@ -99,12 +99,12 @@ TEST(BuildModelHeightField, MatchesAerialDem) {
         const int col = static_cast<int>(std::floor(pixel.x()));
         const int row = static_cast<int>(std::floor(pixel.y()));
         ASSERT_TRUE(grid.contains_pixel(col, row));
-        const float dem =
+        const float dem_height =
             elevation.raster.data[static_cast<std::size_t>(row) *
                                       static_cast<std::size_t>(grid.width) +
                                   static_cast<std::size_t>(col)];
-        ASSERT_NE(dem, elevation.nodata);
-        EXPECT_NEAR(v.z(), static_cast<double>(dem), 1e-5);
+        ASSERT_NE(dem_height, elevation.nodata);
+        EXPECT_NEAR(v.z(), static_cast<double>(dem_height), 1e-5);
         worst_truth = std::max(worst_truth, std::abs(v.z() - terrain(v.x(), v.y())));
     }
     EXPECT_LT(worst_truth, 0.1);
