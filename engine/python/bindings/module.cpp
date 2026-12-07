@@ -4409,30 +4409,68 @@ void alphashape_python_bind_module(py::module_& m) {
             py::arg("points") = py::none(),
             "Set the selected points (default all) back to Created (class 0, never "
             "classified), as M18's reset (AssignClass class_value=0) does.")
-        // Classify the active point cloud with a LightGBM text model (empty path = the
-        // default model location). A point keeps the most probable class only when its
-        // probability reaches min_confidence, else it stays Unclassified.
-        .def(
-            "classifyPoints",
-            [](py::object self, const std::string& model_path, double min_confidence) {
-                alphashape::PointCloud& cloud = self.cast<alphashape::Chunk&>().point_cloud();
-                std::vector<std::uint8_t> classes;
-                {
-                    py::gil_scoped_release release;
-                    const std::string path =
-                        model_path.empty() ? alphashape::point_classification::default_model_path()
-                                           : model_path;
-                    const alphashape::point_classification::ClassifierModel model =
-                        alphashape::point_classification::ClassifierModel::load(path);
-                    classes = alphashape::point_classification::classify_cloud(
-                        cloud, model, min_confidence, alphashape::Progress{});
+        // ClassifyPoints (WP-18.7). Keyword form: source, target, confidence,
+        // path_to_model (the ClassifyPoints task, an undoable edit). The older
+        // direct form classifyPoints(model_path, min_confidence) -- positional or by
+        // those two keywords -- classifies every point with the winning class, or
+        // leaves it Unclassified below min_confidence; it drops the undo history.
+        .def("classifyPoints", [](py::object self, py::args args, py::kwargs kwargs) {
+            const bool legacy = args.size() > 0 || kwargs.contains("model_path") ||
+                                kwargs.contains("min_confidence");
+            if (!legacy) {
+                if (kwargs.contains("progress")) {
+                    kwargs.attr("pop")(py::str("progress"));
                 }
-                cloud.classes = std::move(classes);
-                if (py::hasattr(self, "_document")) {
-                    clear_document_history(self.attr("_document"));
+                if (kwargs.contains("target") && py::isinstance<py::str>(kwargs["target"])) {
+                    py::list wrapped;
+                    wrapped.append(kwargs["target"]);
+                    kwargs[py::str("target")] = std::move(wrapped);
                 }
-            },
-            py::arg("model_path") = "", py::arg("min_confidence") = 0.5)
+                run_chunk_task(self, "ClassifyPoints", std::move(kwargs));
+                return;
+            }
+            if (args.size() > 2) {
+                throw py::type_error("classifyPoints takes at most model_path and min_confidence");
+            }
+            std::string model_path;
+            double min_confidence = 0.5;
+            if (args.size() > 0) {
+                model_path = args[0].cast<std::string>();
+            }
+            if (args.size() > 1) {
+                min_confidence = args[1].cast<double>();
+            }
+            if (kwargs.contains("model_path")) {
+                model_path = kwargs["model_path"].cast<std::string>();
+            }
+            if (kwargs.contains("min_confidence")) {
+                min_confidence = kwargs["min_confidence"].cast<double>();
+            }
+            alphashape::PointCloud& cloud = self.cast<alphashape::Chunk&>().point_cloud();
+            std::vector<std::uint8_t> classes;
+            {
+                py::gil_scoped_release release;
+                const std::string path =
+                    model_path.empty() ? alphashape::point_classification::default_model_path()
+                                       : model_path;
+                const alphashape::point_classification::ClassifierModel model =
+                    alphashape::point_classification::ClassifierModel::load(path);
+                classes = alphashape::point_classification::classify_cloud(
+                    cloud, model, min_confidence, alphashape::Progress{});
+            }
+            cloud.classes = std::move(classes);
+            if (py::hasattr(self, "_document")) {
+                clear_document_history(self.attr("_document"));
+            }
+        })
+        // Mark the points more than one camera sees as OverlapPoints (WP-18.7).
+        .def("classifyOverlapPoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "ClassifyOverlapPoints", std::move(kwargs));
+        })
         // Multi-view consensus refinement (WP-13.9), the same run_task call.
         .def("refineMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "RefineMarkers", std::move(kwargs));

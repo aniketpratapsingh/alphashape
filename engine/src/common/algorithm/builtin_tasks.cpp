@@ -31,6 +31,8 @@
 #include "common/algorithm/ml/download_models_task.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/algorithm/point_cloud/calculate_normals_task.hpp"
+#include "common/algorithm/point_cloud/classify_overlap_task.hpp"
+#include "common/algorithm/point_cloud/classify_points_task.hpp"
 #include "common/algorithm/point_cloud/classify_ground_task.hpp"
 #include "common/algorithm/point_cloud/clean_task.hpp"
 #include "common/algorithm/point_cloud/smooth_cloud_task.hpp"
@@ -119,6 +121,8 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<CleanPointCloudTask>());
     registry.register_task(std::make_shared<CompactPointCloudTask>());
     registry.register_task(std::make_shared<RestorePointsTask>());
+    registry.register_task(std::make_shared<ClassifyPointsTask>());
+    registry.register_task(std::make_shared<ClassifyOverlapPointsTask>());
     registry.register_task(std::make_shared<ClassifyGroundPointsTask>());
     registry.register_task(std::make_shared<ExportPointCloudTask>());
     registry.register_task(std::make_shared<DuplicateChunkTask>());

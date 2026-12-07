@@ -282,6 +282,20 @@ class TestClassification(unittest.TestCase):
         self.chunk.classifyPoints(model_path=self.model_path, min_confidence=0.95)
         self.assertEqual(self.classes(), [self.UNCLASSIFIED] * self.count)
 
+    def test_classify_points_task_form_respects_target(self):
+        self.chunk.classifyPoints(path_to_model=self.model_path, target="Water")
+        self.assertEqual(self.classes(), [7] * self.count)
+        self.chunk.resetClassification()
+        self.chunk.classifyPoints(path_to_model=self.model_path, source="Ground")
+        self.assertEqual(self.classes(), [self.CREATED] * self.count)
+        with self.assertRaises(alphashape.Error):
+            self.chunk.classifyPoints(
+                path_to_model=os.path.join(self._tmp.name, "missing.txt"))
+
+    def test_classify_overlap_points_runs(self):
+        self.chunk.classifyOverlapPoints()
+        self.assertEqual(len(self.classes()), self.count)
+
     def test_assign_class_by_indices_and_mask(self):
         self.chunk.assignClass([0, 2], 5)
         classes = self.classes()
