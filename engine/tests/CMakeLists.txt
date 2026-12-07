@@ -83,6 +83,7 @@ add_executable(alphashape_tests
     test_decimate.cpp
     test_mesh_smoothing.cpp
     test_point_normals.cpp
+    test_point_select.cpp
     test_point_cloud_sampling.cpp
     test_build_model.cpp
     test_export.cpp
@@ -177,6 +178,7 @@ if(ALPHASHAPE_USE_PROJ)
         test_import_reference.cpp
         test_marker_reference_prediction.cpp
         test_surface_frame.cpp
+        test_point_select_georef.cpp
         test_reproject.cpp)
     # PROJ is linked PRIVATE by alphashape_crs, and this test includes <proj.h>
     # directly for the raw-API assertions; linking the interface target keeps
