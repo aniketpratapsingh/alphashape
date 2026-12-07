@@ -74,4 +74,23 @@ int incircle_perturbed(double ax, double ay, double bx, double by, double cx,
                        double cy, double dx, double dy, int ia, int ib, int ic,
                        int id);
 
+/// Sign of the 3-D orientation determinant of (a, b, c, d): +1 when d lies
+/// below the plane through a, b, c (the "above" side is the one from which
+/// a -> b -> c turns counter-clockwise), -1 when above, 0 when the four points
+/// are exactly coplanar. Equivalently the sign of det[a-d; b-d; c-d].
+///
+/// Exact for every finite input (same filter + expansion scheme as orient2d).
+int orient3d(const Eigen::Vector3d& a, const Eigen::Vector3d& b,
+             const Eigen::Vector3d& c, const Eigen::Vector3d& d);
+
+/// Sign of the InSphere determinant of (a, b, c, d, e): positive when e lies
+/// strictly inside the sphere through a, b, c, d *provided* orient3d(a, b, c, d)
+/// is positive; negative when outside; zero when the five points are exactly
+/// cospherical. With a negative orient3d(a, b, c, d) the sign is reversed.
+///
+/// Exact for every finite input.
+int insphere(const Eigen::Vector3d& a, const Eigen::Vector3d& b,
+             const Eigen::Vector3d& c, const Eigen::Vector3d& d,
+             const Eigen::Vector3d& e);
+
 }  // namespace alphashape

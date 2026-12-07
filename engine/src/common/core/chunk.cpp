@@ -138,10 +138,12 @@ void Chunk::copy_from(const Chunk& other) {
     active_elevation_id_ = other.active_elevation_id_;
     orthomosaics_ = clone_slots(other.orthomosaics_);
     active_orthomosaic_id_ = other.active_orthomosaic_id_;
+    compaction_record_ = other.compaction_record_;
 
     next_id_ = other.next_id_;
     markers_ = other.markers_;
     marker_groups_ = other.marker_groups_;
+    model_groups_ = other.model_groups_;
     scalebars_ = other.scalebars_;
     camera_groups_ = other.camera_groups_;
     components_ = other.components_;
@@ -589,7 +591,8 @@ bool Chunk::operator==(const Chunk& other) const {
         return false;
     }
     if (next_id_ != other.next_id_ || markers_ != other.markers_ ||
-        marker_groups_ != other.marker_groups_ || scalebars_ != other.scalebars_ ||
+        marker_groups_ != other.marker_groups_ ||
+        model_groups_ != other.model_groups_ || scalebars_ != other.scalebars_ ||
         camera_groups_ != other.camera_groups_ || components_ != other.components_ ||
         !(masks_ == other.masks_) ||
         !(shapes_ == other.shapes_) ||

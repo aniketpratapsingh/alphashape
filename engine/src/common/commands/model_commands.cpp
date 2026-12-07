@@ -3394,6 +3394,68 @@ private:
     std::int32_t inserted_id_ = -1;
 };
 
+/// Replace the ACTIVE model asset's mesh, texture pages and source link in place
+/// (the slot keeps its id, label, group and metadata). The previous payload is
+/// kept for revert, so apply/revert/apply round-trips exactly.
+class ReplaceModelAssetCommand : public StagedMutation {
+public:
+    ReplaceModelAssetCommand(std::int32_t chunk_id, ModelAsset after, std::string label)
+        : chunk_id_(chunk_id), after_(std::move(after)), label_(std::move(label)) {}
+
+    std::string name() const override { return label_; }
+
+protected:
+    void validate(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        if (find_asset(chunk.models(), chunk.active_model_id()) == nullptr) {
+            throw ValueError("replace model: chunk " + std::to_string(chunk_id_) +
+                             " has no active model asset");
+        }
+        if (!after_.data || after_.data->empty()) {
+            throw ValueError("replace model: the replacement mesh is empty");
+        }
+    }
+
+    void stage(Document& document) override {
+        Chunk& chunk = require_chunk(document, chunk_id_);
+        const ModelAsset* slot = find_asset(chunk.models(), chunk.active_model_id());
+        slot_id_ = slot->id;
+        previous_data_ = slot->data;
+        previous_textures_ = slot->textures;
+        previous_source_ = slot->source_id;
+    }
+
+    void commit(Document& document) override {
+        ModelAsset* slot = slot_in(document);
+        slot->data = after_.data;
+        slot->textures = after_.textures;
+        slot->source_id = after_.source_id;
+    }
+
+    void restore(Document& document) override {
+        ModelAsset* slot = slot_in(document);
+        if (slot == nullptr) {
+            return;
+        }
+        slot->data = previous_data_;
+        slot->textures = previous_textures_;
+        slot->source_id = previous_source_;
+    }
+
+private:
+    ModelAsset* slot_in(Document& document) {
+        return find_asset(require_chunk(document, chunk_id_).models(), slot_id_);
+    }
+
+    std::int32_t chunk_id_;
+    ModelAsset after_;
+    std::string label_;
+    std::int32_t slot_id_ = -1;
+    std::shared_ptr<Mesh> previous_data_;
+    std::vector<Image> previous_textures_;
+    std::int64_t previous_source_ = -1;
+};
+
 /// Remove one asset. The displaced slot is held by SlotHolder (151->) so it can
 /// be spilled; the active id falls back to the last remaining slot, or -1.
 template <class Slot>
@@ -4111,6 +4173,13 @@ std::unique_ptr<AbstractCommand> make_add_asset_command(std::int32_t chunk_id,
                                                         std::string label) {
     return std::make_unique<AddAssetCommand<PointCloudAsset>>(
         chunk_id, std::move(label), std::move(cloud));
+}
+
+std::unique_ptr<AbstractCommand> make_replace_model_asset_command(std::int32_t chunk_id,
+                                                                  ModelAsset after,
+                                                                  std::string label) {
+    return std::make_unique<ReplaceModelAssetCommand>(chunk_id, std::move(after),
+                                                      std::move(label));
 }
 
 std::unique_ptr<AbstractCommand> make_add_asset_command(std::int32_t chunk_id,

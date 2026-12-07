@@ -52,6 +52,28 @@ _TAG36H11_BITS = [
 ]
 
 
+def write_minimal_las(path, points, scale=0.01):
+    """Write a LAS 1.2, point format 0 file; `points` holds integer lattice coordinates."""
+    import struct
+
+    header_size = 227
+    record = 20
+    header = bytearray(header_size)
+    header[0:4] = b"LASF"
+    header[24] = 1
+    header[25] = 2
+    struct.pack_into("<H", header, 94, header_size)
+    struct.pack_into("<I", header, 96, header_size)
+    header[104] = 0
+    struct.pack_into("<H", header, 105, record)
+    struct.pack_into("<I", header, 107, len(points))
+    struct.pack_into("<3d", header, 131, scale, scale, scale)
+    body = b"".join(struct.pack("<3iHBBbBH", x, y, z, 0, 0x09, 1, 0, 0, 0)
+                    for (x, y, z) in points)
+    with open(path, "wb") as handle:
+        handle.write(bytes(header) + body)
+
+
 def write_reflectance_sheet(path):
     """A 300x420 P6 photo of a reflectance sheet: an upright tag36h11 (id 7,
     12 px cells, border square x 102..198, y 82..178) with a flat grey panel
@@ -190,6 +212,16 @@ def _prepared_document(task):
                 doc.run_task(task, path=path)
         _PREPARED_CACHE[task] = (doc, chunk)
         return doc, chunk
+    if task == "ImportPointCloud":
+        # Needs a real LAS file: a 1.2 / format 0 file with three points, written with
+        # the standard library only.
+        doc, chunk = make_document_with_images(FIXTURE_A, FIXTURE_B)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "points.las")
+            write_minimal_las(path, [(1, 2, 3), (4, 5, 6), (7, 8, 9)])
+            doc.run_task(task, path=path)
+        _PREPARED_CACHE[task] = (doc, chunk)
+        return doc, chunk
     if task == "AlignChunks":
         # Marker-based alignment (WP-11.7): two chunks of the same frames,
         # marker labels matching, both with estimated positions. The
@@ -256,22 +288,37 @@ def _prepared_document(task):
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
+                "ImportModel",
                 "FilterPointCloud",
-                "CalculatePointNormals"):
+                "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
+                "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints", "ClassifyPoints",
+                "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud", "DuplicateAsset",
+                "BuildTiePoints", "BuildPointCloudFromCameras", "CleanModel", "CloseHoles",
+                "FixTopology", "RemoveComponents", "ColorizePointCloud"):
         doc, chunk = make_document_with_images(*SCENE)
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
         doc.run_task("AlignCameras")
         if task == "OptimizeCameras":
             doc.run_task("OptimizeCameras")
-        elif task == "ReduceOverlap":
+        elif task in ("ReduceOverlap", "BuildTiePoints"):
             # Needs the tracks MatchPhotos built; the cameras it may disable
-            # are the ones AlignCameras enabled.
+            # are the ones AlignCameras enabled. BuildTiePoints exports the
+            # triangulated ones.
             doc.run_task(task)
+        elif task == "BuildPointCloudFromCameras":
+            # Runs the depth maps and the fusion itself; the mild filter is
+            # pinned for the same reason as below.
+            doc.run_task(task, filter_mode="mild")
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
-                      "FilterPointCloud", "CalculatePointNormals"):
+                      "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
+                      "CleanPointCloud", "CompactPointCloud", "RestorePoints",
+                      "ClassifyGroundPoints", "ClassifyPoints", "ClassifyOverlapPoints",
+                      "MergeAssets", "SplitPointCloud", "DuplicateAsset", "ImportModel",
+                      "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
+                      "ColorizePointCloud"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -281,15 +328,67 @@ def _prepared_document(task):
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
                         "ExportModel", "ExportPointCloud", "RenderImages",
                         "SmoothModel", "DecimateModel", "RefineModel", "FilterPointCloud",
-                        "CalculatePointNormals"):
+                        "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
+                        "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints",
+                        "ClassifyPoints", "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud",
+                        "DuplicateAsset", "ImportModel", "CleanModel", "CloseHoles", "FixTopology",
+                        "RemoveComponents", "ColorizePointCloud"):
                 doc.run_task("BuildPointCloud")
+            if task == "MergeAssets":
+                # A second cloud to merge with the first.
+                doc.run_task("BuildPointCloud")
+                doc.run_task(task)
+            if task in ("SplitPointCloud", "DuplicateAsset"):
+                doc.run_task(task)
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
-                        "RenderImages", "SmoothModel", "DecimateModel", "RefineModel"):
+                        "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
+                        "ImportModel", "CleanModel", "CloseHoles", "FixTopology",
+                        "RemoveComponents"):
                 # Small volume + face target keep the parity run quick;
                 # ExportModel needs a mesh, ExportPointCloud only the cloud.
                 doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
                              face_count_custom=2000)
-            if task in ("SmoothModel", "DecimateModel", "CalculatePointNormals"):
+                if task == "BuildModel":
+                    # The height-field path: params stay at their defaults except
+                    # for a wide spread limit, so the small scene never trips the
+                    # overhang guard.
+                    doc.run_task("BuildModel", surface_type="height_field",
+                                 source_data="point_cloud", max_height_spread=1e9)
+                    # Block model: a 2x2 grid with a soft trim edge, every new
+                    # param stated so each is recorded.
+                    doc.run_task("BuildModel", surface_type="height_field",
+                                 source_data="point_cloud", max_height_spread=1e9,
+                                 split_in_blocks=True, blocks_width=2, blocks_height=2,
+                                 block_size=50.0, block_overlap=0.0,
+                                 clip_to_boundary=False, trimming_softness=0.5)
+                    # The TGV functional on the fused depth-map field.
+                    doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                                 face_count_custom=2000, ooc_functional="tgv",
+                                 functional_lambda_data=1.0, functional_lambda_tv=0.1,
+                                 functional_lambda_tgv=0.2, functional_sigma=1.0)
+                    # Block-streamed marching cubes (opt-in extraction mode).
+                    doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                                 face_count_custom=2000, ooc_tgv_mesh=True,
+                                 ooc_tgv_level=0, ooc_block_voxels=16)
+                    # Volumetric masks: no camera has a mask in this scene, so the
+                    # stage logs and leaves the volume alone; the params are recorded.
+                    doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                                 face_count_custom=2000, volumetric_masks=True,
+                                 mask_carve_dilation=1, min_carve_votes=2)
+                    # The graph-cuts path (opt-in): a small point budget keeps the
+                    # Delaunay tetrahedralisation and the min-cut quick.
+                    doc.run_task("BuildModel", algorithm="graph_cuts",
+                                 source_data="point_cloud", graph_cuts_max_points=4000)
+            if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
+                        "FixTopology"):
+                doc.run_task(task)
+            if task == "RemoveComponents":
+                doc.run_task(task, min_component_faces=1)
+            if task in ("CalculatePointNormals", "ColorizePointCloud", "SmoothPointCloud",
+                        "CleanPointCloud", "CompactPointCloud", "RestorePoints",
+                        "ClassifyGroundPoints"):
+                # The defaults of the clean/compact/restore actions change nothing
+                # on a cloud with no weak or selected points; they still record.
                 doc.run_task(task)
             if task == "RefineModel":
                 # Low quality keeps the parity run quick; the task needs the
@@ -299,6 +398,20 @@ def _prepared_document(task):
                 # A spacing far below the cloud's resolution keeps every point;
                 # the parity check only needs the task to run and record.
                 doc.run_task(task, point_spacing=1e-9)
+            if task == "ClassifyOverlapPoints":
+                doc.run_task(task)
+            if task == "ClassifyPoints":
+                # A constant 18-class model stands in for the bundled one.
+                with tempfile.TemporaryDirectory() as tmp:
+                    model = os.path.join(tmp, "model.txt")
+                    text = ("tree\nversion=v4\nnum_class=18\nnum_tree_per_iteration=18\n"
+                            "max_feature_idx=23\nobjective=multiclass num_class:18\n\n")
+                    for cls in range(18):
+                        text += "Tree=%d\nnum_leaves=1\nleaf_value=%r\n\n\n" % (
+                            cls, 5.0 if cls == 2 else 0.0)
+                    with open(model, "w", newline="\n") as handle:
+                        handle.write(text + "end of trees\n")
+                    doc.run_task(task, path_to_model=model)
             if task in ("BuildUV", "BuildTexture"):
                 # BuildTexture needs a UV layout, so BuildUV runs first.
                 doc.run_task("BuildUV", texture_size=256)
@@ -316,6 +429,12 @@ def _prepared_document(task):
                 # The export tasks need a real destination path.
                 with tempfile.TemporaryDirectory() as tmp:
                     doc.run_task(task, path=os.path.join(tmp, "export.ply"))
+            if task == "ImportModel":
+                # Round-trip the built model through a PLY file in the temp dir.
+                with tempfile.TemporaryDirectory() as tmp:
+                    ply = os.path.join(tmp, "model.ply")
+                    doc.run_task("ExportModel", path=ply)
+                    doc.run_task(task, path=ply)
             if task == "RenderImages":
                 # Needs a destination directory; the renders are discarded.
                 with tempfile.TemporaryDirectory() as tmp:

@@ -1790,6 +1790,14 @@ close-out (WP-12.12). The engine guide is
   `Sensor.rolling_shutter` changes the chunk's sensor in place and clears the
   document history, like the other in-place Python edits (`assignClass`,
   `classifyPoints`); no undoable command covers these two fields yet.
+- **ML point classification is verified on synthetic data.** The accuracy of
+  `ClassifyPoints` (mIoU on a held-out split) is checked against real data only
+  by `ClassifyPoints.VaihingenHoldout`, which skips unless
+  `ALPHASHAPE_VAIHINGEN_DIR` is set; no model weights or dataset ship in the repo.
+- **Overlap visibility is a cloud z-buffer.** `ClassifyOverlapPoints` decides
+  visibility with a coarse per-camera depth buffer of the cloud itself, not a
+  full Labatut-style visibility graph, so thin occluders between cameras may be
+  missed.
 
 ## M18 — RefineModel (WP-18.21)
 

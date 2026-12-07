@@ -53,7 +53,9 @@
 #include "common/algorithm/reference/reference_table.hpp"
 #include "common/algorithm/photos/camera_groups.hpp"
 #include "common/commands/command.hpp"
+#include "common/commands/mesh_commands.hpp"
 #include "common/commands/model_commands.hpp"
+#include "common/commands/model_group_commands.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
@@ -540,6 +542,22 @@ struct MarkerGroupRef {
             }
         }
         throw alphashape::ValueError("marker group id " + std::to_string(id) +
+                                     " no longer exists");
+    }
+};
+
+struct ModelGroupRef {
+    std::shared_ptr<alphashape::Chunk> chunk;
+    py::object document;
+    std::int32_t id = -1;
+
+    const alphashape::ModelGroup& get() const {
+        for (const alphashape::ModelGroup& group : chunk->model_groups()) {
+            if (group.id == id) {
+                return group;
+            }
+        }
+        throw alphashape::ValueError("model group id " + std::to_string(id) +
                                      " no longer exists");
     }
 };
@@ -1067,6 +1085,45 @@ alphashape::point_classification::Selection point_selection_from_python(py::hand
         selection[static_cast<std::size_t>(index)] = 1;
     }
     return selection;
+}
+
+/// A mesh selection from Python: a bool mask or a list of int indices, one entry
+/// per face (selection_type "face") or per vertex ("vertex") of the active model.
+/// Unlike a point selection, None is not "everything": it is an error.
+std::vector<std::uint8_t> mesh_selection_from_python(py::handle selection,
+                                                     const alphashape::Mesh& mesh,
+                                                     alphashape::SelectionType type) {
+    if (selection.is_none()) {
+        throw alphashape::ValueError("selection is required (a bool mask or a list of indices)");
+    }
+    const std::size_t count =
+        type == alphashape::SelectionType::Face ? mesh.faces.size() : mesh.vertices.size();
+    return point_selection_from_python(selection, count);
+}
+
+/// A 4x4 matrix from Python: four rows of four numbers, or 16 numbers in row order.
+Eigen::Matrix4d matrix4_from_python(py::handle value) {
+    std::vector<double> numbers;
+    for (py::handle item : value) {
+        if (py::isinstance<py::sequence>(item) && !py::isinstance<py::str>(item)) {
+            for (py::handle entry : item) {
+                numbers.push_back(py::cast<double>(entry));
+            }
+        } else {
+            numbers.push_back(py::cast<double>(item));
+        }
+    }
+    if (numbers.size() != 16) {
+        throw alphashape::ValueError("matrix must hold 16 numbers (4x4), got " +
+                                     std::to_string(numbers.size()));
+    }
+    Eigen::Matrix4d matrix;
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            matrix(r, c) = numbers[static_cast<std::size_t>(4 * r + c)];
+        }
+    }
+    return matrix;
 }
 
 /// Resolve a marker argument: an int id or an exact label. Throws ValueError
@@ -2543,10 +2600,33 @@ void alphashape_python_bind_module(py::module_& m) {
                                         r.kind, r.chunk->id(), r.id, value));
                 },
                 py::is_method(m)))
-        .def_property_readonly("group", [](const AssetRef& r) -> py::object {
-            const std::int32_t group = r.fields().group_id;
-            return group < 0 ? py::object(py::none()) : py::object(py::int_(group));
-        })
+        // The group id (None when ungrouped). Only models can be grouped so far;
+        // assign None, a group id or a ModelGroup to move a model.
+        .def_property(
+            "group",
+            py::cpp_function(
+                [](const AssetRef& r) -> py::object {
+                    const std::int32_t group = r.fields().group_id;
+                    return group < 0 ? py::object(py::none()) : py::object(py::int_(group));
+                },
+                py::is_method(m)),
+            py::cpp_function(
+                [](AssetRef& r, py::object value) {
+                    if (r.kind != alphashape::AssetKind::Model) {
+                        throw alphashape::ValueError(
+                            "only model assets can be moved into a group");
+                    }
+                    std::int32_t group_id = -1;
+                    if (!value.is_none()) {
+                        group_id = py::hasattr(value, "id")
+                                       ? py::cast<std::int32_t>(value.attr("id"))
+                                       : py::cast<std::int32_t>(value);
+                    }
+                    execute_command(r.document,
+                                    alphashape::make_move_models_to_group_command(
+                                        r.chunk->id(), {r.id}, group_id));
+                },
+                py::is_method(m)))
         .def_property_readonly(
             "enabled", [](const AssetRef& r) { return r.fields().enabled; })
         // True when the cameras this asset was built from have been re-aligned
@@ -2600,6 +2680,20 @@ void alphashape_python_bind_module(py::module_& m) {
                         break;
                     }
                 }
+            }
+            return out;
+        });
+
+    // -- ModelGroup ----------------------------------------------------------
+    py::class_<ModelGroupRef>(m, "ModelGroup")
+        .def_property_readonly("id", [](const ModelGroupRef& r) { return r.id; })
+        .def_property_readonly("label",
+                               [](const ModelGroupRef& r) { return r.get().label; })
+        .def_property_readonly("models", [](const ModelGroupRef& r) {
+            py::list out;
+            for (const std::int32_t member : r.get().members) {
+                out.append(py::cast(AssetRef{r.chunk, r.document,
+                                             alphashape::AssetKind::Model, member}));
             }
             return out;
         });
@@ -3262,6 +3356,39 @@ void alphashape_python_bind_module(py::module_& m) {
                 }
                 return out;
             }, py::is_method(m)))
+        .def_property_readonly("model_groups", py::cpp_function(
+            [](py::object self) {
+                auto chunk = self.cast<std::shared_ptr<Chunk>>();
+                py::object document = owning_document_object(self);
+                py::list out;
+                for (const alphashape::ModelGroup& group : chunk->model_groups()) {
+                    out.append(py::cast(ModelGroupRef{chunk, document, group.id}));
+                }
+                return out;
+            }, py::is_method(m)))
+        .def("addModelGroup",
+            [](py::object self, const std::string& label) -> py::object {
+                auto chunk = self.cast<std::shared_ptr<Chunk>>();
+                py::object document = owning_document_object(self);
+                const std::int32_t id = chunk->next_id();
+                execute_command(document,
+                                alphashape::make_add_model_group_command(chunk->id(), label));
+                return py::cast(ModelGroupRef{chunk, document, id});
+            },
+            py::arg("label") = "",
+            "Create an empty model group. An empty label uses \"Model Group\".")
+        .def("removeModelGroup",
+            [](py::object self, py::object group) {
+                auto chunk = self.cast<std::shared_ptr<Chunk>>();
+                py::object document = owning_document_object(self);
+                const std::int32_t id = py::hasattr(group, "id")
+                                            ? py::cast<std::int32_t>(group.attr("id"))
+                                            : py::cast<std::int32_t>(group);
+                execute_command(document, alphashape::make_remove_model_group_command(
+                                              chunk->id(), id));
+            },
+            py::arg("group"),
+            "Remove a model group (a ModelGroup or its id); its models stay, ungrouped.")
         .def_property_readonly("scalebars", py::cpp_function(
             [](py::object self) {
                 auto chunk = self.cast<std::shared_ptr<Chunk>>();
@@ -4055,6 +4182,20 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("exportMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ExportMarkers", std::move(kwargs));
         })
+        // LAS / LAZ point-cloud import and export: the same run_task calls. `progress`
+        // is accepted for Metashape compatibility and ignored.
+        .def("importPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ImportPointCloud", std::move(kwargs));
+        })
+        .def("exportPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ExportPointCloud", std::move(kwargs));
+        })
         // Masks (WP-15.5): the same run_task calls. `progress` is accepted for
         // Metashape compatibility and ignored (tasks run with an empty Progress).
         .def("generateMasks", [](py::object self, py::kwargs kwargs) {
@@ -4157,6 +4298,23 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         // Smooth / decimate the active model (undoable single-command edits
         // behind the task; the same run_task call as doc.run_task).
+        // Colour the point cloud from the photographs or the orthomosaic
+        // (undoable single-command edit behind the task).
+        .def("colorizePointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "ColorizePointCloud", std::move(kwargs));
+        })
+        // Import an OBJ or PLY mesh into a model asset (undoable single-command edit
+        // behind the task; the same run_task call as doc.run_task).
+        .def("importModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ImportModel", std::move(kwargs));
+        })
         .def("smoothModel", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {
                 kwargs.attr("pop")(py::str("progress"));
@@ -4182,12 +4340,115 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "DecimateModel", std::move(kwargs));
         })
+        // Model repair tasks (undoable single-command edits).
+        .def("cleanModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CleanModel", std::move(kwargs));
+        })
+        .def("closeHoles", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CloseHoles", std::move(kwargs));
+        })
+        .def("fixTopology", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "FixTopology", std::move(kwargs));
+        })
+        .def("removeComponents", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "RemoveComponents", std::move(kwargs));
+        })
+        // Model selection edits (undoable single-command edits of the active model).
+        // A selection is a bool mask or a list of indices, per face (default) or per
+        // vertex; for a vertex selection mode "any"/"all" picks the faces it covers.
+        .def(
+            "cropSelection",
+            [](py::object self, py::object selection, const std::string& selection_type,
+               const std::string& mode) {
+                const alphashape::Chunk& chunk = self.cast<const alphashape::Chunk&>();
+                const alphashape::SelectionType type =
+                    alphashape::parse_selection_type(selection_type);
+                const std::vector<std::uint8_t> flags =
+                    mesh_selection_from_python(selection, chunk.model(), type);
+                execute_on_chunk(self, alphashape::make_crop_model_selection_command(
+                                           chunk, flags, type,
+                                           alphashape::parse_selection_mode(mode)));
+            },
+            py::arg("selection"), py::arg("selection_type") = "face", py::arg("mode") = "any",
+            "Keep only the selected model faces; vertices and texture coordinates "
+            "nothing references any more are dropped.")
+        .def(
+            "removeSelection",
+            [](py::object self, py::object selection, const std::string& selection_type,
+               const std::string& mode) {
+                const alphashape::Chunk& chunk = self.cast<const alphashape::Chunk&>();
+                const alphashape::SelectionType type =
+                    alphashape::parse_selection_type(selection_type);
+                const std::vector<std::uint8_t> flags =
+                    mesh_selection_from_python(selection, chunk.model(), type);
+                execute_on_chunk(self, alphashape::make_remove_model_selection_command(
+                                           chunk, flags, type,
+                                           alphashape::parse_selection_mode(mode)));
+            },
+            py::arg("selection"), py::arg("selection_type") = "face", py::arg("mode") = "any",
+            "Remove the selected model faces and the vertices only they used.")
+        .def(
+            "invertSelection",
+            [](const alphashape::Chunk& chunk, py::object selection,
+               const std::string& selection_type) {
+                const alphashape::SelectionType type =
+                    alphashape::parse_selection_type(selection_type);
+                const std::vector<std::uint8_t> flags =
+                    alphashape::invert_selection(mesh_selection_from_python(
+                        selection, chunk.model(), type));
+                py::list out;
+                for (const std::uint8_t flag : flags) {
+                    out.append(py::bool_(flag != 0));
+                }
+                return out;
+            },
+            py::arg("selection"), py::arg("selection_type") = "face",
+            "The complement of a model selection, as a list of bool.")
+        .def(
+            "transformVertices",
+            [](py::object self, py::object matrix, py::object transform) {
+                const alphashape::Chunk& chunk = self.cast<const alphashape::Chunk&>();
+                if (matrix.is_none() == transform.is_none()) {
+                    throw alphashape::ValueError(
+                        "transformVertices needs exactly one of matrix or transform");
+                }
+                const Eigen::Matrix4d affine =
+                    matrix.is_none() ? alphashape::named_model_transform(
+                                           chunk, py::cast<std::string>(transform))
+                                     : matrix4_from_python(matrix);
+                execute_on_chunk(self,
+                                 alphashape::make_transform_model_vertices_command(chunk, affine));
+            },
+            py::arg("matrix") = py::none(), py::arg("transform") = py::none(),
+            "Apply a 4x4 affine matrix (rows, or 16 numbers) to the model vertices, or "
+            "transform=\"chunk\" / \"chunk_inverse\" to apply the chunk transform or "
+            "its inverse.")
         // Point normals: the task estimates and orients them (undoable command).
         .def("calculatePointNormals", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {
                 kwargs.attr("pop")(py::str("progress"));
             }
             run_chunk_task(self, "CalculatePointNormals", std::move(kwargs));
+        })
+        // Label the bare-earth points as class Ground (Axelsson TIN or cloth simulation
+        // filter; undoable edit behind the task; the same run_task call as doc.run_task).
+        .def("classifyGroundPoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ClassifyGroundPoints", std::move(kwargs));
         })
         // Flip every point normal to face `camera` (a Camera, camera id or label).
         // Direct edit, so the undo history is dropped. Returns the number flipped.
@@ -4290,30 +4551,68 @@ void alphashape_python_bind_module(py::module_& m) {
             py::arg("points") = py::none(),
             "Set the selected points (default all) back to Created (class 0, never "
             "classified), as M18's reset (AssignClass class_value=0) does.")
-        // Classify the active point cloud with a LightGBM text model (empty path = the
-        // default model location). A point keeps the most probable class only when its
-        // probability reaches min_confidence, else it stays Unclassified.
-        .def(
-            "classifyPoints",
-            [](py::object self, const std::string& model_path, double min_confidence) {
-                alphashape::PointCloud& cloud = self.cast<alphashape::Chunk&>().point_cloud();
-                std::vector<std::uint8_t> classes;
-                {
-                    py::gil_scoped_release release;
-                    const std::string path =
-                        model_path.empty() ? alphashape::point_classification::default_model_path()
-                                           : model_path;
-                    const alphashape::point_classification::ClassifierModel model =
-                        alphashape::point_classification::ClassifierModel::load(path);
-                    classes = alphashape::point_classification::classify_cloud(
-                        cloud, model, min_confidence, alphashape::Progress{});
+        // ClassifyPoints (WP-18.7). Keyword form: source, target, confidence,
+        // path_to_model (the ClassifyPoints task, an undoable edit). The older
+        // direct form classifyPoints(model_path, min_confidence) -- positional or by
+        // those two keywords -- classifies every point with the winning class, or
+        // leaves it Unclassified below min_confidence; it drops the undo history.
+        .def("classifyPoints", [](py::object self, py::args args, py::kwargs kwargs) {
+            const bool legacy = args.size() > 0 || kwargs.contains("model_path") ||
+                                kwargs.contains("min_confidence");
+            if (!legacy) {
+                if (kwargs.contains("progress")) {
+                    kwargs.attr("pop")(py::str("progress"));
                 }
-                cloud.classes = std::move(classes);
-                if (py::hasattr(self, "_document")) {
-                    clear_document_history(self.attr("_document"));
+                if (kwargs.contains("target") && py::isinstance<py::str>(kwargs["target"])) {
+                    py::list wrapped;
+                    wrapped.append(kwargs["target"]);
+                    kwargs[py::str("target")] = std::move(wrapped);
                 }
-            },
-            py::arg("model_path") = "", py::arg("min_confidence") = 0.5)
+                run_chunk_task(self, "ClassifyPoints", std::move(kwargs));
+                return;
+            }
+            if (args.size() > 2) {
+                throw py::type_error("classifyPoints takes at most model_path and min_confidence");
+            }
+            std::string model_path;
+            double min_confidence = 0.5;
+            if (args.size() > 0) {
+                model_path = args[0].cast<std::string>();
+            }
+            if (args.size() > 1) {
+                min_confidence = args[1].cast<double>();
+            }
+            if (kwargs.contains("model_path")) {
+                model_path = kwargs["model_path"].cast<std::string>();
+            }
+            if (kwargs.contains("min_confidence")) {
+                min_confidence = kwargs["min_confidence"].cast<double>();
+            }
+            alphashape::PointCloud& cloud = self.cast<alphashape::Chunk&>().point_cloud();
+            std::vector<std::uint8_t> classes;
+            {
+                py::gil_scoped_release release;
+                const std::string path =
+                    model_path.empty() ? alphashape::point_classification::default_model_path()
+                                       : model_path;
+                const alphashape::point_classification::ClassifierModel model =
+                    alphashape::point_classification::ClassifierModel::load(path);
+                classes = alphashape::point_classification::classify_cloud(
+                    cloud, model, min_confidence, alphashape::Progress{});
+            }
+            cloud.classes = std::move(classes);
+            if (py::hasattr(self, "_document")) {
+                clear_document_history(self.attr("_document"));
+            }
+        })
+        // Mark the points more than one camera sees as OverlapPoints (WP-18.7).
+        .def("classifyOverlapPoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "ClassifyOverlapPoints", std::move(kwargs));
+        })
         // Multi-view consensus refinement (WP-13.9), the same run_task call.
         .def("refineMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "RefineMarkers", std::move(kwargs));
@@ -4386,6 +4685,86 @@ void alphashape_python_bind_module(py::module_& m) {
                 kwargs.attr("pop")(py::str("progress"));
             }
             run_chunk_task(self, "FilterPointCloud", std::move(kwargs));
+        })
+        // Denoise the active point cloud along local normals, keeping creases (undoable edit behind the task).
+        .def("smoothPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "SmoothPointCloud", std::move(kwargs));
+        })
+        // Remove low-confidence points and small isolated components (undoable edit behind the task).
+        .def("cleanPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CleanPointCloud", std::move(kwargs));
+        })
+        // Remove the selected points, keeping a restore record (undoable edit behind the task).
+        .def("compactPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CompactPointCloud", std::move(kwargs));
+        })
+        // Put back the points the last compactPointCloud removed (undoable edit behind the task).
+        .def("restorePoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "RestorePoints", std::move(kwargs));
+        })
+        // Asset actions: each adds new assets and leaves the originals untouched.
+        .def("mergeAssets", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "MergeAssets", std::move(kwargs));
+        })
+        // Merge models into one new model: `models` is a list of model ids or
+        // Assets (default: every enabled model). Runs MergeAssets with type "model".
+        .def("mergeModels", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            if (kwargs.contains("models")) {
+                py::list ids;
+                for (py::handle item : kwargs["models"]) {
+                    const py::object id = py::hasattr(item, "id") ? item.attr("id")
+                                                                  : py::reinterpret_borrow<py::object>(item);
+                    ids.append(py::str(std::to_string(py::cast<std::int64_t>(id))));
+                }
+                kwargs.attr("pop")(py::str("models"));
+                kwargs["asset_ids"] = ids;
+            }
+            kwargs["type"] = "model";
+            run_chunk_task(self, "MergeAssets", std::move(kwargs));
+        })
+        .def("splitPointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "SplitPointCloud", std::move(kwargs));
+        })
+        .def("duplicateAsset", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "DuplicateAsset", std::move(kwargs));
+        })
+        // Triangulated tie points as a point-cloud asset, and the one-step dense
+        // cloud for chunks with imported or aligned camera poses.
+        .def("buildTiePoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "BuildTiePoints", std::move(kwargs));
+        })
+        .def("buildPointCloudFromCameras", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "BuildPointCloudFromCameras", std::move(kwargs));
         })
         // Select the points that project onto a masked-out pixel (undoable). (undoable edit behind the task; the same run_task call as doc.run_task).
         .def("selectPointsByMask", [](py::object self, py::kwargs kwargs) {

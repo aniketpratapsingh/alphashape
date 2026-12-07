@@ -25,6 +25,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/point_cloud/build_tie_points_task.hpp"
 #include "common/algorithm/point_cloud/sampling.hpp"
 #include "common/algorithm/stereo/fusion.hpp"
 #include "common/core/assets.hpp"
@@ -43,6 +44,13 @@ Eigen::Vector3d pose_t(const Transform& pose) { return pose.block<3, 1>(0, 3); }
 }  // namespace
 
 void BuildPointCloudTask::declare_params(Params& params) const {
+    ParamSpec source_data{"source_data", ParamType::String, std::string{"depth_maps"},
+                          "What the cloud is built from: \"depth_maps\" fuses the active depth-map "
+                          "set (the default); \"tie_points\" exports the triangulated tie points as "
+                          "a fast sparse preview cloud (no images or depth maps needed; "
+                          "point_colors and min_confidence do not apply)."};
+    source_data.choices = {"depth_maps", "tie_points"};
+    params.declare(source_data);
     // Defaults follow Metashape's public Python API.
     params.declare({"point_colors", ParamType::Bool, true,
                     "Colour the fused points from the source images."});
@@ -76,10 +84,37 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
         throw ValueError("BuildPointCloud: points_spacing must be 0 (automatic) or positive");
     }
 
+    const std::string source_data = params.get_string("source_data");
+    if (source_data != "depth_maps" && source_data != "tie_points") {
+        throw ValueError("BuildPointCloud: source_data must be \"depth_maps\" or \"tie_points\"");
+    }
+
     progress.update("validate", 0.0);
     Chunk* chunk = document.active_chunk();
     if (chunk == nullptr) {
         throw Error("BuildPointCloud needs an active chunk");
+    }
+    if (source_data == "tie_points") {
+        PointCloud preview = tie_point_cloud(*chunk, 2);
+        if (uniform_sampling) {
+            const double spacing =
+                points_spacing > 0.0 ? points_spacing : cloud::estimate_spacing(preview);
+            if (spacing > 0.0) {
+                cloud::uniform_sample(preview, spacing);
+            }
+        }
+        if (!point_confidence) {
+            preview.confidence.clear();
+        }
+        const std::size_t preview_count = preview.points.size();
+        PointCloudAsset& preview_asset = chunk->add_point_cloud(params.get_string("label"));
+        *preview_asset.data = std::move(preview);
+        progress.update("finalize", 1.0);
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildPointCloud: " << preview_count
+                                << " points from tie points";
+        }
+        return;
     }
     // Read through a CONST view: the non-const legacy accessors lazily create an
     // empty asset, which would leave a phantom cloud behind on a failed run.

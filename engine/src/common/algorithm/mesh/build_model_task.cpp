@@ -28,8 +28,14 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/mesh/adaptive_cubes.hpp"
+#include "common/algorithm/mesh/block_model.hpp"
+#include "common/algorithm/mesh/graph_cuts_source.hpp"
+#include "common/algorithm/mesh/height_field.hpp"
 #include "common/algorithm/mesh/poisson.hpp"
+#include "common/algorithm/mesh/tgv_functional.hpp"
 #include "common/algorithm/mesh/tv_fusion_gpu.hpp"
+#include "common/algorithm/mesh/volumetric_masks.hpp"
 #include "common/algorithm/mesh/volume.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/frame.hpp"
@@ -37,6 +43,7 @@
 #include "image/image.hpp"
 #include "image/io/image_io.hpp"
 #include "model/camera/calibration.hpp"
+#include "model/cloud/normals.hpp"
 #include "model/mesh/decimate.hpp"
 #include "model/mesh/marching_tetrahedra.hpp"
 #include "model/mesh/mesh_ops.hpp"
@@ -177,6 +184,7 @@ std::pair<Eigen::Vector3d, Eigen::Vector3d> build_model_bbox(const Chunk& chunk,
     std::vector<Eigen::Vector3d> points;
     if (source_data == "point_cloud") {
         points = chunk.point_cloud().points;
+        // "tie_points" and "depth_maps" both bound the volume by the tracks.
     } else {
         for (const Track& track : chunk.tie_points().tracks) {
             if (track.point.has_value()) {
@@ -195,7 +203,7 @@ namespace {
 enum class Interpolation { Disabled, Enabled, Extrapolated };
 
 /// The validated choice of `source_data`.
-enum class SourceData { DepthMaps, PointCloud };
+enum class SourceData { DepthMaps, PointCloud, TiePoints };
 
 /// Everything apply() needs, resolved once so the stage helpers take plain
 /// values rather than the raw Params.
@@ -207,6 +215,21 @@ struct ResolvedOptions {
     std::int64_t face_count_custom = kFaceCountCustomDefault;
     bool vertex_colors = true;
     bool vertex_confidence = true;
+    bool height_field = false;
+    double height_field_resolution = 0.0;
+    double max_height_spread = 0.5;
+    /// ooc_functional: "tv" keeps the TV-L1 histogram fusion; the others run the
+    /// quadratic-data functional solver on the fused median field.
+    bool alternative_functional = false;
+    meshing::FunctionalOptions functional;
+    bool graph_cuts = false;  ///< algorithm "graph_cuts" (opt-in)
+    meshing::GraphCutsOptions graph_cuts_options;
+    bool volumetric_masks = false;
+    std::int64_t mask_carve_dilation = 0;
+    std::int64_t min_carve_votes = 2;
+    bool ooc_tgv_mesh = false;  ///< extract with adaptive_cubes (opt-in)
+    std::int64_t ooc_tgv_level = 0;
+    std::int64_t ooc_block_voxels = 64;
 };
 
 /// The depth maps whose camera exists and is enabled, together with the pose
@@ -259,11 +282,47 @@ FusionViewSet collect_fusion_views(const Chunk& chunk) {
     return set;
 }
 
+/// Carve the masked objects out of the fused volume (volumetric_masks).
+void carve_volume_with_masks(const Chunk& chunk, const FusionViewSet& set,
+                             meshing::VolumeResult& volume, const ResolvedOptions& resolved,
+                             const Progress& progress) {
+    std::vector<meshing::MaskedView> views;
+    views.reserve(set.views.size());
+    std::size_t masked_views = 0;
+    for (std::size_t v = 0; v < set.views.size(); ++v) {
+        meshing::MaskedView view;
+        view.map = set.maps[v];
+        view.calibration = set.calibrations[v];
+        view.R = set.rotations[v];
+        view.t = set.translations[v];
+        view.mask = chunk.find_mask(set.maps[v]->camera_id);
+        if (view.mask != nullptr) {
+            ++masked_views;
+        }
+        views.push_back(std::move(view));
+    }
+    if (masked_views == 0) {
+        log(LogLevel::Info) << "BuildModel: volumetric_masks is set but no camera has a mask";
+        return;
+    }
+    meshing::VolumetricMaskOptions options;
+    options.dilation = static_cast<int>(resolved.mask_carve_dilation);
+    options.min_votes = static_cast<int>(resolved.min_carve_votes);
+    const meshing::VolumetricMaskResult carved = meshing::carve_masked_volume(
+        volume, views, options, [&](double fraction) { progress.update("build_volume", fraction); });
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "BuildModel: volumetric masks carved " << carved.carved
+                            << " voxels (" << carved.kept_by_support
+                            << " kept by measured support) from " << masked_views << " masks";
+    }
+}
+
 /// Build the volume from the depth maps by TV-L1 fusion.
 meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
                                                    const Eigen::Vector3d& bbox_min,
                                                    const Eigen::Vector3d& bbox_max,
-                                                   const ResolvedOptions& resolved) {
+                                                   const ResolvedOptions& resolved,
+                                                   const Progress& progress) {
     const FusionViewSet set = collect_fusion_views(chunk);
     if (set.views.empty()) {
         throw ValueError("No depth maps");
@@ -272,17 +331,56 @@ meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
     options.max_resolution = static_cast<int>(resolved.volume_resolution);
     // Device path with an automatic per-build CPU fallback (M10). The GPU run
     // differs from the CPU only in arithmetic precision (float32 vs double) and
-    // in stopping at a settle threshold; see LIMITATIONS.md.
-    return meshing::tv_l1_fusion_device(set.views, bbox_min, bbox_max, options);
+    // in stopping at a settle threshold; see LIMITATIONS.md. The alternative
+    // functionals (ooc_functional other than "tv") run on the CPU.
+    meshing::VolumeResult volume =
+        resolved.alternative_functional
+            ? meshing::functional_fusion(set.views, bbox_min, bbox_max, options,
+                                         resolved.functional)
+            : meshing::tv_l1_fusion_device(set.views, bbox_min, bbox_max, options);
+    if (resolved.volumetric_masks) {
+        carve_volume_with_masks(chunk, set, volume, resolved, progress);
+    }
+    return volume;
 }
 
-/// Build the volume from the dense point cloud by screened Poisson
-/// reconstruction; the cloud must carry outward normals.
-meshing::VolumeResult build_volume_from_point_cloud(const Chunk& chunk,
+/// The triangulated tie points as a point cloud with outward normals: a plane
+/// fit per point, oriented towards the first camera that observed it. Feeds the
+/// same screened Poisson stage as the dense cloud.
+PointCloud tie_point_cloud(const Chunk& chunk) {
+    std::unordered_map<std::int32_t, Eigen::Vector3d> centres;
+    for (const Camera& camera : chunk.cameras()) {
+        if (camera.enabled) {
+            centres[camera.id] = -pose_R(camera.pose).transpose() * pose_t(camera.pose);
+        }
+    }
+    PointCloud cloud;
+    for (const Track& track : chunk.tie_points().tracks) {
+        if (!track.point.has_value()) {
+            continue;
+        }
+        cloud.points.push_back(*track.point);
+        std::int32_t camera_id = -1;
+        for (const Observation& observation : track.observations) {
+            if (centres.count(observation.camera_id) != 0) {
+                camera_id = observation.camera_id;
+                break;
+            }
+        }
+        cloud.source_camera.push_back(camera_id);
+    }
+    cloud::NormalOptions options;
+    options.camera_centres = std::move(centres);
+    cloud::calculate_normals(cloud, options);
+    return cloud;
+}
+
+/// Build the volume from a point cloud by screened Poisson reconstruction; the
+/// cloud must carry outward normals.
+meshing::VolumeResult build_volume_from_point_cloud(const PointCloud& cloud,
                                                     const Eigen::Vector3d& bbox_min,
                                                     const Eigen::Vector3d& bbox_max,
                                                     const ResolvedOptions& resolved) {
-    const PointCloud& cloud = chunk.point_cloud();
     if (cloud.points.empty()) {
         throw ValueError("No point cloud");
     }
@@ -315,15 +413,9 @@ const std::vector<std::uint8_t>* resolve_mask(const meshing::VolumeResult& volum
 
 /// Extract the surface, drop small components, decimate to the face target and
 /// compact the vertex arrays. Returns the cleaned mesh.
-Mesh extract_and_clean(const meshing::VolumeResult& volume, const ResolvedOptions& resolved) {
-    std::vector<std::uint8_t> scratch;
-    const std::vector<std::uint8_t>* mask = resolve_mask(volume, resolved.interpolation, scratch);
-
-    Mesh mesh = extract_isosurface(volume.field, volume.iso, mask);
-    if (mesh.empty()) {
-        throw ValueError("BuildModel: the reconstruction volume produced no surface; "
-                         "try a larger volume_resolution or a different source_data");
-    }
+/// Drop small components, decimate to the face target and compact the vertex
+/// arrays of an extracted surface (shared by every meshing algorithm).
+void clean_extracted(Mesh& mesh, const ResolvedOptions& resolved) {
     remove_small_components(mesh, kRemoveSmallFraction);
 
     const std::size_t extracted_faces = mesh.faces.size();
@@ -346,6 +438,27 @@ Mesh extract_and_clean(const meshing::VolumeResult& volume, const ResolvedOption
         decimate_quadric(mesh, options);
     }
     remove_unreferenced_vertices(mesh);
+}
+
+Mesh extract_and_clean(const meshing::VolumeResult& volume, const ResolvedOptions& resolved) {
+    std::vector<std::uint8_t> scratch;
+    const std::vector<std::uint8_t>* mask = resolve_mask(volume, resolved.interpolation, scratch);
+
+    Mesh mesh;
+    if (resolved.ooc_tgv_mesh) {
+        meshing::AdaptiveCubesOptions cubes;
+        cubes.iso = volume.iso;
+        cubes.level = static_cast<int>(resolved.ooc_tgv_level);
+        cubes.block_cubes = static_cast<int>(resolved.ooc_block_voxels);
+        mesh = meshing::adaptive_cubes_extract(volume.field, mask, cubes);
+    } else {
+        mesh = extract_isosurface(volume.field, volume.iso, mask);
+    }
+    if (mesh.empty()) {
+        throw ValueError("BuildModel: the reconstruction volume produced no surface; "
+                         "try a larger volume_resolution or a different source_data");
+    }
+    clean_extracted(mesh, resolved);
     return mesh;
 }
 
@@ -496,16 +609,86 @@ void BuildModelTask::declare_params(Params& params) const {
     // Names follow Metashape's public Python API; the value sets and
     // presets are ours.
     ParamSpec source_data{"source_data", ParamType::String, std::string("depth_maps"),
-                          "Volume source: \"depth_maps\" (TV-L1 fusion) or \"point_cloud\" "
-                          "(screened Poisson, needs cloud normals)."};
-    source_data.choices = {"depth_maps", "point_cloud"};
+                          "Source: \"depth_maps\" (TV-L1 fusion), \"point_cloud\" (screened "
+                          "Poisson, needs cloud normals) or \"tie_points\" (screened Poisson "
+                          "on the triangulated tie points)."};
+    source_data.choices = {"depth_maps", "point_cloud", "tie_points"};
     params.declare(source_data);
 
     ParamSpec surface_type{"surface_type", ParamType::String, std::string("arbitrary"),
-                           "Surface class. Only \"arbitrary\" (general) is implemented; "
-                           "\"height_field\" is rejected."};
-    surface_type.choices = {"arbitrary"};
+                           "Surface class: \"arbitrary\" (general) or \"height_field\" (one "
+                           "height per grid cell; ignores volume_resolution, interpolation "
+                           "and face_count)."};
+    surface_type.choices = {"arbitrary", "height_field"};
     params.declare(surface_type);
+
+    ParamSpec height_field_resolution{
+        "height_field_resolution", ParamType::Float, 0.0,
+        "Grid cell size of a height field in plane units; 0 derives it from the source "
+        "spacing."};
+    height_field_resolution.minimum = 0.0;
+    params.declare(height_field_resolution);
+
+    ParamSpec algorithm{"algorithm", ParamType::String, std::string("auto"),
+                        "Meshing algorithm: \"auto\" (depth maps: TV-L1 fusion; point cloud and "
+                        "tie points: screened Poisson), \"poisson\" (point_cloud or "
+                        "tie_points), \"tvg\" (depth_maps) or \"graph_cuts\" (Delaunay "
+                        "tetrahedralisation labelled by a visibility min-cut; needs a "
+                        "point_cloud or tie_points source with normals)."};
+    algorithm.choices = {"auto", "poisson", "tvg", "graph_cuts"};
+    params.declare(algorithm);
+
+    ParamSpec graph_cuts_max_points{
+        "graph_cuts_max_points", ParamType::Int, std::int64_t{2000000},
+        "Graph cuts: more points than this are subsampled uniformly."};
+    graph_cuts_max_points.minimum = 4;
+    params.declare(graph_cuts_max_points);
+
+    ParamSpec graph_cuts_smoothness{
+        "graph_cuts_smoothness", ParamType::Float, 0.05,
+        "Graph cuts: per-facet surface-area cost, in units of one visibility ray."};
+    graph_cuts_smoothness.minimum = 0.0;
+    params.declare(graph_cuts_smoothness);
+
+    ParamSpec graph_cuts_weak_support{
+        "graph_cuts_weak_support", ParamType::Float, 0.05,
+        "Graph cuts: inside prior of cells no ray crossed (keeps weakly supported "
+        "surfaces), in units of one visibility ray."};
+    graph_cuts_weak_support.minimum = 0.0;
+    params.declare(graph_cuts_weak_support);
+
+    ParamSpec max_height_spread{
+        "max_height_spread", ParamType::Float, 0.5,
+        "Height field: a cell whose samples span more than this takes its highest "
+        "sample (an overhang or a wall)."};
+    max_height_spread.minimum = 0.0;
+    params.declare(max_height_spread);
+
+    ParamSpec ooc_functional{
+        "ooc_functional", ParamType::String, std::string("tv"),
+        "Regulariser of the depth-map volume: \"tv\" (TV-L1 histogram fusion, the default), "
+        "\"tikhonov\" or \"tgv\" (second-order total generalised variation) on the fused "
+        "median field."};
+    ooc_functional.choices = {"tikhonov", "tv", "tgv"};
+    params.declare(ooc_functional);
+
+    ParamSpec lambda_data{"functional_lambda_data", ParamType::Float, 1.0,
+                          "Data-term weight of the tikhonov / tgv functional."};
+    lambda_data.minimum = 0.0;
+    params.declare(lambda_data);
+    ParamSpec lambda_tv{"functional_lambda_tv", ParamType::Float, 0.1,
+                        "Regularisation weight of the tikhonov functional."};
+    lambda_tv.minimum = 0.0;
+    params.declare(lambda_tv);
+    ParamSpec lambda_tgv{"functional_lambda_tgv", ParamType::Float, 0.2,
+                         "First-order weight alpha1 of the tgv functional (alpha0 is twice it)."};
+    lambda_tgv.minimum = 0.0;
+    params.declare(lambda_tgv);
+    ParamSpec functional_sigma{"functional_sigma", ParamType::Float, 1.0,
+                               "Noise scale of the fused field; the data weight is "
+                               "functional_lambda_data / sigma^2."};
+    functional_sigma.minimum = 0.0;
+    params.declare(functional_sigma);
 
     ParamSpec interpolation{"interpolation", ParamType::String, std::string("enabled"),
                             "How far the surface may bridge unmeasured space: \"disabled\", "
@@ -523,6 +706,34 @@ void BuildModelTask::declare_params(Params& params) const {
     face_count_custom.minimum = std::int64_t{1};
     params.declare(face_count_custom);
 
+    params.declare({"volumetric_masks", ParamType::Bool, false,
+                    "Depth maps only: carve voxels seen through masked pixels (and not "
+                    "measured by an unmasked view) out as free space, so masked objects "
+                    "leave no surface. Needs masks on the cameras."});
+    ParamSpec mask_carve_dilation{"mask_carve_dilation", ParamType::Int, std::int64_t{0},
+                                  "volumetric_masks: grow every mask by this many "
+                                  "depth-map pixels before carving."};
+    mask_carve_dilation.minimum = std::int64_t{0};
+    params.declare(mask_carve_dilation);
+    ParamSpec min_carve_votes{"min_carve_votes", ParamType::Int, std::int64_t{2},
+                              "volumetric_masks: masked rays that must pass through a voxel "
+                              "before it is carved."};
+    min_carve_votes.minimum = std::int64_t{1};
+    params.declare(min_carve_votes);
+    params.declare({"ooc_tgv_mesh", ParamType::Bool, false,
+                    "Extract the volume's surface with block-streamed marching cubes "
+                    "(shared-edge vertices, only blocks that cross the surface are "
+                    "visited) instead of marching tetrahedra. Opt-in."});
+    ParamSpec ooc_tgv_level{"ooc_tgv_level", ParamType::Int, std::int64_t{0},
+                            "ooc_tgv_mesh: cube size is 2^level voxels (0 = finest)."};
+    ooc_tgv_level.minimum = std::int64_t{0};
+    ooc_tgv_level.maximum = std::int64_t{12};
+    params.declare(ooc_tgv_level);
+    ParamSpec ooc_block_voxels{"ooc_block_voxels", ParamType::Int, std::int64_t{64},
+                               "ooc_tgv_mesh: cubes per block edge held in memory at once."};
+    ooc_block_voxels.minimum = std::int64_t{1};
+    ooc_block_voxels.maximum = std::int64_t{1024};
+    params.declare(ooc_block_voxels);
     params.declare({"vertex_colors", ParamType::Bool, true,
                     "Colour the mesh vertices from the source images."});
     params.declare({"vertex_confidence", ParamType::Bool, true,
@@ -533,6 +744,37 @@ void BuildModelTask::declare_params(Params& params) const {
     volume_resolution.minimum = kVolumeResolutionMin;
     volume_resolution.maximum = kVolumeResolutionMax;
     params.declare(volume_resolution);
+
+    params.declare({"split_in_blocks", ParamType::Bool, false,
+                    "Cut the surface into a grid of block models in the XY plane. Each "
+                    "block is its own model asset, all collected in one model group."});
+    ParamSpec blocks_width{"blocks_width", ParamType::Int, std::int64_t{0},
+                           "Blocks along X; 0 derives the count from block_size."};
+    blocks_width.minimum = std::int64_t{0};
+    params.declare(blocks_width);
+    ParamSpec blocks_height{"blocks_height", ParamType::Int, std::int64_t{0},
+                            "Blocks along Y; 0 derives the count from block_size."};
+    blocks_height.minimum = std::int64_t{0};
+    params.declare(blocks_height);
+    ParamSpec block_size{"block_size", ParamType::Float, 100.0,
+                         "Target block edge in chunk units for an axis whose block count is 0."};
+    block_size.minimum = 0.0;
+    params.declare(block_size);
+    ParamSpec block_overlap{"block_overlap", ParamType::Float, 0.0,
+                            "Extra geometry kept beyond each block's cell. 0 makes an exact "
+                            "partition whose neighbours share their boundary vertices."};
+    block_overlap.minimum = 0.0;
+    params.declare(block_overlap);
+    params.declare({"clip_to_boundary", ParamType::Bool, false,
+                    "Clip the model to the chunk's boundary shapes (accepted; has no effect "
+                    "while the chunk has none)."});
+    ParamSpec trimming_softness{
+        "trimming_softness", ParamType::Float, 0.0,
+        "0 to 1. Relaxes the open edge of the surface (vertices on its boundary move toward "
+        "their neighbours' midpoint), removing a stair-stepped trim edge. 0 changes nothing."};
+    trimming_softness.minimum = 0.0;
+    trimming_softness.maximum = 1.0;
+    params.declare(trimming_softness);
 
     params.declare({"label", ParamType::String, std::string{},
                     "Label for the new model asset. Empty selects \"Model <n>\". Each run "
@@ -557,15 +799,37 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
             if (value == "point_cloud") {
                 return SourceData::PointCloud;
             }
+            if (value == "tie_points") {
+                return SourceData::TiePoints;
+            }
             throw ValueError("BuildModel: source_data must be one of \"depth_maps\", "
-                             "\"point_cloud\" (got \"" +
+                             "\"point_cloud\", \"tie_points\" (got \"" +
                              value + "\")");
         }();
-        const std::string surface = params.get_string("surface_type");
-        if (surface == "height_field") {
-            throw ValueError("BuildModel: height_field surfaces are not supported yet");
+        const std::string functional = params.get_string("ooc_functional");
+        if (functional == "tikhonov") {
+            r.functional.kind = meshing::FunctionalKind::Tikhonov;
+        } else if (functional == "tgv") {
+            r.functional.kind = meshing::FunctionalKind::Tgv;
+        } else if (functional != "tv") {
+            throw ValueError("BuildModel: ooc_functional must be one of \"tikhonov\", \"tv\", "
+                             "\"tgv\" (got \"" +
+                             functional + "\")");
         }
-        if (surface != "arbitrary") {
+        r.alternative_functional = functional != "tv";
+        r.functional.lambda_data = params.get_float("functional_lambda_data");
+        r.functional.lambda_tv = params.get_float("functional_lambda_tv");
+        r.functional.lambda_tgv = params.get_float("functional_lambda_tgv");
+        r.functional.sigma = params.get_float("functional_sigma");
+        for (const double weight : {r.functional.lambda_data, r.functional.lambda_tv,
+                                    r.functional.lambda_tgv, r.functional.sigma}) {
+            if (!(weight > 0.0) || !std::isfinite(weight)) {
+                throw ValueError("BuildModel: the functional_* weights must be positive");
+            }
+        }
+        const std::string surface = params.get_string("surface_type");
+        r.height_field = surface == "height_field";
+        if (!r.height_field && surface != "arbitrary") {
             throw ValueError("BuildModel: surface_type must be \"arbitrary\" or \"height_field\" "
                              "(got \"" +
                              surface + "\")");
@@ -601,6 +865,79 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
                              std::to_string(kVolumeResolutionMin) + " and " +
                              std::to_string(kVolumeResolutionMax));
         }
+        r.height_field_resolution = params.get_float("height_field_resolution");
+        r.max_height_spread = params.get_float("max_height_spread");
+        if (!(r.height_field_resolution >= 0.0) || !std::isfinite(r.height_field_resolution)) {
+            throw ValueError("BuildModel: height_field_resolution must be zero or positive");
+        }
+        if (!(r.max_height_spread > 0.0) || !std::isfinite(r.max_height_spread)) {
+            throw ValueError("BuildModel: max_height_spread must be positive");
+        }
+        const std::string algorithm = params.get_string("algorithm");
+        if (algorithm != "auto" && algorithm != "poisson" && algorithm != "tvg" &&
+            algorithm != "graph_cuts") {
+            throw ValueError("BuildModel: algorithm must be one of \"auto\", \"poisson\", "
+                             "\"tvg\", \"graph_cuts\" (got \"" +
+                             algorithm + "\")");
+        }
+        if (algorithm == "poisson" && r.source == SourceData::DepthMaps) {
+            throw ValueError("BuildModel: algorithm \"poisson\" needs source_data "
+                             "\"point_cloud\" or \"tie_points\" (depth_maps use \"tvg\")");
+        }
+        if (algorithm == "tvg" && r.source != SourceData::DepthMaps) {
+            throw ValueError("BuildModel: algorithm \"tvg\" needs source_data \"depth_maps\" "
+                             "(point_cloud and tie_points use \"poisson\" or \"graph_cuts\")");
+        }
+        r.graph_cuts = algorithm == "graph_cuts";
+        if (r.graph_cuts) {
+            if (r.height_field) {
+                throw ValueError("BuildModel: algorithm \"graph_cuts\" cannot build a height "
+                                 "field; use surface_type \"arbitrary\"");
+            }
+            if (r.source == SourceData::DepthMaps) {
+                throw ValueError("BuildModel: algorithm \"graph_cuts\" needs source_data "
+                                 "\"point_cloud\" or \"tie_points\"");
+            }
+            const std::int64_t max_points = params.get_int("graph_cuts_max_points");
+            if (max_points < 4) {
+                throw ValueError("BuildModel: graph_cuts_max_points must be at least 4");
+            }
+            r.graph_cuts_options.max_points = static_cast<std::size_t>(max_points);
+            r.graph_cuts_options.smoothness = params.get_float("graph_cuts_smoothness");
+            r.graph_cuts_options.weak_support = params.get_float("graph_cuts_weak_support");
+            if (!(r.graph_cuts_options.smoothness >= 0.0) ||
+                !(r.graph_cuts_options.weak_support >= 0.0)) {
+                throw ValueError("BuildModel: graph_cuts_smoothness and graph_cuts_weak_support "
+                                 "must not be negative");
+            }
+        }
+        r.volumetric_masks = params.get_bool("volumetric_masks");
+        r.mask_carve_dilation = params.get_int("mask_carve_dilation");
+        r.min_carve_votes = params.get_int("min_carve_votes");
+        if (r.mask_carve_dilation < 0) {
+            throw ValueError("BuildModel: mask_carve_dilation must not be negative");
+        }
+        if (r.min_carve_votes < 1) {
+            throw ValueError("BuildModel: min_carve_votes must be at least 1");
+        }
+        if (r.volumetric_masks && (r.source != SourceData::DepthMaps || r.height_field)) {
+            throw ValueError("BuildModel: volumetric_masks needs source_data \"depth_maps\" "
+                             "and surface_type \"arbitrary\"");
+        }
+        r.ooc_tgv_mesh = params.get_bool("ooc_tgv_mesh");
+        r.ooc_tgv_level = params.get_int("ooc_tgv_level");
+        r.ooc_block_voxels = params.get_int("ooc_block_voxels");
+        if (r.ooc_tgv_level < 0 || r.ooc_tgv_level > 12) {
+            throw ValueError("BuildModel: ooc_tgv_level must be between 0 and 12");
+        }
+        if (r.ooc_block_voxels < 1 || r.ooc_block_voxels > 1024) {
+            throw ValueError("BuildModel: ooc_block_voxels must be between 1 and 1024");
+        }
+        if (r.ooc_tgv_mesh && (r.height_field || r.graph_cuts)) {
+            throw ValueError("BuildModel: ooc_tgv_mesh extracts a volume; it cannot be "
+                             "combined with surface_type \"height_field\" or algorithm "
+                             "\"graph_cuts\"");
+        }
         r.vertex_colors = params.get_bool("vertex_colors");
         r.vertex_confidence = params.get_bool("vertex_confidence");
         return r;
@@ -614,7 +951,26 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
     // create an empty asset, so a rejected run would otherwise leave a phantom
     // depth-map set or point cloud behind.
     const Chunk& source_chunk = *chunk;
-    if (resolved.source == SourceData::DepthMaps) {
+    std::size_t tie_point_count = 0;
+    for (const Track& track : source_chunk.tie_points().tracks) {
+        if (track.point.has_value()) {
+            ++tie_point_count;
+        }
+    }
+    if (resolved.source == SourceData::TiePoints) {
+        if (tie_point_count == 0) {
+            throw ValueError("No tie points");
+        }
+    } else if (resolved.height_field) {
+        // A height field needs only samples, not normals or a second camera.
+        if (resolved.source == SourceData::DepthMaps && source_chunk.depth_maps().empty()) {
+            throw ValueError("No depth maps");
+        }
+        if (resolved.source == SourceData::PointCloud &&
+            source_chunk.point_cloud().points.empty()) {
+            throw ValueError("No point cloud");
+        }
+    } else if (resolved.source == SourceData::DepthMaps) {
         if (source_chunk.depth_maps().empty()) {
             throw ValueError("No depth maps");
         }
@@ -640,25 +996,73 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         }
     }
 
-    // -- bounding box: per-axis percentile of the source points --------------
-    const std::pair<Eigen::Vector3d, Eigen::Vector3d> box =
-        build_model_bbox(*chunk, resolved.source == SourceData::PointCloud ? "point_cloud"
-                                                                           : "depth_maps");
-    progress.update("initialize", 1.0);
+    Mesh mesh;
+    std::size_t extracted_faces = 0;
+    if (resolved.height_field) {
+        progress.update("initialize", 1.0);
+        progress.update("build_volume", 0.0);
+        meshing::HeightFieldOptions field_options;
+        field_options.source = params.get_string("source_data");
+        field_options.resolution = resolved.height_field_resolution;
+        field_options.max_height_spread = resolved.max_height_spread;
+        meshing::HeightFieldResult field = meshing::build_height_field(*chunk, field_options);
+        mesh = std::move(field.mesh);
+        extracted_faces = mesh.faces.size();
+        progress.update("build_volume", 1.0);
+        progress.update("extract_surface", 0.0);
+        progress.update("extract_surface", 1.0);
+    } else if (resolved.graph_cuts) {
+        progress.update("initialize", 1.0);
+        progress.update("build_volume", 0.0);
+        PointCloud tie_cloud;
+        const PointCloud* cloud = &source_chunk.point_cloud();
+        if (resolved.source == SourceData::TiePoints) {
+            tie_cloud = tie_point_cloud(source_chunk);
+            cloud = &tie_cloud;
+        }
+        const meshing::GraphCutsInput gc_input =
+            meshing::graph_cuts_input_from_cloud(source_chunk, *cloud);
+        meshing::GraphCutsResult gc = meshing::graph_cuts_mesh(gc_input, resolved.graph_cuts_options);
+        mesh = std::move(gc.mesh);
+        progress.update("build_volume", 1.0);
+        progress.update("extract_surface", 0.0);
+        extracted_faces = mesh.faces.size();
+        clean_extracted(mesh, resolved);
+        progress.update("extract_surface", 1.0);
+    } else {
+        // -- bounding box: per-axis percentile of the source points ----------
+        const std::pair<Eigen::Vector3d, Eigen::Vector3d> box =
+            build_model_bbox(*chunk, resolved.source == SourceData::PointCloud ? "point_cloud"
+                                                                               : "depth_maps");
+        progress.update("initialize", 1.0);
 
-    // -- build the volume ----------------------------------------------------
-    progress.update("build_volume", 0.0);
-    meshing::VolumeResult volume =
-        resolved.source == SourceData::DepthMaps
-            ? build_volume_from_depth_maps(*chunk, box.first, box.second, resolved)
-            : build_volume_from_point_cloud(*chunk, box.first, box.second, resolved);
-    progress.update("build_volume", 1.0);
+        // -- build the volume ------------------------------------------------
+        progress.update("build_volume", 0.0);
+        meshing::VolumeResult volume;
+        if (resolved.source == SourceData::DepthMaps) {
+            volume = build_volume_from_depth_maps(*chunk, box.first, box.second, resolved, progress);
+        } else if (resolved.source == SourceData::PointCloud) {
+            volume = build_volume_from_point_cloud(source_chunk.point_cloud(), box.first,
+                                                   box.second, resolved);
+        } else {
+            volume = build_volume_from_point_cloud(tie_point_cloud(source_chunk), box.first,
+                                                   box.second, resolved);
+        }
+        progress.update("build_volume", 1.0);
 
-    // -- extract, clean up, decimate -----------------------------------------
-    progress.update("extract_surface", 0.0);
-    Mesh mesh = extract_and_clean(volume, resolved);
-    const std::size_t extracted_faces = mesh.faces.size();
-    progress.update("extract_surface", 1.0);
+        // -- extract, clean up, decimate -------------------------------------
+        progress.update("extract_surface", 0.0);
+        mesh = extract_and_clean(volume, resolved);
+        extracted_faces = mesh.faces.size();
+        progress.update("extract_surface", 1.0);
+    }
+
+    // -- soften the trim edge (opt-in; 0 leaves the mesh untouched) ---------
+    const double trimming_softness = params.get_float("trimming_softness");
+    if (!(trimming_softness >= 0.0 && trimming_softness <= 1.0)) {
+        throw ValueError("BuildModel: trimming_softness must be between 0 and 1");
+    }
+    meshing::soften_trim_boundary(mesh, trimming_softness);
 
     // -- colour + confidence -------------------------------------------------
     progress.update("finalize", 0.0);
@@ -677,6 +1081,25 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         mesh.confidence.clear();
     }
 
+    if (params.get_bool("split_in_blocks") && !mesh.faces.empty()) {
+        meshing::BlockGridOptions grid;
+        grid.blocks_width = static_cast<int>(params.get_int("blocks_width"));
+        grid.blocks_height = static_cast<int>(params.get_int("blocks_height"));
+        grid.block_size = params.get_float("block_size");
+        grid.overlap = params.get_float("block_overlap");
+        const std::size_t total_faces = mesh.faces.size();
+        meshing::BlockSplit split = meshing::split_mesh_into_blocks(mesh, grid);
+        const std::size_t block_count = split.blocks.size();
+        const std::vector<std::int32_t> ids =
+            meshing::install_block_model(*chunk, std::move(split), params.get_string("label"));
+        progress.update("finalize", 1.0);
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildModel: " << total_faces << " faces cut into "
+                                << block_count << " blocks (" << ids.size() << " assets)";
+        }
+        return;
+    }
+
     const std::size_t vertex_count = mesh.vertices.size();
     const std::size_t face_count = mesh.faces.size();
     // A new model asset per run: an earlier model (and the texture pages that
@@ -688,8 +1111,8 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
     if (Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildModel: " << face_count << " faces, " << vertex_count
                             << " vertices from "
-                            << (resolved.source == SourceData::DepthMaps ? "depth_maps"
-                                                                         : "point_cloud")
+                            << params.get_string("source_data")
+                            << (resolved.height_field ? " (height field)" : "")
                             << " (extracted " << extracted_faces << " faces, face_count "
                             << resolved.face_count << ") -> asset " << asset.id << " '"
                             << asset.label << "'";

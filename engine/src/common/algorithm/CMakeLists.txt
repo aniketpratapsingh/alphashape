@@ -91,6 +91,9 @@ add_library(alphashape_algorithms STATIC
     point_cloud/filter_tiepoints_task.cpp
     point_cloud/sampling.cpp
     point_cloud/filter_task.cpp
+    point_cloud/merge.cpp
+    point_cloud/merge_task.cpp
+    point_cloud/build_tie_points_task.cpp
     point_cloud/select_task.cpp
     sfm/update_transform_task.cpp
     sfm/georeference.cpp
@@ -108,9 +111,16 @@ add_library(alphashape_algorithms STATIC
     stereo/build_point_cloud_task.cpp
     mesh/tv_fusion.cpp
     mesh/tv_fusion_gpu.cpp
+    mesh/tgv_functional.cpp
+    mesh/adaptive_cubes.cpp
     mesh/poisson.cpp
     mesh/poisson_gpu.cpp
     mesh/build_model_task.cpp
+    mesh/height_field.cpp
+    mesh/graph_cuts.cpp
+    mesh/graph_cuts_source.cpp
+    mesh/block_model.cpp
+    mesh/volumetric_masks.cpp
     mesh/export_tasks.cpp
     mesh/render_images_task.cpp
     mesh/smooth.cpp
@@ -120,7 +130,18 @@ add_library(alphashape_algorithms STATIC
     mesh/refine.cpp
     mesh/refine_task.cpp
     mesh/decimate_task.cpp
+    mesh/transfer.cpp
+    mesh/import_model_task.cpp
+    mesh/close_holes.cpp
+    mesh/topology.cpp
+    mesh/repair_tasks.cpp
     point_cloud/calculate_normals_task.cpp
+    point_cloud/clean_task.cpp
+    point_cloud/smooth_cloud_task.cpp
+    point_cloud/colorize.cpp
+    point_cloud/colorize_task.cpp
+    point_cloud/classify_points_task.cpp
+    point_cloud/classify_overlap_task.cpp
     texture/face_views.cpp
     texture/bake.cpp
     texture/build_uv_task.cpp
@@ -152,6 +173,10 @@ add_library(alphashape_algorithms STATIC
     point_cloud/point_classification.cpp
     point_cloud/render.cpp
     point_cloud/statistics.cpp
+    point_cloud/ground_common.cpp
+    point_cloud/ground_axelsson.cpp
+    point_cloud/ground_csf.cpp
+    point_cloud/classify_ground_task.cpp
 )
 
 target_include_directories(alphashape_algorithms PUBLIC ${ALPHASHAPE_INCLUDE_DIR})
@@ -185,6 +210,25 @@ if(TARGET alphashape_crs)
         reference/import_reference_task.cpp
         reference/export_reference_task.cpp)
     target_link_libraries(alphashape_algorithms PUBLIC alphashape_crs)
+endif()
+
+# LAS 1.0-1.4 / LAZ point-cloud import (and the LAS branch of ExportPointCloud). The
+# coordinate-system records go through the CRS engine, so this is part of the PROJ build.
+# LAZ compression is laz-perf (ALPHASHAPE_HAVE_LAZ, set where the library is configured);
+# without it the codec still compiles and ".laz" fails with a message naming the library.
+if(TARGET alphashape_crs)
+    target_sources(alphashape_algorithms PRIVATE
+        io/las_crs.cpp
+        io/las_reader.cpp
+        io/las_writer.cpp
+        io/laz_codec.cpp
+        io/import_point_cloud_task.cpp)
+    if(ALPHASHAPE_HAVE_LAZ)
+        target_link_libraries(alphashape_algorithms PRIVATE alphashape_lazperf)
+        target_compile_definitions(alphashape_algorithms PRIVATE ALPHASHAPE_HAVE_LAZ=1)
+    else()
+        target_compile_definitions(alphashape_algorithms PRIVATE ALPHASHAPE_HAVE_LAZ=0)
+    endif()
 endif()
 
 # WP-13.4: marker codecs and tasks need no CRS at all. They share only the

@@ -28,10 +28,18 @@
 #include "common/algorithm/mesh/export_tasks.hpp"
 #include "common/algorithm/mesh/render_images_task.hpp"
 #include "common/algorithm/mesh/refine_task.hpp"
+#include "common/algorithm/mesh/import_model_task.hpp"
+#include "common/algorithm/mesh/repair_tasks.hpp"
 #include "common/algorithm/mesh/smooth_task.hpp"
 #include "common/algorithm/ml/download_models_task.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/algorithm/point_cloud/calculate_normals_task.hpp"
+#include "common/algorithm/point_cloud/colorize_task.hpp"
+#include "common/algorithm/point_cloud/classify_overlap_task.hpp"
+#include "common/algorithm/point_cloud/classify_points_task.hpp"
+#include "common/algorithm/point_cloud/classify_ground_task.hpp"
+#include "common/algorithm/point_cloud/clean_task.hpp"
+#include "common/algorithm/point_cloud/smooth_cloud_task.hpp"
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
 #include "common/algorithm/photos/add_photos_task.hpp"
 #include "common/algorithm/photos/analyze_images_task.hpp"
@@ -40,12 +48,15 @@
 #include "common/algorithm/photos/convert_images_task.hpp"
 #include "common/algorithm/photos/reduce_overlap_task.hpp"
 #include "common/algorithm/point_cloud/clean_tiepoints_task.hpp"
+#include "common/algorithm/point_cloud/build_tie_points_task.hpp"
 #include "common/algorithm/point_cloud/filter_task.hpp"
+#include "common/algorithm/point_cloud/merge_task.hpp"
 #include "common/algorithm/point_cloud/select_task.hpp"
 #include "common/algorithm/point_cloud/filter_tiepoints_task.hpp"
 #include "common/algorithm/point_cloud/thin_tiepoints_task.hpp"
 #include "common/algorithm/reference/align_from_reference_task.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
+#include "common/algorithm/io/import_point_cloud_task.hpp"
 #include "common/algorithm/reference/export_markers_task.hpp"
 #include "common/algorithm/reference/export_reference_task.hpp"
 #include "common/algorithm/reference/import_markers_task.hpp"
@@ -88,6 +99,11 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<ThinTiePointsTask>());
     registry.register_task(std::make_shared<FilterTiePointsTask>());
     registry.register_task(std::make_shared<FilterPointCloudTask>());
+    registry.register_task(std::make_shared<MergeAssetsTask>());
+    registry.register_task(std::make_shared<SplitPointCloudTask>());
+    registry.register_task(std::make_shared<DuplicateAssetTask>());
+    registry.register_task(std::make_shared<BuildTiePointsTask>());
+    registry.register_task(std::make_shared<BuildPointCloudFromCamerasTask>());
     registry.register_task(std::make_shared<SelectPointsByMaskTask>());
     registry.register_task(std::make_shared<SelectPointsByColorTask>());
     registry.register_task(std::make_shared<SelectPointsByShapesTask>());
@@ -109,10 +125,23 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<ExportOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportModelTask>());
     registry.register_task(std::make_shared<RenderImagesTask>());
+    registry.register_task(std::make_shared<ImportModelTask>());
     registry.register_task(std::make_shared<SmoothModelTask>());
     registry.register_task(std::make_shared<RefineModelTask>());
     registry.register_task(std::make_shared<DecimateModelTask>());
+    registry.register_task(std::make_shared<CleanModelTask>());
+    registry.register_task(std::make_shared<CloseHolesTask>());
+    registry.register_task(std::make_shared<FixTopologyTask>());
+    registry.register_task(std::make_shared<RemoveComponentsTask>());
     registry.register_task(std::make_shared<CalculatePointNormalsTask>());
+    registry.register_task(std::make_shared<SmoothPointCloudTask>());
+    registry.register_task(std::make_shared<CleanPointCloudTask>());
+    registry.register_task(std::make_shared<CompactPointCloudTask>());
+    registry.register_task(std::make_shared<RestorePointsTask>());
+    registry.register_task(std::make_shared<ColorizePointCloudTask>());
+    registry.register_task(std::make_shared<ClassifyPointsTask>());
+    registry.register_task(std::make_shared<ClassifyOverlapPointsTask>());
+    registry.register_task(std::make_shared<ClassifyGroundPointsTask>());
     registry.register_task(std::make_shared<ExportPointCloudTask>());
     registry.register_task(std::make_shared<DuplicateChunkTask>());
     registry.register_task(std::make_shared<MergeChunksTask>());
@@ -138,6 +167,8 @@ void register_builtin_tasks(TaskRegistry& registry) {
     // exist only in a PROJ build (the sources are compiled in the same guard).
     registry.register_task(std::make_shared<ImportReferenceTask>());
     registry.register_task(std::make_shared<ExportReferenceTask>());
+    // LAS / LAZ point-cloud import (the codec reads CRS records through the CRS engine).
+    registry.register_task(std::make_shared<ImportPointCloudTask>());
 #endif
     // Later milestones append here: ...
 }
