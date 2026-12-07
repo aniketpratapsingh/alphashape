@@ -28,6 +28,7 @@
 #include "common/algorithm/mesh/decimate_task.hpp"
 #include "common/algorithm/mesh/export_tasks.hpp"
 #include "common/algorithm/mesh/render_images_task.hpp"
+#include "common/algorithm/mesh/refine_task.hpp"
 #include "common/algorithm/mesh/import_model_task.hpp"
 #include "common/algorithm/mesh/repair_tasks.hpp"
 #include "common/algorithm/mesh/smooth_task.hpp"
@@ -127,6 +128,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<RenderImagesTask>());
     registry.register_task(std::make_shared<ImportModelTask>());
     registry.register_task(std::make_shared<SmoothModelTask>());
+    registry.register_task(std::make_shared<RefineModelTask>());
     registry.register_task(std::make_shared<DecimateModelTask>());
     registry.register_task(std::make_shared<ColorizeModelTask>());
     registry.register_task(std::make_shared<CleanModelTask>());

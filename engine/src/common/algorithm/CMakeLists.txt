@@ -127,6 +127,10 @@ add_library(alphashape_algorithms STATIC
     mesh/colorize_task.cpp
     mesh/smooth.cpp
     mesh/smooth_task.cpp
+    mesh/refine_view.cpp
+    mesh/refine_cost.cpp
+    mesh/refine.cpp
+    mesh/refine_task.cpp
     mesh/decimate_task.cpp
     mesh/transfer.cpp
     mesh/import_model_task.cpp

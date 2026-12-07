@@ -84,6 +84,7 @@ add_executable(alphashape_tests
     test_matcher_gpu.cpp
     test_decimate.cpp
     test_mesh_smoothing.cpp
+    test_refine_model.cpp
     test_mesh_metrics.cpp
     test_colorize_model.cpp
     test_import_model.cpp
@@ -167,6 +168,7 @@ add_executable(alphashape_tests
     test_eval_sfm.cpp
     real/test_eth3d_sfm.cpp
     real/test_tanks_and_temples.cpp
+    real/test_refine_dtu.cpp
     real/test_vaihingen_classify.cpp
 )
 

@@ -1825,5 +1825,16 @@ close-out (WP-12.12). The engine guide is
 - **Model selections are not stored on the model.** `cropSelection`,
   `removeSelection` and `invertSelection` take the selection as an argument; the
   model view has no `selected` list (point clouds do).
-- **`refineModel` is not available yet.** The Python shortcut is added together
-  with the task.
+
+## M18 — RefineModel
+
+- **Face batches are not streamed under `MemoryBudget`.** Refinement runs
+  `select_face_views` over the whole mesh once per iteration, so its occlusion
+  z-buffers and per-face view lists scale with the full model. Only the
+  photographs are bounded (greyscale planes reduced to 2048 px on the long
+  side). The 100 000-vertex, 12-view, 10-minute bound is therefore not tested;
+  the largest measured fixture is the 2562-vertex synthetic sphere.
+- **The shift field is smoothed, not the vertex positions.** The Laplacian term
+  blends each vertex's normal-direction shift with the mean of its neighbours'
+  shifts, so refinement does not shrink the surface; it cannot, by the same
+  token, remove a tangential error.
