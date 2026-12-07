@@ -348,9 +348,12 @@ def _prepared_document(task):
                     # overhang guard.
                     doc.run_task("BuildModel", surface_type="height_field",
                                  source_data="point_cloud", max_height_spread=1e9)
-            if task in ("SmoothModel", "DecimateModel", "CalculatePointNormals",
-                        "ClassifyGroundPoints", "CleanModel", "CloseHoles", "FixTopology",
-                        "RemoveComponents"):
+            if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
+                        "FixTopology"):
+                doc.run_task(task)
+            if task == "RemoveComponents":
+                doc.run_task(task, min_component_faces=1)
+            if task in ("CalculatePointNormals", "ClassifyGroundPoints"):
                 doc.run_task(task)
             if task == "FilterPointCloud":
                 # A spacing far below the cloud's resolution keeps every point;
