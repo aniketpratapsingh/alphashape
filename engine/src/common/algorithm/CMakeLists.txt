@@ -116,6 +116,7 @@ add_library(alphashape_algorithms STATIC
     mesh/build_model_task.cpp
     mesh/height_field.cpp
     mesh/block_model.cpp
+    mesh/volumetric_masks.cpp
     mesh/export_tasks.cpp
     mesh/render_images_task.cpp
     mesh/smooth.cpp

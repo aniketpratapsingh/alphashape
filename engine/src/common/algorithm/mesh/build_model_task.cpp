@@ -32,6 +32,7 @@
 #include "common/algorithm/mesh/height_field.hpp"
 #include "common/algorithm/mesh/poisson.hpp"
 #include "common/algorithm/mesh/tv_fusion_gpu.hpp"
+#include "common/algorithm/mesh/volumetric_masks.hpp"
 #include "common/algorithm/mesh/volume.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/frame.hpp"
@@ -214,6 +215,9 @@ struct ResolvedOptions {
     bool height_field = false;
     double height_field_resolution = 0.0;
     double max_height_spread = 0.5;
+    bool volumetric_masks = false;
+    std::int64_t mask_carve_dilation = 0;
+    std::int64_t min_carve_votes = 2;
 };
 
 /// The depth maps whose camera exists and is enabled, together with the pose
@@ -266,11 +270,47 @@ FusionViewSet collect_fusion_views(const Chunk& chunk) {
     return set;
 }
 
+/// Carve the masked objects out of the fused volume (volumetric_masks).
+void carve_volume_with_masks(const Chunk& chunk, const FusionViewSet& set,
+                             meshing::VolumeResult& volume, const ResolvedOptions& resolved,
+                             const Progress& progress) {
+    std::vector<meshing::MaskedView> views;
+    views.reserve(set.views.size());
+    std::size_t masked_views = 0;
+    for (std::size_t v = 0; v < set.views.size(); ++v) {
+        meshing::MaskedView view;
+        view.map = set.maps[v];
+        view.calibration = set.calibrations[v];
+        view.R = set.rotations[v];
+        view.t = set.translations[v];
+        view.mask = chunk.find_mask(set.maps[v]->camera_id);
+        if (view.mask != nullptr) {
+            ++masked_views;
+        }
+        views.push_back(std::move(view));
+    }
+    if (masked_views == 0) {
+        log(LogLevel::Info) << "BuildModel: volumetric_masks is set but no camera has a mask";
+        return;
+    }
+    meshing::VolumetricMaskOptions options;
+    options.dilation = static_cast<int>(resolved.mask_carve_dilation);
+    options.min_votes = static_cast<int>(resolved.min_carve_votes);
+    const meshing::VolumetricMaskResult carved = meshing::carve_masked_volume(
+        volume, views, options, [&](double fraction) { progress.update("build_volume", fraction); });
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "BuildModel: volumetric masks carved " << carved.carved
+                            << " voxels (" << carved.kept_by_support
+                            << " kept by measured support) from " << masked_views << " masks";
+    }
+}
+
 /// Build the volume from the depth maps by TV-L1 fusion.
 meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
                                                    const Eigen::Vector3d& bbox_min,
                                                    const Eigen::Vector3d& bbox_max,
-                                                   const ResolvedOptions& resolved) {
+                                                   const ResolvedOptions& resolved,
+                                                   const Progress& progress) {
     const FusionViewSet set = collect_fusion_views(chunk);
     if (set.views.empty()) {
         throw ValueError("No depth maps");
@@ -280,7 +320,12 @@ meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
     // Device path with an automatic per-build CPU fallback (M10). The GPU run
     // differs from the CPU only in arithmetic precision (float32 vs double) and
     // in stopping at a settle threshold; see LIMITATIONS.md.
-    return meshing::tv_l1_fusion_device(set.views, bbox_min, bbox_max, options);
+    meshing::VolumeResult volume =
+        meshing::tv_l1_fusion_device(set.views, bbox_min, bbox_max, options);
+    if (resolved.volumetric_masks) {
+        carve_volume_with_masks(chunk, set, volume, resolved, progress);
+    }
+    return volume;
 }
 
 /// The triangulated tie points as a point cloud with outward normals: a plane
@@ -576,6 +621,20 @@ void BuildModelTask::declare_params(Params& params) const {
     face_count_custom.minimum = std::int64_t{1};
     params.declare(face_count_custom);
 
+    params.declare({"volumetric_masks", ParamType::Bool, false,
+                    "Depth maps only: carve voxels seen through masked pixels (and not "
+                    "measured by an unmasked view) out as free space, so masked objects "
+                    "leave no surface. Needs masks on the cameras."});
+    ParamSpec mask_carve_dilation{"mask_carve_dilation", ParamType::Int, std::int64_t{0},
+                                  "volumetric_masks: grow every mask by this many "
+                                  "depth-map pixels before carving."};
+    mask_carve_dilation.minimum = std::int64_t{0};
+    params.declare(mask_carve_dilation);
+    ParamSpec min_carve_votes{"min_carve_votes", ParamType::Int, std::int64_t{2},
+                              "volumetric_masks: masked rays that must pass through a voxel "
+                              "before it is carved."};
+    min_carve_votes.minimum = std::int64_t{1};
+    params.declare(min_carve_votes);
     params.declare({"vertex_colors", ParamType::Bool, true,
                     "Colour the mesh vertices from the source images."});
     params.declare({"vertex_confidence", ParamType::Bool, true,
@@ -694,6 +753,19 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         if (!(r.max_height_spread > 0.0) || !std::isfinite(r.max_height_spread)) {
             throw ValueError("BuildModel: max_height_spread must be positive");
         }
+        r.volumetric_masks = params.get_bool("volumetric_masks");
+        r.mask_carve_dilation = params.get_int("mask_carve_dilation");
+        r.min_carve_votes = params.get_int("min_carve_votes");
+        if (r.mask_carve_dilation < 0) {
+            throw ValueError("BuildModel: mask_carve_dilation must not be negative");
+        }
+        if (r.min_carve_votes < 1) {
+            throw ValueError("BuildModel: min_carve_votes must be at least 1");
+        }
+        if (r.volumetric_masks && (r.source != SourceData::DepthMaps || r.height_field)) {
+            throw ValueError("BuildModel: volumetric_masks needs source_data \"depth_maps\" "
+                             "and surface_type \"arbitrary\"");
+        }
         r.vertex_colors = params.get_bool("vertex_colors");
         r.vertex_confidence = params.get_bool("vertex_confidence");
         return r;
@@ -778,7 +850,7 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         progress.update("build_volume", 0.0);
         meshing::VolumeResult volume;
         if (resolved.source == SourceData::DepthMaps) {
-            volume = build_volume_from_depth_maps(*chunk, box.first, box.second, resolved);
+            volume = build_volume_from_depth_maps(*chunk, box.first, box.second, resolved, progress);
         } else if (resolved.source == SourceData::PointCloud) {
             volume = build_volume_from_point_cloud(source_chunk.point_cloud(), box.first,
                                                    box.second, resolved);

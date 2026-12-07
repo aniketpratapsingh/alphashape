@@ -355,6 +355,11 @@ def _prepared_document(task):
                                  split_in_blocks=True, blocks_width=2, blocks_height=2,
                                  block_size=50.0, block_overlap=0.0,
                                  clip_to_boundary=False, trimming_softness=0.5)
+                    # Volumetric masks: no camera has a mask in this scene, so the
+                    # stage logs and leaves the volume alone; the params are recorded.
+                    doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                                 face_count_custom=2000, volumetric_masks=True,
+                                 mask_carve_dilation=1, min_carve_votes=2)
             if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
                         "FixTopology"):
                 doc.run_task(task)
