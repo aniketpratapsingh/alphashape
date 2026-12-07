@@ -70,6 +70,7 @@
 #if defined(ALPHASHAPE_USE_PROJ)
 #include "model/crs/geoid.hpp"
 #endif
+#include "model/mesh/metrics.hpp"
 
 namespace py = pybind11;
 
@@ -4326,6 +4327,42 @@ void alphashape_python_bind_module(py::module_& m) {
                 kwargs.attr("pop")(py::str("progress"));
             }
             run_chunk_task(self, "DecimateModel", std::move(kwargs));
+        })
+        // Per-vertex colouring of the active model (undoable single-command edit).
+        // `cameras` takes labels, ids or Camera objects; None means every camera.
+        .def("colorizeModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "ColorizeModel", std::move(kwargs));
+        })
+        // Model size figures (surface area, signed or absolute volume, statistics
+        // dict); an empty model reports zeros.
+        .def("modelArea", [](const Chunk& c) {
+            return alphashape::mesh_surface_area(c.model());
+        })
+        .def("modelVolume", [](const Chunk& c, bool open_surface) {
+            return alphashape::mesh_volume(c.model(), open_surface);
+        }, py::arg("open_surface") = false)
+        .def("modelStatistics", [](const Chunk& c) {
+            const alphashape::MeshStatistics stats =
+                alphashape::compute_mesh_statistics(c.model());
+            py::dict out;
+            out[py::str("vertex_count")] = py::int_(stats.vertex_count);
+            out[py::str("face_count")] = py::int_(stats.face_count);
+            out[py::str("edge_count")] = py::int_(stats.edge_count);
+            out[py::str("area")] = py::float_(stats.area);
+            out[py::str("volume")] = py::float_(stats.volume);
+            out[py::str("is_closed")] = py::bool_(stats.is_closed);
+            out[py::str("boundary_edges")] = py::int_(stats.boundary_edges);
+            out[py::str("nonmanifold_edges")] = py::int_(stats.nonmanifold_edges);
+            out[py::str("euler_characteristic")] = py::int_(stats.euler_characteristic);
+            out[py::str("components")] = py::int_(stats.components);
+            out[py::str("min_edge_length")] = py::float_(stats.min_edge_length);
+            out[py::str("max_edge_length")] = py::float_(stats.max_edge_length);
+            out[py::str("mean_edge_length")] = py::float_(stats.mean_edge_length);
+            return out;
         })
         // Model repair tasks (undoable single-command edits).
         .def("cleanModel", [](py::object self, py::kwargs kwargs) {

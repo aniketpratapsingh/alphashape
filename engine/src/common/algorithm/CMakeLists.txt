@@ -123,6 +123,8 @@ add_library(alphashape_algorithms STATIC
     mesh/volumetric_masks.cpp
     mesh/export_tasks.cpp
     mesh/render_images_task.cpp
+    mesh/colorize.cpp
+    mesh/colorize_task.cpp
     mesh/smooth.cpp
     mesh/smooth_task.cpp
     mesh/decimate_task.cpp
