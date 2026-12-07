@@ -58,6 +58,23 @@ std::string default_model_path();
 std::vector<std::uint8_t> classify_cloud(const PointCloud& cloud, const ClassifierModel& model,
                                          double min_confidence, const Progress& progress);
 
+/// Marker for a point left alone by classify_restricted.
+constexpr std::uint8_t kNoClass = 255;
+
+/// Class selection for the ClassifyPoints task. The features are computed from the
+/// whole cloud (neighbours of every class give context), but only the points flagged
+/// in `candidates` (empty = every point) are predicted, and only the classes flagged
+/// in `allowed` compete. A candidate gets the most probable allowed class when that
+/// class's probability reaches `min_confidence`; every other point gets kNoClass.
+/// Raising `min_confidence` can only turn assignments into kNoClass. Throws
+/// ValueError for a bad confidence or a candidate list of the wrong length and
+/// CancelledError when `progress` asks to stop.
+std::vector<std::uint8_t> classify_restricted(const PointCloud& cloud,
+                                              const ClassifierModel& model,
+                                              const std::array<bool, kPointClassCount>& allowed,
+                                              double min_confidence, const Selection& candidates,
+                                              const Progress& progress);
+
 /// Options of the offline trainer (the defaults match the released model).
 struct TrainOptions {
     int rounds = 500;

@@ -1,0 +1,3 @@
+Added
+
+- **ClassifyPoints and ClassifyOverlapPoints tasks.** `chunk.classifyPoints(source="Unclassified", target=[...], confidence=0.0, path_to_model="")` runs the point classifier on the points of the source class and assigns only the target classes whose probability reaches `confidence`; a missing model is an error that names DownloadModels. `chunk.classifyOverlapPoints(cameras=[...])` gives the class OverlapPoints to points that more than one camera sees (a per-camera z-buffer of the cloud decides visibility; `source_camera` counts as a view when recorded). The older `classifyPoints(model_path, min_confidence)` form still works. New explicit actions: BuildPointCloud output and every default are unchanged.
