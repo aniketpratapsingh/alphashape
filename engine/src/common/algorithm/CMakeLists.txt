@@ -115,6 +115,8 @@ add_library(alphashape_algorithms STATIC
     mesh/poisson_gpu.cpp
     mesh/build_model_task.cpp
     mesh/height_field.cpp
+    mesh/graph_cuts.cpp
+    mesh/graph_cuts_source.cpp
     mesh/block_model.cpp
     mesh/volumetric_masks.cpp
     mesh/export_tasks.cpp

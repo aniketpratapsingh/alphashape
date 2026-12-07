@@ -363,6 +363,10 @@ def _prepared_document(task):
                     doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
                                  face_count_custom=2000, volumetric_masks=True,
                                  mask_carve_dilation=1, min_carve_votes=2)
+                    # The graph-cuts path (opt-in): a small point budget keeps the
+                    # Delaunay tetrahedralisation and the min-cut quick.
+                    doc.run_task("BuildModel", algorithm="graph_cuts",
+                                 source_data="point_cloud", graph_cuts_max_points=4000)
             if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
                         "FixTopology"):
                 doc.run_task(task)

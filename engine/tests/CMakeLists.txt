@@ -95,6 +95,7 @@ add_executable(alphashape_tests
     test_cloud_merge.cpp
     test_build_model.cpp
     test_build_model_heightfield.cpp
+    test_graph_cuts.cpp
     test_block_model.cpp
     test_volumetric_masks.cpp
     test_export.cpp
