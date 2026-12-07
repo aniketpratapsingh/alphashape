@@ -20,6 +20,8 @@
     { "name": "mesh-selection-perf", "tests": ["MeshSelection.PerfCropMillionFaces"] },
     { "name": "import-model-perf", "tests": ["ImportModel.ReadsLargeObjStreaming"] },
     { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
+    { "name": "colorize-model-perf", "tests": ["ColorizeModel.PerfHalfMillionFaces"] },
+    { "name": "adaptive-cubes-512", "tests": ["AdaptiveCubes.Sphere512MemoryAndAccuracy"] },
     { "name": "tgv-functional-perf", "tests": ["BuildModelTgv.Perf128Cubed"] },
     { "name": "point-cleaning-perf", "tests": ["PointSmooth.PerfOneMillionPoints", "PointCompact.UndoRestoresOneMillionPoints"] },
     { "name": "colorize-perf", "tests": ["ColorizePointCloud.PerfMillionPoints"] },

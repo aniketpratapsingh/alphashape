@@ -16,6 +16,7 @@ add_library(alphashape_model STATIC
     geo/geodesy.cpp
     mesh/marching_tetrahedra.cpp
     mesh/mesh_ops.cpp
+    mesh/metrics.cpp
     mesh/selection_ops.cpp
     mesh/decimate.cpp
     mesh/ply.cpp

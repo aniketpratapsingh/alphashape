@@ -287,7 +287,8 @@ def _prepared_document(task):
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                "ReduceOverlap", "RenderImages", "SmoothModel", "ImportModel", "DecimateModel",
+                "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel",
+                "ColorizeModel", "ImportModel",
                 "FilterPointCloud",
                 "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
                 "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints", "ClassifyPoints",
@@ -311,7 +312,8 @@ def _prepared_document(task):
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                      "RenderImages", "SmoothModel", "DecimateModel", "FilterPointCloud",
+                      "RenderImages", "SmoothModel", "DecimateModel", "ColorizeModel",
+                      "FilterPointCloud",
                       "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
                       "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints",
                       "ClassifyPoints", "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud",
@@ -325,7 +327,7 @@ def _prepared_document(task):
             doc.run_task("BuildDepthMaps", filter_mode="mild")
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
                         "ExportModel", "ExportPointCloud", "RenderImages",
-                        "SmoothModel", "DecimateModel", "FilterPointCloud",
+                        "SmoothModel", "DecimateModel", "ColorizeModel", "FilterPointCloud",
                         "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
                         "CompactPointCloud", "RestorePoints", "ClassifyGroundPoints",
                         "ClassifyPoints", "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud",
@@ -339,8 +341,9 @@ def _prepared_document(task):
             if task in ("SplitPointCloud", "DuplicateAsset"):
                 doc.run_task(task)
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
-                        "RenderImages", "SmoothModel", "ImportModel", "DecimateModel", "CleanModel",
-                        "CloseHoles", "FixTopology", "RemoveComponents"):
+                        "RenderImages", "SmoothModel", "DecimateModel", "ColorizeModel",
+                        "ImportModel", "CleanModel", "CloseHoles", "FixTopology",
+                        "RemoveComponents"):
                 # Small volume + face target keep the parity run quick;
                 # ExportModel needs a mesh, ExportPointCloud only the cloud.
                 doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
@@ -363,6 +366,10 @@ def _prepared_document(task):
                                  face_count_custom=2000, ooc_functional="tgv",
                                  functional_lambda_data=1.0, functional_lambda_tv=0.1,
                                  functional_lambda_tgv=0.2, functional_sigma=1.0)
+                    # Block-streamed marching cubes (opt-in extraction mode).
+                    doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                                 face_count_custom=2000, ooc_tgv_mesh=True,
+                                 ooc_tgv_level=0, ooc_block_voxels=16)
                     # Volumetric masks: no camera has a mask in this scene, so the
                     # stage logs and leaves the volume alone; the params are recorded.
                     doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
@@ -372,8 +379,8 @@ def _prepared_document(task):
                     # Delaunay tetrahedralisation and the min-cut quick.
                     doc.run_task("BuildModel", algorithm="graph_cuts",
                                  source_data="point_cloud", graph_cuts_max_points=4000)
-            if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
-                        "FixTopology"):
+            if task in ("SmoothModel", "DecimateModel", "ColorizeModel", "CleanModel",
+                        "CloseHoles", "FixTopology"):
                 doc.run_task(task)
             if task == "RemoveComponents":
                 doc.run_task(task, min_component_faces=1)
