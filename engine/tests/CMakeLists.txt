@@ -196,7 +196,6 @@ if(ALPHASHAPE_USE_PROJ)
         test_marker_reference_prediction.cpp
         test_surface_frame.cpp
         test_colorize_crs.cpp
-        test_reproject.cpp)
         test_colorize_georef.cpp
         test_point_select_georef.cpp
         test_reproject.cpp
