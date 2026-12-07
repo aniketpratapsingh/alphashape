@@ -353,6 +353,11 @@ def _prepared_document(task):
                                  face_count_custom=2000, ooc_functional="tgv",
                                  functional_lambda_data=1.0, functional_lambda_tv=0.1,
                                  functional_lambda_tgv=0.2, functional_sigma=1.0)
+                    # Volumetric masks: no camera has a mask in this scene, so the
+                    # stage logs and leaves the volume alone; the params are recorded.
+                    doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                                 face_count_custom=2000, volumetric_masks=True,
+                                 mask_carve_dilation=1, min_carve_votes=2)
             if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
                         "FixTopology"):
                 doc.run_task(task)
