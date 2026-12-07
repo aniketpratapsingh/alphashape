@@ -415,7 +415,7 @@ std::vector<std::int32_t> install_block_model(Chunk& chunk, BlockSplit&& split,
         group.members.push_back(asset.id);
     }
     chunk.model_groups().push_back(std::move(group));
-    chunk.meta().set("BuildModel/block_manifest", manifest.str());
+    chunk.meta().set("block_model/manifest", manifest.str());
     if (!ids.empty()) {
         chunk.set_active_model_id(ids.front());
     }

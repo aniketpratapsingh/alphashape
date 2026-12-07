@@ -312,7 +312,7 @@ TEST(BlockModel, BuildModelSplitsIntoGroupedBlocks) {
         EXPECT_EQ(*model.meta.find("block/rows"), "2");
         EXPECT_FALSE(model.data->faces.empty());
     }
-    ASSERT_NE(chunk.meta().find("BuildModel/block_manifest"), nullptr);
+    ASSERT_NE(chunk.meta().find("block_model/manifest"), nullptr);
 }
 
 TEST(BlockModel, CrsRecorded) {
