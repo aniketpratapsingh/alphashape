@@ -763,9 +763,9 @@ void ViewportWidget::update_selection_gesture(const Eigen::Vector2d& pixel) {
         overlay_->set_outline(cloud_tool_ == CloudTool::Rectangle
                                   ? rect_polygon(gesture_[0], gesture_[1])
                                   : gesture_,
-                              QColor::fromRgbF(static_cast<double>(style.selection.x()),
-                                               static_cast<double>(style.selection.y()),
-                                               static_cast<double>(style.selection.z())));
+                              QColor::fromRgbF(style.selection.x(),
+                                               style.selection.y(),
+                                               style.selection.z()));
     }
 }
 
