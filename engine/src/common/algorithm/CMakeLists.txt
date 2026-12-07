@@ -119,6 +119,8 @@ add_library(alphashape_algorithms STATIC
     point_cloud/calculate_normals_task.cpp
     point_cloud/colorize.cpp
     point_cloud/colorize_task.cpp
+    point_cloud/classify_points_task.cpp
+    point_cloud/classify_overlap_task.cpp
     texture/face_views.cpp
     texture/bake.cpp
     texture/build_uv_task.cpp
@@ -187,6 +189,25 @@ if(TARGET alphashape_crs)
         reference/import_reference_task.cpp
         reference/export_reference_task.cpp)
     target_link_libraries(alphashape_algorithms PUBLIC alphashape_crs)
+endif()
+
+# LAS 1.0-1.4 / LAZ point-cloud import (and the LAS branch of ExportPointCloud). The
+# coordinate-system records go through the CRS engine, so this is part of the PROJ build.
+# LAZ compression is laz-perf (ALPHASHAPE_HAVE_LAZ, set where the library is configured);
+# without it the codec still compiles and ".laz" fails with a message naming the library.
+if(TARGET alphashape_crs)
+    target_sources(alphashape_algorithms PRIVATE
+        io/las_crs.cpp
+        io/las_reader.cpp
+        io/las_writer.cpp
+        io/laz_codec.cpp
+        io/import_point_cloud_task.cpp)
+    if(ALPHASHAPE_HAVE_LAZ)
+        target_link_libraries(alphashape_algorithms PRIVATE alphashape_lazperf)
+        target_compile_definitions(alphashape_algorithms PRIVATE ALPHASHAPE_HAVE_LAZ=1)
+    else()
+        target_compile_definitions(alphashape_algorithms PRIVATE ALPHASHAPE_HAVE_LAZ=0)
+    endif()
 endif()
 
 # WP-13.4: marker codecs and tasks need no CRS at all. They share only the
