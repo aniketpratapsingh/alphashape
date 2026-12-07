@@ -21,6 +21,7 @@
     { "name": "import-model-perf", "tests": ["ImportModel.ReadsLargeObjStreaming"] },
     { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
     { "name": "colorize-perf", "tests": ["ColorizePointCloud.PerfMillionPoints"] },
+    { "name": "volumetric-masks-perf", "tests": ["VolumetricMasks.PerfOneTwentyEightCubedTwentyFourMasks"] },
     { "name": "mesh-repair-perf", "tests": ["MeshRepair.PerfMillionFaces"] },
     { "name": "las-perf", "tests": ["Las.PerfOneMillionPoints", "Laz.RoundTripSynthetic"] },
     { "name": "render-perf", "tests": ["Render.CloudPerfTwoMillionPoints"] },
