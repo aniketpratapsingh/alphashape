@@ -82,6 +82,7 @@ add_executable(alphashape_tests
     test_matcher_gpu.cpp
     test_decimate.cpp
     test_mesh_smoothing.cpp
+    test_mesh_repair.cpp
     test_mesh_selection.cpp
     test_point_normals.cpp
     test_classify_points_task.cpp

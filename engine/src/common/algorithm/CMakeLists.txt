@@ -119,6 +119,9 @@ add_library(alphashape_algorithms STATIC
     mesh/smooth.cpp
     mesh/smooth_task.cpp
     mesh/decimate_task.cpp
+    mesh/close_holes.cpp
+    mesh/topology.cpp
+    mesh/repair_tasks.cpp
     point_cloud/calculate_normals_task.cpp
     point_cloud/classify_points_task.cpp
     point_cloud/classify_overlap_task.cpp
