@@ -381,6 +381,8 @@ RefineResult refine_mesh(Mesh& mesh, const std::vector<RefineView>& views,
         throw ValueError("refine_mesh: the mesh has zero-length edges only");
     }
     std::vector<bool> ever_moved(nv, false);
+    const std::vector<Eigen::Vector3d> start = work.vertices;
+    const std::vector<Eigen::Vector3d> start_normals = vertex_normals(work);
 
     double range = options.search_range * edge;
     for (int it = 0; it < options.iterations; ++it) {
@@ -473,6 +475,39 @@ RefineResult refine_mesh(Mesh& mesh, const std::vector<RefineView>& views,
         }
         range *= options.range_decay;
         report(base + span);
+    }
+
+    // Final guard: a vertex whose total move along its starting normal strays
+    // from the median of its neighbours' by more than a quarter of the first
+    // search range is pulled back to that median. One false match that passed
+    // the per-iteration checks would otherwise leave an isolated spike.
+    {
+        const double tolerance = 0.25 * options.search_range * edge;
+        std::vector<double> total(nv, 0.0);
+        for (std::size_t v = 0; v < nv; ++v) {
+            total[v] = (work.vertices[v] - start[v]).dot(start_normals[v]);
+        }
+        std::vector<double> nb;
+        for (std::size_t v = 0; v < nv; ++v) {
+            if (start_normals[v].squaredNorm() < 0.5) {
+                continue;
+            }
+            nb.clear();
+            for (std::size_t k = topo.nbr_offsets[v]; k < topo.nbr_offsets[v + 1]; ++k) {
+                nb.push_back(total[static_cast<std::size_t>(topo.nbr_list[k])]);
+            }
+            if (nb.size() < 3) {
+                continue;
+            }
+            std::sort(nb.begin(), nb.end());
+            const double median = (nb.size() % 2 == 1)
+                                      ? nb[nb.size() / 2]
+                                      : 0.5 * (nb[nb.size() / 2 - 1] + nb[nb.size() / 2]);
+            if (std::abs(total[v] - median) > tolerance) {
+                work.vertices[v] += (median - total[v]) * start_normals[v];
+                ever_moved[v] = true;
+            }
+        }
     }
 
     for (std::size_t v = 0; v < nv; ++v) {
