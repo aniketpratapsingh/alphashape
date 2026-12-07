@@ -88,6 +88,7 @@ add_executable(alphashape_tests
     test_point_select.cpp
     test_ground_classification.cpp
     test_point_cloud_sampling.cpp
+    test_cloud_merge.cpp
     test_build_model.cpp
     test_export.cpp
     test_obj.cpp
