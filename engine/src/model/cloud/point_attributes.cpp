@@ -116,6 +116,17 @@ void validate_attributes(const PointCloud& cloud) {
     check("classes", cloud.classes.size(), 1);
     check("selected", cloud.selected.size(), 1);
     check("source_camera", cloud.source_camera.size(), 1);
+    const LasAttributes& las = cloud.las_attributes;
+    check("las intensity", las.intensity.size(), 1);
+    check("las gps_time", las.gps_time.size(), 1);
+    check("las return_number", las.return_number.size(), 1);
+    check("las number_of_returns", las.number_of_returns.size(), 1);
+    check("las flags", las.flags.size(), 1);
+    check("las scanner_channel", las.scanner_channel.size(), 1);
+    check("las scan_angle", las.scan_angle.size(), 1);
+    check("las user_data", las.user_data.size(), 1);
+    check("las point_source_id", las.point_source_id.size(), 1);
+    check("las nir", las.nir.size(), 1);
 }
 
 std::uint64_t compute_classes_hash(const std::vector<std::uint8_t>& classes) {
