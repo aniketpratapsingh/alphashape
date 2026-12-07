@@ -363,6 +363,8 @@ void append_containers(Chunk& target, const Chunk& source, const ChunkCopyOption
             target.models().size() - source.models().size();
         for (std::size_t i = 0; i < source.models().size(); ++i) {
             model_sources.push_back(target.models()[first_new_model + i].source_id);
+            // Model groups are not carried across a chunk merge.
+            target.models()[first_new_model + i].group_id = -1;
         }
 
         // One panorama slot exists; an append into a chunk that already has one

@@ -289,11 +289,10 @@ def _prepared_document(task):
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "ImportModel", "DecimateModel",
                 "FilterPointCloud",
-                "CalculatePointNormals", "ClassifyPoints", "ClassifyOverlapPoints",
-                "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
-                "MergeAssets", "SplitPointCloud", "DuplicateAsset", "BuildTiePoints",
-                "BuildPointCloudFromCameras",
-                "ClassifyGroundPoints"):
+                "CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints",
+                "ClassifyPoints", "ClassifyOverlapPoints", "CleanModel", "CloseHoles",
+                "FixTopology", "RemoveComponents", "MergeAssets", "SplitPointCloud",
+                "DuplicateAsset", "BuildTiePoints", "BuildPointCloudFromCameras"):
         doc, chunk = make_document_with_images(*SCENE)
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
         doc.run_task("AlignCameras")
@@ -311,11 +310,11 @@ def _prepared_document(task):
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                      "RenderImages", "SmoothModel", "ImportModel", "DecimateModel",
-                      "FilterPointCloud",
-                      "CalculatePointNormals", "ClassifyGroundPoints", "ClassifyPoints",
-                      "ClassifyOverlapPoints", "CleanModel", "CloseHoles", "FixTopology",
-                      "RemoveComponents", "MergeAssets", "SplitPointCloud", "DuplicateAsset"):
+                      "RenderImages", "SmoothModel", "DecimateModel", "FilterPointCloud",
+                      "CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints",
+                      "ClassifyPoints", "ClassifyOverlapPoints", "CleanModel", "CloseHoles",
+                      "FixTopology", "RemoveComponents", "MergeAssets", "SplitPointCloud",
+                      "DuplicateAsset", "ImportModel"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -324,10 +323,11 @@ def _prepared_document(task):
             doc.run_task("BuildDepthMaps", filter_mode="mild")
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
                         "ExportModel", "ExportPointCloud", "RenderImages",
-                        "SmoothModel", "ImportModel", "DecimateModel", "FilterPointCloud",
-                        "CalculatePointNormals", "ClassifyGroundPoints", "ClassifyPoints",
-                        "ClassifyOverlapPoints", "CleanModel", "CloseHoles", "FixTopology",
-                        "RemoveComponents", "MergeAssets", "SplitPointCloud", "DuplicateAsset"):
+                        "SmoothModel", "DecimateModel", "FilterPointCloud",
+                        "CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints",
+                        "ClassifyPoints", "ClassifyOverlapPoints", "CleanModel", "CloseHoles",
+                        "FixTopology", "RemoveComponents", "MergeAssets", "SplitPointCloud",
+                        "DuplicateAsset", "ImportModel"):
                 doc.run_task("BuildPointCloud")
             if task == "MergeAssets":
                 # A second cloud to merge with the first.
@@ -348,6 +348,18 @@ def _prepared_document(task):
                     # overhang guard.
                     doc.run_task("BuildModel", surface_type="height_field",
                                  source_data="point_cloud", max_height_spread=1e9)
+                    # Block model: a 2x2 grid with a soft trim edge, every new
+                    # param stated so each is recorded.
+                    doc.run_task("BuildModel", surface_type="height_field",
+                                 source_data="point_cloud", max_height_spread=1e9,
+                                 split_in_blocks=True, blocks_width=2, blocks_height=2,
+                                 block_size=50.0, block_overlap=0.0,
+                                 clip_to_boundary=False, trimming_softness=0.5)
+                    # Volumetric masks: no camera has a mask in this scene, so the
+                    # stage logs and leaves the volume alone; the params are recorded.
+                    doc.run_task("BuildModel", volume_resolution=32, face_count="custom",
+                                 face_count_custom=2000, volumetric_masks=True,
+                                 mask_carve_dilation=1, min_carve_votes=2)
                     # The graph-cuts path (opt-in): a small point budget keeps the
                     # Delaunay tetrahedralisation and the min-cut quick.
                     doc.run_task("BuildModel", algorithm="graph_cuts",
@@ -357,7 +369,7 @@ def _prepared_document(task):
                 doc.run_task(task)
             if task == "RemoveComponents":
                 doc.run_task(task, min_component_faces=1)
-            if task in ("CalculatePointNormals", "ClassifyGroundPoints"):
+            if task in ("CalculatePointNormals", "ColorizePointCloud", "ClassifyGroundPoints"):
                 doc.run_task(task)
             if task == "FilterPointCloud":
                 # A spacing far below the cloud's resolution keeps every point;

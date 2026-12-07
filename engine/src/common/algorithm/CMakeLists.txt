@@ -117,6 +117,8 @@ add_library(alphashape_algorithms STATIC
     mesh/height_field.cpp
     mesh/graph_cuts.cpp
     mesh/graph_cuts_source.cpp
+    mesh/block_model.cpp
+    mesh/volumetric_masks.cpp
     mesh/export_tasks.cpp
     mesh/render_images_task.cpp
     mesh/smooth.cpp
@@ -128,6 +130,8 @@ add_library(alphashape_algorithms STATIC
     mesh/topology.cpp
     mesh/repair_tasks.cpp
     point_cloud/calculate_normals_task.cpp
+    point_cloud/colorize.cpp
+    point_cloud/colorize_task.cpp
     point_cloud/classify_points_task.cpp
     point_cloud/classify_overlap_task.cpp
     texture/face_views.cpp

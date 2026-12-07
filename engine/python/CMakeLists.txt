@@ -122,6 +122,10 @@ alphashape_add_python_test(python_dem_ortho ${CMAKE_CURRENT_SOURCE_DIR}/tests/te
 alphashape_add_python_test(python_assets ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_assets.py
     TIMEOUT 600)
 
+# Model groups (addModelGroup, Asset.group, undo) and mergeModels.
+alphashape_add_python_test(python_model_groups ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_groups.py
+    TIMEOUT 300)
+
 # The chunk operations (WP-11.6): Document.duplicate_chunk / merge_chunks /
 # append_project and the chunk-subset form of Document.save.
 alphashape_add_python_test(python_chunk_ops ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_chunk_ops.py

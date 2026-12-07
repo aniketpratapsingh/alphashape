@@ -55,6 +55,7 @@
 #include "common/commands/command.hpp"
 #include "common/commands/mesh_commands.hpp"
 #include "common/commands/model_commands.hpp"
+#include "common/commands/model_group_commands.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
@@ -541,6 +542,22 @@ struct MarkerGroupRef {
             }
         }
         throw alphashape::ValueError("marker group id " + std::to_string(id) +
+                                     " no longer exists");
+    }
+};
+
+struct ModelGroupRef {
+    std::shared_ptr<alphashape::Chunk> chunk;
+    py::object document;
+    std::int32_t id = -1;
+
+    const alphashape::ModelGroup& get() const {
+        for (const alphashape::ModelGroup& group : chunk->model_groups()) {
+            if (group.id == id) {
+                return group;
+            }
+        }
+        throw alphashape::ValueError("model group id " + std::to_string(id) +
                                      " no longer exists");
     }
 };
@@ -2583,10 +2600,33 @@ void alphashape_python_bind_module(py::module_& m) {
                                         r.kind, r.chunk->id(), r.id, value));
                 },
                 py::is_method(m)))
-        .def_property_readonly("group", [](const AssetRef& r) -> py::object {
-            const std::int32_t group = r.fields().group_id;
-            return group < 0 ? py::object(py::none()) : py::object(py::int_(group));
-        })
+        // The group id (None when ungrouped). Only models can be grouped so far;
+        // assign None, a group id or a ModelGroup to move a model.
+        .def_property(
+            "group",
+            py::cpp_function(
+                [](const AssetRef& r) -> py::object {
+                    const std::int32_t group = r.fields().group_id;
+                    return group < 0 ? py::object(py::none()) : py::object(py::int_(group));
+                },
+                py::is_method(m)),
+            py::cpp_function(
+                [](AssetRef& r, py::object value) {
+                    if (r.kind != alphashape::AssetKind::Model) {
+                        throw alphashape::ValueError(
+                            "only model assets can be moved into a group");
+                    }
+                    std::int32_t group_id = -1;
+                    if (!value.is_none()) {
+                        group_id = py::hasattr(value, "id")
+                                       ? py::cast<std::int32_t>(value.attr("id"))
+                                       : py::cast<std::int32_t>(value);
+                    }
+                    execute_command(r.document,
+                                    alphashape::make_move_models_to_group_command(
+                                        r.chunk->id(), {r.id}, group_id));
+                },
+                py::is_method(m)))
         .def_property_readonly(
             "enabled", [](const AssetRef& r) { return r.fields().enabled; })
         // True when the cameras this asset was built from have been re-aligned
@@ -2640,6 +2680,20 @@ void alphashape_python_bind_module(py::module_& m) {
                         break;
                     }
                 }
+            }
+            return out;
+        });
+
+    // -- ModelGroup ----------------------------------------------------------
+    py::class_<ModelGroupRef>(m, "ModelGroup")
+        .def_property_readonly("id", [](const ModelGroupRef& r) { return r.id; })
+        .def_property_readonly("label",
+                               [](const ModelGroupRef& r) { return r.get().label; })
+        .def_property_readonly("models", [](const ModelGroupRef& r) {
+            py::list out;
+            for (const std::int32_t member : r.get().members) {
+                out.append(py::cast(AssetRef{r.chunk, r.document,
+                                             alphashape::AssetKind::Model, member}));
             }
             return out;
         });
@@ -3302,6 +3356,39 @@ void alphashape_python_bind_module(py::module_& m) {
                 }
                 return out;
             }, py::is_method(m)))
+        .def_property_readonly("model_groups", py::cpp_function(
+            [](py::object self) {
+                auto chunk = self.cast<std::shared_ptr<Chunk>>();
+                py::object document = owning_document_object(self);
+                py::list out;
+                for (const alphashape::ModelGroup& group : chunk->model_groups()) {
+                    out.append(py::cast(ModelGroupRef{chunk, document, group.id}));
+                }
+                return out;
+            }, py::is_method(m)))
+        .def("addModelGroup",
+            [](py::object self, const std::string& label) -> py::object {
+                auto chunk = self.cast<std::shared_ptr<Chunk>>();
+                py::object document = owning_document_object(self);
+                const std::int32_t id = chunk->next_id();
+                execute_command(document,
+                                alphashape::make_add_model_group_command(chunk->id(), label));
+                return py::cast(ModelGroupRef{chunk, document, id});
+            },
+            py::arg("label") = "",
+            "Create an empty model group. An empty label uses \"Model Group\".")
+        .def("removeModelGroup",
+            [](py::object self, py::object group) {
+                auto chunk = self.cast<std::shared_ptr<Chunk>>();
+                py::object document = owning_document_object(self);
+                const std::int32_t id = py::hasattr(group, "id")
+                                            ? py::cast<std::int32_t>(group.attr("id"))
+                                            : py::cast<std::int32_t>(group);
+                execute_command(document, alphashape::make_remove_model_group_command(
+                                              chunk->id(), id));
+            },
+            py::arg("group"),
+            "Remove a model group (a ModelGroup or its id); its models stay, ungrouped.")
         .def_property_readonly("scalebars", py::cpp_function(
             [](py::object self) {
                 auto chunk = self.cast<std::shared_ptr<Chunk>>();
@@ -4211,6 +4298,15 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         // Smooth / decimate the active model (undoable single-command edits
         // behind the task; the same run_task call as doc.run_task).
+        // Colour the point cloud from the photographs or the orthomosaic
+        // (undoable single-command edit behind the task).
+        .def("colorizePointCloud", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            normalise_mask_cameras(kwargs);
+            run_chunk_task(self, "ColorizePointCloud", std::move(kwargs));
+        })
         // Import an OBJ or PLY mesh into a model asset (undoable single-command edit
         // behind the task; the same run_task call as doc.run_task).
         .def("importModel", [](py::object self, py::kwargs kwargs) {
@@ -4582,6 +4678,25 @@ void alphashape_python_bind_module(py::module_& m) {
             if (kwargs.contains("progress")) {
                 kwargs.attr("pop")(py::str("progress"));
             }
+            run_chunk_task(self, "MergeAssets", std::move(kwargs));
+        })
+        // Merge models into one new model: `models` is a list of model ids or
+        // Assets (default: every enabled model). Runs MergeAssets with type "model".
+        .def("mergeModels", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            if (kwargs.contains("models")) {
+                py::list ids;
+                for (py::handle item : kwargs["models"]) {
+                    const py::object id = py::hasattr(item, "id") ? item.attr("id")
+                                                                  : py::reinterpret_borrow<py::object>(item);
+                    ids.append(py::str(std::to_string(py::cast<std::int64_t>(id))));
+                }
+                kwargs.attr("pop")(py::str("models"));
+                kwargs["asset_ids"] = ids;
+            }
+            kwargs["type"] = "model";
             run_chunk_task(self, "MergeAssets", std::move(kwargs));
         })
         .def("splitPointCloud", [](py::object self, py::kwargs kwargs) {

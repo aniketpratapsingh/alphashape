@@ -761,7 +761,7 @@ void write_point_clouds(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
 }
 
 void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
-    if (chunk.models().empty()) {
+    if (chunk.models().empty() && chunk.model_groups().empty()) {
         return;
     }
     XmlNode& container = add_child(node, "models");
@@ -798,6 +798,14 @@ void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
                 set_attr(add_child(texture, "page"), "path", entry);
             }
         }
+    }
+    // Model groups ride in the same container as <group> elements, after the
+    // models, so a project without groups is byte-identical to before.
+    for (const ModelGroup& g : chunk.model_groups()) {
+        XmlNode& e = add_child(container, "group");
+        set_attr(e, "id", std::to_string(g.id));
+        set_attr(e, "label", g.label);
+        set_attr(e, "members", id_list(g.members));
     }
 }
 
@@ -1836,6 +1844,15 @@ void read_models(const XmlNode& node, Chunk& chunk, const ZipSource& source,
         return;
     }
     for (const XmlNode& e : container->children) {
+        if (e.name == "group") {
+            warn_unknown_attrs(e, {"id", "label", "members"}, report);
+            ModelGroup group;
+            group.id = parse_i32(require_attr(e, "id"));
+            group.label = require_attr(e, "label");
+            group.members = parse_id_list(attr_or(e, "members", std::string()));
+            chunk.model_groups().push_back(std::move(group));
+            continue;
+        }
         warn_unknown_attrs(e,
                            {"id", "label", "group", "enabled", "active", "path",
                             "source_id", "faceCount", "vertexCount",
@@ -2247,6 +2264,7 @@ void read_chunk(const XmlNode& node, Workspace& workspace, const ZipSource& sour
     if (chunk.panorama().has_value()) chunk.reserve_id(chunk.panorama()->id);
     for (const auto& marker : chunk.markers()) chunk.reserve_id(marker.id);
     for (const auto& group : chunk.marker_groups()) chunk.reserve_id(group.id);
+    for (const auto& group : chunk.model_groups()) chunk.reserve_id(group.id);
     for (const auto& bar : chunk.scalebars()) chunk.reserve_id(bar.id);
     for (const auto& group : chunk.camera_groups()) chunk.reserve_id(group.id);
     for (const auto& shape : chunk.shapes().features) chunk.reserve_id(shape.id);
