@@ -21,8 +21,10 @@
 // per `interpolation` and an optional TGV^2 pass smooths the surface before it
 // is written into Chunk::elevation().
 
+#include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "common/algorithm/elevation/interpolate.hpp"
 #include "common/algorithm/elevation/tgv_denoise.hpp"
@@ -45,7 +47,7 @@ TgvOptions dem_smoothing_options();
 /// follow Metashape's public Python API (buildDem); the value sets
 /// are ours.
 struct DemOptions {
-    /// "point_cloud", "model" or "depth_maps".
+    /// "point_cloud", "model", "depth_maps" or "tie_points".
     std::string source = "depth_maps";
     /// "disabled", "enabled" (fill holes inside the cameras' ground footprints)
     /// or "extrapolated" (fill every hole).
@@ -81,6 +83,13 @@ struct DemOptions {
     double step_min_height = 1.5;
     /// Minimum accepted segment length, in metres.
     double step_min_length = 3.0;
+    /// When > 0 (and `spread_flags` is set), a cell of the "median" fusion whose
+    /// measured heights span more than this many height units takes its MAXIMUM
+    /// instead of the median, and is flagged. Opt-in: 0 leaves the plain median.
+    double cell_spread_max = 0.0;
+    /// Optional output: one byte per cell (row-major, same grid as the result),
+    /// 1 where the spread rule above chose the maximum. Resized by build_dem.
+    std::vector<std::uint8_t>* spread_flags = nullptr;
 };
 
 /// Build the DEM and return it (the caller commits it to the chunk). `progress`
