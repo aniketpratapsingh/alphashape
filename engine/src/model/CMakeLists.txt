@@ -8,6 +8,7 @@ add_library(alphashape_model STATIC
     camera/rolling_shutter.cpp
     camera/film_geometry.cpp
     camera/vignetting.cpp
+    cloud/cloud_ops.cpp
     cloud/normals.cpp
     cloud/point_attributes.cpp
     geo/geodesy.cpp

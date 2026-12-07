@@ -42,6 +42,7 @@
 #include "common/algorithm/point_cloud/build_tie_points_task.hpp"
 #include "common/algorithm/point_cloud/filter_task.hpp"
 #include "common/algorithm/point_cloud/merge_task.hpp"
+#include "common/algorithm/point_cloud/select_task.hpp"
 #include "common/algorithm/point_cloud/filter_tiepoints_task.hpp"
 #include "common/algorithm/point_cloud/thin_tiepoints_task.hpp"
 #include "common/algorithm/reference/align_from_reference_task.hpp"
@@ -93,6 +94,15 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<DuplicateAssetTask>());
     registry.register_task(std::make_shared<BuildTiePointsTask>());
     registry.register_task(std::make_shared<BuildPointCloudFromCamerasTask>());
+    registry.register_task(std::make_shared<SelectPointsByMaskTask>());
+    registry.register_task(std::make_shared<SelectPointsByColorTask>());
+    registry.register_task(std::make_shared<SelectPointsByShapesTask>());
+    registry.register_task(std::make_shared<SelectPointsByHeightTask>());
+    registry.register_task(std::make_shared<SelectPointsByRegionTask>());
+    registry.register_task(std::make_shared<InvertSelectionTask>());
+    registry.register_task(std::make_shared<CropSelectedPointsTask>());
+    registry.register_task(std::make_shared<RemoveSelectedPointsTask>());
+    registry.register_task(std::make_shared<AssignClassTask>());
     registry.register_task(std::make_shared<UpdateTransformTask>());
     registry.register_task(std::make_shared<BuildDepthMapsTask>());
     registry.register_task(std::make_shared<BuildPointCloudTask>());

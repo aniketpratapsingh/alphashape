@@ -27,6 +27,7 @@ add_library(alphashape_core STATIC
     commands/model_commands.cpp
     commands/asset_commands.cpp
     commands/mask_commands.cpp
+    commands/cloud_commands.cpp
     io/project_io.cpp
     io/paths.cpp
     io/lock_file.cpp

@@ -94,6 +94,7 @@ add_library(alphashape_algorithms STATIC
     point_cloud/merge.cpp
     point_cloud/merge_task.cpp
     point_cloud/build_tie_points_task.cpp
+    point_cloud/select_task.cpp
     sfm/update_transform_task.cpp
     sfm/georeference.cpp
     sfm/similarity.cpp
@@ -148,6 +149,8 @@ add_library(alphashape_algorithms STATIC
     ml/gbdt_trainer.cpp
     point_cloud/features.cpp
     point_cloud/point_classification.cpp
+    point_cloud/render.cpp
+    point_cloud/statistics.cpp
 )
 
 target_include_directories(alphashape_algorithms PUBLIC ${ALPHASHAPE_INCLUDE_DIR})
