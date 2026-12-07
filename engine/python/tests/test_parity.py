@@ -291,7 +291,8 @@ def _prepared_document(task):
                 "FilterPointCloud",
                 "CalculatePointNormals", "ClassifyPoints", "ClassifyOverlapPoints",
                 "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
-                "MergeAssets", "SplitPointCloud", "DuplicateAsset", "BuildTiePoints", "BuildPointCloudFromCameras",
+                "MergeAssets", "SplitPointCloud", "DuplicateAsset", "BuildTiePoints",
+                "BuildPointCloudFromCameras",
                 "ClassifyGroundPoints"):
         doc, chunk = make_document_with_images(*SCENE)
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
