@@ -32,6 +32,7 @@
 #include "common/algorithm/ml/download_models_task.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/algorithm/point_cloud/calculate_normals_task.hpp"
+#include "common/algorithm/point_cloud/classify_ground_task.hpp"
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
 #include "common/algorithm/photos/add_photos_task.hpp"
 #include "common/algorithm/photos/analyze_images_task.hpp"
@@ -116,6 +117,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<FixTopologyTask>());
     registry.register_task(std::make_shared<RemoveComponentsTask>());
     registry.register_task(std::make_shared<CalculatePointNormalsTask>());
+    registry.register_task(std::make_shared<ClassifyGroundPointsTask>());
     registry.register_task(std::make_shared<ExportPointCloudTask>());
     registry.register_task(std::make_shared<DuplicateChunkTask>());
     registry.register_task(std::make_shared<MergeChunksTask>());

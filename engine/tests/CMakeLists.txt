@@ -85,6 +85,7 @@ add_executable(alphashape_tests
     test_mesh_repair.cpp
     test_point_normals.cpp
     test_point_select.cpp
+    test_ground_classification.cpp
     test_point_cloud_sampling.cpp
     test_build_model.cpp
     test_export.cpp

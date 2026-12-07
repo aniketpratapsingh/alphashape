@@ -258,7 +258,8 @@ def _prepared_document(task):
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel",
                 "FilterPointCloud",
                 "CalculatePointNormals",
-                "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents"):
+                "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
+                "ClassifyGroundPoints"):
         doc, chunk = make_document_with_images(*SCENE)
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
         doc.run_task("AlignCameras")
@@ -273,7 +274,8 @@ def _prepared_document(task):
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "FilterPointCloud",
                       "CalculatePointNormals",
-                      "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents"):
+                      "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
+                      "ClassifyGroundPoints"):
             # filter_mode="mild" is pinned: this file checks the parameter
             # contract (declared keys reach the meta and survive a save), not
             # the filter's strength. At the 120x90 working resolution of this
@@ -284,7 +286,8 @@ def _prepared_document(task):
                         "ExportModel", "ExportPointCloud", "RenderImages",
                         "SmoothModel", "DecimateModel", "FilterPointCloud",
                         "CalculatePointNormals",
-                        "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents"):
+                        "CleanModel", "CloseHoles", "FixTopology", "RemoveComponents",
+                        "ClassifyGroundPoints"):
                 doc.run_task("BuildPointCloud")
             if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
                         "RenderImages", "SmoothModel", "DecimateModel",
@@ -298,7 +301,7 @@ def _prepared_document(task):
                 doc.run_task(task)
             if task == "RemoveComponents":
                 doc.run_task(task, min_component_faces=1)
-            if task == "CalculatePointNormals":
+            if task in ("CalculatePointNormals", "ClassifyGroundPoints"):
                 doc.run_task(task)
             if task == "FilterPointCloud":
                 # A spacing far below the cloud's resolution keeps every point;
