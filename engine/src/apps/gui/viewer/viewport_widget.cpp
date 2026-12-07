@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include <QColor>
 #include <QGuiApplication>
@@ -16,6 +17,9 @@
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPen>
+#include <QPointF>
+#include <QPolygonF>
 #include <QResizeEvent>
 #include <QWheelEvent>
 // The class is QRhiWidget (capital R); the camel-case header is the portable spelling.
@@ -27,9 +31,14 @@
 #include "apps/gui/theme/theme.hpp"
 #include "apps/gui/theme/viewport_colors.hpp"
 #include "apps/gui/workspace_model.hpp"
+#include "common/commands/cloud_commands.hpp"
 #include "common/commands/model_commands.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
+#include "model/cloud/cloud_ops.hpp"
+#include "model/cloud/point_attributes.hpp"
+#include "model/mesh/mesh.hpp"
+#include "model/mesh/point_cloud.hpp"
 
 namespace alphashape::gui {
 
@@ -87,6 +96,47 @@ private:
     ViewportWidget& owner_;
 };
 
+/// The selection outline: a transparent child over the canvas. It never takes the mouse, so the
+/// canvas keeps receiving the events that drive the tool. No Q_OBJECT, for the same reason as
+/// the canvas.
+class ViewportWidget::Overlay : public QWidget {
+public:
+    explicit Overlay(QWidget* parent) : QWidget(parent) {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setAttribute(Qt::WA_TranslucentBackground);
+        hide();
+    }
+
+    void set_outline(const std::vector<Eigen::Vector2d>& points, const QColor& colour) {
+        outline_.clear();
+        for (const Eigen::Vector2d& point : points) {
+            outline_ << QPointF(point.x(), point.y());
+        }
+        colour_ = colour;
+        setVisible(outline_.size() >= 2);
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if (outline_.size() < 2) {
+            return;
+        }
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+        QColor fill = colour_;
+        fill.setAlpha(40);
+        painter.setBrush(fill);
+        painter.setPen(QPen(colour_, 1.5, Qt::DashLine));
+        painter.drawPolygon(outline_);
+    }
+
+private:
+    QPolygonF outline_;
+    QColor colour_ = QColor(54, 189, 175);
+};
+
 /// The camera the Workspace selection names, if it names one of the ACTIVE chunk's cameras.
 /// A camera node in another chunk would highlight an unrelated camera that happens to share the
 /// id, so a selection outside the active chunk highlights nothing.
@@ -121,6 +171,9 @@ ViewportWidget::ViewportWidget(GuiApp& app, Theme& theme, QWidget* parent)
         });
     }
 
+    overlay_ = new Overlay(this);
+    overlay_->setObjectName(QStringLiteral("viewport.overlay"));
+
     message_ = new QLabel(this);
     message_->setObjectName(QStringLiteral("viewport.message"));
     message_->setAlignment(Qt::AlignCenter);
@@ -131,6 +184,9 @@ ViewportWidget::ViewportWidget(GuiApp& app, Theme& theme, QWidget* parent)
 
     QObject::connect(&theme_, &Theme::viewport_changed, this, &ViewportWidget::on_theme_changed);
     QObject::connect(&app_, &GuiApp::document_replaced, this, [this]() {
+        cancel_selection_gesture();
+        brush_.cancel();
+        set_model_selection({});
         // The drag's chunk belongs to the old document; drop it before the
         // scene is rebuilt, so no command is pushed against the new one.
         cancel_region_drag();
@@ -139,12 +195,19 @@ ViewportWidget::ViewportWidget(GuiApp& app, Theme& theme, QWidget* parent)
     QObject::connect(&app_, &GuiApp::active_chunk_changed, this, [this](qint32) {
         cancel_region_drag();
     });
-    QObject::connect(&app_, &GuiApp::undo_changed, this, [this]() { rebuild_scene(); });
+    QObject::connect(&app_, &GuiApp::undo_changed, this, [this]() {
+        // Any edit can renumber the vertices a model selection points at.
+        set_model_selection({});
+        rebuild_scene();
+    });
     // A task changes the document without commands: after every job, whatever its outcome, the
     // scene is rebuilt. Only the job that leaves the manager idle does it (a queued follow-up
     // would relock the document).
     QObject::connect(&app_.jobs(), &JobManager::job_finished, this,
-                     [this](quint64, JobManager::State, const QString&) { rebuild_scene(); });
+                     [this](quint64, JobManager::State, const QString&) {
+                         set_model_selection({});
+                         rebuild_scene();
+                     });
 
     place_children();
     rebuild_scene();
@@ -326,6 +389,10 @@ void ViewportWidget::update_message() {
 void ViewportWidget::place_children() {
     if (canvas_ != nullptr) {
         canvas_->setGeometry(rect());
+    }
+    if (overlay_ != nullptr) {
+        overlay_->setGeometry(rect());
+        overlay_->raise();
     }
     if (message_ != nullptr) {
         message_->setGeometry(rect());
@@ -533,9 +600,273 @@ void ViewportWidget::cancel_region_drag() {
     refresh_gizmo_preview();
 }
 
+// --- Point-cloud display and tools ------------------------------------------------
+
+void ViewportWidget::set_cloud_render_mode(PointCloudRenderMode mode) {
+    if (options_.cloud_mode == mode) {
+        return;
+    }
+    options_.cloud_mode = mode;
+    rebuild_scene();
+}
+
+void ViewportWidget::set_cloud_tool(CloudTool tool) {
+    if (cloud_tool_ == tool) {
+        return;
+    }
+    cancel_selection_gesture();
+    brush_.cancel();
+    cloud_tool_ = tool;
+    if (tool == CloudTool::None) {
+        unsetCursor();
+    } else {
+        setCursor(Qt::CrossCursor);
+    }
+}
+
+void ViewportWidget::set_brush_class(std::uint8_t class_value) {
+    if (class_value < kPointClassCount) {
+        brush_options_.class_value = class_value;
+    }
+}
+
+void ViewportWidget::set_brush_radius_px(double pixels) {
+    if (pixels > 0.0) {
+        brush_options_.radius_px = pixels;
+    }
+}
+
+void ViewportWidget::set_model_selection(std::vector<std::uint8_t> flags) {
+    if (flags == model_selection_) {
+        return;
+    }
+    model_selection_ = std::move(flags);
+    Q_EMIT model_selection_changed();
+}
+
+bool ViewportWidget::begin_brush_stroke(bool erase, bool constant_size) {
+    if (brush_.active() || app_.jobs().busy()) {
+        return false;
+    }
+    BrushOptions options = brush_options_;
+    options.erase = erase;
+    options.constant_size = constant_size;
+    std::int32_t chunk_id = -1;
+    try {
+        app_.read_document([&](const Document& document) {
+            const Chunk* chunk = active_chunk_of_document(document);
+            if (chunk == nullptr || chunk->point_cloud().points.empty()) {
+                return;
+            }
+            brush_.begin(chunk->point_cloud(), options);
+            chunk_id = chunk->id();
+        });
+    } catch (const std::exception&) {
+        brush_.cancel();
+        return false;
+    }
+    brush_chunk_id_ = chunk_id;
+    return brush_.active();
+}
+
+std::size_t ViewportWidget::brush_dab(const Eigen::Vector3d& hit, double world_radius) {
+    if (!brush_.active()) {
+        return 0;
+    }
+    std::size_t changed = 0;
+    try {
+        app_.read_document([&](const Document& document) {
+            const Chunk* chunk = active_chunk_of_document(document);
+            if (chunk != nullptr && chunk->id() == brush_chunk_id_) {
+                changed = brush_.dab(chunk->point_cloud(), hit, world_radius);
+            }
+        });
+    } catch (const std::exception&) {
+        brush_.cancel();
+        return 0;
+    }
+    return changed;
+}
+
+bool ViewportWidget::brush_dab_at_pixel(const Eigen::Vector2d& pixel) {
+    if (!brush_.active()) {
+        return false;
+    }
+    const int width = std::max(canvas_ != nullptr ? canvas_->width() : this->width(), 1);
+    const int height = canvas_height();
+    const Eigen::Matrix4d view_projection = camera_.view_projection(canvas_aspect());
+    bool picked = false;
+    try {
+        app_.read_document([&](const Document& document) {
+            const Chunk* chunk = active_chunk_of_document(document);
+            if (chunk == nullptr || chunk->id() != brush_chunk_id_) {
+                return;
+            }
+            const PointCloud& cloud = chunk->point_cloud();
+            PickedPoint hit;
+            if (!pick_nearest_to_pixel(cloud.points, view_projection, width, height, pixel,
+                                       brush_.options().radius_px, &hit)) {
+                return;
+            }
+            const double radius =
+                brush_.radius_for(view_projection, width, height, hit.position);
+            brush_.dab(cloud, hit.position, radius);
+            picked = true;
+        });
+    } catch (const std::exception&) {
+        brush_.cancel();
+        return false;
+    }
+    return picked;
+}
+
+bool ViewportWidget::end_brush_stroke() {
+    if (!brush_.active()) {
+        return false;
+    }
+    std::unique_ptr<AbstractCommand> command = brush_.end(brush_chunk_id_);
+    brush_chunk_id_ = -1;
+    if (command == nullptr) {
+        return false;
+    }
+    try {
+        app_.execute(std::move(command));
+    } catch (const std::exception&) {
+        return false;
+    }
+    return true;
+}
+
+bool ViewportWidget::begin_selection_gesture(const Eigen::Vector2d& pixel) {
+    if (cloud_tool_ != CloudTool::Rectangle && cloud_tool_ != CloudTool::Lasso) {
+        return false;
+    }
+    gesture_.assign(1, pixel);
+    if (cloud_tool_ == CloudTool::Rectangle) {
+        gesture_.push_back(pixel);
+    }
+    gesture_active_ = true;
+    return true;
+}
+
+void ViewportWidget::update_selection_gesture(const Eigen::Vector2d& pixel) {
+    if (!gesture_active_) {
+        return;
+    }
+    if (cloud_tool_ == CloudTool::Rectangle) {
+        gesture_[1] = pixel;
+    } else if (gesture_.empty() || (gesture_.back() - pixel).norm() >= 2.0) {
+        gesture_.push_back(pixel);
+    }
+    if (overlay_ != nullptr) {
+        const SceneStyle style = scene_style_for(mode_);
+        overlay_->set_outline(cloud_tool_ == CloudTool::Rectangle
+                                  ? rect_polygon(gesture_[0], gesture_[1])
+                                  : gesture_,
+                              QColor::fromRgbF(style.selection.x(),
+                                               style.selection.y(),
+                                               style.selection.z()));
+    }
+}
+
+void ViewportWidget::cancel_selection_gesture() {
+    gesture_active_ = false;
+    gesture_.clear();
+    if (overlay_ != nullptr) {
+        overlay_->set_outline({}, QColor());
+    }
+}
+
+bool ViewportWidget::end_selection_gesture(cloud::SelectCombine mode) {
+    if (!gesture_active_) {
+        return false;
+    }
+    const std::vector<Eigen::Vector2d> outline =
+        cloud_tool_ == CloudTool::Rectangle && gesture_.size() == 2
+            ? rect_polygon(gesture_[0], gesture_[1])
+            : gesture_;
+    cancel_selection_gesture();
+    if (outline.size() < 3 || app_.jobs().busy()) {
+        return false;
+    }
+    const int width = std::max(canvas_ != nullptr ? canvas_->width() : this->width(), 1);
+    const int height = canvas_height();
+    const Eigen::Matrix4d view_projection = camera_.view_projection(canvas_aspect());
+
+    std::int32_t chunk_id = -1;
+    bool on_points = false;
+    std::vector<std::uint8_t> selected;
+    try {
+        app_.read_document([&](const Document& document) {
+            const Chunk* chunk = active_chunk_of_document(document);
+            if (chunk == nullptr) {
+                return;
+            }
+            const PointCloud& dense = chunk->point_cloud();
+            if (!dense.points.empty()) {
+                const std::vector<std::uint8_t> hits =
+                    select_in_screen_polygon(dense.points, view_projection, width, height, outline);
+                selected = cloud::combine_selection(dense, hits, mode);
+                on_points = true;
+                chunk_id = chunk->id();
+                return;
+            }
+            const Mesh& mesh = chunk->model();
+            if (!mesh.vertices.empty()) {
+                const std::vector<std::uint8_t> hits = select_in_screen_polygon(
+                    mesh.vertices, view_projection, width, height, outline);
+                selected = combine_flags(model_selection_, hits, mode);
+                chunk_id = chunk->id();
+            }
+        });
+    } catch (const std::exception&) {
+        return false;
+    }
+    if (chunk_id < 0) {
+        return false;
+    }
+    const bool any = std::any_of(selected.begin(), selected.end(),
+                                 [](std::uint8_t flag) { return flag != 0; });
+    if (!on_points) {
+        set_model_selection(any ? std::move(selected) : std::vector<std::uint8_t>());
+        return true;
+    }
+    try {
+        app_.execute(make_set_point_selection_command(
+            chunk_id, any ? std::move(selected) : std::vector<std::uint8_t>()));
+    } catch (const std::exception&) {
+        return false;
+    }
+    return true;
+}
+
+bool ViewportWidget::cloud_tool_press(const Eigen::Vector2d& pixel) {
+    if (cloud_tool_ == CloudTool::Brush) {
+        const Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers();
+        if (begin_brush_stroke(modifiers.testFlag(Qt::ShiftModifier),
+                               modifiers.testFlag(Qt::ControlModifier))) {
+            static_cast<void>(brush_dab_at_pixel(pixel));
+        }
+        return true;
+    }
+    if (cloud_tool_ == CloudTool::Rectangle || cloud_tool_ == CloudTool::Lasso) {
+        static_cast<void>(begin_selection_gesture(pixel));
+        return true;
+    }
+    return false;
+}
+
 void ViewportWidget::handle_mouse_press(const QPoint& position, Qt::MouseButton button) {
     last_mouse_ = position;
     setFocus(Qt::MouseFocusReason);
+    if (button == Qt::LeftButton && cloud_tool_ != CloudTool::None) {
+        // An active cloud tool owns the left button, as the region gizmo does.
+        static_cast<void>(cloud_tool_press(
+            Eigen::Vector2d(static_cast<double>(position.x()), static_cast<double>(position.y()))));
+        dragging_ = false;
+        drag_button_ = Qt::NoButton;
+        return;
+    }
     if (button == Qt::LeftButton && region_mode_ != RegionGizmoMode::None) {
         // The gizmo owns the left button while a mode is active: a miss deliberately does
         // nothing, so a stray drag cannot orbit the frozen view.
@@ -556,6 +887,16 @@ void ViewportWidget::handle_mouse_move(const QPoint& position, Qt::MouseButtons 
     if (region_drag_) {
         update_region_drag(
             Eigen::Vector2d(static_cast<double>(position.x()), static_cast<double>(position.y())));
+        return;
+    }
+    if (brush_.active() || gesture_active_) {
+        const Eigen::Vector2d pixel(static_cast<double>(position.x()),
+                                    static_cast<double>(position.y()));
+        if (brush_.active()) {
+            static_cast<void>(brush_dab_at_pixel(pixel));
+        } else {
+            update_selection_gesture(pixel);
+        }
         return;
     }
     if (!dragging_) {
@@ -607,6 +948,8 @@ void ViewportWidget::handle_key(int key) {
     switch (key) {
         case Qt::Key_Escape:
             cancel_region_drag();
+            cancel_selection_gesture();
+            brush_.cancel();
             break;
         case Qt::Key_F:
             fit_scene();
@@ -660,6 +1003,19 @@ bool ViewportWidget::eventFilter(QObject* watched, QEvent* event) {
             auto* mouse = static_cast<QMouseEvent*>(event);
             if (mouse->button() == Qt::LeftButton && region_drag_) {
                 static_cast<void>(end_region_drag());
+            }
+            if (mouse->button() == Qt::LeftButton && brush_.active()) {
+                static_cast<void>(end_brush_stroke());
+            }
+            if (mouse->button() == Qt::LeftButton && gesture_active_) {
+                const Qt::KeyboardModifiers modifiers = mouse->modifiers();
+                cloud::SelectCombine combine = cloud::SelectCombine::Replace;
+                if (modifiers.testFlag(Qt::ShiftModifier)) {
+                    combine = cloud::SelectCombine::Add;
+                } else if (modifiers.testFlag(Qt::ControlModifier)) {
+                    combine = cloud::SelectCombine::Subtract;
+                }
+                static_cast<void>(end_selection_gesture(combine));
             }
             dragging_ = false;
             drag_button_ = Qt::NoButton;

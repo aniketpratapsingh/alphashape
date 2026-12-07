@@ -35,6 +35,7 @@
 #include "apps/gui/about_dialog.hpp"
 #include "apps/gui/accessibility.hpp"
 #include "apps/gui/app.hpp"
+#include "apps/gui/model_tools.hpp"
 #include "apps/gui/camera_group_dialog.hpp"
 #include "apps/gui/components_dialog.hpp"
 #include "apps/gui/drop_paths.hpp"
@@ -682,6 +683,11 @@ void MainWindow::create_menus() {
     QMenu* workflow_menu = menu(QStringLiteral("menu.workflow"), tr("&Workflow"));
     workflow_ = new WorkflowController(app_, workflow_menu, this);
     workflow_->set_error_handler(
+        [this](const QString& title, const QString& message) { error_handler_(title, message); });
+
+    // The point-cloud and model tools sit between the pipeline and the general tools.
+    cloud_model_tools_ = new CloudModelTools(app_, viewport_, menuBar(), this);
+    cloud_model_tools_->set_error_handler(
         [this](const QString& title, const QString& message) { error_handler_(title, message); });
 
     QMenu* tools_menu = menu(QStringLiteral("menu.tools"), tr("&Tools"));

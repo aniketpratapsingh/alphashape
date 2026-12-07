@@ -44,6 +44,7 @@ class StartScreen;
 class UpdateChecker;
 class UpdateSource;
 class ViewportWidget;
+class CloudModelTools;
 class WorkflowController;
 enum class RegionGizmoMode;
 class WorkspacePane;
@@ -144,6 +145,8 @@ public:
     ConsolePane* console_pane() const { return console_pane_; }
     /// The Workflow menu's controller (task actions and their hooks).
     WorkflowController& workflow() { return *workflow_; }
+    /// The Point Cloud and Model menus.
+    CloudModelTools& cloud_model_tools() { return *cloud_model_tools_; }
     /// The File > Export submenu's controller.
     ExportController& exports() { return *export_controller_; }
     /// Names, focus order, F6 / Ctrl+Tab and job announcements (WP-14.23).
@@ -291,6 +294,7 @@ private:
     LogPane* log_pane_ = nullptr;
     ConsolePane* console_pane_ = nullptr;
     WorkflowController* workflow_ = nullptr;
+    CloudModelTools* cloud_model_tools_ = nullptr;
     ExportController* export_controller_ = nullptr;
     AccessibilityController* accessibility_ = nullptr;  ///< child of the window
     QLabel* jobs_label_ = nullptr;          ///< stage / idle text ("status.jobs")
