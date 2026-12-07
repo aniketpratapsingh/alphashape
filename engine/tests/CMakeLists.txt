@@ -77,6 +77,7 @@ add_executable(alphashape_tests
     test_mesh_ops.cpp
     test_tv_fusion.cpp
     test_tv_fusion_gpu.cpp
+    test_tgv_mesh.cpp
     test_poisson.cpp
     test_poisson_gpu.cpp
     test_matcher_gpu.cpp
