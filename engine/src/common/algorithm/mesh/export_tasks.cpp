@@ -33,6 +33,12 @@
 #include "model/mesh/ply.hpp"
 #include "model/mesh/point_cloud.hpp"
 
+#if defined(ALPHASHAPE_USE_PROJ)
+#include "common/algorithm/io/las_crs.hpp"
+#include "common/algorithm/io/las_writer.hpp"
+#include "model/crs/coordinate_system.hpp"
+#endif
+
 namespace alphashape {
 namespace {
 
@@ -51,6 +57,13 @@ struct ExportOptions {
     bool save_texture = true;
     /// Asset to export, or -1 for the active one.
     std::int64_t asset_id = -1;
+    /// ExportPointCloud + LAS/LAZ only: "" (pick from the cloud), "1.2", "1.3" or "1.4".
+    std::string las_version;
+    /// Write LAZ even when the format is "las".
+    bool compression = false;
+    bool save_classes = true;
+    /// CRS text for the LAS records; empty = the chunk's CRS with world_coordinates.
+    std::string crs_text;
 };
 
 /// Resolve `asset_id` against one of the chunk's asset vectors: -1 means the
@@ -77,7 +90,7 @@ const Slot* resolve_asset(const std::vector<Slot>& slots, std::int32_t active_id
 /// Resolve and validate the shared export parameter set. Throws ValueError when
 /// `path` is empty or `format` names a writer that does not exist. Only the mesh
 /// writer can emit OBJ, so `allow_obj` gates that value per task.
-ExportOptions resolve_export_options(const Params& params, bool allow_obj) {
+ExportOptions resolve_export_options(const Params& params, bool allow_obj, bool allow_las) {
     ExportOptions options;
 
     options.path = params.get_string("path");
@@ -86,10 +99,11 @@ ExportOptions resolve_export_options(const Params& params, bool allow_obj) {
     }
 
     options.format = params.get_string("format");
-    const bool known = options.format == "ply" || (allow_obj && options.format == "obj");
+    const bool known = options.format == "ply" || (allow_obj && options.format == "obj") ||
+                       (allow_las && (options.format == "las" || options.format == "laz"));
     if (!known) {
         throw ValueError("Unsupported format '" + options.format + "'; valid formats: " +
-                         (allow_obj ? "ply, obj" : "ply"));
+                         (allow_obj ? "ply, obj" : (allow_las ? "ply, las, laz" : "ply")));
     }
 
     options.save_colors = params.get_bool("save_colors");
@@ -97,6 +111,17 @@ ExportOptions resolve_export_options(const Params& params, bool allow_obj) {
     options.world_coordinates = params.get_bool("world_coordinates");
     options.save_texture = params.get_bool("save_texture");
     options.asset_id = params.get_int("asset_id");
+    if (allow_las) {
+        options.las_version = params.get_string("las_version");
+        options.compression = params.get_bool("compression");
+        options.save_classes = params.get_bool("save_classes");
+        options.crs_text = params.get_string("crs");
+        if (!options.las_version.empty() && options.las_version != "1.2" &&
+            options.las_version != "1.3" && options.las_version != "1.4") {
+            throw ValueError("las_version must be \"1.2\", \"1.3\" or \"1.4\", got '" +
+                             options.las_version + "'");
+        }
+    }
     return options;
 }
 
@@ -112,7 +137,7 @@ void declare_export_params(Params& params) {
     params.declare({"path", ParamType::String, std::string{},
                     "Destination file path for the exported geometry."});
     params.declare({"format", ParamType::String, std::string("ply"),
-                    "Output file format: 'ply' or (ExportModel only) 'obj'."});
+                    "Output file format: 'ply', (ExportModel only) 'obj', or (ExportPointCloud only) 'las' / 'laz'."});
     params.declare({"save_colors", ParamType::Bool, true,
                     "Write per-vertex / per-point RGB colours when present."});
     params.declare({"save_confidence", ParamType::Bool, true,
@@ -172,6 +197,39 @@ void strip_attributes(PointCloud& cloud, const ExportOptions& options) {
     }
 }
 
+/// LAS / LAZ output of a copy of the chunk's cloud. With world_coordinates the points
+/// are lifted through the chunk transform first, like the PLY writer does.
+void write_cloud_las(const std::string& path, PointCloud& cloud, const Chunk& chunk,
+                     const ExportOptions& options) {
+#if defined(ALPHASHAPE_USE_PROJ)
+    if (options.world_coordinates) {
+        const Eigen::Matrix4d& t = chunk.transform();
+        for (Eigen::Vector3d& p : cloud.points) {
+            p = t.topLeftCorner<3, 3>() * p + t.topRightCorner<3, 1>();
+        }
+    }
+    LasWriteOptions las;
+    las.version_minor = options.las_version.empty()
+                            ? 0
+                            : (options.las_version == "1.2" ? 2
+                                                            : (options.las_version == "1.3" ? 3 : 4));
+    las.compress = options.format == "laz" || options.compression;
+    las.save_classes = options.save_classes;
+    las.save_colours = options.save_colors;
+    las.crs = parse_crs_text(options.crs_text, "ExportPointCloud");
+    if (!las.crs.is_set() && options.world_coordinates && chunk.crs().is_set()) {
+        las.crs = static_cast<crs::CoordinateSystem>(chunk.crs());
+    }
+    write_las(path, cloud, las);
+#else
+    (void)path;
+    (void)cloud;
+    (void)chunk;
+    (void)options;
+    throw Error("LAS/LAZ export needs a build with PROJ (ALPHASHAPE_USE_PROJ=ON)");
+#endif
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -186,7 +244,7 @@ std::vector<Stage> ExportModelTask::stages() const {
 
 void ExportModelTask::apply(Document& document, Params& params, const Progress& progress) {
     progress.update("validate", 0.0);
-    const ExportOptions options = resolve_export_options(params, /*allow_obj=*/true);
+    const ExportOptions options = resolve_export_options(params, /*allow_obj=*/true, /*allow_las=*/false);
 
     const Chunk* chunk = document.active_chunk();
     if (chunk == nullptr) {
@@ -227,7 +285,20 @@ void ExportModelTask::apply(Document& document, Params& params, const Progress& 
 // ExportPointCloud
 // ---------------------------------------------------------------------------
 
-void ExportPointCloudTask::declare_params(Params& params) const { declare_export_params(params); }
+void ExportPointCloudTask::declare_params(Params& params) const {
+    declare_export_params(params);
+    // LAS / LAZ only; ignored by the PLY writer.
+    params.declare({"las_version", ParamType::String, std::string{},
+                    "LAS version: \"1.2\", \"1.3\" or \"1.4\". Empty picks 1.4 for a cloud with "
+                    "classes and no colours (so Car and Manmade survive), else 1.2."});
+    params.declare({"compression", ParamType::Bool, false,
+                    "Write LAZ even when format is 'las' (format 'laz' always compresses)."});
+    params.declare({"save_classes", ParamType::Bool, true,
+                    "Write the per-point classes into the LAS classification field."});
+    params.declare({"crs", ParamType::String, std::string{},
+                    "Coordinate system recorded in the LAS file (EPSG code, WKT or name). Empty "
+                    "uses the chunk's CRS when world_coordinates is set, else none."});
+}
 
 std::vector<Stage> ExportPointCloudTask::stages() const {
     return {Stage{"validate", 0}, Stage{"write", 0}};
@@ -235,7 +306,7 @@ std::vector<Stage> ExportPointCloudTask::stages() const {
 
 void ExportPointCloudTask::apply(Document& document, Params& params, const Progress& progress) {
     progress.update("validate", 0.0);
-    const ExportOptions options = resolve_export_options(params, /*allow_obj=*/false);
+    const ExportOptions options = resolve_export_options(params, /*allow_obj=*/false, /*allow_las=*/true);
 
     const Chunk* chunk = document.active_chunk();
     if (chunk == nullptr) {
@@ -253,7 +324,11 @@ void ExportPointCloudTask::apply(Document& document, Params& params, const Progr
     progress.update("validate", 1.0);
 
     progress.update("write", 0.0);
-    write_ply(options.path, cloud, export_transform(*chunk, options));
+    if (options.format == "las" || options.format == "laz") {
+        write_cloud_las(options.path, cloud, *chunk, options);
+    } else {
+        write_ply(options.path, cloud, export_transform(*chunk, options));
+    }
     progress.update("write", 1.0);
 
     if (Log::enabled(LogLevel::Info)) {
