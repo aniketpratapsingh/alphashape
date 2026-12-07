@@ -91,6 +91,9 @@ add_library(alphashape_algorithms STATIC
     point_cloud/filter_tiepoints_task.cpp
     point_cloud/sampling.cpp
     point_cloud/filter_task.cpp
+    point_cloud/merge.cpp
+    point_cloud/merge_task.cpp
+    point_cloud/build_tie_points_task.cpp
     point_cloud/select_task.cpp
     sfm/update_transform_task.cpp
     sfm/georeference.cpp
@@ -118,6 +121,9 @@ add_library(alphashape_algorithms STATIC
     mesh/decimate_task.cpp
     mesh/transfer.cpp
     mesh/import_model_task.cpp
+    mesh/close_holes.cpp
+    mesh/topology.cpp
+    mesh/repair_tasks.cpp
     point_cloud/calculate_normals_task.cpp
     point_cloud/classify_points_task.cpp
     point_cloud/classify_overlap_task.cpp
