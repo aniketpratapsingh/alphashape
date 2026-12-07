@@ -107,17 +107,18 @@ template <class Emit>
 void split_along(const Polygon& poly, int axis, const std::vector<double>& edges,
                  double overlap, Emit&& emit) {
     const int cells = static_cast<int>(edges.size()) - 1;
+    const auto edge = [&edges](int k) { return edges[static_cast<std::size_t>(k)]; };
     double lo = 0.0;
     double hi = 0.0;
     axis_range(poly, axis, lo, hi);
     if (overlap > 0.0) {
         for (int i = 0; i < cells; ++i) {
-            if (edges[i + 1] + overlap < lo || edges[i] - overlap > hi) {
+            if (edge(i + 1) + overlap < lo || edge(i) - overlap > hi) {
                 continue;
             }
-            Polygon piece = clip_half(poly, axis, edges[i] - overlap, true);
+            Polygon piece = clip_half(poly, axis, edge(i) - overlap, true);
             if (piece.size() >= 3) {
-                piece = clip_half(piece, axis, edges[i + 1] + overlap, false);
+                piece = clip_half(piece, axis, edge(i + 1) + overlap, false);
             }
             emit(i, piece);
         }
@@ -126,17 +127,17 @@ void split_along(const Polygon& poly, int axis, const std::vector<double>& edges
     // First cell: the last line at or below `lo`; last cell: the last line
     // strictly below `hi` (a polygon that only touches a line stays on one side).
     int first = 0;
-    while (first + 1 < cells && edges[first + 1] <= lo) {
+    while (first + 1 < cells && edge(first + 1) <= lo) {
         ++first;
     }
     int last = first;
-    while (last + 1 < cells && edges[last + 1] < hi) {
+    while (last + 1 < cells && edge(last + 1) < hi) {
         ++last;
     }
     Polygon rest = poly;
     for (int i = first; i < last; ++i) {
-        const Polygon below = clip_half(rest, axis, edges[i + 1], false);
-        rest = clip_half(rest, axis, edges[i + 1], true);
+        const Polygon below = clip_half(rest, axis, edge(i + 1), false);
+        rest = clip_half(rest, axis, edge(i + 1), true);
         emit(i, below);
         if (rest.size() < 3) {
             return;
