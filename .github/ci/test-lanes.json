@@ -21,6 +21,7 @@
     { "name": "render-perf", "tests": ["Render.CloudPerfTwoMillionPoints"] },
     { "name": "point-normals-perf", "tests": ["PointNormals.PerfThreeHundredThousand"] },
     { "name": "point-cloud-sampling-perf", "tests": ["Sampling.PerfFiveMillionPoints"] },
+    { "name": "ground-perf", "tests": ["Ground.PerfAxelssonOneMillionPoints"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
 }
