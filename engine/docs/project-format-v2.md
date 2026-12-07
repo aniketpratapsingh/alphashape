@@ -117,7 +117,7 @@ an element that appears in more than one context lists every parent.
 | `dense_clouds` | `chunk` | Only when point clouds exist. |
 | `dense_cloud` | `dense_clouds` | One point cloud. |
 
-| `models` | `chunk` | Only when models exist. |
+| `models` | `chunk` | Only when models or model groups exist. |
 | `model` | `models` | One mesh. |
 | `texture` | `model` | Texture page list. |
 | `page` | `texture` | One texture page. |
