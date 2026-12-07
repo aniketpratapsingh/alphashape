@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <utility>
 
+#include <Eigen/LU>
+
 #include "base/utils/error.hpp"
 #include "model/mesh/mesh_ops.hpp"
 

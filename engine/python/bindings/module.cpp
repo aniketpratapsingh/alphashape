@@ -4268,12 +4268,12 @@ void alphashape_python_bind_module(py::module_& m) {
                     throw alphashape::ValueError(
                         "transformVertices needs exactly one of matrix or transform");
                 }
-                const Eigen::Matrix4d m =
+                const Eigen::Matrix4d affine =
                     matrix.is_none() ? alphashape::named_model_transform(
                                            chunk, py::cast<std::string>(transform))
                                      : matrix4_from_python(matrix);
                 execute_on_chunk(self,
-                                 alphashape::make_transform_model_vertices_command(chunk, m));
+                                 alphashape::make_transform_model_vertices_command(chunk, affine));
             },
             py::arg("matrix") = py::none(), py::arg("transform") = py::none(),
             "Apply a 4x4 affine matrix (rows, or 16 numbers) to the model vertices, or "
