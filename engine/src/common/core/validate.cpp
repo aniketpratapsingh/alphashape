@@ -83,6 +83,7 @@ std::vector<std::string> Chunk::validate() const {
     // -- ids: sorted, unique, below next_id --------------------------------
     check_sorted_unique(markers_, next_id_, "markers", out);
     check_sorted_unique(marker_groups_, next_id_, "marker_groups", out);
+    check_sorted_unique(model_groups_, next_id_, "model_groups", out);
     check_sorted_unique(scalebars_, next_id_, "scalebars", out);
     check_sorted_unique(camera_groups_, next_id_, "camera_groups", out);
     check_sorted_unique(components_, next_id_, "components", out);
@@ -163,6 +164,15 @@ std::vector<std::string> Chunk::validate() const {
     }
     for (const auto& group : marker_groups_) {
         check_group_members(group.members, marker_ids, "marker_group", group.id, out);
+    }
+    {
+        std::set<std::int32_t> model_ids;
+        for (const auto& model : models_) {
+            model_ids.insert(model.id);
+        }
+        for (const auto& group : model_groups_) {
+            check_group_members(group.members, model_ids, "model_group", group.id, out);
+        }
     }
     for (const auto& group : shapes_.groups) {
         check_group_members(group.members, shape_ids, "shape_group", group.id, out);

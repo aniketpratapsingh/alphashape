@@ -28,6 +28,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/mesh/block_model.hpp"
 #include "common/algorithm/mesh/height_field.hpp"
 #include "common/algorithm/mesh/poisson.hpp"
 #include "common/algorithm/mesh/tgv_functional.hpp"
@@ -680,6 +681,37 @@ void BuildModelTask::declare_params(Params& params) const {
     volume_resolution.maximum = kVolumeResolutionMax;
     params.declare(volume_resolution);
 
+    params.declare({"split_in_blocks", ParamType::Bool, false,
+                    "Cut the surface into a grid of block models in the XY plane. Each "
+                    "block is its own model asset, all collected in one model group."});
+    ParamSpec blocks_width{"blocks_width", ParamType::Int, std::int64_t{0},
+                           "Blocks along X; 0 derives the count from block_size."};
+    blocks_width.minimum = std::int64_t{0};
+    params.declare(blocks_width);
+    ParamSpec blocks_height{"blocks_height", ParamType::Int, std::int64_t{0},
+                            "Blocks along Y; 0 derives the count from block_size."};
+    blocks_height.minimum = std::int64_t{0};
+    params.declare(blocks_height);
+    ParamSpec block_size{"block_size", ParamType::Float, 100.0,
+                         "Target block edge in chunk units for an axis whose block count is 0."};
+    block_size.minimum = 0.0;
+    params.declare(block_size);
+    ParamSpec block_overlap{"block_overlap", ParamType::Float, 0.0,
+                            "Extra geometry kept beyond each block's cell. 0 makes an exact "
+                            "partition whose neighbours share their boundary vertices."};
+    block_overlap.minimum = 0.0;
+    params.declare(block_overlap);
+    params.declare({"clip_to_boundary", ParamType::Bool, false,
+                    "Clip the model to the chunk's boundary shapes (accepted; has no effect "
+                    "while the chunk has none)."});
+    ParamSpec trimming_softness{
+        "trimming_softness", ParamType::Float, 0.0,
+        "0 to 1. Relaxes the open edge of the surface (vertices on its boundary move toward "
+        "their neighbours' midpoint), removing a stair-stepped trim edge. 0 changes nothing."};
+    trimming_softness.minimum = 0.0;
+    trimming_softness.maximum = 1.0;
+    params.declare(trimming_softness);
+
     params.declare({"label", ParamType::String, std::string{},
                     "Label for the new model asset. Empty selects \"Model <n>\". Each run "
                     "creates a new asset; the previous model keeps its own textures."});
@@ -891,6 +923,13 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         progress.update("extract_surface", 1.0);
     }
 
+    // -- soften the trim edge (opt-in; 0 leaves the mesh untouched) ---------
+    const double trimming_softness = params.get_float("trimming_softness");
+    if (!(trimming_softness >= 0.0 && trimming_softness <= 1.0)) {
+        throw ValueError("BuildModel: trimming_softness must be between 0 and 1");
+    }
+    meshing::soften_trim_boundary(mesh, trimming_softness);
+
     // -- colour + confidence -------------------------------------------------
     progress.update("finalize", 0.0);
     const bool has_depth_maps = !source_chunk.depth_maps().empty();
@@ -906,6 +945,25 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
     }
     if (!resolved.vertex_confidence) {
         mesh.confidence.clear();
+    }
+
+    if (params.get_bool("split_in_blocks") && !mesh.faces.empty()) {
+        meshing::BlockGridOptions grid;
+        grid.blocks_width = static_cast<int>(params.get_int("blocks_width"));
+        grid.blocks_height = static_cast<int>(params.get_int("blocks_height"));
+        grid.block_size = params.get_float("block_size");
+        grid.overlap = params.get_float("block_overlap");
+        const std::size_t total_faces = mesh.faces.size();
+        meshing::BlockSplit split = meshing::split_mesh_into_blocks(mesh, grid);
+        const std::size_t block_count = split.blocks.size();
+        const std::vector<std::int32_t> ids =
+            meshing::install_block_model(*chunk, std::move(split), params.get_string("label"));
+        progress.update("finalize", 1.0);
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildModel: " << total_faces << " faces cut into "
+                                << block_count << " blocks (" << ids.size() << " assets)";
+        }
+        return;
     }
 
     const std::size_t vertex_count = mesh.vertices.size();

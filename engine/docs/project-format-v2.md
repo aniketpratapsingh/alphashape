@@ -96,7 +96,7 @@ an element that appears in more than one context lists every parent.
 | `film_transform` | `camera` | Film millimetres to scan pixels. |
 
 | `camera_groups` | `chunk` | Only when at least one group exists. |
-| `group` | `camera_groups`, `marker_groups`, `shape_groups` | Group membership. |
+| `group` | `camera_groups`, `marker_groups`, `shape_groups`, `models` | Group membership; a model group is a `group` child of `models`, after the `model` elements. |
 | `frames` | `chunk` | Source images; only when frames exist. |
 | `frame` | `frames` | One source image; the sidecar holds the same records. |
 | `markers` | `chunk` | Only when markers or marker groups exist. |
@@ -117,7 +117,7 @@ an element that appears in more than one context lists every parent.
 | `dense_clouds` | `chunk` | Only when point clouds exist. |
 | `dense_cloud` | `dense_clouds` | One point cloud. |
 
-| `models` | `chunk` | Only when models exist. |
+| `models` | `chunk` | Only when models or model groups exist. |
 | `model` | `models` | One mesh. |
 | `texture` | `model` | Texture page list. |
 | `page` | `texture` | One texture page. |

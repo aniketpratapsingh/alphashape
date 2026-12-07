@@ -116,6 +116,7 @@ add_library(alphashape_algorithms STATIC
     mesh/poisson_gpu.cpp
     mesh/build_model_task.cpp
     mesh/height_field.cpp
+    mesh/block_model.cpp
     mesh/volumetric_masks.cpp
     mesh/export_tasks.cpp
     mesh/render_images_task.cpp
@@ -128,6 +129,10 @@ add_library(alphashape_algorithms STATIC
     mesh/topology.cpp
     mesh/repair_tasks.cpp
     point_cloud/calculate_normals_task.cpp
+    point_cloud/clean_task.cpp
+    point_cloud/smooth_cloud_task.cpp
+    point_cloud/colorize.cpp
+    point_cloud/colorize_task.cpp
     point_cloud/classify_points_task.cpp
     point_cloud/classify_overlap_task.cpp
     texture/face_views.cpp

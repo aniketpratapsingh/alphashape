@@ -21,6 +21,8 @@
     { "name": "import-model-perf", "tests": ["ImportModel.ReadsLargeObjStreaming"] },
     { "name": "mesh-smoothing-perf", "tests": ["Smooth.PerfHalfMillionFaces", "DecimateTask.PerfToHundredThousand"] },
     { "name": "tgv-functional-perf", "tests": ["BuildModelTgv.Perf128Cubed"] },
+    { "name": "point-cleaning-perf", "tests": ["PointSmooth.PerfOneMillionPoints", "PointCompact.UndoRestoresOneMillionPoints"] },
+    { "name": "colorize-perf", "tests": ["ColorizePointCloud.PerfMillionPoints"] },
     { "name": "volumetric-masks-perf", "tests": ["VolumetricMasks.PerfOneTwentyEightCubedTwentyFourMasks"] },
     { "name": "mesh-repair-perf", "tests": ["MeshRepair.PerfMillionFaces"] },
     { "name": "las-perf", "tests": ["Las.PerfOneMillionPoints", "Laz.RoundTripSynthetic"] },
@@ -30,7 +32,7 @@
     { "name": "point-cloud-sampling-perf", "tests": ["Sampling.PerfFiveMillionPoints"] },
     { "name": "cloud-merge", "tests": ["Merge.PerfTwoFiveMillion", "BuildCloudFromCameras.ProducesPoints"] },
     { "name": "ground-perf", "tests": ["Ground.PerfAxelssonOneMillionPoints"] },
-    { "name": "height-field-perf", "tests": ["BuildModelHeightField.PerfLargeGrid"] },
+    { "name": "height-field-perf", "tests": ["BuildModelHeightField.PerfLargeGrid", "BlockModel.PerfFourBlocks"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
 }
