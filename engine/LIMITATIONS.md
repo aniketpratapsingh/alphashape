@@ -1798,3 +1798,32 @@ close-out (WP-12.12). The engine guide is
   visibility with a coarse per-camera depth buffer of the cloud itself, not a
   full Labatut-style visibility graph, so thin occluders between cameras may be
   missed.
+
+## M18 — point clouds and models
+
+- **Point-cloud sidecar revision APC2.** A point cloud that carries classes, a
+  selection or per-point source cameras is stored as `APC2`; a cloud with none of
+  those is still written as `APC1`, byte for byte as before, so existing
+  projects re-save unchanged. An `APC2` project cannot be opened by an engine
+  that predates it (its reader refuses the unknown magic); both revisions are
+  read.
+- **`ClassifyPoints` accuracy is bounded by the feature set and model.** Classes
+  with few training examples (wire classes, bridge deck) are weak.
+- **Graph-cuts meshing is capped by a point count.** `BuildModel` with
+  `algorithm="graph_cuts"` subsamples larger clouds to `graph_cuts_max_points`.
+- **A height field is single-valued.** `surface_type="height_field"` cannot
+  represent overhangs; the build refuses a scene whose height spread exceeds
+  `max_height_spread`.
+- **Block-model trimming is geometric.** Cracks at block boundaries are
+  prevented by trimming against the shared boundary, not by stitching the
+  generated triangles exactly.
+- **LAS attributes beyond classes, colour and confidence** (intensity, returns,
+  scan angle) are read and kept but not exposed in the Python views.
+- **The point-cloud view builds Python lists.** `Chunk.point_cloud` now also
+  returns `selected`, `selected_count` and `statistics`; for very large clouds
+  read the counts and statistics from a single call rather than repeatedly.
+- **Model selections are not stored on the model.** `cropSelection`,
+  `removeSelection` and `invertSelection` take the selection as an argument; the
+  model view has no `selected` list (point clouds do).
+- **`refineModel` is not available yet.** The Python shortcut is added together
+  with the task.

@@ -47,6 +47,7 @@
 #include "common/algorithm/calibration/calibration_io.hpp"
 #include "common/algorithm/ml/model_manager.hpp"
 #include "common/algorithm/point_cloud/point_classification.hpp"
+#include "common/algorithm/point_cloud/statistics.hpp"
 #include "common/algorithm/sfm/tiepoint_ops.hpp"
 #include "common/algorithm/markers/marker_sheet.hpp"
 #include "common/algorithm/reference/convert_reference.hpp"
@@ -3983,6 +3984,36 @@ void alphashape_python_bind_module(py::module_& m) {
             out[py::str("classes")] = cloud.classes.empty()
                                           ? py::object(py::none())
                                           : py::object(std::move(classes));
+            // Per-point selection flags (None when nothing was ever selected),
+            // the selected count and the summary statistics.
+            std::size_t selected_total = 0;
+            py::list selected;
+            for (std::uint8_t flag : cloud.selected) {
+                selected.append(py::bool_(flag != 0));
+                selected_total += flag != 0 ? 1U : 0U;
+            }
+            out[py::str("selected")] = cloud.selected.empty()
+                                           ? py::object(py::none())
+                                           : py::object(std::move(selected));
+            out[py::str("selected_count")] = py::int_(selected_total);
+            const alphashape::cloud::Statistics stats =
+                alphashape::cloud::compute_statistics(cloud);
+            py::dict stat_out;
+            stat_out[py::str("count")] = py::int_(stats.count);
+            stat_out[py::str("min")] =
+                py::make_tuple(stats.min.x(), stats.min.y(), stats.min.z());
+            stat_out[py::str("max")] =
+                py::make_tuple(stats.max.x(), stats.max.y(), stats.max.z());
+            stat_out[py::str("centroid")] =
+                py::make_tuple(stats.centroid.x(), stats.centroid.y(), stats.centroid.z());
+            py::list per_class;
+            for (const std::size_t count : stats.per_class) {
+                per_class.append(py::int_(count));
+            }
+            stat_out[py::str("per_class")] = std::move(per_class);
+            stat_out[py::str("mean_confidence")] =
+                py::float_(static_cast<double>(stats.mean_confidence));
+            out[py::str("statistics")] = std::move(stat_out);
             out[py::str("point_count")] = py::int_(n);
             return out;
         })
@@ -4037,6 +4068,15 @@ void alphashape_python_bind_module(py::module_& m) {
                                            : py::object(std::move(uv_faces));
             out[py::str("vertex_count")] = py::int_(mesh.vertices.size());
             out[py::str("face_count")] = py::int_(mesh.faces.size());
+            const alphashape::MeshStatistics mesh_stats =
+                alphashape::compute_mesh_statistics(mesh);
+            py::dict stat_out;
+            stat_out[py::str("area")] = py::float_(mesh_stats.area);
+            stat_out[py::str("volume")] = py::float_(mesh_stats.volume);
+            stat_out[py::str("is_closed")] = py::bool_(mesh_stats.is_closed);
+            stat_out[py::str("boundary_edges")] = py::int_(mesh_stats.boundary_edges);
+            stat_out[py::str("components")] = py::int_(mesh_stats.components);
+            out[py::str("statistics")] = std::move(stat_out);
             return out;
         })
         // The baked texture page (milestone 8, BuildTexture), or None. Page 0
@@ -4730,6 +4770,20 @@ void alphashape_python_bind_module(py::module_& m) {
                 kwargs.attr("pop")(py::str("progress"));
             }
             run_chunk_task(self, "CompactPointCloud", std::move(kwargs));
+        })
+        // Metashape name for compactPointCloud.
+        .def("compactPoints", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "CompactPointCloud", std::move(kwargs));
+        })
+        // Mesh the active point cloud or depth maps (the BuildModel task).
+        .def("buildModel", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "BuildModel", std::move(kwargs));
         })
         // Put back the points the last compactPointCloud removed (undoable edit behind the task).
         .def("restorePoints", [](py::object self, py::kwargs kwargs) {
