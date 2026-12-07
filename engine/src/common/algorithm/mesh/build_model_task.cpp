@@ -29,6 +29,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/mesh/block_model.hpp"
+#include "common/algorithm/mesh/graph_cuts_source.hpp"
 #include "common/algorithm/mesh/height_field.hpp"
 #include "common/algorithm/mesh/poisson.hpp"
 #include "common/algorithm/mesh/tgv_functional.hpp"
@@ -220,6 +221,8 @@ struct ResolvedOptions {
     /// quadratic-data functional solver on the fused median field.
     bool alternative_functional = false;
     meshing::FunctionalOptions functional;
+    bool graph_cuts = false;  ///< algorithm "graph_cuts" (opt-in)
+    meshing::GraphCutsOptions graph_cuts_options;
     bool volumetric_masks = false;
     std::int64_t mask_carve_dilation = 0;
     std::int64_t min_carve_votes = 2;
@@ -406,15 +409,9 @@ const std::vector<std::uint8_t>* resolve_mask(const meshing::VolumeResult& volum
 
 /// Extract the surface, drop small components, decimate to the face target and
 /// compact the vertex arrays. Returns the cleaned mesh.
-Mesh extract_and_clean(const meshing::VolumeResult& volume, const ResolvedOptions& resolved) {
-    std::vector<std::uint8_t> scratch;
-    const std::vector<std::uint8_t>* mask = resolve_mask(volume, resolved.interpolation, scratch);
-
-    Mesh mesh = extract_isosurface(volume.field, volume.iso, mask);
-    if (mesh.empty()) {
-        throw ValueError("BuildModel: the reconstruction volume produced no surface; "
-                         "try a larger volume_resolution or a different source_data");
-    }
+/// Drop small components, decimate to the face target and compact the vertex
+/// arrays of an extracted surface (shared by every meshing algorithm).
+void clean_extracted(Mesh& mesh, const ResolvedOptions& resolved) {
     remove_small_components(mesh, kRemoveSmallFraction);
 
     const std::size_t extracted_faces = mesh.faces.size();
@@ -437,6 +434,18 @@ Mesh extract_and_clean(const meshing::VolumeResult& volume, const ResolvedOption
         decimate_quadric(mesh, options);
     }
     remove_unreferenced_vertices(mesh);
+}
+
+Mesh extract_and_clean(const meshing::VolumeResult& volume, const ResolvedOptions& resolved) {
+    std::vector<std::uint8_t> scratch;
+    const std::vector<std::uint8_t>* mask = resolve_mask(volume, resolved.interpolation, scratch);
+
+    Mesh mesh = extract_isosurface(volume.field, volume.iso, mask);
+    if (mesh.empty()) {
+        throw ValueError("BuildModel: the reconstruction volume produced no surface; "
+                         "try a larger volume_resolution or a different source_data");
+    }
+    clean_extracted(mesh, resolved);
     return mesh;
 }
 
@@ -606,6 +615,34 @@ void BuildModelTask::declare_params(Params& params) const {
         "spacing."};
     height_field_resolution.minimum = 0.0;
     params.declare(height_field_resolution);
+
+    ParamSpec algorithm{"algorithm", ParamType::String, std::string("auto"),
+                        "Meshing algorithm: \"auto\" (depth maps: TV-L1 fusion; point cloud and "
+                        "tie points: screened Poisson), \"poisson\" (point_cloud or "
+                        "tie_points), \"tvg\" (depth_maps) or \"graph_cuts\" (Delaunay "
+                        "tetrahedralisation labelled by a visibility min-cut; needs a "
+                        "point_cloud or tie_points source with normals)."};
+    algorithm.choices = {"auto", "poisson", "tvg", "graph_cuts"};
+    params.declare(algorithm);
+
+    ParamSpec graph_cuts_max_points{
+        "graph_cuts_max_points", ParamType::Int, std::int64_t{2000000},
+        "Graph cuts: more points than this are subsampled uniformly."};
+    graph_cuts_max_points.minimum = 4;
+    params.declare(graph_cuts_max_points);
+
+    ParamSpec graph_cuts_smoothness{
+        "graph_cuts_smoothness", ParamType::Float, 0.05,
+        "Graph cuts: per-facet surface-area cost, in units of one visibility ray."};
+    graph_cuts_smoothness.minimum = 0.0;
+    params.declare(graph_cuts_smoothness);
+
+    ParamSpec graph_cuts_weak_support{
+        "graph_cuts_weak_support", ParamType::Float, 0.05,
+        "Graph cuts: inside prior of cells no ray crossed (keeps weakly supported "
+        "surfaces), in units of one visibility ray."};
+    graph_cuts_weak_support.minimum = 0.0;
+    params.declare(graph_cuts_weak_support);
 
     ParamSpec max_height_spread{
         "max_height_spread", ParamType::Float, 0.5,
@@ -809,6 +846,44 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         if (!(r.max_height_spread > 0.0) || !std::isfinite(r.max_height_spread)) {
             throw ValueError("BuildModel: max_height_spread must be positive");
         }
+        const std::string algorithm = params.get_string("algorithm");
+        if (algorithm != "auto" && algorithm != "poisson" && algorithm != "tvg" &&
+            algorithm != "graph_cuts") {
+            throw ValueError("BuildModel: algorithm must be one of \"auto\", \"poisson\", "
+                             "\"tvg\", \"graph_cuts\" (got \"" +
+                             algorithm + "\")");
+        }
+        if (algorithm == "poisson" && r.source == SourceData::DepthMaps) {
+            throw ValueError("BuildModel: algorithm \"poisson\" needs source_data "
+                             "\"point_cloud\" or \"tie_points\" (depth_maps use \"tvg\")");
+        }
+        if (algorithm == "tvg" && r.source != SourceData::DepthMaps) {
+            throw ValueError("BuildModel: algorithm \"tvg\" needs source_data \"depth_maps\" "
+                             "(point_cloud and tie_points use \"poisson\" or \"graph_cuts\")");
+        }
+        r.graph_cuts = algorithm == "graph_cuts";
+        if (r.graph_cuts) {
+            if (r.height_field) {
+                throw ValueError("BuildModel: algorithm \"graph_cuts\" cannot build a height "
+                                 "field; use surface_type \"arbitrary\"");
+            }
+            if (r.source == SourceData::DepthMaps) {
+                throw ValueError("BuildModel: algorithm \"graph_cuts\" needs source_data "
+                                 "\"point_cloud\" or \"tie_points\"");
+            }
+            const std::int64_t max_points = params.get_int("graph_cuts_max_points");
+            if (max_points < 4) {
+                throw ValueError("BuildModel: graph_cuts_max_points must be at least 4");
+            }
+            r.graph_cuts_options.max_points = static_cast<std::size_t>(max_points);
+            r.graph_cuts_options.smoothness = params.get_float("graph_cuts_smoothness");
+            r.graph_cuts_options.weak_support = params.get_float("graph_cuts_weak_support");
+            if (!(r.graph_cuts_options.smoothness >= 0.0) ||
+                !(r.graph_cuts_options.weak_support >= 0.0)) {
+                throw ValueError("BuildModel: graph_cuts_smoothness and graph_cuts_weak_support "
+                                 "must not be negative");
+            }
+        }
         r.volumetric_masks = params.get_bool("volumetric_masks");
         r.mask_carve_dilation = params.get_int("mask_carve_dilation");
         r.min_carve_votes = params.get_int("min_carve_votes");
@@ -894,6 +969,24 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         extracted_faces = mesh.faces.size();
         progress.update("build_volume", 1.0);
         progress.update("extract_surface", 0.0);
+        progress.update("extract_surface", 1.0);
+    } else if (resolved.graph_cuts) {
+        progress.update("initialize", 1.0);
+        progress.update("build_volume", 0.0);
+        PointCloud tie_cloud;
+        const PointCloud* cloud = &source_chunk.point_cloud();
+        if (resolved.source == SourceData::TiePoints) {
+            tie_cloud = tie_point_cloud(source_chunk);
+            cloud = &tie_cloud;
+        }
+        const meshing::GraphCutsInput gc_input =
+            meshing::graph_cuts_input_from_cloud(source_chunk, *cloud);
+        meshing::GraphCutsResult gc = meshing::graph_cuts_mesh(gc_input, resolved.graph_cuts_options);
+        mesh = std::move(gc.mesh);
+        progress.update("build_volume", 1.0);
+        progress.update("extract_surface", 0.0);
+        extracted_faces = mesh.faces.size();
+        clean_extracted(mesh, resolved);
         progress.update("extract_surface", 1.0);
     } else {
         // -- bounding box: per-axis percentile of the source points ----------
