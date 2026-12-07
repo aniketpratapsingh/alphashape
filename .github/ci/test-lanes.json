@@ -29,6 +29,7 @@
     { "name": "cloud-merge", "tests": ["Merge.PerfTwoFiveMillion", "BuildCloudFromCameras.ProducesPoints"] },
     { "name": "ground-perf", "tests": ["Ground.PerfAxelssonOneMillionPoints"] },
     { "name": "height-field-perf", "tests": ["BuildModelHeightField.PerfLargeGrid"] },
+    { "name": "graph-cuts-perf", "tests": ["GraphCuts.PerfTwoHundredThousandPoints"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
 }

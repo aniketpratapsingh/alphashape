@@ -14,8 +14,10 @@ add_library(alphashape_base STATIC
     io/pdf.cpp
     algorithm/predicates.cpp
     algorithm/delaunay2d.cpp
+    algorithm/delaunay3d.cpp
     algorithm/voxel_grid.cpp
     algorithm/kdtree.cpp
+    algorithm/maxflow.cpp
 )
 
 target_include_directories(alphashape_base PUBLIC ${ALPHASHAPE_INCLUDE_DIR})

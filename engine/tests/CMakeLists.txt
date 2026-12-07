@@ -93,6 +93,7 @@ add_executable(alphashape_tests
     test_cloud_merge.cpp
     test_build_model.cpp
     test_build_model_heightfield.cpp
+    test_graph_cuts.cpp
     test_export.cpp
     test_obj.cpp
     test_uv_charts.cpp

@@ -348,6 +348,10 @@ def _prepared_document(task):
                     # overhang guard.
                     doc.run_task("BuildModel", surface_type="height_field",
                                  source_data="point_cloud", max_height_spread=1e9)
+                    # The graph-cuts path (opt-in): a small point budget keeps the
+                    # Delaunay tetrahedralisation and the min-cut quick.
+                    doc.run_task("BuildModel", algorithm="graph_cuts",
+                                 source_data="point_cloud", graph_cuts_max_points=4000)
             if task in ("SmoothModel", "DecimateModel", "CleanModel", "CloseHoles",
                         "FixTopology"):
                 doc.run_task(task)
