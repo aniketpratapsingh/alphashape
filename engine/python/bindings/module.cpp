@@ -53,6 +53,7 @@
 #include "common/algorithm/reference/reference_table.hpp"
 #include "common/algorithm/photos/camera_groups.hpp"
 #include "common/commands/command.hpp"
+#include "common/commands/mesh_commands.hpp"
 #include "common/commands/model_commands.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
@@ -1067,6 +1068,45 @@ alphashape::point_classification::Selection point_selection_from_python(py::hand
         selection[static_cast<std::size_t>(index)] = 1;
     }
     return selection;
+}
+
+/// A mesh selection from Python: a bool mask or a list of int indices, one entry
+/// per face (selection_type "face") or per vertex ("vertex") of the active model.
+/// Unlike a point selection, None is not "everything": it is an error.
+std::vector<std::uint8_t> mesh_selection_from_python(py::handle selection,
+                                                     const alphashape::Mesh& mesh,
+                                                     alphashape::SelectionType type) {
+    if (selection.is_none()) {
+        throw alphashape::ValueError("selection is required (a bool mask or a list of indices)");
+    }
+    const std::size_t count =
+        type == alphashape::SelectionType::Face ? mesh.faces.size() : mesh.vertices.size();
+    return point_selection_from_python(selection, count);
+}
+
+/// A 4x4 matrix from Python: four rows of four numbers, or 16 numbers in row order.
+Eigen::Matrix4d matrix4_from_python(py::handle value) {
+    std::vector<double> numbers;
+    for (py::handle item : value) {
+        if (py::isinstance<py::sequence>(item) && !py::isinstance<py::str>(item)) {
+            for (py::handle entry : item) {
+                numbers.push_back(py::cast<double>(entry));
+            }
+        } else {
+            numbers.push_back(py::cast<double>(item));
+        }
+    }
+    if (numbers.size() != 16) {
+        throw alphashape::ValueError("matrix must hold 16 numbers (4x4), got " +
+                                     std::to_string(numbers.size()));
+    }
+    Eigen::Matrix4d matrix;
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) {
+            matrix(r, c) = numbers[static_cast<std::size_t>(4 * r + c)];
+        }
+    }
+    return matrix;
 }
 
 /// Resolve a marker argument: an int id or an exact label. Throws ValueError
@@ -4169,6 +4209,76 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "DecimateModel", std::move(kwargs));
         })
+        // Model selection edits (undoable single-command edits of the active model).
+        // A selection is a bool mask or a list of indices, per face (default) or per
+        // vertex; for a vertex selection mode "any"/"all" picks the faces it covers.
+        .def(
+            "cropSelection",
+            [](py::object self, py::object selection, const std::string& selection_type,
+               const std::string& mode) {
+                const alphashape::Chunk& chunk = self.cast<const alphashape::Chunk&>();
+                const alphashape::SelectionType type =
+                    alphashape::parse_selection_type(selection_type);
+                const std::vector<std::uint8_t> flags =
+                    mesh_selection_from_python(selection, chunk.model(), type);
+                execute_on_chunk(self, alphashape::make_crop_model_selection_command(
+                                           chunk, flags, type,
+                                           alphashape::parse_selection_mode(mode)));
+            },
+            py::arg("selection"), py::arg("selection_type") = "face", py::arg("mode") = "any",
+            "Keep only the selected model faces; vertices and texture coordinates "
+            "nothing references any more are dropped.")
+        .def(
+            "removeSelection",
+            [](py::object self, py::object selection, const std::string& selection_type,
+               const std::string& mode) {
+                const alphashape::Chunk& chunk = self.cast<const alphashape::Chunk&>();
+                const alphashape::SelectionType type =
+                    alphashape::parse_selection_type(selection_type);
+                const std::vector<std::uint8_t> flags =
+                    mesh_selection_from_python(selection, chunk.model(), type);
+                execute_on_chunk(self, alphashape::make_remove_model_selection_command(
+                                           chunk, flags, type,
+                                           alphashape::parse_selection_mode(mode)));
+            },
+            py::arg("selection"), py::arg("selection_type") = "face", py::arg("mode") = "any",
+            "Remove the selected model faces and the vertices only they used.")
+        .def(
+            "invertSelection",
+            [](const alphashape::Chunk& chunk, py::object selection,
+               const std::string& selection_type) {
+                const alphashape::SelectionType type =
+                    alphashape::parse_selection_type(selection_type);
+                const std::vector<std::uint8_t> flags =
+                    alphashape::invert_selection(mesh_selection_from_python(
+                        selection, chunk.model(), type));
+                py::list out;
+                for (const std::uint8_t flag : flags) {
+                    out.append(py::bool_(flag != 0));
+                }
+                return out;
+            },
+            py::arg("selection"), py::arg("selection_type") = "face",
+            "The complement of a model selection, as a list of bool.")
+        .def(
+            "transformVertices",
+            [](py::object self, py::object matrix, py::object transform) {
+                const alphashape::Chunk& chunk = self.cast<const alphashape::Chunk&>();
+                if (matrix.is_none() == transform.is_none()) {
+                    throw alphashape::ValueError(
+                        "transformVertices needs exactly one of matrix or transform");
+                }
+                const Eigen::Matrix4d m =
+                    matrix.is_none() ? alphashape::named_model_transform(
+                                           chunk, py::cast<std::string>(transform))
+                                     : matrix4_from_python(matrix);
+                execute_on_chunk(self,
+                                 alphashape::make_transform_model_vertices_command(chunk, m));
+            },
+            py::arg("matrix") = py::none(), py::arg("transform") = py::none(),
+            "Apply a 4x4 affine matrix (rows, or 16 numbers) to the model vertices, or "
+            "transform=\"chunk\" / \"chunk_inverse\" to apply the chunk transform or "
+            "its inverse.")
         // Point normals: the task estimates and orients them (undoable command).
         .def("calculatePointNormals", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {
