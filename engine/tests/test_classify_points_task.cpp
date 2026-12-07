@@ -356,11 +356,13 @@ TEST(ClassifyOverlap, SourceCameraAndCameraSubset) {
     std::vector<std::uint8_t> strip;
     PointCloud cloud = make_stereo_plane(strip);
     // Each point credits the camera on its side; the other camera still has to see it.
-    for (const Eigen::Vector3d& p : cloud.points) {
-        cloud.source_camera.push_back(p.x() < 0.5 * kBaseline ? 0 : 1);
-    }
     CloudScene scene(std::move(cloud));
     add_stereo_cameras(*scene.chunk);
+    // Camera ids come from the chunk's shared allocator, so read them back.
+    PointCloud& stored = scene.chunk->point_cloud();
+    for (const Eigen::Vector3d& p : stored.points) {
+        stored.source_camera.push_back(scene.chunk->cameras()[p.x() < 0.5 * kBaseline ? 0 : 1].id);
+    }
     scene.run("ClassifyOverlapPoints", {});
     EXPECT_GE(overlap_f1(scene.chunk->point_cloud().classes, strip), 0.99);
 
