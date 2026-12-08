@@ -1841,3 +1841,7 @@ close-out (WP-12.12). The engine guide is
   blends each vertex's normal-direction shift with the mean of its neighbours'
   shifts, so refinement does not shrink the surface; it cannot, by the same
   token, remove a tangential error.
+
+## BuildTexture memory
+
+- **BuildTexture decodes every enabled camera's full-resolution photo up front and keeps all of them for the bake**, because each texel samples several views. Peak photo memory is therefore about the sum of all decoded photos (roughly 13 GB for 214 photos of 20 MP, 3 bytes per pixel), which can exhaust a 16 GB machine on large blocks.
