@@ -1,9 +1,12 @@
 #include "common/algorithm/stereo/fusion.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -154,6 +157,20 @@ double auto_voxel_size(const std::vector<std::vector<Sample>>& per_input) {
     return 0.5 * (static_cast<double>(lo) + static_cast<double>(hi));
 }
 
+/// The full-resolution photo must cover the depth map's full resolution and
+/// carry at least one channel. Shared by the preloaded and the on-demand path.
+void validate_image(const Image& image, const DepthMap& map, const std::string& prefix) {
+    const std::size_t need_w = static_cast<std::size_t>(map.width) * static_cast<std::size_t>(map.downscale);
+    const std::size_t need_h = static_cast<std::size_t>(map.height) * static_cast<std::size_t>(map.downscale);
+    if (static_cast<std::size_t>(image.width()) < need_w ||
+        static_cast<std::size_t>(image.height()) < need_h) {
+        throw ValueError(prefix + "image is smaller than the depth map's full resolution");
+    }
+    if (image.channels() < 1) {
+        throw ValueError(prefix + "image has no channels");
+    }
+}
+
 /// Validate one input and return its map's sample count check flags. Throws
 /// ValueError on any structural inconsistency.
 const DepthMap& validate_input(const FusionInput& in, std::size_t index) {
@@ -185,15 +202,7 @@ const DepthMap& validate_input(const FusionInput& in, std::size_t index) {
         throw ValueError(prefix + "flags buffer size does not match the map");
     }
     if (in.image != nullptr) {
-        const std::size_t need_w = static_cast<std::size_t>(map.width) * static_cast<std::size_t>(map.downscale);
-        const std::size_t need_h = static_cast<std::size_t>(map.height) * static_cast<std::size_t>(map.downscale);
-        if (static_cast<std::size_t>(in.image->width()) < need_w ||
-            static_cast<std::size_t>(in.image->height()) < need_h) {
-            throw ValueError(prefix + "image is smaller than the depth map's full resolution");
-        }
-        if (in.image->channels() < 1) {
-            throw ValueError(prefix + "image has no channels");
-        }
+        validate_image(*in.image, map, prefix);
     }
     return map;
 }
@@ -216,7 +225,7 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
         if (map.confidence.empty()) {
             all_confidence = false;
         }
-        if (inputs[i].image == nullptr) {
+        if (inputs[i].image == nullptr && !inputs[i].image_loader) {
             all_image = false;
         }
     }
@@ -237,6 +246,10 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
     // parallel; the merge below is serial and in input order, keeping the
     // result independent of the thread count.
     std::vector<std::vector<Sample>> per_input(inputs.size());
+    // An exception must not leave an OpenMP region: the first one is parked here
+    // and rethrown after the loop; later iterations then skip their work.
+    std::exception_ptr failure;
+    std::atomic<bool> failed{false};
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic)
 #endif
@@ -245,7 +258,20 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
         const FusionInput& in = inputs[static_cast<std::size_t>(input_index)];
         const DepthMap& map = *in.map;
         const int ds = map.downscale;
-        const bool want_colour = coloured && in.image != nullptr;
+        if (failed.load()) {
+            continue;
+        }
+        try {
+        // On-demand photo: lives only for this iteration.
+        Image loaded;
+        const Image* photo = in.image;
+        if (coloured && photo == nullptr && in.image_loader) {
+            loaded = in.image_loader();
+            validate_image(loaded, map,
+                           "stereo::fuse_depth_maps: input " + std::to_string(input_index) + ": ");
+            photo = &loaded;
+        }
+        const bool want_colour = coloured && photo != nullptr;
         std::vector<Sample>& out = per_input[static_cast<std::size_t>(input_index)];
         out.reserve(static_cast<std::size_t>(map.width) * static_cast<std::size_t>(map.height));
 
@@ -295,7 +321,7 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
                 }
                 if (want_colour) {
                     float c[3] = {0.0F, 0.0F, 0.0F};
-                    block_colour(*in.image, ii, j, ds, c);
+                    block_colour(*photo, ii, j, ds, c);
                     s.colour[0] = c[0];
                     s.colour[1] = c[1];
                     s.colour[2] = c[2];
@@ -304,6 +330,20 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
                 out.push_back(s);
             }
         }
+        } catch (...) {
+#ifdef _OPENMP
+#pragma omp critical(fusion_failure)
+#endif
+            {
+                if (failure == nullptr) {
+                    failure = std::current_exception();
+                    failed.store(true);
+                }
+            }
+        }
+    }
+    if (failure != nullptr) {
+        std::rethrow_exception(failure);
     }
 
     // -- choose the voxel size ----------------------------------------------

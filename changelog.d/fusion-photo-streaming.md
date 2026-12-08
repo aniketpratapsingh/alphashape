@@ -1,0 +1,3 @@
+Fixed
+
+- **BuildPointCloud and BuildModel no longer hold every photo in memory.** With `point_colors=true` BuildPointCloud decoded the full-resolution photo of every depth map's camera before fusing and kept them all (about 13 GB for 214 photos of 20 MP, enough to run a 16 GB machine out of memory before any point was fused). Fusion now decodes each photo on demand inside its own input's iteration and frees it right after, so at most one photo per worker thread is resident. BuildModel's vertex colouring streams views the same way. The fused cloud and the mesh colours are byte-identical to before.

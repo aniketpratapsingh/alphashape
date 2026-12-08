@@ -135,10 +135,6 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
         camera_by_id[camera.id] = &camera;
     }
 
-    // Full-resolution images, decoded once per camera and kept alive for the
-    // duration of the fusion (FusionInput holds a pointer).
-    std::unordered_map<std::int32_t, Image> images;
-
     std::vector<stereo::FusionInput> inputs;
     inputs.reserve(source.depth_maps().size());
     // Maps with no confidence buffer: never cross-view filtered, so the
@@ -177,12 +173,15 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
                 throw ValueError("BuildPointCloud: camera " + std::to_string(map.camera_id) +
                                  " has no linked frame to colour from");
             }
-            auto inserted = images.emplace(map.camera_id, Image{});
-            if (inserted.second) {
-                inserted.first->second =
-                    load_camera_image(document, *chunk, camera);
-            }
-            input.image = &inserted.first->second;
+            // Decoded on demand inside the fusion loop and freed right after
+            // use, so only one full-resolution photo per worker is resident
+            // instead of every camera's photo for the whole fuse.
+            const Document* doc_ptr = &document;
+            const Chunk* chunk_ptr = chunk.get();
+            const Camera* camera_ptr = &camera;
+            input.image_loader = [doc_ptr, chunk_ptr, camera_ptr]() {
+                return load_camera_image(*doc_ptr, *chunk_ptr, *camera_ptr);
+            };
         }
         inputs.push_back(std::move(input));
     }
