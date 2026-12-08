@@ -6,4 +6,6 @@ Added
   than one page is used) says which page a face addresses. BuildTexture bakes
   every page. The default `page_count = 1` is unchanged: no page table is
   written and the output and project bytes are identical to before. UDIM tile
-  naming helpers are included for export.
+  naming helpers are included for export. A project whose
+  model uses more than one page opens only in 0.7.0 or later; 0.6.0 and earlier
+  refuse it with an "unknown flag bits" error.
