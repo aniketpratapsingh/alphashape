@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -322,7 +323,7 @@ TEST_F(GuiTextureTools, TaskDialogsFromSchema) {
                 EXPECT_NE(dialog.editor(name), nullptr) << name;
             }
         }
-        Params expected;
+        std::map<std::string, ParamValue> expected;
         for (const ParamSpec& spec : entry.schema.specs()) {
             SCOPED_TRACE(spec.name);
             QWidget* editor = dialog.editor(spec.name);
@@ -380,13 +381,13 @@ TEST_F(GuiTextureTools, TaskDialogsFromSchema) {
                     break;
             }
             dialog.set_value(spec.name, value);
-            expected.set(spec.name, value);
+            expected[spec.name] = value;
         }
         ASSERT_TRUE(dialog.validate());
         const Params result = dialog.params();
         for (const ParamSpec& spec : entry.schema.specs()) {
             EXPECT_EQ(format_param_value(result.get(spec.name)),
-                      format_param_value(expected.get(spec.name)))
+                      format_param_value(expected.at(spec.name)))
                 << spec.name;
         }
     }
