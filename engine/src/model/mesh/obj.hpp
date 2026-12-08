@@ -23,6 +23,7 @@
 // the way out; u is unchanged.
 
 #include <string>
+#include <vector>
 
 #include <Eigen/Core>
 
@@ -43,5 +44,14 @@ namespace alphashape {
 /// Throws ProjectIOError on an IO failure, ValueError on an inconsistent mesh.
 void write_obj(const std::string& obj_path, const Mesh& mesh, const std::string& texture_file,
                const Eigen::Matrix4d* transform = nullptr);
+
+/// Multi-page variant: `texture_files[p]` is the image of texture page p. One
+/// material per page ("alphashape_model_<p>") goes into the .mtl and the faces
+/// switch material with Mesh::uv_page. Throws ValueError when the mesh has no
+/// per-face page table of the right size or a face names a page without a file.
+/// With a single file this is not the path write_obj takes; use write_obj then.
+void write_obj_pages(const std::string& obj_path, const Mesh& mesh,
+                     const std::vector<std::string>& texture_files,
+                     const Eigen::Matrix4d* transform = nullptr);
 
 }  // namespace alphashape
