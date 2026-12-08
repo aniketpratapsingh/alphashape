@@ -23,6 +23,7 @@
 #include <filesystem>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "base/utils/error.hpp"
@@ -30,6 +31,7 @@
 #include "common/algorithm/texture/bake.hpp"
 #include "common/algorithm/texture/face_views.hpp"
 #include "common/algorithm/texture/page_layout.hpp"
+#include "common/algorithm/texture/transfer.hpp"
 #include "common/algorithm/texture/zncc_views.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
@@ -68,6 +70,10 @@ struct ResolvedOptions {
     int dilation_px = kDilationPx;
     bool photoconsistency = false;
     texturing::ZnccOptions zncc;
+    bool transfer_texture = false;
+    std::int64_t source_model = -1;
+    bool transfer_uv = false;
+    bool use_assigned_images = false;
 };
 
 ResolvedOptions resolve_options(const Params& params) {
@@ -103,7 +109,35 @@ ResolvedOptions resolve_options(const Params& params) {
     if (!(resolved.zncc.min_zncc >= 0.0 && resolved.zncc.min_zncc <= 1.0)) {
         throw ValueError("BuildTexture: min_zncc must be between 0 and 1");
     }
+    resolved.transfer_texture = params.get_bool("transfer_texture");
+    resolved.source_model = params.get_int("source_model");
+    resolved.transfer_uv = params.get_bool("transfer_uv");
+    resolved.use_assigned_images = params.get_bool("use_assigned_images");
     return resolved;
+}
+
+/// The model asset a texture transfer reads from: the asset with id
+/// `source_model`, or (-1) the first other model asset that has texture pages.
+const ModelAsset& find_transfer_source(const Chunk& chunk, std::int64_t source_model) {
+    if (source_model >= 0) {
+        if (source_model == chunk.active_model_id()) {
+            throw ValueError("BuildTexture: source_model is the model being textured");
+        }
+        const ModelAsset* asset =
+            find_asset(chunk.models(), static_cast<std::int32_t>(source_model));
+        if (asset == nullptr || !asset->data || asset->textures.empty()) {
+            throw ValueError("BuildTexture: source_model " + std::to_string(source_model) +
+                             " is not a model with a texture");
+        }
+        return *asset;
+    }
+    for (const ModelAsset& asset : chunk.models()) {
+        if (asset.id != chunk.active_model_id() && asset.data && !asset.textures.empty()) {
+            return asset;
+        }
+    }
+    throw ValueError("BuildTexture: transfer_texture needs another model with a texture; "
+                     "set source_model");
 }
 
 Eigen::Matrix3d pose_R(const Transform& pose) { return pose.block<3, 3>(0, 0); }
@@ -187,6 +221,18 @@ void BuildTextureTask::declare_params(Params& params) const {
                     "Side of the per-face sample grid used by photoconsistency, 2 to 16 (ours)."});
     params.declare({"min_zncc", ParamType::Float, 0.3,
                     "Views whose mean ZNCC is below this are dropped for the face (ours)."});
+    params.declare({"transfer_texture", ParamType::Bool, false,
+                    "Do not bake from photographs: carry the texture of another model of the "
+                    "same surface onto this model's UV layout (the topologies may differ)."});
+    params.declare({"source_model", ParamType::Int, std::int64_t{-1},
+                    "Model asset id read by transfer_texture; -1 picks the first other model "
+                    "with a texture."});
+    params.declare({"transfer_uv", ParamType::Bool, false,
+                    "With transfer_texture: copy the source model's UV layout and pages as they "
+                    "are (needs identical faces) instead of re-baking onto this layout."});
+    params.declare({"use_assigned_images", ParamType::Bool, false,
+                    "Honour the chunk's \"AssignImage/<faces>\" meta entries: the named camera "
+                    "is the only view of those faces."});
 }
 
 std::vector<Stage> BuildTextureTask::stages() const {
@@ -209,6 +255,27 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
     if (mesh.empty()) {
         throw ValueError("BuildTexture: build a model first");
     }
+    if (resolved.transfer_texture) {
+        if (mesh.uv_faces.empty() && !resolved.transfer_uv) {
+            throw ValueError("BuildTexture: the model has no texture coordinates; run BuildUV "
+                             "first, or set transfer_uv to take the source layout");
+        }
+        progress.update("select_views", 1.0);
+        progress.update("bake", 0.0);
+        const ModelAsset& source = find_transfer_source(source_chunk, resolved.source_model);
+        std::vector<Image> pages;
+        if (resolved.transfer_uv) {
+            // Validates the topology before anything is modified.
+            texturing::transfer_uv(chunk->model(), *source.data);
+            pages = source.textures;
+        } else {
+            pages = texturing::transfer_texture_pages(
+                mesh, *source.data, source.textures, static_cast<int>(resolved.texture_size));
+        }
+        chunk->model_textures() = std::move(pages);
+        progress.update("bake", 1.0);
+        return;
+    }
     if (mesh.uv_faces.empty()) {
         throw ValueError("BuildTexture: the model has no texture coordinates; "
                          "run BuildUV first");
@@ -218,6 +285,16 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
                                "and has no effect";
     }
 
+    std::vector<texturing::FaceAssignment> assignments;
+    if (resolved.use_assigned_images) {
+        std::vector<std::pair<std::int32_t, std::string>> cameras;
+        for (const Camera& camera : source_chunk.cameras()) {
+            cameras.emplace_back(camera.id, camera.label);
+        }
+        assignments =
+            texturing::parse_assigned_images(source_chunk.meta(), mesh.faces.size(), cameras);
+    }
+
     ViewSet set = collect_views(document, *chunk);
     if (set.views.empty()) {
         throw ValueError("BuildTexture: no enabled cameras to sample from");
@@ -225,12 +302,15 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
 
     // -- view selection ------------------------------------------------------
     texturing::FaceViewOptions view_options;  // defaults: downscale 2, cos 0.15, smoothing
-    const texturing::FaceViews face_views =
+    texturing::FaceViews face_views =
         resolved.photoconsistency
             ? texturing::select_face_views(
                   mesh, set.views, view_options,
                   texturing::make_zncc_refiner(mesh, set.views, resolved.zncc))
             : texturing::select_face_views(mesh, set.views, view_options);
+    if (!assignments.empty()) {
+        texturing::apply_assigned_images(face_views, assignments, set.views);
+    }
     progress.update("select_views", 1.0);
 
     // -- bake ----------------------------------------------------------------
