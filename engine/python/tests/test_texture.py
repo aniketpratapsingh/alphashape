@@ -11,7 +11,7 @@ Pins the Chunk views and shortcuts over the texture tasks:
   * resize_texture changes a page's size;
   * the pages survive a project save and re-open.
 
-Runs on the three-view scene at a small page size to stay well under the
+Runs on the three-view scene at the smallest page size (256) to stay well under the
 three-minute budget. Run with plain unittest, no pytest.
 """
 
@@ -31,7 +31,7 @@ SCENE = [os.path.join(DATA_DIR, name) for name in ("scene_0.jpg", "scene_1.jpg",
 
 DOWNSCALE = 4
 VOLUME_RESOLUTION = 48
-PAGE_SIZE = 128
+PAGE_SIZE = 256
 PAGES_REQUESTED = 3
 
 
@@ -114,8 +114,8 @@ class TestTexturePython(unittest.TestCase):
         self.assertEqual([page["data"] for page in loaded.texture_pages], before)
         self.assertEqual(loaded.uv_stats(PAGE_SIZE), stats)
 
-        loaded.resize_texture(width=64, height=64, page=0)
-        self.assertEqual((loaded.texture_pages[0]["width"], loaded.texture_pages[0]["height"]), (64, 64))
+        loaded.resize_texture(width=128, height=128, page=0)
+        self.assertEqual((loaded.texture_pages[0]["width"], loaded.texture_pages[0]["height"]), (128, 128))
         self.assertEqual(loaded.texture_pages[1]["width"], PAGE_SIZE)
 
     def test_unknown_keyword_is_rejected(self):
