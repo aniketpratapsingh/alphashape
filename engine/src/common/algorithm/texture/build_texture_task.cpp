@@ -67,6 +67,9 @@ struct ResolvedOptions {
     std::int64_t texture_size = kTextureSizeDefault;
     bool fill_holes = true;
     bool ghosting_filter = true;
+    bool remove_ghosts = false;
+    double ghost_threshold = 0.25;
+    bool out_of_focus_filter = false;
     bool color_correction = true;
     bool anti_aliasing = false;
     double sharpening = 0.0;
@@ -95,6 +98,12 @@ ResolvedOptions resolve_options(const Params& params) {
     }
     resolved.fill_holes = params.get_bool("fill_holes");
     resolved.ghosting_filter = params.get_bool("ghosting_filter");
+    resolved.remove_ghosts = params.get_bool("remove_ghosts");
+    resolved.ghost_threshold = params.get_float("ghost_threshold");
+    if (!(resolved.ghost_threshold > 0.0 && resolved.ghost_threshold <= 1.0)) {
+        throw ValueError("BuildTexture: ghost_threshold must be in (0, 1]");
+    }
+    resolved.out_of_focus_filter = params.get_bool("out_of_focus_filter");
     resolved.color_correction = params.get_bool("color_correction");
     resolved.anti_aliasing = params.get_bool("anti_aliasing");
     resolved.sharpening = params.get_float("sharpening");
@@ -279,7 +288,19 @@ void BuildTextureTask::declare_params(Params& params) const {
     params.declare({"fill_holes", ParamType::Bool, true,
                     "Fill texels no view covers from the surrounding covered texels."});
     params.declare({"ghosting_filter", ParamType::Bool, true,
-                    "Accepted for compatibility. Not implemented yet: no effect."});
+                    "Accepted for compatibility; it has no effect. Use remove_ghosts to switch "
+                    "ghost removal on."});
+    params.declare({"remove_ghosts", ParamType::Bool, false,
+                    "Drop, at each texel, the views that disagree with the majority of the views "
+                    "seeing it (moving objects). Needs three or more views on a texel (ours). "
+                    "Off keeps today's output."});
+    params.declare({"ghost_threshold", ParamType::Float, 0.25,
+                    "Deviation from the multi-view median, as a fraction of full scale, above "
+                    "which a view is a ghost at a texel; in (0, 1] (ours)."});
+    params.declare({"out_of_focus_filter", ParamType::Bool, false,
+                    "Ignore a view where its photograph is out of focus, when another view "
+                    "remains for the texel (uses the defocus detector). Off keeps today's "
+                    "output."});
     params.declare({"color_correction", ParamType::Bool, true,
                     "Level each view's gain before mixing (ours; not in Metashape's API)."});
     params.declare({"anti_aliasing", ParamType::Bool, false,
@@ -379,10 +400,6 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
         }
         return;
     }
-    if (resolved.ghosting_filter && Log::enabled(LogLevel::Warn)) {
-        log(LogLevel::Warn) << "BuildTexture: ghosting_filter is not implemented yet "
-                               "and has no effect";
-    }
 
     std::vector<texturing::FaceAssignment> assignments;
     if (resolved.use_assigned_images) {
@@ -421,6 +438,9 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
     bake_options.dilation_px = resolved.dilation_px;
     bake_options.anti_aliasing = resolved.anti_aliasing;
     bake_options.sharpening = static_cast<float>(resolved.sharpening);
+    bake_options.remove_ghosts = resolved.remove_ghosts;
+    bake_options.ghost_threshold = static_cast<float>(resolved.ghost_threshold);
+    bake_options.out_of_focus_filter = resolved.out_of_focus_filter;
     const int page_total = texturing::mesh_page_count(mesh);
     std::vector<Image> pages;
     if (page_total <= 1) {
