@@ -272,7 +272,8 @@ SceneTexture copy_page(const Image& page) {
 
 /// Copy the mesh into the scene. Textured meshes emit one vertex per face corner (the uv pool
 /// is per corner), untextured meshes share vertices through the index buffer.
-void add_mesh(const Chunk& chunk, const Mesh& mesh, const SceneStyle& style, Scene& scene) {
+void add_mesh(const Chunk& chunk, const Mesh& mesh, const SceneStyle& style,
+              TextureViewMode view, Scene& scene) {
     if (mesh.empty() || mesh.vertices.empty()) {
         return;
     }
@@ -280,10 +281,17 @@ void add_mesh(const Chunk& chunk, const Mesh& mesh, const SceneStyle& style, Sce
     const bool has_vertex_colours = mesh.colours.size() == mesh.vertices.size() * 3U;
     const bool has_corner_uvs = !mesh.uvs.empty() && mesh.uv_faces.size() == mesh.faces.size();
 
+    // The renderer samples one page, so the selected layer (diffuse, or a normal / occlusion /
+    // displacement map) is composited into the displayed page here. A layer the model lacks
+    // falls back to the diffuse page.
     const Image* page = nullptr;
-    if (has_corner_uvs && !chunk.model_textures().empty() &&
-        !chunk.model_textures().front().empty()) {
-        page = &chunk.model_textures().front();
+    if (has_corner_uvs) {
+        page = texture_page_for(chunk, view);
+        if (page != nullptr) {
+            scene.texture_view = view;
+        } else {
+            page = texture_page_for(chunk, TextureViewMode::Diffuse);
+        }
     }
 
     if (page != nullptr) {
@@ -460,7 +468,7 @@ Scene build_scene(const Chunk& chunk, const SceneStyle& style, const BuildOption
     for (const Eigen::Vector3d& vertex : mesh.vertices) {
         bounds.add(vertex);
     }
-    add_mesh(chunk, mesh, style, scene);
+    add_mesh(chunk, mesh, style, options.texture_view, scene);
 
     // Cameras participate in the framing even before anything was reconstructed.
     for (const Camera& camera : chunk.cameras()) {

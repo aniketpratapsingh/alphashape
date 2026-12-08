@@ -46,7 +46,8 @@ add_executable(alphashape_gui_tests
     test_model_manager_page.cpp
     test_viewer_camera.cpp
     test_viewer_scene.cpp
-    test_cloud_tools.cpp)
+    test_cloud_tools.cpp
+    test_texture_tools.cpp)
 target_link_libraries(alphashape_gui_tests PRIVATE alphashape_gui_lib Qt6::Test GTest::gtest
                                               alphashape_warnings)
 add_dependencies(alphashape_gui_tests alphashape-gui)

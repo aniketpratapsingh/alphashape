@@ -53,10 +53,13 @@ add_library(alphashape_gui_lib STATIC
     docks/console_pane.cpp
     python_host.cpp
     model_tools.cpp
+    assign_image_dialog.cpp
     viewer/camera_controller.cpp
     viewer/cloud_tools.cpp
     viewer/region_gizmo.cpp
     viewer/scene.cpp
+    viewer/texture_tools.cpp
+    viewer/uv_view.cpp
     viewer/viewport_renderer.cpp
     viewer/viewport_widget.cpp
     theme/theme.cpp)

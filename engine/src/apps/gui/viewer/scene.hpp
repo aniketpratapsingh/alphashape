@@ -18,6 +18,7 @@
 
 #include "apps/gui/theme/theme_mode.hpp"
 #include "apps/gui/viewer/cloud_tools.hpp"
+#include "apps/gui/viewer/texture_tools.hpp"
 
 namespace alphashape {
 
@@ -126,6 +127,9 @@ struct Scene {
     std::size_t total_cameras = 0;
     /// True when the mesh was drawn with its texture page instead of its vertex colours.
     bool textured = false;
+    /// The layer `texture` holds: what BuildOptions::texture_view asked for, or Diffuse when the
+    /// model has no page of that kind.
+    TextureViewMode texture_view = TextureViewMode::Diffuse;
 
     /// True when some vertex colours were taken from `style` rather than from the data (an
     /// uncoloured point cloud, the flat grey of a textured mesh, ...). Only then does a theme
@@ -159,6 +163,9 @@ struct BuildOptions {
     /// How the dense cloud is coloured. Colors (the default) is the original behaviour: the
     /// stored colours, or the theme colour for an uncoloured cloud.
     PointCloudRenderMode cloud_mode = PointCloudRenderMode::Colors;
+    /// Which texture layer a textured mesh shows (Diffuse is the original behaviour). A layer the
+    /// model does not have falls back to Diffuse.
+    TextureViewMode texture_view = TextureViewMode::Diffuse;
 };
 
 /// Scene for `chunk` (never throws; an empty chunk yields an empty scene).
