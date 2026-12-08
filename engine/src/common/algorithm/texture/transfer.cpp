@@ -158,7 +158,7 @@ public:
     int closest(const Vec3& p, int hint, Vec3& bary_out) const {
         double best = std::numeric_limits<double>::max();
         int best_face = -1;
-        Vec3 tmp;
+        Vec3 tmp = Vec3::Zero();
         const auto consider = [&](int face) {
             const Eigen::Vector3i& f = mesh_.faces[static_cast<std::size_t>(face)];
             const Vec3 q = closest_on_triangle(p, vertex(f[0]), vertex(f[1]), vertex(f[2]), tmp);
@@ -384,7 +384,7 @@ Image transfer_texture_surface(const Mesh& destination, int destination_page, co
                     for (const double ox : offsets) {
                         const Vec3 c = barycentric2(d, det, px + ox, py + oy);
                         const Vec3 p = c.x() * pos[0] + c.y() * pos[1] + c.z() * pos[2];
-                        Vec3 bary;
+                        Vec3 bary = Vec3::Zero();
                         const int sf = index.closest(p, hint, bary);
                         hint = sf;
                         const std::size_t s = static_cast<std::size_t>(sf);
