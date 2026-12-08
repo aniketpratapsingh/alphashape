@@ -8,6 +8,106 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Added
 
+- **BuildModel: block models and model groups.** `split_in_blocks` (with
+  `blocks_width`, `blocks_height`, `block_size`, `block_overlap`) cuts the surface
+  into a grid of per-block model assets, collected in a new model group, with grid
+  index, extent and CRS in each block's metadata and a manifest in the chunk
+  metadata; neighbouring blocks share their boundary vertices exactly.
+  `trimming_softness` relaxes an open trim edge and `clip_to_boundary` is accepted.
+  All are opt-in (`trimming_softness` defaults to 0, which leaves the output
+  bit-identical). Model groups persist in the project and are undoable;
+  Python gains `Chunk.addModelGroup`, `removeModelGroup`, `model_groups`,
+  `mergeModels` and a settable `Asset.group` for models.
+
+- **BuildModel block-streamed marching cubes.** `chunk.buildModel(ooc_tgv_mesh=True, ooc_tgv_level=0, ooc_block_voxels=64)` extracts the volume's iso-surface with marching cubes that read the field block by block (only blocks crossing the surface are polygonised, vertices are shared through an edge hash so the mesh is watertight); `ooc_tgv_level` coarsens the cubes to 2^level voxels. It is opt-in (`ooc_tgv_mesh` defaults to false at every resolution), so BuildModel's default output is unchanged.
+
+- **BuildModel height fields and tie-point source.** `chunk.buildModel(surface_type="height_field", height_field_resolution=0, max_height_spread=0.5)` rasterises the source into a DEM grid with the BuildDem rasteriser and meshes the cell centres (two triangles per cell, holes skipped, a wide cell keeps its top height); `source_data="tie_points"` builds from the tracks (screened Poisson with plane-fit normals for `surface_type="arbitrary"`). Both are opt-in: BuildModel's defaults and outputs are unchanged.
+
+- **BuildModel TGV functional.** `chunk.buildModel(ooc_functional="tgv", functional_lambda_data=1.0, functional_lambda_tv=0.1, functional_lambda_tgv=0.2, functional_sigma=1.0)` regularises the fused depth-map volume with second-order total generalised variation (Chambolle-Pock, diagonally preconditioned; `"tikhonov"` is also available), which removes the staircasing TV leaves on ramps. The default `ooc_functional="tv"` is the existing TV-L1 fusion, so BuildModel's default output is unchanged.
+
+- **BuildModel: volumetric masks.** New opt-in `volumetric_masks` (default off, output unchanged), `mask_carve_dilation` (default 0) and `min_carve_votes` (default 2) parameters. For `source_data="depth_maps"`, voxels seen through masked pixels by at least `min_carve_votes` views, and not lying on or behind a surface measured by an unmasked view, are carved out as free space, so masked objects leave no surface. Other sources raise a ValueError.
+
+- **ClassifyGroundPoints task.** `chunk.classifyGroundPoints(max_angle=10, max_distance=1, max_terrain_slope=10, cell_size=50, erosion_radius=0, source_class="Unclassified", return_number=0, keep_existing=False, algorithm="axelsson")` labels the bare-earth points of the dense cloud as class Ground with Axelsson adaptive TIN densification (default) or a cloth simulation filter (`algorithm="csf"`). It is a new explicit action (one undoable class edit): BuildPointCloud output and every default are unchanged, and the new algorithms are opt-in.
+
+- **ClassifyPoints and ClassifyOverlapPoints tasks.** `chunk.classifyPoints(source="Unclassified", target=[...], confidence=0.0, path_to_model="")` runs the point classifier on the points of the source class and assigns only the target classes whose probability reaches `confidence`; a missing model is an error that names DownloadModels. `chunk.classifyOverlapPoints(cameras=[...])` gives the class OverlapPoints to points that more than one camera sees (a per-camera z-buffer of the cloud decides visibility; `source_camera` counts as a view when recorded). The older `classifyPoints(model_path, min_confidence)` form still works. New explicit actions: BuildPointCloud output and every default are unchanged.
+
+- **Merge, split and duplicate assets; tie-point cloud; dense cloud from cameras.** New explicit tasks `chunk.mergeAssets(type="point_cloud"|"model", asset_ids=[...], merge="union"|"intersect"|"difference", voxel_size=0)` (clouds combine by voxel occupancy at the coarser spacing; `source_camera` ids that name no camera become -1), `chunk.splitPointCloud(by="blocks"|"region", blocks_x, blocks_y)`, `chunk.duplicateAsset(type, asset_id)` (an independent copy labelled "... copy"), `chunk.buildTiePoints()` (triangulated tracks as a cloud, confidence = observations) and `chunk.buildPointCloudFromCameras()` (BuildDepthMaps then BuildPointCloud in one call, reusing valid depth maps). `BuildPointCloud` gains `source_data` ("depth_maps" by default, so existing runs are unchanged; "tie_points" builds the sparse preview cloud). Each action adds new assets and leaves the originals untouched, and records the new asset ids in the chunk meta under `<Task>/result/asset_ids`. No chunk XML element was added, so older readers open these projects unchanged.
+
+- **ColorizeModel and mesh metrics.** New `ColorizeModel` task (`chunk.colorizeModel`)
+  colours the model's vertices from the photographs (z-buffer occlusion, the three
+  best views blended, masks honoured with `apply_masks`), the dense point cloud, or
+  the orthomosaic (vertices are converted into the orthomosaic's CRS through the
+  chunk transform). `chunk.modelArea()`, `chunk.modelVolume(open_surface=False)` and
+  `chunk.modelStatistics()` report surface area, signed volume and mesh statistics.
+  Both are new, explicit actions; no existing default output changes.
+
+- **ColorizePointCloud task.** `chunk.colorizePointCloud(source_data="images", cameras=[], keep_colors=False)` colours the point cloud from the photographs (each point is blended from its best three views by view-angle and border weight, with occluded views rejected by a low-resolution depth buffer of the cloud itself) or, with `source_data="orthomosaic"`, from the active orthomosaic by plane position. `keep_colors=True` keeps existing colours and fills only the rest. New explicit action: BuildPointCloud output and every default are unchanged.
+
+- Point-cloud statistics and ray picking, point-cloud depth, image, mask, normal-map and preview renderers, and mesh mask, normal-map and preview renderers. All are new functions; no existing output changes.
+
+- **BuildModel: graph-cuts meshing.** New opt-in `algorithm="graph_cuts"` (default `"auto"`
+  keeps today's choice per source, output unchanged) with `graph_cuts_max_points`,
+  `graph_cuts_smoothness` and `graph_cuts_weak_support`. The oriented point cloud or tie points
+  are tetrahedralised (new exact 3-D Delaunay with `orient3d`/`insphere` predicates) and the
+  cells are labelled inside/outside by a visibility min-cut with a weak-support term. The
+  push-relabel max-flow of the orthomosaic seamline labelling now lives in
+  `base/algorithm/maxflow` and is shared (seamline output is unchanged).
+
+- **GUI: point-cloud and model tools.** New Point Cloud and Model menus built from the
+  task registry (a task that is not registered is not shown, so later ones appear on their
+  own), with dialogs generated from each task's schema and a live "N points · x% selected"
+  line. The viewport gains point-cloud display modes (Solid, Colors, Classes, Confidence,
+  Elevation, Normal, Selection highlight; Colors, the default, is unchanged), rectangle and
+  lasso selection, and a classification brush whose stroke is one undo entry. Crop, Remove,
+  Invert, Assign Class and Transform Vertices run as undoable commands.
+
+- **ImportModel.** `chunk.importModel(path=..., format="", replace_asset=True, transfer_texture=True, transfer_uv=False, align="none")` reads an OBJ (with its MTL and texture image; negative indices, polygons and `v//vn` corners supported, free-form geometry rejected) or a PLY (ascii or binary little-endian) as a model asset, streaming the file. The active model asset is replaced in place (its id stays) or a new asset is added; one undoable command either way. When the chunk model already has a UV layout over the same faces, the imported texture is re-baked onto it (texel-centre sampling, 2x2 box filter); otherwise the imported UVs are kept. `align="chunk_transform"` maps world coordinates into the chunk. New explicit call; no existing output changes.
+
+- **LAS 1.0-1.4 reader/writer and LAZ.** `chunk.importPointCloud(path, use_as_laser_scans=False, crs="")` reads LAS/LAZ (point formats 0-10) into a new point-cloud asset placed in the chunk frame (file CRS or `crs` converted through the chunk's georeference; `use_as_laser_scans=True` is rejected as not supported yet) with colours, classes and the LAS-only attributes (intensity, GPS time, returns, scan geometry, NIR); `ExportPointCloud` gains `format="las"|"laz"` with `las_version` ("1.2"/"1.3"/"1.4"), `compression`, `save_classes` and `crs` (written as GeoTIFF keys for an EPSG CRS or a WKT record otherwise). LAS 1.2 maps Car/Manmade to Unclassified. LAZ uses laz-perf (Apache-2.0, pinned 3.4.0, fetched and built in-tree when no installed copy exists); a build without it still handles LAS and reports a clear error for `.laz`. New explicit tasks and an opt-in output format; no existing default output changes (PLY export is untouched).
+
+- **CleanModel, CloseHoles, FixTopology and RemoveComponents tasks.** `chunk.cleanModel(min_component_faces=0.0, min_face_quality=0.0, max_hole_size=0)`, `chunk.closeHoles(max_hole_size=100)` (minimum-area triangulation of each boundary loop, long loops capped with a centroid fan), `chunk.fixTopology(fix_and_fill=True)` (weld, drop degenerate and duplicate faces, split non-manifold edges into sheets, orient consistently) and `chunk.removeComponents(min_component_faces=100)`. All are new explicit tasks and each edit is a single undoable command; no existing default output changes. Faces added by hole filling on a textured model take the texture coordinates of the adjacent boundary corners (a centroid cap gets their mean), so the texture is only approximate there until it is rebuilt; an Info line reports how many.
+
+- **Model selection edits and vertex transforms.** `chunk.cropSelection(selection, selection_type="face", mode="any")`, `chunk.removeSelection(...)` and `chunk.invertSelection(selection, selection_type="face")` edit the active model by a per-face or per-vertex selection (bool mask or index list; `mode` "any"/"all" reduces a vertex selection to faces); colours, confidence and texture coordinates follow the surviving faces. `chunk.transformVertices(matrix=None, transform=None)` applies a 4x4 affine matrix, or `transform="chunk"` / `"chunk_inverse"` for the chunk transform. Each call is one undoable command; these are new explicit calls and no existing output changes.
+
+- **SmoothModel and DecimateModel tasks.** `chunk.smoothModel(strength=0.5, passes=1, anisotropic=True)` runs implicit cotangent-weighted smoothing (volume-preserving on closed meshes, creases kept when anisotropic); `chunk.decimateModel(face_count="low"|"medium"|"high"|"custom", face_count_custom=200000, preserve_boundary=True)` runs quadric decimation to 1/8, 1/3 or all of the current faces. Both are new explicit tasks and each edit is a single undoable command; no existing default output changes.
+
+- **Point-cloud attributes.** `PointCloud` now carries per-point `selected` flags and
+  `source_camera` ids next to `classes`; the project sidecar gains an `APC2` revision
+  for them (clouds without the new attributes still write byte-identical `APC1`, and
+  both are read). Adds LAS 1.2 / 1.4 class-code mapping, class name parsing and
+  attribute-size validation.
+  LAS 1.2 export maps Car and Manmade to Unclassified (1.4 uses codes 64 / 65).
+
+- **Point-cloud smoothing, cleaning and compaction.** `chunk.smoothPointCloud(strength=0.5, neighbours=8)` denoises along local normals with a bilateral weight that keeps creases; `chunk.cleanPointCloud(min_confidence=0, max_confidence=1, select_only=False, min_component_points=0, component_radius=0)` removes weak points and small isolated components (or only selects them); `chunk.compactPointCloud()` removes the selected points and keeps them in memory, and `chunk.restorePoints()` puts them back bit for bit while the compacted cloud is still active. All are new explicit actions, each one undoable edit; BuildPointCloud output and every default are unchanged.
+
+- **FilterPointCloud task and uniform sampling.** `chunk.filterPointCloud(point_spacing=..., source=[], target=[])` thins the active point cloud to one point per cubic cell (the point nearest the cell centre survives, confidence is merged by maximum; `source` limits thinning to the named classes, `target` prefers the named classes as survivors) as a single undoable edit. `BuildPointCloud` gains opt-in `uniform_sampling` (default false) and `points_spacing` (0 = the median distance to the 6th nearest neighbour); defaults leave existing output unchanged.
+
+- **CalculatePointNormals task.** `chunk.calculatePointNormals(neighbours=12, orient=True)` fits a plane to each point's nearest neighbours and orients the normals towards the contributing camera when the cloud records `source_camera`, else consistently with the highest point facing +Z (a minimum-spanning-tree walk over the neighbour graph). `chunk.alignPointNormals(camera)` flips all normals to face a camera and `chunk.invertPointNormals()` negates them. New explicit actions: BuildPointCloud output and every default are unchanged.
+
+- **Point selection and editing tasks.** `chunk.selectPointsByMask()`, `selectPointsByColor(colour="#rrggbb", tolerance=0)`, `selectPointsByShapes(shapes_layer=..., mode="inside")`, `selectPointsByHeight(min=..., max=...)` and `selectPointsByRegion(mode="inside")` set the point selection (each takes `combine` = replace/add/subtract/intersect), `invertSelection()` flips it, `cropSelectedPoints()` / `removeSelectedPoints()` edit the cloud, and `assignClass(class_value=1)` classifies the selection (all points when none is selected; 0 resets). Every step is one undoable command. New explicit actions: no existing task or default output changes. `SelectPointsByShapes` reads shapes with an `EPSG` attribute in that CRS (altitude limits in its vertical units) on a georeferenced chunk.
+
+- **Python: point-cloud and model surface completed.** `Chunk.point_cloud` now
+  reports `selected`, `selected_count` and `statistics`, `Chunk.model` reports
+  `statistics`, and `Chunk.buildModel` and `Chunk.compactPoints` shortcuts
+  join the existing editing methods. New Python tests cover point-cloud
+  classification, selection, removal, undo and save/load, and model
+  decimation, smoothing, hole closing, selection edits, vertex transforms and
+  textured import. No default output changes.
+
+- **RefineModel task.** `chunk.refineModel(quality="medium", **{"lambda": 0.5}, neighbourhood=8, min_visibility=2)` moves each model vertex along its normal to where the photographs that see it agree best (multi-view ZNCC over a 7x7 tangent patch, coarse-to-fine line search, neighbour-blended shifts); `quality` "low"|"medium"|"high" runs 2/4/8 iterations. Connectivity is unchanged and the edit is one undoable command. It is a new explicit task, so no existing default output changes.
+
+### Changed
+
+- **Project files and 0.5.0.** A point cloud that carries classes, a selection
+  or per-point source cameras is saved in the `APC2` sidecar revision, which
+  0.5.0 and earlier cannot read, so such a project opens only in 0.6.0 or
+  later. A cloud without them is still written as `APC1`, byte for byte as
+  before, and stays readable by older versions.
+
+## [0.5.0]
+
+### Added
+
 - **GUI: Match Photos and Build Depth Maps presets, matching graph, Tools entries.** The Match Photos dialog offers Draft, Standard and High detail presets and the Build Depth Maps dialog Preview, Balanced, Dense and Ultra; editing any parameter switches the label to Custom. Tools gains Show Matching Graph (edge table and components of the active chunk, disabled until matches exist), Reduce Overlap and Render Images. Defaults are unchanged: with no preset chosen every task runs with its schema values.
 
 - **GUI: tie point tools, Reset Alignment, components and camera group rig.** Tools gains Clean, Thin (with a warning that it belongs after alignment) and Filter Tie Points, Reset Alignment (asks first, then runs Align Cameras with reset_alignment), a Camera Components dialog (the Merge button stays disabled with an explanation because the engine cannot merge components yet), and Camera Group Rig, which marks the selected camera group as a fixed rig for Optimize Cameras. Align Selected Cameras (AlignCameras with the selected cameras) and Align by Reference (needs camera reference locations) submit AlignCameras directly. The rig toggle is undoable. No task defaults change.
@@ -1760,6 +1860,7 @@ without one), and there is no georeferencing, marker editing or tiled-model outp
   0.5th-99.5th percentile core is now clipped to that core plus 3%; an ordinary,
   outlier-free sample set keeps exactly the grid it always had.
 
+[0.5.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.4.0
 [0.3.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.3.0
 [0.2.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.2.0
