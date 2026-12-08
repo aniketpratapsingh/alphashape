@@ -1,0 +1,234 @@
+#version 450
+// Texture bake, colour pass: one invocation colours one texel of the page.
+//
+// The host has already decided which face covers each texel and the barycentric
+// weights inside it (texel_face / texel_bary); this kernel interpolates the
+// surface point, projects it into the chosen view(s), samples the photograph
+// bilinearly and writes a linear 0..255 colour. Photographs live in one flat
+// buffer, one uint per pixel (R | G << 8 | B << 16), so no image binding is
+// needed. All coordinates are relative to a model-space origin the host picked
+// near the mesh centre, which keeps single precision accurate for geo-scale
+// models.
+//
+// Workgroups are 64 lanes wide along x; y selects the page row. Every index is
+// checked against the page size and the array extents before it is used.
+layout(local_size_x = 64) in;
+
+layout(binding = 0) buffer Verts { float verts[]; };          // 3 floats per vertex
+layout(binding = 1) buffer Faces { int faces[]; };            // 3 ints per face
+layout(binding = 2) buffer TexelFace { int texel_face[]; };   // -1: texel in no chart
+layout(binding = 3) buffer TexelBary { float texel_bary[]; }; // 3 floats per texel
+layout(binding = 4) buffer FaceBest { int face_best[]; };     // best view or -1
+layout(binding = 5) buffer VisOffset { uint vis_offset[]; };  // face_count + 1 entries
+layout(binding = 6) buffer VisList { int vis_list[]; };       // visible views, per face
+// Per view, 40 floats: R (row-major 9), t (3), camera centre (3), 13 calibration
+// parameters, gains (3), then padding.
+layout(binding = 7) buffer ViewF { float view_f[]; };
+// Per view, 4 uints: pixel offset, width, height, camera type (0 frame,
+// 1 fisheye, 2 spherical).
+layout(binding = 8) buffer ViewU { uint view_u[]; };
+layout(binding = 9) buffer Pixels { uint pixels[]; };
+layout(binding = 10) buffer Colors { float colors[]; };       // 3 floats per texel
+layout(binding = 11) buffer Colored { uint colored[]; };      // 1 when coloured
+
+layout(push_constant) uniform Params {
+    uint size;         // page is size x size texels
+    uint row_offset;   // first page row of this dispatch
+    uint row_count;    // rows in this dispatch
+    uint average;      // 1: average over visible views, 0: best view only
+    uint correct;      // 1: apply per-view gains
+    uint view_count;
+    uint face_count;
+} pc;
+
+const uint VF = 40u;
+const uint VU = 4u;
+const float DEPTH_EPS = 1e-9;
+const float MIN_VIEW_DISTANCE = 1e-6;
+const uint MAX_VIEWS = 16u;
+
+// Projects `X` into view `v` and samples the photograph. False when there is
+// no usable sample (behind the camera, off the sensor, or an undefined
+// projection), exactly like the host reference.
+bool sample_view(uint v, vec3 X, out vec3 rgb) {
+    rgb = vec3(0.0);
+    if (v >= pc.view_count) {
+        return false;
+    }
+    const uint f = v * VF;
+    const vec3 pcam = vec3(
+        view_f[f + 0u] * X.x + view_f[f + 1u] * X.y + view_f[f + 2u] * X.z + view_f[f + 9u],
+        view_f[f + 3u] * X.x + view_f[f + 4u] * X.y + view_f[f + 5u] * X.z + view_f[f + 10u],
+        view_f[f + 6u] * X.x + view_f[f + 7u] * X.y + view_f[f + 8u] * X.z + view_f[f + 11u]);
+    if (!(pcam.z > DEPTH_EPS)) {
+        return false;
+    }
+    const uint u = v * VU;
+    const uint offset = view_u[u + 0u];
+    const uint width = view_u[u + 1u];
+    const uint height = view_u[u + 2u];
+    const uint type = view_u[u + 3u];
+
+    float xs = 0.0;
+    float ys = 0.0;
+    if (type == 0u) {
+        xs = pcam.x / pcam.z;
+        ys = pcam.y / pcam.z;
+    } else if (type == 2u) {
+        const float rho2 = pcam.x * pcam.x + pcam.z * pcam.z;
+        if (!(rho2 > 0.0)) {
+            return false;
+        }
+        xs = atan(pcam.x, pcam.z);
+        ys = atan(pcam.y, sqrt(rho2));
+    } else {
+        const float r3d = sqrt(pcam.x * pcam.x + pcam.y * pcam.y);
+        if (r3d == 0.0) {
+            xs = 0.0;
+            ys = 0.0;
+        } else {
+            const float scale = atan(r3d, pcam.z) / r3d;
+            xs = pcam.x * scale;
+            ys = pcam.y * scale;
+        }
+    }
+    const uint c = f + 15u;
+    const float focal = view_f[c + 0u];
+    const float cx = view_f[c + 1u];
+    const float cy = view_f[c + 2u];
+    const float b1 = view_f[c + 3u];
+    const float b2 = view_f[c + 4u];
+    const float k1 = view_f[c + 5u];
+    const float k2 = view_f[c + 6u];
+    const float k3 = view_f[c + 7u];
+    const float k4 = view_f[c + 8u];
+    const float p1 = view_f[c + 9u];
+    const float p2 = view_f[c + 10u];
+    const float p3 = view_f[c + 11u];
+    const float p4 = view_f[c + 12u];
+    const float r2 = xs * xs + ys * ys;
+    const float r4 = r2 * r2;
+    const float radial = 1.0 + k1 * r2 + k2 * r4 + k3 * r4 * r2 + k4 * r4 * r4;
+    const float q1 = p1 + p3 * r2;
+    const float q2 = p2 + p4 * r2;
+    const float xd = xs * radial + q1 * (r2 + 2.0 * xs * xs) + 2.0 * q2 * xs * ys;
+    const float yd = ys * radial + q2 * (r2 + 2.0 * ys * ys) + 2.0 * q1 * xs * ys;
+    const float px = 0.5 * float(width) + cx + xd * (focal + b1) + yd * b2;
+    const float py = 0.5 * float(height) + cy + yd * focal;
+
+    const float maxx = float(width) - 1.0;
+    const float maxy = float(height) - 1.0;
+    if (!(px >= 0.0 && px <= maxx && py >= 0.0 && py <= maxy)) {
+        return false;  // off the sensor: no sample (never a clamped wrong pixel)
+    }
+    // Pixel centres sit at +0.5, so the photograph is sampled at px - 0.5.
+    const float sx = clamp(px - 0.5, 0.0, maxx);
+    const float sy = clamp(py - 0.5, 0.0, maxy);
+    const uint x0 = min(uint(floor(sx)), width - 1u);
+    const uint y0 = min(uint(floor(sy)), height - 1u);
+    const uint x1 = min(x0 + 1u, width - 1u);
+    const uint y1 = min(y0 + 1u, height - 1u);
+    const float fx = sx - float(x0);
+    const float fy = sy - float(y0);
+    const uint p00 = pixels[offset + y0 * width + x0];
+    const uint p10 = pixels[offset + y0 * width + x1];
+    const uint p01 = pixels[offset + y1 * width + x0];
+    const uint p11 = pixels[offset + y1 * width + x1];
+    for (int ch = 0; ch < 3; ++ch) {
+        const uint sh = uint(ch) * 8u;
+        const float v00 = float((p00 >> sh) & 255u);
+        const float v10 = float((p10 >> sh) & 255u);
+        const float v01 = float((p01 >> sh) & 255u);
+        const float v11 = float((p11 >> sh) & 255u);
+        const float top = v00 + (v10 - v00) * fx;
+        const float bot = v01 + (v11 - v01) * fx;
+        rgb[ch] = top + (bot - top) * fy;
+    }
+    return true;
+}
+
+vec3 vertex(int index) {
+    const uint i = uint(index) * 3u;
+    return vec3(verts[i], verts[i + 1u], verts[i + 2u]);
+}
+
+void main() {
+    const uint row = pc.row_offset + gl_WorkGroupID.y;
+    const uint col = gl_WorkGroupID.x * 64u + gl_LocalInvocationID.x;
+    if (gl_WorkGroupID.y >= pc.row_count || row >= pc.size || col >= pc.size) {
+        return;
+    }
+    const uint texel = row * pc.size + col;
+    const int face = texel_face[texel];
+    if (face < 0 || uint(face) >= pc.face_count) {
+        return;
+    }
+    const int i0 = faces[uint(face) * 3u + 0u];
+    const int i1 = faces[uint(face) * 3u + 1u];
+    const int i2 = faces[uint(face) * 3u + 2u];
+    const vec3 a = vertex(i0);
+    const vec3 b = vertex(i1);
+    const vec3 c = vertex(i2);
+    const vec3 X = texel_bary[texel * 3u + 0u] * a + texel_bary[texel * 3u + 1u] * b +
+                   texel_bary[texel * 3u + 2u] * c;
+
+    if (pc.average == 0u) {
+        const int view = face_best[uint(face)];
+        if (view < 0) {
+            return;
+        }
+        vec3 rgb;
+        if (!sample_view(uint(view), X, rgb)) {
+            return;
+        }
+        for (uint ch = 0u; ch < 3u; ++ch) {
+            const float gain = pc.correct != 0u ? view_f[uint(view) * VF + 28u + ch] : 1.0;
+            colors[texel * 3u + ch] = rgb[ch] * gain;
+        }
+        colored[texel] = 1u;
+        return;
+    }
+
+    vec3 n = cross(b - a, c - a);
+    const float len = length(n);
+    if (len > 1e-15) {
+        n /= len;
+    }
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    const uint begin = vis_offset[uint(face)];
+    const uint end = min(vis_offset[uint(face) + 1u], begin + MAX_VIEWS);
+    for (uint k = begin; k < end; ++k) {
+        const int view = vis_list[k];
+        if (view < 0) {
+            continue;
+        }
+        vec3 rgb;
+        if (!sample_view(uint(view), X, rgb)) {
+            continue;
+        }
+        const uint f = uint(view) * VF;
+        const vec3 centre = vec3(view_f[f + 12u], view_f[f + 13u], view_f[f + 14u]);
+        const vec3 d = centre - X;
+        const float dist2 = dot(d, d);
+        if (dist2 < MIN_VIEW_DISTANCE * MIN_VIEW_DISTANCE) {
+            continue;
+        }
+        const float cosang = dot(n, d / sqrt(dist2));
+        if (cosang <= 0.0) {
+            continue;
+        }
+        const float w = cosang / dist2;
+        wsum += w;
+        for (uint ch = 0u; ch < 3u; ++ch) {
+            const float gain = pc.correct != 0u ? view_f[f + 28u + ch] : 1.0;
+            acc[ch] += w * rgb[ch] * gain;
+        }
+    }
+    if (wsum > 1e-12) {
+        for (uint ch = 0u; ch < 3u; ++ch) {
+            colors[texel * 3u + ch] = acc[ch] / wsum;
+        }
+        colored[texel] = 1u;
+    }
+}

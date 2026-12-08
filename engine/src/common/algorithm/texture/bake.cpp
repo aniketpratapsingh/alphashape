@@ -34,6 +34,7 @@
 #include <Eigen/Geometry>
 
 #include "base/utils/error.hpp"
+#include "common/algorithm/texture/bake_gpu.hpp"
 #include "model/camera/calibration.hpp"
 
 namespace alphashape::texturing {
@@ -621,6 +622,26 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
 
     const std::size_t n = static_cast<std::size_t>(texture_size) *
                           static_cast<std::size_t>(texture_size);
+
+    // Opt-in device path (colour pass, hole fill and dilation on the GPU). It
+    // declines, or falls back after a counted failure, by returning false, and
+    // the CPU stages below then run exactly as before.
+    if (bake_gpu_supported(views, texture_size)) {
+        std::vector<std::int32_t> texel_face(n);
+        std::vector<float> texel_bary(n * 3);
+        for (std::size_t ti = 0; ti < n; ++ti) {
+            texel_face[ti] = map[ti].face;
+            for (std::size_t k = 0; k < 3; ++k) {
+                texel_bary[ti * 3 + k] = map[ti].b[k];
+            }
+        }
+        Image page;
+        if (bake_texture_device(mesh, views, face_views, texel_face, texel_bary, gains,
+                                texture_size, options, page)) {
+            return page;
+        }
+    }
+
     std::vector<std::array<float, 3>> colors(n, {0.0F, 0.0F, 0.0F});
     std::vector<std::uint8_t> colored(n, 0);
 
