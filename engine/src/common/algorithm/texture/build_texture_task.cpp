@@ -61,6 +61,9 @@ struct ResolvedOptions {
     bool fill_holes = true;
     bool ghosting_filter = true;
     bool color_correction = true;
+    bool anti_aliasing = false;
+    double sharpening = 0.0;
+    int dilation_px = kDilationPx;
 };
 
 ResolvedOptions resolve_options(const Params& params) {
@@ -76,6 +79,16 @@ ResolvedOptions resolve_options(const Params& params) {
     resolved.fill_holes = params.get_bool("fill_holes");
     resolved.ghosting_filter = params.get_bool("ghosting_filter");
     resolved.color_correction = params.get_bool("color_correction");
+    resolved.anti_aliasing = params.get_bool("anti_aliasing");
+    resolved.sharpening = params.get_float("sharpening");
+    if (!(resolved.sharpening >= 0.0 && resolved.sharpening <= 1.0)) {
+        throw ValueError("BuildTexture: sharpening must be between 0 and 1");
+    }
+    const std::int64_t dilation = params.get_int("dilation_px");
+    if (dilation < 0 || dilation > 64) {
+        throw ValueError("BuildTexture: dilation_px must be between 0 and 64");
+    }
+    resolved.dilation_px = static_cast<int>(dilation);
     return resolved;
 }
 
@@ -137,7 +150,8 @@ void BuildTextureTask::declare_params(Params& params) const {
     // Names follow Metashape's public Python API; the accepted values and
     // defaults are ours. `color_correction` is our own addition.
     params.declare({"blending_mode", ParamType::String, std::string("mosaic"),
-                    "How views combine on a texel: \"mosaic\", \"average\" or \"disabled\"."});
+                    "How views combine on a texel: \"mosaic\", \"average\", \"disabled\", "
+                    "\"natural\" (multi-band), \"min\" or \"max\"."});
     params.declare({"texture_size", ParamType::Int, kTextureSizeDefault,
                     "Texture page side in pixels."});
     params.declare({"fill_holes", ParamType::Bool, true,
@@ -146,6 +160,12 @@ void BuildTextureTask::declare_params(Params& params) const {
                     "Accepted for compatibility. Not implemented yet: no effect."});
     params.declare({"color_correction", ParamType::Bool, true,
                     "Level each view's gain before mixing (ours; not in Metashape's API)."});
+    params.declare({"anti_aliasing", ParamType::Bool, false,
+                    "Supersample each texel 2x2 where it covers more than one source pixel."});
+    params.declare({"sharpening", ParamType::Float, 0.0,
+                    "Unsharp-mask strength in [0, 1] applied to the finished page; 0 = off."});
+    params.declare({"dilation_px", ParamType::Int, static_cast<std::int64_t>(kDilationPx),
+                    "Gutter width in pixels grown outward from each chart."});
 }
 
 std::vector<Stage> BuildTextureTask::stages() const {
@@ -194,7 +214,9 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
     bake_options.blending = resolved.blending;
     bake_options.fill_holes = resolved.fill_holes;
     bake_options.color_correction = resolved.color_correction;
-    bake_options.dilation_px = kDilationPx;
+    bake_options.dilation_px = resolved.dilation_px;
+    bake_options.anti_aliasing = resolved.anti_aliasing;
+    bake_options.sharpening = static_cast<float>(resolved.sharpening);
     Image page = texturing::bake_texture(mesh, set.views, face_views,
                                          static_cast<int>(resolved.texture_size), bake_options);
     progress.update("bake", 1.0);
