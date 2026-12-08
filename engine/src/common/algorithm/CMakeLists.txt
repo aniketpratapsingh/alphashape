@@ -150,6 +150,7 @@ add_library(alphashape_algorithms STATIC
     texture/uv_mapping_modes.cpp
     texture/pyramid.cpp
     texture/zncc_views.cpp
+    texture/transfer.cpp
     texture/bake_gpu.cpp
     texture/build_uv_task.cpp
     texture/build_texture_task.cpp
