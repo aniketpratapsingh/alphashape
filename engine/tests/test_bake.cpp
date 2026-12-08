@@ -16,6 +16,7 @@
 #include <cstring>
 #include <limits>
 #include <map>
+#include <memory>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -26,12 +27,15 @@
 
 #include "base/utils/error.hpp"
 #include "common/algorithm/texture/bake.hpp"
+#include "common/algorithm/texture/bake_gpu.hpp"
 #include "common/algorithm/texture/face_views.hpp"
+#include "gpu/gpu.hpp"
 #include "image/image.hpp"
 #include "model/camera/calibration.hpp"
 #include "model/mesh/atlas_pack.hpp"
 #include "model/mesh/mesh.hpp"
 #include "model/mesh/uv_charts.hpp"
+#include "perf_gate.hpp"
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #include <omp.h>
@@ -718,6 +722,251 @@ TEST(Bake, PerfTwoThousandFortyEightPage) {
     EXPECT_EQ(page.width(), 2048);
     EXPECT_LT(ms, 120000.0);
 }
+
+// ---------------------------------------------------------------------------
+// GPU bake (opt-in device path). The CPU page is the reference. The device
+// samples in single precision, so the pages agree to within rounding plus a
+// handful of texels on chart borders whose coverage flips; the stated bounds
+// are in each test. Device tests skip with a reason when no Vulkan device is
+// available.
+// ---------------------------------------------------------------------------
+namespace {
+
+#define REQUIRE_GPU_BAKE()                             \
+    do {                                               \
+        if (!gpu::available()) {                       \
+            GTEST_SKIP() << gpu::unavailable_reason(); \
+        }                                              \
+    } while (false)
+
+/// Sets the opt-in switch for a scope and restores it afterwards.
+class BakeGpuSwitch {
+public:
+    explicit BakeGpuSwitch(bool on) : previous_(bake_gpu_set_enabled(on)) {}
+    ~BakeGpuSwitch() { bake_gpu_set_enabled(previous_); }
+    BakeGpuSwitch(const BakeGpuSwitch&) = delete;
+    BakeGpuSwitch& operator=(const BakeGpuSwitch&) = delete;
+
+private:
+    bool previous_;
+};
+
+Image bake_with(const Scene& scene, const BakeOptions& options, bool device) {
+    const BakeGpuSwitch scope(device);
+    return bake_texture(scene.mesh, scene.views, scene.fv, scene.texture_size, options);
+}
+
+struct PageDiff {
+    double mean_abs = 0.0;
+    double fraction_over_8 = 0.0;
+    double max_abs = 0.0;
+};
+
+PageDiff diff_pages(const Image& a, const Image& b) {
+    PageDiff d;
+    const std::size_t bytes = a.size_bytes();
+    std::size_t over = 0;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < bytes; ++i) {
+        const double delta = std::abs(static_cast<double>(a.data()[i]) -
+                                      static_cast<double>(b.data()[i]));
+        sum += delta;
+        d.max_abs = std::max(d.max_abs, delta);
+        if (delta > 8.0) {
+            ++over;
+        }
+    }
+    d.mean_abs = sum / static_cast<double>(bytes);
+    d.fraction_over_8 = static_cast<double>(over) / static_cast<double>(bytes);
+    return d;
+}
+
+std::size_t non_black_texels(const Image& page) {
+    std::size_t count = 0;
+    for (int y = 0; y < page.height(); ++y) {
+        for (int x = 0; x < page.width(); ++x) {
+            if (page.at(x, y, 0) != 0 || page.at(x, y, 1) != 0 || page.at(x, y, 2) != 0) {
+                ++count;
+            }
+        }
+    }
+    return count;
+}
+
+bool same_bytes(const Image& a, const Image& b) {
+    return a.size_bytes() == b.size_bytes() &&
+           std::memcmp(a.data(), b.data(), a.size_bytes()) == 0;
+}
+
+}  // namespace
+
+// Mosaic, colour correction on: mean |delta| <= 1.0 grey level, and fewer than
+// 0.5% of channel values differ by more than 8.
+TEST(BakeGpu, MatchesCpuMosaic) {
+    REQUIRE_GPU_BAKE();
+    Scene scene = build_scene(512, 4);
+    BakeOptions opts;
+    opts.blending = BlendingMode::Mosaic;
+    opts.color_correction = true;
+    const Image cpu = bake_with(scene, opts, false);
+    const std::uint64_t runs = bake_gpu_run_count();
+    const Image dev = bake_with(scene, opts, true);
+    ASSERT_EQ(bake_gpu_run_count(), runs + 1) << "the device path did not run";
+    ASSERT_EQ(cpu.width(), dev.width());
+    const PageDiff d = diff_pages(cpu, dev);
+    std::printf("BakeGpu mosaic: mean %.3f max %.0f frac>8 %.5f\n", d.mean_abs, d.max_abs,
+                d.fraction_over_8);
+    EXPECT_LE(d.mean_abs, 1.0);
+    EXPECT_LE(d.fraction_over_8, 0.005);
+}
+
+// Average: mean |delta| <= 1.5, fewer than 1% of channel values over 8.
+TEST(BakeGpu, MatchesCpuAverage) {
+    REQUIRE_GPU_BAKE();
+    Scene scene = build_scene(512, 4);
+    BakeOptions opts;
+    opts.blending = BlendingMode::Average;
+    opts.color_correction = true;
+    const Image cpu = bake_with(scene, opts, false);
+    const std::uint64_t runs = bake_gpu_run_count();
+    const Image dev = bake_with(scene, opts, true);
+    ASSERT_EQ(bake_gpu_run_count(), runs + 1) << "the device path did not run";
+    const PageDiff d = diff_pages(cpu, dev);
+    std::printf("BakeGpu average: mean %.3f max %.0f frac>8 %.5f\n", d.mean_abs, d.max_abs,
+                d.fraction_over_8);
+    EXPECT_LE(d.mean_abs, 1.5);
+    EXPECT_LE(d.fraction_over_8, 0.01);
+}
+
+// Hole fill and dilation: the number of non-black texels (coloured chart plus
+// gutter) matches the CPU page within 0.1%, and the mean difference stays small.
+TEST(BakeGpu, HoleFillMatchesCpu) {
+    REQUIRE_GPU_BAKE();
+    Scene scene = build_scene(512, 4);
+    for (const bool fill : {false, true}) {
+        SCOPED_TRACE(fill ? "fill_holes" : "no fill");
+        BakeOptions opts;
+        opts.blending = BlendingMode::Mosaic;
+        opts.color_correction = false;
+        opts.fill_holes = fill;
+        opts.dilation_px = 4;
+        const Image cpu = bake_with(scene, opts, false);
+        const std::uint64_t runs = bake_gpu_run_count();
+        const Image dev = bake_with(scene, opts, true);
+        ASSERT_EQ(bake_gpu_run_count(), runs + 1);
+        const double covered_cpu = static_cast<double>(non_black_texels(cpu));
+        const double covered_dev = static_cast<double>(non_black_texels(dev));
+        ASSERT_GT(covered_cpu, 1000.0);
+        EXPECT_LE(std::abs(covered_cpu - covered_dev) / covered_cpu, 0.001);
+        const PageDiff d = diff_pages(cpu, dev);
+        EXPECT_LE(d.mean_abs, 1.0);
+    }
+}
+
+// Both off-switches (the bake's own and the layer's) leave the CPU result,
+// byte for byte, without touching the device.
+TEST(BakeGpu, DisabledFallsBack) {
+    Scene scene = build_scene(256, 4);
+    BakeOptions opts;
+    const Image cpu = bake_with(scene, opts, false);
+    const std::uint64_t runs = bake_gpu_run_count();
+    const std::uint64_t failures = gpu::failure_count();
+    EXPECT_TRUE(same_bytes(cpu, bake_with(scene, opts, false)));
+    {
+        const BakeGpuSwitch on(true);
+        if (gpu::available()) {
+            gpu::set_enabled(false);
+            EXPECT_FALSE(bake_gpu_supported(scene.views, scene.texture_size));
+            const Image layer_off =
+                bake_texture(scene.mesh, scene.views, scene.fv, scene.texture_size, opts);
+            gpu::set_enabled(true);
+            EXPECT_TRUE(same_bytes(cpu, layer_off));
+        }
+    }
+    EXPECT_EQ(bake_gpu_run_count(), runs);
+    EXPECT_EQ(gpu::failure_count(), failures);
+}
+
+TEST(BakeGpu, SupportLimits) {
+    Scene scene = build_scene(256, 4);
+    const BakeGpuSwitch off(false);
+    EXPECT_FALSE(bake_gpu_supported(scene.views, scene.texture_size)) << "the opt-in switch gates the device path";
+    if (!gpu::available()) {
+        return;
+    }
+    const BakeGpuSwitch on(true);
+    EXPECT_TRUE(bake_gpu_supported(scene.views, scene.texture_size));
+    EXPECT_FALSE(bake_gpu_supported(scene.views, kBakeGpuMaxPage + 1));
+    EXPECT_FALSE(bake_gpu_supported({}, scene.texture_size));
+    std::vector<TexView> many;
+    for (std::size_t i = 0; i < kBakeGpuMaxViews + 1; ++i) {
+        many.push_back(scene.views[i % scene.views.size()]);
+    }
+    EXPECT_FALSE(bake_gpu_supported(many, scene.texture_size));
+}
+
+// A forced device failure is absorbed: the CPU page comes back, the failure is
+// counted exactly once, and the next bake uses the device again.
+TEST(BakeGpu, ForcedFailureFallsBackAndCounts) {
+    REQUIRE_GPU_BAKE();
+    Scene scene = build_scene(256, 4);
+    BakeOptions opts;
+    const Image cpu = bake_with(scene, opts, false);
+    const BakeGpuSwitch on(true);
+    const std::uint64_t failures = gpu::failure_count();
+    const std::uint64_t runs = bake_gpu_run_count();
+    bake_gpu_force_failure(true);
+    const Image fallback = bake_texture(scene.mesh, scene.views, scene.fv, scene.texture_size, opts);
+    EXPECT_TRUE(same_bytes(cpu, fallback));
+    EXPECT_EQ(gpu::failure_count(), failures + 1);
+    EXPECT_EQ(bake_gpu_run_count(), runs);
+    const Image next = bake_texture(scene.mesh, scene.views, scene.fv, scene.texture_size, opts);
+    EXPECT_EQ(bake_gpu_run_count(), runs + 1);
+    EXPECT_EQ(gpu::failure_count(), failures + 1);
+    EXPECT_LE(diff_pages(cpu, next).mean_abs, 1.0);
+}
+
+TEST(BakeGpu, DeterministicRunToRun) {
+    REQUIRE_GPU_BAKE();
+    Scene scene = build_scene(512, 4);
+    for (const BlendingMode mode : {BlendingMode::Mosaic, BlendingMode::Average}) {
+        BakeOptions opts;
+        opts.blending = mode;
+        const Image first = bake_with(scene, opts, true);
+        for (int run = 0; run < 2; ++run) {
+            EXPECT_TRUE(same_bytes(first, bake_with(scene, opts, true))) << to_string(mode);
+        }
+    }
+}
+
+// Speed-up over the whole bake call (texel map and gain solve stay on the CPU in
+// both). Skipped on software devices, where timings mean nothing; the floor is
+// asserted only when ALPHASHAPE_PERF_ASSERTS is not 0.
+TEST(BakeGpu, TimingAgainstCpu) {
+    REQUIRE_GPU_BAKE();
+    const std::shared_ptr<gpu::Context> context = gpu::default_context();
+    if (context == nullptr || gpu::is_software_device(context->info())) {
+        GTEST_SKIP() << "software device: timings are not performance data";
+    }
+    Scene scene = build_scene(2048, 4);
+    BakeOptions opts;
+    opts.blending = BlendingMode::Average;
+    (void)bake_with(scene, opts, true);  // warm-up: pipeline creation
+    const auto t0 = std::chrono::steady_clock::now();
+    const Image cpu = bake_with(scene, opts, false);
+    const auto t1 = std::chrono::steady_clock::now();
+    const Image dev = bake_with(scene, opts, true);
+    const auto t2 = std::chrono::steady_clock::now();
+    const double cpu_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    const double dev_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+    std::printf("BakeGpu timing: cpu %.0f ms, device %.0f ms, speed-up %.2fx\n", cpu_ms, dev_ms,
+                cpu_ms / std::max(dev_ms, 1e-3));
+    EXPECT_LE(diff_pages(cpu, dev).mean_abs, 1.5);
+    if (alphashape::test::perf_asserts_enabled()) {
+        EXPECT_GE(cpu_ms / std::max(dev_ms, 1e-3), 1.2);
+    }
+}
+
 
 }  // namespace texturing
 }  // namespace alphashape

@@ -147,6 +147,7 @@ add_library(alphashape_algorithms STATIC
     texture/face_views.cpp
     texture/bake.cpp
     texture/pyramid.cpp
+    texture/bake_gpu.cpp
     texture/build_uv_task.cpp
     texture/build_texture_task.cpp
     elevation/interpolate.cpp

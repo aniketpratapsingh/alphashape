@@ -1,0 +1,70 @@
+#version 450
+// Texture bake, fill pass: one Jacobi sweep of the hole fill or the gutter
+// dilation. A texel that is not coloured yet, and is selected by `victims_chart`
+// (in a chart for the hole fill, outside every chart for the dilation), takes
+// the mean of its already-coloured 4-neighbours. Reads see the state before the
+// sweep and writes go to a second buffer, so the result does not depend on the
+// order in which texels run. `changed` counts the texels that received a value;
+// the host stops sweeping when it stays zero.
+layout(local_size_x = 64) in;
+
+layout(binding = 0) buffer TexelFace { int texel_face[]; };
+layout(binding = 1) buffer ColorsIn { float colors_in[]; };
+layout(binding = 2) buffer ColoredIn { uint colored_in[]; };
+layout(binding = 3) buffer ColorsOut { float colors_out[]; };
+layout(binding = 4) buffer ColoredOut { uint colored_out[]; };
+layout(binding = 5) buffer Changed { uint changed[]; };
+
+layout(push_constant) uniform Params {
+    uint size;
+    uint victims_chart;
+} pc;
+
+void main() {
+    const uint row = gl_WorkGroupID.y;
+    const uint col = gl_WorkGroupID.x * 64u + gl_LocalInvocationID.x;
+    if (row >= pc.size || col >= pc.size) {
+        return;
+    }
+    const uint texel = row * pc.size + col;
+    // Untouched texels carry their state across to the output buffer.
+    for (uint ch = 0u; ch < 3u; ++ch) {
+        colors_out[texel * 3u + ch] = colors_in[texel * 3u + ch];
+    }
+    colored_out[texel] = colored_in[texel];
+    if (colored_in[texel] != 0u) {
+        return;
+    }
+    const bool in_chart = texel_face[texel] >= 0;
+    if (in_chart != (pc.victims_chart != 0u)) {
+        return;
+    }
+    vec3 acc = vec3(0.0);
+    int count = 0;
+    // Neighbour order matches the host reference: left, right, up, down.
+    const ivec2 di = ivec2(-1, 1);
+    for (int k = 0; k < 4; ++k) {
+        const int dx = k < 2 ? di[k] : 0;
+        const int dy = k < 2 ? 0 : di[k - 2];
+        const int nx = int(col) + dx;
+        const int ny = int(row) + dy;
+        if (nx < 0 || ny < 0 || nx >= int(pc.size) || ny >= int(pc.size)) {
+            continue;
+        }
+        const uint nt = uint(ny) * pc.size + uint(nx);
+        if (colored_in[nt] == 0u) {
+            continue;
+        }
+        acc += vec3(colors_in[nt * 3u], colors_in[nt * 3u + 1u], colors_in[nt * 3u + 2u]);
+        count += 1;
+    }
+    if (count == 0) {
+        return;
+    }
+    const vec3 mean = acc / float(count);
+    for (uint ch = 0u; ch < 3u; ++ch) {
+        colors_out[texel * 3u + ch] = mean[ch];
+    }
+    colored_out[texel] = 1u;
+    atomicAdd(changed[0], 1u);
+}
