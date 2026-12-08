@@ -184,7 +184,7 @@ QColor uv_density_colour(float density, float density_min, float density_max) {
     }
     // blue (240) -> green (120) -> red (0) through yellow, in HSV hue.
     const double hue = 240.0 * (1.0 - t);
-    return QColor::fromHsvF(hue / 360.0, 0.85, 0.95);
+    return QColor::fromHsvF(static_cast<float>(hue / 360.0), 0.85F, 0.95F);
 }
 
 UvPaintStats paint_uv_page(QPainter& painter, const QRectF& square, const UvLayout& layout,
@@ -347,7 +347,7 @@ QImage UvView::render_chart(int side) const {
 
 void UvView::update_size() {
     const QFontMetrics metrics(font());
-    const int lines = std::max(readout().count(QLatin1Char('\n')) + 1, 1);
+    const int lines = std::max(static_cast<int>(readout().count(QLatin1Char('\n'))) + 1, 1);
     setFixedSize(kChartSide, kChartSide + 8 + lines * metrics.lineSpacing());
 }
 
