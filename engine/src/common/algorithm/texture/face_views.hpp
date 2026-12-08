@@ -9,7 +9,9 @@
 //
 // This header declares the interface; select_face_views() implements it.
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -64,6 +66,25 @@ struct FaceViews {
     /// so this is a preference order, not ascending view order.
     std::vector<std::vector<int>> visible;
 };
+
+/// One (face, view) candidate: the view index and its data term (larger is
+/// better).
+struct FaceCandidate {
+    int view = -1;
+    double quality = 0.0;
+};
+
+/// Hook that may rescore or drop a face's candidates after visibility is known
+/// and before labels are chosen. It receives the face index and that face's
+/// candidates in ascending view order, and may edit `quality` or erase entries.
+/// It is called from several threads at once, each with a distinct face, so it
+/// must only read shared state.
+using CandidateRefiner = std::function<void(std::size_t face, std::vector<FaceCandidate>&)>;
+
+/// Same as select_face_views(mesh, views, options) but runs `refine` on every
+/// face that has at least one candidate. An empty `refine` is the plain overload.
+FaceViews select_face_views(const Mesh& mesh, const std::vector<TexView>& views,
+                            const FaceViewOptions& options, const CandidateRefiner& refine);
 
 /// Choose each face's best and visible views. The occlusion test samples the
 /// centroid and the three vertex-to-centroid midpoints against the low-res
