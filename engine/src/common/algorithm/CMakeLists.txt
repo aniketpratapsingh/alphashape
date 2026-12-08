@@ -159,6 +159,7 @@ add_library(alphashape_algorithms STATIC
     texture/build_uv_task.cpp
     texture/build_texture_task.cpp
     texture/resize.cpp
+    texture/delighting.cpp
     texture/export_texture.cpp
     texture/import_texture.cpp
     texture/uv_stats.cpp

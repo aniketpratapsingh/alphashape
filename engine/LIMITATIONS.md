@@ -1852,6 +1852,7 @@ close-out (WP-12.12). The engine guide is
 
 ## Python texture surface
 
-- **No `removeLighting` shortcut yet.** The texture shortcuts (`build_uv`, `build_texture`, `export_texture`, `import_texture`, `resize_texture`, and camelCase twins) cover every texture task that exists; delighting has no task, so it has no binding. It joins the same block in `module.cpp` with its task.
+- **`remove_lighting` follows the other texture shortcuts** (`remove_lighting` and `removeLighting` run the `RemoveLighting` task on the active chunk).
+- **RemoveLighting limits.** The shading model is nine spherical-harmonic terms of the world normal, so it cannot explain cast shadows; those are found as candidate regions darker than the lit level, kept only if their boundary does not follow a normal edge and every channel darkens by a similar factor, then matted with a Poisson solve. A dark patch of neutral colour on a smooth surface is indistinguishable from a shadow and is lifted too (lower `strength` to keep part of it). Specular highlights are not modelled. The task derives world normals from the mesh and does not read a stored normal map (stored maps are tangent-space).
 - **`texture_pages` and `texture_maps` copy the pixels.** Each access builds Python `bytes` for every page, like `model_texture` always has, so reading a large atlas repeatedly costs memory and time; keep the list in a variable.
 - **`uv_stats(texture_size)` is computed on demand** from the active model's UVs (it rasterises every face), not cached.

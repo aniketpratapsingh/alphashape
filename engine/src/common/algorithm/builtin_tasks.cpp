@@ -73,6 +73,7 @@
 #include "common/algorithm/texture/build_uv_task.hpp"
 #include "common/algorithm/texture/export_texture.hpp"
 #include "common/algorithm/texture/import_texture.hpp"
+#include "common/algorithm/texture/delighting.hpp"
 #include "common/algorithm/texture/resize.hpp"
 #include "common/tasks/registry.hpp"
 
@@ -125,6 +126,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<BuildTextureTask>());
     registry.register_task(std::make_shared<CalibrateColorsTask>());
     registry.register_task(std::make_shared<ResizeTextureTask>());
+    registry.register_task(std::make_shared<RemoveLightingTask>());
     registry.register_task(std::make_shared<ExportTextureTask>());
     registry.register_task(std::make_shared<ImportTextureTask>());
     registry.register_task(std::make_shared<BuildDemTask>());

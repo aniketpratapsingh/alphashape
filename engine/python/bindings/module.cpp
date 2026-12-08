@@ -4252,8 +4252,7 @@ void alphashape_python_bind_module(py::module_& m) {
         // They need the owning Document, which the Document bindings attach as
         // the `_document` attribute on every chunk they hand out.
         // Texture tasks (BuildUV, BuildTexture, ExportTexture, ImportTexture,
-        // ResizeTexture): camelCase like the other shortcuts plus snake_case.
-        // There is no removeLighting yet; it joins this block with its task.
+        // ResizeTexture, RemoveLighting): camelCase like the other shortcuts plus snake_case.
         .def("buildUV", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {
                 kwargs.attr("pop")(py::str("progress"));
@@ -4313,6 +4312,18 @@ void alphashape_python_bind_module(py::module_& m) {
                 kwargs.attr("pop")(py::str("progress"));
             }
             run_chunk_task(self, "ResizeTexture", std::move(kwargs));
+        })
+        .def("removeLighting", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "RemoveLighting", std::move(kwargs));
+        })
+        .def("remove_lighting", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "RemoveLighting", std::move(kwargs));
         })
         .def("buildDem", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "BuildDem", std::move(kwargs));

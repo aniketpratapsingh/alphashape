@@ -32,6 +32,7 @@
 #include "common/core/chunk.hpp"
 #include "common/tasks/registry.hpp"
 #include "harness.hpp"
+#include "image/image.hpp"
 
 using namespace alphashape;
 using namespace alphashape::gui;
@@ -220,8 +221,8 @@ TEST_F(WorkflowTest, ActionsExistInPipelineOrder) {
         "action.workflow.align_cameras",    "action.workflow.optimize_cameras",
         "action.workflow.build_depth_maps", "action.workflow.build_point_cloud",
         "action.workflow.build_model",      "action.workflow.build_uv",
-        "action.workflow.build_texture",    "action.workflow.build_dem",
-        "action.workflow.build_orthomosaic"};
+        "action.workflow.build_texture",    "action.workflow.remove_lighting",
+        "action.workflow.build_dem",        "action.workflow.build_orthomosaic"};
     EXPECT_EQ(names, expected);
     // Every step names a task the registry really has.
     for (const WorkflowStep& step : WorkflowController::steps()) {
@@ -303,6 +304,11 @@ TEST_F(WorkflowTest, PreconditionsFollowTheChunkState) {
     give_uvs(chunk());
     refresh();
     EXPECT_TRUE(enabled("action.workflow.build_texture"));
+    EXPECT_FALSE(enabled("action.workflow.remove_lighting"))
+        << "delighting needs a baked texture";
+    chunk().model_textures().push_back(Image(4, 4, 3));
+    refresh();
+    EXPECT_TRUE(enabled("action.workflow.remove_lighting"));
 
     // The ortho projects on either the DEM ("elevation", the schema default) or the mesh
     // ("model"). This chunk has only the mesh, so the action is enabled and the dialog must be
