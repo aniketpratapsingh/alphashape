@@ -140,9 +140,11 @@ sections below give the engineering detail behind each item.
 - **One texture page per model.** The atlas packer writes a single square
   page (up to 16384 px); `page_count > 1` is rejected. The viewer previews
   at most 4096 px on a side while the saved page keeps its full size.
-- **No camera or spherical mapping modes.** Only the generic chart-based
-  UV layout is implemented; `mapping_mode` names the other modes only to
-  reject them with a clear message.
+- **Alternative UV mappings are single-page and geometric.** `orthophoto`,
+  `spherical` and `camera` write one page and reject `page_count > 1`
+  (`adaptive_orthophoto` and `generic` support it). The camera mode does not
+  test occlusion: it uses a front-facing check only, and BuildTexture's own
+  visibility pass decides what is actually sampled.
 - **Ghosting filter is accepted and ignored.** `ghosting_filter` is in the
   schema for script compatibility, logs a warning, and changes nothing.
 - **The DEM and orthomosaic are single products per build.** Building again
