@@ -75,6 +75,10 @@ struct DemOptions {
     /// Run the TGV^2 smoothing / inpainting pass (never for the model source).
     bool tgv = true;
     TgvOptions tgv_options = dem_smoothing_options();
+    /// Run the TGV^2 pass on the GPU (tgv_gpu.hpp), falling back to the CPU when
+    /// no device is usable. The device solver is float32 and does not reproduce
+    /// the CPU's double-precision output bit for bit, so this is opt-in.
+    bool tgv_gpu = false;
     /// Rebuild sharp height steps over roof/building outlines on the final
     /// surface, i.e. after hole filling and TGV smoothing (step_edges.hpp).
     /// Opt-in.

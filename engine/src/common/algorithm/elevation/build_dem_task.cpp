@@ -91,6 +91,7 @@ DemOptions resolve_options(const Params& params) {
         throw ValueError("BuildDem: smoothing must be \"tgv\" or \"none\" (got \"" + smoothing +
                          "\")");
     }
+    options.tgv_gpu = params.get_bool("tgv_gpu");
     options.refine_edges = params.get_bool("refine_edges");
     options.step_min_height = params.get_float("step_min_height");
     if (!(options.step_min_height > 0.0) || !std::isfinite(options.step_min_height)) {
@@ -193,6 +194,11 @@ void BuildDemTask::declare_params(Params& params) const {
                         "never smoothed."};
     smoothing.choices = {"tgv", "none"};
     params.declare(smoothing);
+
+    params.declare({"tgv_gpu", ParamType::Bool, false,
+                    "Run the TGV smoothing on the GPU when one is usable (float32, so the "
+                    "heights differ from the CPU's by float rounding noise; falls back to the "
+                    "CPU on any device failure or an oversize grid). Off by default."});
 
     params.declare({"label", ParamType::String, std::string{},
                     "Label for the new elevation asset. Empty selects \"Elevation <n>\", "

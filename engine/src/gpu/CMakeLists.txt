@@ -59,7 +59,10 @@ if(ALPHASHAPE_GPU)
         shaders/hamming_tile.comp
         shaders/mldb_patch.comp
         shaders/bake_texel.comp
-        shaders/bake_fill.comp)
+        shaders/bake_fill.comp
+        shaders/tgv_dual.comp
+        shaders/tgv_primal.comp
+        shaders/tgv_reduce.comp)
     set(_spv_files "")
     # Both PatchMatch search kernels are built without the SPIR-V optimiser, on
     # every platform. An optimised module of either one returns different results
