@@ -85,6 +85,15 @@ struct BakeOptions {
     bool calibrate_colors = false;
     /// Inlier band of that estimate, as a fraction of the 0..255 range.
     float brightness_tolerance = 0.1F;
+    /// Drop, at each texel, the views that disagree with the majority of the
+    /// views seeing it (a moving object appears in one photograph only). See
+    /// ghosting.hpp. Off by default; needs three or more views on a texel to act.
+    bool remove_ghosts = false;
+    /// Fused deviation (fraction of full scale) above which a view is a ghost.
+    float ghost_threshold = 0.25F;
+    /// Drop a view at texels where its photograph is out of focus (see
+    /// focus_filter.hpp), as long as another view remains. Off by default.
+    bool out_of_focus_filter = false;
 };
 
 /// One view's colour correction: corrected = gain * value + offset (0..255).

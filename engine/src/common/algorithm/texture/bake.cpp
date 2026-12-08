@@ -35,6 +35,8 @@
 
 #include "base/utils/error.hpp"
 #include "common/algorithm/texture/bake_gpu.hpp"
+#include "common/algorithm/texture/focus_filter.hpp"
+#include "common/algorithm/texture/ghosting.hpp"
 #include "common/algorithm/texture/pyramid.hpp"
 #include "common/algorithm/texture/radiometry.hpp"
 #include "model/camera/calibration.hpp"
@@ -252,6 +254,115 @@ bool sample_prepared_aa(const PreparedView& view, const Eigen::Vector3d& X, cons
     return true;
 }
 
+/// Per-texel view rejection: drops out-of-focus and ghost samples (see
+/// focus_filter.hpp and ghosting.hpp). Built once per bake; read-only afterwards.
+struct ViewFilter {
+    bool focus = false;
+    bool ghost = false;
+    GhostOptions ghost_options;
+    std::vector<FocusMap> focus_maps;  ///< per view, when `focus`
+    std::vector<Image> coarse;         ///< per view box-downsampled photo, when `ghost`
+};
+
+ViewFilter build_view_filter(const std::vector<PreparedView>& views, const BakeOptions& options) {
+    ViewFilter f;
+    f.focus = options.out_of_focus_filter;
+    f.ghost = options.remove_ghosts;
+    f.ghost_options.threshold = options.ghost_threshold;
+    if (f.focus) {
+        f.focus_maps.reserve(views.size());
+        for (const PreparedView& v : views) {
+            f.focus_maps.push_back(v.image != nullptr ? compute_focus_map(*v.image) : FocusMap{});
+        }
+    }
+    if (f.ghost && f.ghost_options.coarse_factor > 1) {
+        f.coarse.reserve(views.size());
+        for (const PreparedView& v : views) {
+            f.coarse.push_back(v.image != nullptr
+                                   ? box_downsample(*v.image, f.ghost_options.coarse_factor)
+                                   : Image{});
+        }
+    }
+    return f;
+}
+
+/// The views of `vis` that stay at surface point X: those that project onto
+/// their photograph, are in focus there (when the focus filter is on) and agree
+/// with the other views' colours (when ghost removal is on). Each rejection is
+/// undone for a texel where it would leave no view. Order is kept.
+std::vector<int> filter_views(const ViewFilter& filter, const std::vector<PreparedView>& views,
+                              const std::vector<int>& vis, const Eigen::Vector3d& X,
+                              const std::vector<std::array<double, 3>>& gains,
+                              bool color_correction) {
+    std::vector<int> kept;
+    std::vector<std::array<double, 2>> pixels;
+    for (int v : vis) {
+        double p[2] = {0.0, 0.0};
+        if (!project_view(views[static_cast<std::size_t>(v)], X, p)) {
+            continue;
+        }
+        kept.push_back(v);
+        pixels.push_back({p[0], p[1]});
+    }
+    if (filter.focus && kept.size() > 1) {
+        std::vector<int> sharp;
+        std::vector<std::array<double, 2>> sharp_px;
+        for (std::size_t k = 0; k < kept.size(); ++k) {
+            if (filter.focus_maps[static_cast<std::size_t>(kept[k])].sharp_at(pixels[k][0],
+                                                                              pixels[k][1])) {
+                sharp.push_back(kept[k]);
+                sharp_px.push_back(pixels[k]);
+            }
+        }
+        if (!sharp.empty()) {
+            kept = std::move(sharp);
+            pixels = std::move(sharp_px);
+        }
+    }
+    if (filter.ghost && kept.size() >= static_cast<std::size_t>(filter.ghost_options.min_views)) {
+        std::vector<ColourSample> fine(kept.size());
+        std::vector<ColourSample> coarse;
+        if (!filter.coarse.empty()) {
+            coarse.resize(kept.size());
+        }
+        bool ok = true;
+        for (std::size_t k = 0; k < kept.size() && ok; ++k) {
+            const std::size_t v = static_cast<std::size_t>(kept[k]);
+            double a[3];
+            ok = sample_image(*views[v].image, pixels[k][0] - 0.5, pixels[k][1] - 0.5, a);
+            if (ok && !coarse.empty()) {
+                const double cf = static_cast<double>(filter.ghost_options.coarse_factor);
+                double b[3];
+                ok = sample_image(filter.coarse[v], pixels[k][0] / cf - 0.5, pixels[k][1] / cf - 0.5,
+                                  b);
+                for (std::size_t c = 0; c < 3 && ok; ++c) {
+                    coarse[k][c] = b[c];
+                }
+            }
+            for (std::size_t c = 0; c < 3 && ok; ++c) {
+                const double g = color_correction ? gains[v][c] : 1.0;
+                fine[k][c] = a[c] * g;
+                if (!coarse.empty()) {
+                    coarse[k][c] *= g;
+                }
+            }
+        }
+        if (ok) {
+            const std::vector<std::uint8_t> flags = ghost_flags(fine, coarse, filter.ghost_options);
+            std::vector<int> clean;
+            for (std::size_t k = 0; k < kept.size(); ++k) {
+                if (flags[k] == 0) {
+                    clean.push_back(kept[k]);
+                }
+            }
+            if (!clean.empty()) {
+                kept = std::move(clean);
+            }
+        }
+    }
+    return kept;
+}
+
 /// Outward unit normal of face `f` (faces are CCW seen from outside).
 Eigen::Vector3d face_normal(const Mesh& mesh, int f) {
     const Eigen::Vector3i& tri = mesh.faces[static_cast<std::size_t>(f)];
@@ -384,6 +495,9 @@ void validate_inputs(const Mesh& mesh, const std::vector<TexView>& views,
     }
     if (!(options.sharpening >= 0.0F && options.sharpening <= 1.0F)) {
         throw ValueError("bake_texture: sharpening must be within [0, 1]");
+    }
+    if (!(options.ghost_threshold > 0.0F && options.ghost_threshold <= 1.0F)) {
+        throw ValueError("bake_texture: ghost_threshold must be within (0, 1]");
     }
 }
 
@@ -655,7 +769,8 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                    const std::vector<std::array<double, 3>>& gains,
                    const std::vector<std::array<double, 3>>& offsets, int size,
                    BlendingMode mode, bool color_correction, bool anti_aliasing,
-                   std::vector<std::array<float, 3>>& colors, std::vector<std::uint8_t>& colored) {
+                   const ViewFilter* filter, std::vector<std::array<float, 3>>& colors,
+                   std::vector<std::uint8_t>& colored) {
     for (int j = 0; j < size; ++j) {
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #pragma omp parallel for schedule(static)
@@ -688,9 +803,17 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
             // off, making it Mosaic with color_correction = false (see bake.hpp).
             // Only Average combines several views on a texel.
             if (mode == BlendingMode::Mosaic || mode == BlendingMode::Disabled) {
-                const int v = face_views.best[static_cast<std::size_t>(f)];
+                int v = face_views.best[static_cast<std::size_t>(f)];
                 if (v < 0) {
                     continue;  // no best view: leave the texel as a hole
+                }
+                if (filter != nullptr) {
+                    const std::vector<int> kept =
+                        filter_views(*filter, views, face_views.visible[static_cast<std::size_t>(f)],
+                                     X, gains, color_correction && mode != BlendingMode::Disabled);
+                    if (!kept.empty()) {
+                        v = kept.front();
+                    }
                 }
                 double samp[3] = {0.0, 0.0, 0.0};
                 if (!sample_prepared_aa(views[static_cast<std::size_t>(v)], X, taps, samp)) {
@@ -706,7 +829,14 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                 }
                 colored[ti] = 1;
             } else if (mode == BlendingMode::Min || mode == BlendingMode::Max) {
-                const std::vector<int>& vis = face_views.visible[static_cast<std::size_t>(f)];
+                std::vector<int> kept_views;
+                if (filter != nullptr) {
+                    kept_views = filter_views(*filter, views,
+                                              face_views.visible[static_cast<std::size_t>(f)], X,
+                                              gains, color_correction);
+                }
+                const std::vector<int>& vis =
+                    filter != nullptr ? kept_views : face_views.visible[static_cast<std::size_t>(f)];
                 const Eigen::Vector3d n = face_normal(mesh, f);
                 const bool want_min = mode == BlendingMode::Min;
                 double best[3] = {0.0, 0.0, 0.0};
@@ -743,7 +873,14 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                     colored[ti] = 1;
                 }
             } else {  // Average
-                const std::vector<int>& vis = face_views.visible[static_cast<std::size_t>(f)];
+                std::vector<int> kept_views;
+                if (filter != nullptr) {
+                    kept_views = filter_views(*filter, views,
+                                              face_views.visible[static_cast<std::size_t>(f)], X,
+                                              gains, color_correction);
+                }
+                const std::vector<int>& vis =
+                    filter != nullptr ? kept_views : face_views.visible[static_cast<std::size_t>(f)];
                 const Eigen::Vector3d n = face_normal(mesh, f);
                 double acc[3] = {0.0, 0.0, 0.0};
                 double wsum = 0.0;
@@ -859,7 +996,7 @@ void blend_natural(const Mesh& mesh, const std::vector<PreparedView>& views,
                    const FaceViews& face_views, const std::vector<TexelRef>& map,
                    const std::vector<std::array<double, 3>>& gains,
                    const std::vector<std::array<double, 3>>& offsets, int size,
-                   bool color_correction, bool anti_aliasing,
+                   bool color_correction, bool anti_aliasing, const ViewFilter* filter,
                    std::vector<std::array<float, 3>>& colors, std::vector<std::uint8_t>& colored) {
     const std::size_t nv = views.size();
     std::vector<std::uint8_t> used(nv, 0);
@@ -905,7 +1042,14 @@ void blend_natural(const Mesh& mesh, const std::vector<PreparedView>& views,
             const Eigen::Vector3d n = face_normal(mesh, f);
             double acc[3] = {0.0, 0.0, 0.0};
             double wsum = 0.0;
-            for (int v : face_views.visible[static_cast<std::size_t>(f)]) {
+            std::vector<int> kept_views;
+            if (filter != nullptr) {
+                kept_views = filter_views(*filter, views,
+                                          face_views.visible[static_cast<std::size_t>(f)], X, gains,
+                                          color_correction);
+            }
+            for (int v : (filter != nullptr ? kept_views
+                                            : face_views.visible[static_cast<std::size_t>(f)])) {
                 const PreparedView& pv = views[static_cast<std::size_t>(v)];
                 double samp[3] = {0.0, 0.0, 0.0};
                 double taper = 1.0;
@@ -1109,7 +1253,8 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
     const bool cpu_only = options.blending == BlendingMode::Natural ||
                           options.blending == BlendingMode::Min ||
                           options.blending == BlendingMode::Max || options.anti_aliasing ||
-                          options.sharpening > 0.0F || options.calibrate_colors;
+                          options.sharpening > 0.0F || options.calibrate_colors ||
+                          options.remove_ghosts || options.out_of_focus_filter;
     if (!cpu_only && bake_gpu_supported(views, texture_size)) {
         std::vector<std::int32_t> texel_face(n);
         std::vector<float> texel_bary(n * 3);
@@ -1129,12 +1274,20 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
     std::vector<std::array<float, 3>> colors(n, {0.0F, 0.0F, 0.0F});
     std::vector<std::uint8_t> colored(n, 0);
 
+    ViewFilter view_filter;
+    const bool filtering = options.remove_ghosts || options.out_of_focus_filter;
+    if (filtering) {
+        view_filter = build_view_filter(prepared, options);
+    }
+    const ViewFilter* filter = filtering ? &view_filter : nullptr;
+
     if (options.blending == BlendingMode::Natural) {
         blend_natural(mesh, prepared, face_views, map, gains, offsets, texture_size,
-                      options.color_correction, options.anti_aliasing, colors, colored);
+                      options.color_correction, options.anti_aliasing, filter, colors, colored);
     } else {
-        colour_texels(mesh, prepared, face_views, map, gains, offsets, texture_size, options.blending,
-                      options.color_correction, options.anti_aliasing, colors, colored);
+        colour_texels(mesh, prepared, face_views, map, gains, offsets, texture_size,
+                      options.blending, options.color_correction, options.anti_aliasing, filter,
+                      colors, colored);
     }
 
     // Stage 5: fill in-chart holes from already-coloured neighbours (any chart),

@@ -115,6 +115,7 @@ add_executable(alphashape_tests
     test_bake.cpp
     test_pyramid.cpp
     test_natural_blending.cpp
+    test_ghosting.cpp
     test_zncc_views.cpp
     test_radiometry.cpp
     test_texture_transfer.cpp
