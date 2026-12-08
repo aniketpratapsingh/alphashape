@@ -197,8 +197,10 @@ TEST(Ghosting, NoConsensusFlagsNothing) {
     EXPECT_EQ(ghost_flags({{0, 0, 0}, {255, 255, 255}}, {}),
               (std::vector<std::uint8_t>{0, 0}));
     // Every sample disagrees: the decision is dropped rather than losing all data.
-    const std::vector<std::uint8_t> flags =
-        ghost_flags({{0, 0, 0}, {128, 128, 128}, {255, 255, 255}}, {}, GhostOptions{0.01F, 4, 3});
+    // The median (127.5) is far from all four samples.
+    const std::vector<std::uint8_t> flags = ghost_flags(
+        {{0, 0, 0}, {0, 0, 0}, {255, 255, 255}, {255, 255, 255}}, {}, GhostOptions{0.25F, 4, 3});
+    ASSERT_EQ(flags.size(), 4U);
     for (std::uint8_t f : flags) {
         EXPECT_EQ(f, 0);
     }
@@ -400,13 +402,18 @@ constexpr int kFocusImg = 1024;
 constexpr double kFocusF = 1200.0;
 constexpr double kNoiseCell = 0.012;
 
-/// Box blur of the left half (x < kFocusImg / 2) of `img`, radius `r`.
-void blur_left_half(Image& img, int r) {
+/// Width of the blurred strip on the left of a photograph. Kept well under half
+/// the image: the detector is relative to the photograph's median sharpness, so
+/// the sharp part must be the majority.
+constexpr int kBlurStrip = 360;
+
+/// Box blur of the strip x < kBlurStrip of `img`, radius `r`.
+void blur_left_strip(Image& img, int r) {
     const Image src = img;
     const int w = img.width();
     const int h = img.height();
     for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w / 2; ++x) {
+        for (int x = 0; x < kBlurStrip; ++x) {
             for (int c = 0; c < 3; ++c) {
                 double acc = 0.0;
                 int n = 0;
@@ -425,23 +432,23 @@ void blur_left_half(Image& img, int r) {
 
 }  // namespace
 
-TEST(Texture, FocusMapSeparatesBlurredHalf) {
+TEST(Texture, FocusMapSeparatesBlurredStrip) {
     Scene s = make_scene(1, kFocusImg, kFocusF, [](int, double x, double y) {
         const double v = 60.0 + 100.0 * value_noise(x, y, kNoiseCell);
         return Colour{v, v, v};
     });
-    blur_left_half(s.images[0], 6);
+    blur_left_strip(s.images[0], 6);
     const FocusMap map = compute_focus_map(s.images[0]);
     ASSERT_FALSE(map.empty());
     int blurred_left = 0;
     int blurred_right = 0;
     int n = 0;
     for (int y = 64; y < kFocusImg - 64; y += 8) {
-        for (int x = 64; x < kFocusImg / 2 - 64; x += 8) {
+        for (int x = 64; x < kBlurStrip - 64; x += 8) {
             blurred_left += map.sharp_at(x, y) ? 0 : 1;
             ++n;
         }
-        for (int x = kFocusImg / 2 + 64; x < kFocusImg - 64; x += 8) {
+        for (int x = kBlurStrip + 64; x < kFocusImg - 64; x += 8) {
             blurred_right += map.sharp_at(x, y) ? 0 : 1;
         }
     }
@@ -460,7 +467,7 @@ TEST(Texture, OutOfFocusExcludesBlurredView) {
         const double v = 60.0 + 100.0 * value_noise(x, y, kNoiseCell);
         return Colour{v, v, v + (view == kTagged ? 80.0 : 0.0)};
     });
-    blur_left_half(s.images[kTagged], 6);
+    blur_left_strip(s.images[kTagged], 6);
 
     const FaceViews all = faces_with({kTagged, 0, 2});
     const Image off = bake_texture(s.mesh, s.views, all, kPage, plain(BlendingMode::Mosaic));
@@ -477,8 +484,8 @@ TEST(Texture, OutOfFocusExcludesBlurredView) {
             const Eigen::Vector3d X(texel_world(i), texel_world(j), 0.0);
             const Eigen::Vector3d pc = tv.R * X + tv.t;
             const double px = s.focal * pc.x() / pc.z() + kFocusImg * 0.5;
-            if (px >= kFocusImg / 2 - 40) {
-                continue;  // not deep inside the blurred half
+            if (px >= kBlurStrip - 40) {
+                continue;  // not deep inside the blurred strip
             }
             ++deep_blurred;
             off_from_tagged += (static_cast<int>(off.at(i, j, 2)) - static_cast<int>(off.at(i, j, 0)) > 40);
@@ -498,7 +505,7 @@ TEST(Texture, OutOfFocusKeepsALoneView) {
         const double v = 60.0 + 100.0 * value_noise(x, y, kNoiseCell);
         return Colour{v, v, v};
     });
-    blur_left_half(s.images[0], 6);
+    blur_left_strip(s.images[0], 6);
     const FaceViews only = faces_with({0});
     const Image off = bake_texture(s.mesh, s.views, only, kPage, plain(BlendingMode::Mosaic));
     BakeOptions on_options = plain(BlendingMode::Mosaic);
