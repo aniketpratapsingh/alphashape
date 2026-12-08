@@ -84,6 +84,8 @@ void remove_faces(Mesh& mesh, const std::vector<std::uint8_t>& face_flags) {
     const bool has_uv_faces = mesh.uv_faces.size() == mesh.faces.size();
     std::vector<Eigen::Vector3i> faces;
     std::vector<Eigen::Vector3i> uv_faces;
+    const bool has_uv_page = mesh.uv_page.size() == mesh.faces.size();
+    std::vector<std::int32_t> uv_page;
     faces.reserve(mesh.faces.size());
     for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
         if (face_flags[f] != 0) {
@@ -93,8 +95,12 @@ void remove_faces(Mesh& mesh, const std::vector<std::uint8_t>& face_flags) {
         if (has_uv_faces) {
             uv_faces.push_back(mesh.uv_faces[f]);
         }
+        if (has_uv_page) {
+            uv_page.push_back(mesh.uv_page[f]);
+        }
     }
     mesh.faces = std::move(faces);
+    mesh.uv_page = has_uv_page ? std::move(uv_page) : std::vector<std::int32_t>{};
     if (has_uv_faces) {
         mesh.uv_faces = std::move(uv_faces);
     }

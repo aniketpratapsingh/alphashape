@@ -703,6 +703,9 @@ constexpr std::uint8_t kMeshHasUvs = 1U << 0U;
 constexpr std::uint8_t kMeshHasColours = 1U << 1U;
 constexpr std::uint8_t kMeshHasConfidence = 1U << 2U;
 constexpr std::uint8_t kMeshHasUvFaces = 1U << 3U;
+// Bit 4: a trailing face_count * i32 block of texture page indices (multi-page
+// atlases). Absent for a single-page layout, so those bytes do not change.
+constexpr std::uint8_t kMeshHasUvPage = 1U << 4U;
 
 std::vector<std::uint8_t> encode_mesh(const Mesh& mesh) {
     std::vector<std::uint8_t> out = with_magic(kMeshMagic2);
@@ -713,6 +716,7 @@ std::vector<std::uint8_t> encode_mesh(const Mesh& mesh) {
     if (!mesh.colours.empty()) flags |= kMeshHasColours;
     if (!mesh.confidence.empty()) flags |= kMeshHasConfidence;
     if (!mesh.uv_faces.empty()) flags |= kMeshHasUvFaces;
+    if (!mesh.uv_page.empty()) flags |= kMeshHasUvPage;
     out.push_back(flags);
     for (const Eigen::Vector3d& v : mesh.vertices) {
         put_f64(out, v.x());
@@ -746,6 +750,9 @@ std::vector<std::uint8_t> encode_mesh(const Mesh& mesh) {
             put_i32(out, uv.z());
         }
     }
+    if (!mesh.uv_page.empty()) {
+        for (const std::int32_t page : mesh.uv_page) put_i32(out, page);
+    }
     return out;
 }
 
@@ -768,7 +775,8 @@ Mesh decode_mesh(const std::vector<std::uint8_t>& in) {
     // AMS2 adds the uv-face flag; AMS1 must not carry it.
     const std::uint8_t allowed =
         modern ? static_cast<std::uint8_t>(kMeshHasUvs | kMeshHasColours |
-                                           kMeshHasConfidence | kMeshHasUvFaces)
+                                           kMeshHasConfidence | kMeshHasUvFaces |
+                                           kMeshHasUvPage)
                : static_cast<std::uint8_t>(kMeshHasUvs | kMeshHasColours |
                                            kMeshHasConfidence);
     if ((flags & ~allowed) != 0) {
@@ -816,6 +824,12 @@ Mesh decode_mesh(const std::vector<std::uint8_t>& in) {
             const std::int32_t b = r.i32();
             const std::int32_t c = r.i32();
             mesh.uv_faces.emplace_back(a, b, c);
+        }
+    }
+    if (modern && (flags & kMeshHasUvPage) != 0) {
+        mesh.uv_page.reserve(face_count);
+        for (std::uint32_t i = 0; i < face_count; ++i) {
+            mesh.uv_page.push_back(r.i32());
         }
     }
     if (!r.at_end()) {
@@ -1651,6 +1665,14 @@ void validate_mesh(const Chunk& chunk) {
         // uv_faces is either empty or one triple per face — never a partial list.
         if (!mesh.uv_faces.empty() && mesh.uv_faces.size() != mesh.faces.size()) {
             throw ProjectIOError("mesh: uv_faces size does not match the face count");
+        }
+        if (!mesh.uv_page.empty() && mesh.uv_page.size() != mesh.faces.size()) {
+            throw ProjectIOError("mesh: uv_page size does not match the face count");
+        }
+        for (const std::int32_t page : mesh.uv_page) {
+            if (page < 0) {
+                throw ProjectIOError("mesh: uv_page holds a negative page index");
+            }
         }
         for (std::size_t i = 0; i < mesh.uv_faces.size(); ++i) {
             const Eigen::Vector3i& uv = mesh.uv_faces[i];

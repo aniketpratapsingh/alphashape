@@ -244,15 +244,8 @@ TEST(BuildUvParams, RejectsInvalidPageCount) {
     Params zero = uv_params(1024, "generic", 0);
     EXPECT_THROW(run_task_named(document, "BuildUV", zero), ValueError);
 
-    Params many = uv_params(1024, "generic", 2);
-    try {
-        run_task_named(document, "BuildUV", many);
-        FAIL() << "expected Error";
-    } catch (const ValueError& error) {
-        FAIL() << "unexpected ValueError: " << error.what();
-    } catch (const Error& error) {
-        EXPECT_TRUE(message_contains(error.what(), "page_count > 1 is not supported yet"));
-    }
+    Params many = uv_params(1024, "generic", 101);
+    EXPECT_THROW(run_task_named(document, "BuildUV", many), ValueError);
 }
 
 TEST(BuildUvParams, RejectsOutOfRangeTextureSize) {

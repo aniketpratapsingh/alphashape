@@ -107,6 +107,7 @@ add_executable(alphashape_tests
     test_obj.cpp
     test_uv_charts.cpp
     test_atlas_pack.cpp
+    test_multi_page.cpp
     test_rasterize.cpp
     test_face_views.cpp
     test_bake.cpp
