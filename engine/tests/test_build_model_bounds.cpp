@@ -62,7 +62,7 @@ void set_tracks(Chunk& chunk, const std::vector<Eigen::Vector3d>& points) {
 void set_cloud(Chunk& chunk, const std::vector<Eigen::Vector3d>& points) {
     PointCloud& cloud = chunk.point_cloud();
     cloud.points = points;
-    cloud.normals.assign(points.size(), Eigen::Vector3d(0.0, 0.0, 1.0));
+    cloud.normals.assign(points.size(), Eigen::Vector3f(0.0F, 0.0F, 1.0F));
 }
 
 std::vector<Eigen::Vector3d> concat(std::vector<Eigen::Vector3d> a,
