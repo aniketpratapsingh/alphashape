@@ -29,3 +29,9 @@ dist/
 
 # Scratch notes (never committed)
 NOTES-*.md
+
+# Editor and `sed -i -e` backups
+*.bak
+*.orig
+*.rej
+*-e
