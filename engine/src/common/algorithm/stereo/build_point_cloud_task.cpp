@@ -177,7 +177,7 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
             // use, so only one full-resolution photo per worker is resident
             // instead of every camera's photo for the whole fuse.
             const Document* doc_ptr = &document;
-            const Chunk* chunk_ptr = chunk.get();
+            const Chunk* chunk_ptr = chunk;
             const Camera* camera_ptr = &camera;
             input.image_loader = [doc_ptr, chunk_ptr, camera_ptr]() {
                 return load_camera_image(*doc_ptr, *chunk_ptr, *camera_ptr);
