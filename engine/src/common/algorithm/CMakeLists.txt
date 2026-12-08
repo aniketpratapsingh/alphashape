@@ -168,6 +168,7 @@ add_library(alphashape_algorithms STATIC
     elevation/sibson.cpp
     elevation/tgv_denoise.cpp
     elevation/step_edges.cpp
+    elevation/dem_sources.cpp
     elevation/surface_frame.cpp
     elevation/dem_builder.cpp
     elevation/build_dem_task.cpp

@@ -17,6 +17,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/elevation/cell_fusion.hpp"
+#include "common/algorithm/elevation/dem_sources.hpp"
 #include "common/algorithm/elevation/step_edges.hpp"
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/io/camera_image.hpp"
@@ -142,13 +143,17 @@ Eigen::Vector3d pose_translation(const Transform& pose) { return pose.block<3, 1
 
 /// Map every dense-cloud point into the plane frame, carrying its confidence
 /// (1 when the cloud has no confidence vector).
-std::vector<PlaneSample> collect_point_cloud_samples(const Chunk& chunk,
-                                                     const SurfaceFrame& frame) {
+std::vector<PlaneSample> collect_point_cloud_samples(
+    const Chunk& chunk, const SurfaceFrame& frame,
+    const std::vector<std::uint8_t>& keep = {}) {
     const PointCloud& cloud = chunk.point_cloud();
     std::vector<PlaneSample> samples;
     samples.reserve(cloud.points.size());
     const bool has_confidence = cloud.confidence.size() == cloud.points.size();
     for (std::size_t i = 0; i < cloud.points.size(); ++i) {
+        if (!keep.empty() && keep[i] == 0U) {
+            continue;
+        }
         const Eigen::Vector3d plane = frame.to_plane(cloud.points[i]);
         if (!std::isfinite(plane.x()) || !std::isfinite(plane.y()) || !std::isfinite(plane.z())) {
             continue;
@@ -935,8 +940,49 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         source_label = "tie_points";
     }
 
+    if (!options.classes.empty() && source != Source::PointCloud) {
+        throw ValueError("build_dem: classes selects dense-cloud points and needs "
+                         "source \"point_cloud\" (got \"" +
+                         source_label + "\")");
+    }
+
     tick(0.05);
     const SurfaceFrame frame = for_options(chunk, options.crs);
+
+    // -- region / boundary selection (opt-in) ---------------------------------
+    // Boundary rings in the plane frame, and the rectangle that bounds the
+    // output: the region, the rings' bounding box, or their intersection.
+    std::vector<Ring> boundary_rings;
+    std::optional<PlaneRect> clip_rect = options.region;
+    if (options.clip_to_boundary) {
+        for (const Shape& shape : chunk.shapes().features) {
+            const bool ring = shape.type == ShapeType::Polygon ||
+                              (shape.type == ShapeType::Polyline && shape.closed);
+            if (shape.layer != options.boundary_layer || !ring || shape.vertices.size() < 3) {
+                continue;
+            }
+            Ring plane_ring;
+            plane_ring.reserve(shape.vertices.size());
+            for (const Eigen::Vector3d& v : shape.vertices) {
+                const Eigen::Vector3d p = frame.to_plane(v);
+                plane_ring.emplace_back(p.x(), p.y());
+            }
+            boundary_rings.push_back(std::move(plane_ring));
+        }
+        if (boundary_rings.empty()) {
+            throw ValueError("build_dem: clip_to_boundary found no polygon in shape layer \"" +
+                             options.boundary_layer + "\"");
+        }
+        const PlaneRect bounds = rings_bounds(boundary_rings);
+        if (clip_rect.has_value()) {
+            clip_rect = intersect(*clip_rect, bounds);
+            if (!clip_rect.has_value()) {
+                throw ValueError("build_dem: the region and the boundary do not overlap");
+            }
+        } else {
+            clip_rect = bounds;
+        }
+    }
 
     // -- collect the plane-frame samples / geometry --------------------------
     std::vector<PlaneSample> samples;
@@ -946,7 +992,16 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         if (chunk.point_cloud().points.empty()) {
             throw ValueError("No point cloud");
         }
-        samples = collect_point_cloud_samples(chunk, frame);
+        if (options.classes.empty()) {
+            samples = collect_point_cloud_samples(chunk, frame);
+        } else {
+            samples = collect_point_cloud_samples(
+                chunk, frame, class_keep_mask(chunk.point_cloud(), options.classes));
+            if (samples.empty()) {
+                throw ValueError(
+                    "build_dem: the point cloud has no points of the selected classes");
+            }
+        }
     } else if (source == Source::TiePoints) {
         samples = collect_tie_point_samples(chunk, frame);
     } else if (source == Source::DepthMaps) {
@@ -962,6 +1017,16 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         }
         model = collect_model_samples(chunk, frame);
     }
+    if (clip_rect.has_value() && source != Source::Model) {
+        const PlaneRect rect = *clip_rect;
+        samples.erase(std::remove_if(samples.begin(), samples.end(),
+                                     [&rect](const PlaneSample& s) { return !rect.contains(s.p); }),
+                      samples.end());
+        if (samples.empty()) {
+            throw ValueError("build_dem: no " + source_label +
+                             " samples fall inside the region / boundary");
+        }
+    }
     tick(0.25);
 
     if (source != Source::Model && samples.empty()) {
@@ -974,9 +1039,19 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
 
     // -- resolve the cell size and the grid ----------------------------------
     ClipReport clip;
-    const PlaneBox box = source == Source::Model
-                             ? vertices_box(model.plane_vertices)
-                             : samples_box(samples, &clip);
+    PlaneBox box = source == Source::Model
+                       ? vertices_box(model.plane_vertices)
+                       : samples_box(samples, &clip);
+    if (clip_rect.has_value()) {
+        const PlaneRect box_rect{box.min, box.max};
+        const std::optional<PlaneRect> inside = intersect(box_rect, *clip_rect);
+        if (!inside.has_value()) {
+            throw ValueError("build_dem: the region / boundary does not overlap the " +
+                             source_label + " data");
+        }
+        box.min = inside->min;
+        box.max = inside->max;
+    }
     // Tell the user when the robust box dropped a far tail: the grid they get
     // then covers the surveyed block, not the outlier, and they should know the
     // extent changed. Reported in metres (a Geographic plane is in degrees).
@@ -1073,6 +1148,19 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         fusion_cell_size_y = grid.pixel_size_y;
     }
 
+    // Cells to keep (1) under the region and boundary; empty = keep all.
+    std::vector<std::uint8_t> keep_cells;
+    if (clip_rect.has_value()) {
+        keep_cells = options.region.has_value() ? rasterise_rect(grid, *options.region)
+                                                : std::vector<std::uint8_t>(count, 1U);
+        if (options.clip_to_boundary) {
+            const std::vector<std::uint8_t> inside = rasterise_rings_even_odd(grid, boundary_rings);
+            for (std::size_t i = 0; i < count; ++i) {
+                keep_cells[i] = static_cast<std::uint8_t>(keep_cells[i] & inside[i]);
+            }
+        }
+    }
+
     // -- rasterise into per-cell observations ---------------------------------
     AssembledSurface surface;
     surface.values.assign(count, std::numeric_limits<float>::quiet_NaN());
@@ -1136,6 +1224,16 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
             surface.valid[index] = 1U;
             surface.confidence[index] = static_cast<float>(cell_weight);
             repaired_only_cells[index] = repaired_only ? std::uint8_t{1} : std::uint8_t{0};
+        }
+    }
+    if (!keep_cells.empty()) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (keep_cells[i] == 0U) {
+                surface.values[i] = std::numeric_limits<float>::quiet_NaN();
+                surface.valid[i] = 0U;
+                surface.confidence[i] = 0.0F;
+                repaired_only_cells[i] = 0U;
+            }
         }
     }
     tick(0.55);
@@ -1235,6 +1333,13 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
             }
         }
         fill_holes(grid.width, grid.height, filled, filled_valid, fill_options);
+        if (!keep_cells.empty()) {
+            for (std::size_t i = 0; i < count; ++i) {
+                if (keep_cells[i] == 0U) {
+                    filled_valid[i] = 0U;
+                }
+            }
+        }
     }
     tick(0.7);
 
