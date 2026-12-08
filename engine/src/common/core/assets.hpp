@@ -118,18 +118,47 @@ struct TiledModel {
 using TiledModelAsset = AssetSlot<TiledModel>;
 using PanoramaAsset = AssetSlot<Image>;
 
+/// One non-colour texture of a model: a normal, occlusion or displacement map
+/// baked against the same UV layout as the colour pages, one image per page.
+/// `kind` is "normal", "occlusion" or "displacement". A displacement page is
+/// 8-bit and stores height as (h - range_lo) / (range_hi - range_lo) * 255; the
+/// other kinds leave the range at zero.
+struct TextureMap {
+    std::string kind;
+    std::vector<Image> pages;
+    float range_lo = 0.0F;
+    float range_hi = 0.0F;
+
+    bool operator==(const TextureMap& other) const {
+        if (kind != other.kind || range_lo != other.range_lo || range_hi != other.range_hi ||
+            pages.size() != other.pages.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < pages.size(); ++i) {
+            if (!asset_detail::images_equal(pages[i], other.pages[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+};
+
 /// A textured model. Extends the generic slot with the texture pages and the
 /// id of the asset the mesh was built from (a depth-map set or a point cloud),
 /// which is what Metashape's model-source link records.
 struct ModelAsset : AssetSlot<Mesh> {
     std::vector<Image> textures;
+    /// Normal / occlusion / displacement maps; empty for a model that has none,
+    /// in which case it is stored exactly as before they existed.
+    std::vector<TextureMap> maps;
     std::int64_t source_id = -1;
 
     bool operator==(const ModelAsset& other) const {
         if (!AssetSlot<Mesh>::operator==(other)) {
             return false;
         }
-        if (source_id != other.source_id || textures.size() != other.textures.size()) {
+        if (source_id != other.source_id || textures.size() != other.textures.size() ||
+            maps != other.maps) {
             return false;
         }
         for (std::size_t i = 0; i < textures.size(); ++i) {

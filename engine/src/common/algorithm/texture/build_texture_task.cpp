@@ -21,6 +21,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -31,6 +33,7 @@
 #include "common/algorithm/texture/bake.hpp"
 #include "common/algorithm/texture/face_views.hpp"
 #include "common/algorithm/texture/page_layout.hpp"
+#include "common/algorithm/texture/texture_types.hpp"
 #include "common/algorithm/texture/transfer.hpp"
 #include "common/algorithm/texture/zncc_views.hpp"
 #include "common/core/document.hpp"
@@ -73,6 +76,10 @@ struct ResolvedOptions {
     int dilation_px = kDilationPx;
     bool photoconsistency = false;
     texturing::ZnccOptions zncc;
+    texturing::TextureType texture_type = texturing::TextureType::Diffuse;
+    bool use_occlusion_texture = false;
+    int occlusion_rays = 32;
+    double occlusion_radius = 0.0;
     bool transfer_texture = false;
     std::int64_t source_model = -1;
     bool transfer_uv = false;
@@ -118,11 +125,78 @@ ResolvedOptions resolve_options(const Params& params) {
     if (!(resolved.zncc.min_zncc >= 0.0 && resolved.zncc.min_zncc <= 1.0)) {
         throw ValueError("BuildTexture: min_zncc must be between 0 and 1");
     }
+    resolved.texture_type = texturing::parse_texture_type(params.get_string("texture_type"));
+    resolved.use_occlusion_texture = params.get_bool("use_occlusion_texture");
+    const std::int64_t rays = params.get_int("occlusion_rays");
+    if (rays < 1 || rays > 4096) {
+        throw ValueError("BuildTexture: occlusion_rays must be between 1 and 4096");
+    }
+    resolved.occlusion_rays = static_cast<int>(rays);
+    resolved.occlusion_radius = params.get_float("occlusion_radius");
+    if (!(resolved.occlusion_radius >= 0.0)) {
+        throw ValueError("BuildTexture: occlusion_radius must be >= 0");
+    }
     resolved.transfer_texture = params.get_bool("transfer_texture");
     resolved.source_model = params.get_int("source_model");
     resolved.transfer_uv = params.get_bool("transfer_uv");
     resolved.use_assigned_images = params.get_bool("use_assigned_images");
     return resolved;
+}
+
+/// Bake one non-colour map (normal, occlusion or displacement) for every page of
+/// the mesh's layout. Needs no photographs.
+TextureMap bake_map(const Mesh& mesh, texturing::TextureType type,
+                    const ResolvedOptions& resolved, const Progress& progress) {
+    texturing::MapOptions options;
+    options.size = static_cast<int>(resolved.texture_size);
+    options.dilation_px = resolved.dilation_px;
+    options.occlusion_rays = resolved.occlusion_rays;
+    options.occlusion_radius = resolved.occlusion_radius;
+
+    TextureMap map;
+    map.kind = texturing::to_string(type);
+    const int page_total = texturing::map_page_count(mesh);
+    if (page_total > 1 && mesh.uv_page.size() != mesh.faces.size()) {
+        throw ValueError("BuildTexture: the page table does not match the faces; "
+                         "run BuildUV again");
+    }
+    texturing::DisplacementField field;
+    std::unique_ptr<TriangleBvh> bvh;
+    if (type == texturing::TextureType::Displacement) {
+        field = texturing::displacement_field(mesh);
+        map.range_lo = static_cast<float>(field.lo);
+        map.range_hi = static_cast<float>(field.hi);
+    } else if (type == texturing::TextureType::Occlusion) {
+        bvh = std::make_unique<TriangleBvh>(mesh.vertices, mesh.faces);
+    }
+    for (int page = 0; page < page_total; ++page) {
+        switch (type) {
+            case texturing::TextureType::Normal:
+                map.pages.push_back(texturing::bake_normal_page(mesh, page, options));
+                break;
+            case texturing::TextureType::Occlusion:
+                map.pages.push_back(texturing::bake_occlusion_page(mesh, *bvh, page, options));
+                break;
+            case texturing::TextureType::Displacement:
+                map.pages.push_back(texturing::bake_displacement_page(mesh, field, page, options));
+                break;
+            case texturing::TextureType::Diffuse:
+                break;
+        }
+        progress.update("bake", static_cast<double>(page + 1) / static_cast<double>(page_total));
+    }
+    return map;
+}
+
+/// Replace the map of the same kind, or append a new one.
+void store_map(std::vector<TextureMap>& maps, TextureMap map) {
+    for (TextureMap& existing : maps) {
+        if (existing.kind == map.kind) {
+            existing = std::move(map);
+            return;
+        }
+    }
+    maps.push_back(std::move(map));
 }
 
 /// The model asset a texture transfer reads from: the asset with id
@@ -240,6 +314,17 @@ void BuildTextureTask::declare_params(Params& params) const {
                     "(ZNCC), not by projected area alone (ours). Off keeps the area-only choice."});
     params.declare({"zncc_window", ParamType::Int, std::int64_t{5},
                     "Side of the per-face sample grid used by photoconsistency, 2 to 16 (ours)."});
+    params.declare({"texture_type", ParamType::String, std::string("diffuse"),
+                    "What to bake: \"diffuse\" (colour from the photographs), or \"normal\", "
+                    "\"occlusion\" or \"displacement\" (from the geometry; no cameras needed)."});
+    params.declare({"use_occlusion_texture", ParamType::Bool, false,
+                    "With texture_type diffuse, also bake the occlusion map next to the colour "
+                    "pages (ours)."});
+    params.declare({"occlusion_rays", ParamType::Int, std::int64_t{32},
+                    "Hemisphere rays per texel for the occlusion map, 1 to 4096 (ours)."});
+    params.declare({"occlusion_radius", ParamType::Float, 0.0,
+                    "Occlusion ray length in model units; 0 = 0.05 x the bounding-box diagonal "
+                    "(ours)."});
     params.declare({"min_zncc", ParamType::Float, 0.3,
                     "Views whose mean ZNCC is below this are dropped for the face (ours)."});
     params.declare({"transfer_texture", ParamType::Bool, false,
@@ -300,6 +385,20 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
     if (mesh.uv_faces.empty()) {
         throw ValueError("BuildTexture: the model has no texture coordinates; "
                          "run BuildUV first");
+    }
+    if (resolved.texture_type != texturing::TextureType::Diffuse) {
+        // Geometry-only maps: no views, no colour pass. The colour pages stay as
+        // they are.
+        progress.update("select_views", 1.0);
+        progress.update("bake", 0.0);
+        TextureMap map = bake_map(mesh, resolved.texture_type, resolved, progress);
+        store_map(chunk->model_texture_maps(), std::move(map));
+        progress.update("bake", 1.0);
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildTexture: " << texturing::to_string(resolved.texture_type)
+                                << " map, " << texturing::map_page_count(mesh) << " page(s)";
+        }
+        return;
     }
 
     std::vector<texturing::FaceAssignment> assignments;
@@ -379,11 +478,22 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
     }
     progress.update("bake", 1.0);
 
+    // The occlusion map is baked before anything is committed, so a failure in
+    // it leaves the previous colour page in place.
+    std::optional<TextureMap> occlusion;
+    if (resolved.use_occlusion_texture) {
+        occlusion = bake_map(mesh, texturing::TextureType::Occlusion, resolved, progress);
+    }
+
     // -- commit --------------------------------------------------------------
     if (pages.size() == 1 && !chunk->model_textures().empty()) {
         chunk->model_textures()[0] = std::move(pages[0]);  // replace, keep the count
     } else {
         chunk->model_textures() = std::move(pages);
+    }
+
+    if (occlusion) {
+        store_map(chunk->model_texture_maps(), std::move(*occlusion));
     }
 
     // The declared parameters are recorded into the chunk meta by run_task, so

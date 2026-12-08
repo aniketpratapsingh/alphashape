@@ -442,6 +442,11 @@ public:
     std::vector<Image>& model_textures();
     const std::vector<Image>& model_textures() const;
 
+    /// Normal / occlusion / displacement maps of the ACTIVE model, one entry per
+    /// kind, each with one page per colour page. Empty when none were baked.
+    std::vector<TextureMap>& model_texture_maps();
+    const std::vector<TextureMap>& model_texture_maps() const;
+
     Elevation& elevation();
     const Elevation& elevation() const;
 
