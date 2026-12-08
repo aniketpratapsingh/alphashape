@@ -1,3 +1,0 @@
-Added
-
-- **BuildTexture: per-image radiometry (opt-in) and CalibrateColors.** New `calibrate_colors` (default false) and `brightness_tolerance` parameters replace the gain-only levelling with a per-view, per-channel gain and offset found by a seeded RANSAC line fit over readings of the same surface points in overlapping views, then a global least-squares solve. The new `CalibrateColors` task stores each enabled camera's levels in the chunk meta as `CalibrateColors/gain/<camera_id>` ("gR gG gB oR oG oB"). `calibrate_colors` defaults to off and runs on the CPU path only (the GPU bake declines), so default texture output is unchanged and project files are unchanged unless the new task is run (older versions read them and ignore the extra meta entries).
