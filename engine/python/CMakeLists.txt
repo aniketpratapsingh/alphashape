@@ -267,3 +267,14 @@ if(ALPHASHAPE_BUILD_CLI)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}/cli_e2e_work
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_e2e.cmake)
 endif()
+
+# Point-cloud and model editing through the Chunk shortcuts: classify ground,
+# select, remove, undo, compact/restore, save and reload with the classes kept;
+# decimate, smooth, close holes, selection edits, vertex transforms and the
+# OBJ/PLY (including texture) import path.
+alphashape_add_python_test(python_point_cloud_ops
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_point_cloud_ops.py
+    TIMEOUT 300)
+alphashape_add_python_test(python_mesh_ops
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mesh_ops.py
+    TIMEOUT 300)
