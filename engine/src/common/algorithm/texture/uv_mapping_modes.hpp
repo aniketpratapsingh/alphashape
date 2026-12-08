@@ -6,7 +6,7 @@
 //   orthophoto   every vertex is projected onto the horizontal plane; u runs
 //                east and v runs south (v = -north), so the texture reads as a
 //                top-down map and the texel density follows the projection.
-//   adaptive     faces whose normal is close to vertical (|nz| >= a threshold)
+//   adaptive     faces looking up (nz >= a threshold)
 //                share one orthophoto chart; the remaining faces (walls) are
 //                flattened by the ordinary chart builder. The result is a chart
 //                list for the regular atlas packer.
@@ -33,8 +33,9 @@
 
 namespace alphashape::texturing {
 
-/// Faces with |normal.z| at or above this are mapped by the orthophoto chart in
-/// the adaptive mode.
+/// Faces whose unit normal has z at or above this are mapped by the orthophoto
+/// chart in the adaptive mode; downward faces use the generic charts so a
+/// closed mesh's underside never overlaps its top.
 constexpr double kAdaptiveVerticalThreshold = 0.7;
 
 /// Orthophoto mapping onto ONE page: scale = the largest extent of the mesh
@@ -45,7 +46,7 @@ constexpr double kAdaptiveVerticalThreshold = 0.7;
 void map_orthophoto(Mesh& mesh, int texture_size, int padding_px);
 
 /// The chart list of the adaptive mode: one chart holding every face with
-/// |nz| >= kAdaptiveVerticalThreshold (and every degenerate face), laid out as
+/// nz >= kAdaptiveVerticalThreshold (and every degenerate face), laid out as
 /// (x, -y) in world units, plus the generic charts of the other faces.
 /// The ortho chart comes first when non-empty. `stats` is as for build_charts().
 std::vector<Chart> build_adaptive_charts(const Mesh& mesh, const ChartOptions& options,

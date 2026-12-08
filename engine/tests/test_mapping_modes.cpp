@@ -253,5 +253,37 @@ TEST(MappingModes, AdaptiveOrthoWalls) {
     EXPECT_NEAR(wall_density / floor_density, 1.0, 0.05);
 }
 
+TEST(MappingModes, AdaptiveOrthoClosedBoxKeepsTopAndBottomApart) {
+    // A unit box: 8 corners, 12 faces, outward normals.
+    Mesh box;
+    for (int i = 0; i < 8; ++i) {
+        box.vertices.emplace_back(i & 1, (i >> 1) & 1, (i >> 2) & 1);
+    }
+    const int quads[6][4] = {{0, 2, 3, 1}, {4, 5, 7, 6}, {0, 1, 5, 4},
+                             {2, 6, 7, 3}, {0, 4, 6, 2}, {1, 3, 7, 5}};
+    for (const auto& q : quads) {
+        box.faces.emplace_back(q[0], q[1], q[2]);
+        box.faces.emplace_back(q[0], q[2], q[3]);
+    }
+    // Faces 0-1 are the bottom (z = 0, normal -z), 2-3 the top (z = 1).
+    ChartOptions options;
+    const std::vector<Chart> charts = texturing::build_adaptive_charts(box, options);
+    ASSERT_GE(charts.size(), 2u);
+    auto chart_of = [&charts](int face) {
+        for (std::size_t c = 0; c < charts.size(); ++c) {
+            if (std::find(charts[c].faces.begin(), charts[c].faces.end(), face) !=
+                charts[c].faces.end()) {
+                return static_cast<int>(c);
+            }
+        }
+        return -1;
+    };
+    EXPECT_EQ(chart_of(2), 0);  // top: the ortho chart
+    EXPECT_EQ(chart_of(3), 0);
+    EXPECT_NE(chart_of(0), 0);  // bottom: generic
+    EXPECT_NE(chart_of(1), 0);
+    EXPECT_EQ(charts[0].faces.size(), 2u);
+}
+
 }  // namespace
 }  // namespace alphashape

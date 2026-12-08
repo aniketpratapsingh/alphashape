@@ -2,7 +2,7 @@ Added
 
 - **BuildUV: orthophoto, adaptive orthophoto, spherical and camera mappings.**
   `mapping_mode` now accepts `orthophoto` (top-down projection, u east, v
-  south), `adaptive_orthophoto` (near-horizontal faces share one top-down
+  south), `adaptive_orthophoto` (upward-facing faces share one top-down
   chart, walls use the generic charts; works with `page_count`), `spherical`
   (equirectangular around the model centre, seam faces pulled to the image
   edge) and `camera` (projection through the new `camera_label` parameter,

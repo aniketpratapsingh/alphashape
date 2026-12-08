@@ -105,7 +105,7 @@ std::vector<Chart> build_adaptive_charts(const Mesh& mesh, const ChartOptions& o
     for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
         const Eigen::Vector3d n = face_normal(mesh, f);
         const double len = n.norm();
-        if (len <= 1e-18 || std::abs(n.z()) >= kAdaptiveVerticalThreshold * len) {
+        if (len <= 1e-18 || n.z() >= kAdaptiveVerticalThreshold * len) {
             flat.push_back(static_cast<int>(f));
         } else {
             walls.push_back(static_cast<int>(f));
