@@ -47,4 +47,17 @@ public:
     void apply(Document& document, Params& params, const Progress& progress) override;
 };
 
+/// Estimate every enabled camera's colour level (per-channel gain and offset,
+/// RANSAC over overlapping views) for the active model and store it in the chunk
+/// meta as `CalibrateColors/gain/<camera_id>` = "gR gG gB oR oG oB" (offsets in
+/// 0..255 units; corrected = gain * value + offset). The model needs no UV layout.
+class CalibrateColorsTask : public AbstractTask {
+public:
+    std::string name() const override { return "CalibrateColors"; }
+    void declare_params(Params& params) const override;
+    TargetType target_type() const override { return TargetType::Chunk; }
+    std::vector<Stage> stages() const override;
+    void apply(Document& document, Params& params, const Progress& progress) override;
+};
+
 }  // namespace alphashape

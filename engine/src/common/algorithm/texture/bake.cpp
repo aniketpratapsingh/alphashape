@@ -38,6 +38,7 @@
 #include "common/algorithm/texture/focus_filter.hpp"
 #include "common/algorithm/texture/ghosting.hpp"
 #include "common/algorithm/texture/pyramid.hpp"
+#include "common/algorithm/texture/radiometry.hpp"
 #include "model/camera/calibration.hpp"
 
 namespace alphashape::texturing {
@@ -52,6 +53,8 @@ constexpr double kDepthEps = 1e-9;
 // Channels at or below this in BOTH views are skipped in the gain solve, so the
 // log of sensor noise in a near-black texel cannot drive the fit.
 constexpr double kDarkGate = 8.0;
+// Channels at or above this in EITHER view are skipped by the affine solve.
+constexpr double kSaturationGate = 247.0;
 constexpr double kGainMin = 0.5;
 constexpr double kGainMax = 2.0;
 /// Huber threshold for the gain equations, in log units (~10% disagreement).
@@ -695,12 +698,76 @@ std::vector<std::array<double, 3>> solve_gains(const Mesh& mesh,
     return gains;
 }
 
+/// Affine alternative to solve_gains: per-view, per-channel gain and offset from
+/// RANSAC-filtered readings of the same surface points in the face's best view
+/// and every other view that sees the face (centroid plus three interior
+/// points per face). Channels where either reading is near black or saturated
+/// are skipped so clipped pixels do not bend the line.
+std::vector<ViewLevel> solve_levels(const Mesh& mesh, const std::vector<PreparedView>& views,
+                                    const FaceViews& face_views, double tolerance) {
+    const std::size_t nv = views.size();
+    std::vector<ViewLevel> levels(nv);
+    if (nv < 2) {
+        return levels;
+    }
+    static const double kPoints[4][3] = {{1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0},
+                                         {0.6, 0.2, 0.2},
+                                         {0.2, 0.6, 0.2},
+                                         {0.2, 0.2, 0.6}};
+    std::vector<RadiometrySample> samples[3];
+    for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
+        const int a = face_views.best[f];
+        if (a < 0) {
+            continue;
+        }
+        const Eigen::Vector3i& tri = mesh.faces[f];
+        for (int b : face_views.visible[f]) {
+            if (b == a || b < 0) {
+                continue;
+            }
+            for (const auto& w : kPoints) {
+                const Eigen::Vector3d X = w[0] * mesh.vertices[static_cast<std::size_t>(tri[0])] +
+                                          w[1] * mesh.vertices[static_cast<std::size_t>(tri[1])] +
+                                          w[2] * mesh.vertices[static_cast<std::size_t>(tri[2])];
+                double ca[3] = {0.0, 0.0, 0.0};
+                double cb[3] = {0.0, 0.0, 0.0};
+                if (!sample_prepared(views[static_cast<std::size_t>(a)], X, ca) ||
+                    !sample_prepared(views[static_cast<std::size_t>(b)], X, cb)) {
+                    continue;
+                }
+                for (int c = 0; c < 3; ++c) {
+                    if (ca[c] > kDarkGate && cb[c] > kDarkGate && ca[c] < kSaturationGate &&
+                        cb[c] < kSaturationGate) {
+                        RadiometrySample s;
+                        s.a = a;
+                        s.b = b;
+                        s.ca = static_cast<float>(ca[c]);
+                        s.cb = static_cast<float>(cb[c]);
+                        samples[c].push_back(s);
+                    }
+                }
+            }
+        }
+    }
+    RadiometryOptions opts;
+    opts.tolerance = tolerance;
+    for (std::size_t c = 0; c < 3; ++c) {
+        const std::vector<AffineLevel> solved = solve_radiometry(nv, samples[c], opts);
+        for (std::size_t v = 0; v < nv; ++v) {
+            levels[v].gain[c] = solved[v].gain;
+            levels[v].offset[c] = solved[v].offset;
+        }
+    }
+    return levels;
+}
+
 /// Stage 3: colour every in-chart texel. Independent per texel, so the loop is
 /// the parallel one. Writes `colors` (linear 0..255 floats) and `colored` (a
 /// texel is coloured once at least one usable sample was combined).
 void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                    const FaceViews& face_views, const std::vector<TexelRef>& map,
-                   const std::vector<std::array<double, 3>>& gains, int size,
+                   const std::vector<std::array<double, 3>>& gains,
+                   const std::vector<std::array<double, 3>>& offsets, int size,
                    BlendingMode mode, bool color_correction, bool anti_aliasing,
                    const ViewFilter* filter, std::vector<std::array<float, 3>>& colors,
                    std::vector<std::uint8_t>& colored) {
@@ -756,7 +823,9 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                 for (int c = 0; c < 3; ++c) {
                     const double g = correct ? gains[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)]
                                              : 1.0;
-                    colors[ti][static_cast<std::size_t>(c)] = static_cast<float>(samp[c] * g);
+                    const double o = correct ? offsets[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)]
+                                             : 0.0;
+                    colors[ti][static_cast<std::size_t>(c)] = static_cast<float>(samp[c] * g + o);
                 }
                 colored[ti] = 1;
             } else if (mode == BlendingMode::Min || mode == BlendingMode::Max) {
@@ -787,7 +856,10 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                     for (int c = 0; c < 3; ++c) {
                         const double g =
                             color_correction ? gains[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)] : 1.0;
-                        const double val = samp[c] * g;
+                        const double o = color_correction
+                                             ? offsets[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)]
+                                             : 0.0;
+                        const double val = samp[c] * g + o;
                         if (!any || (want_min ? val < best[c] : val > best[c])) {
                             best[c] = val;
                         }
@@ -833,7 +905,10 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                     for (int c = 0; c < 3; ++c) {
                         const double g =
                             color_correction ? gains[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)] : 1.0;
-                        acc[c] += w * samp[c] * g;
+                        const double o = color_correction
+                                             ? offsets[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)]
+                                             : 0.0;
+                        acc[c] += w * samp[c] * g + w * o;  // same rounding as the gain-only form when o == 0
                     }
                 }
                 if (wsum > 1e-12) {
@@ -919,7 +994,8 @@ std::size_t jacobi_pass(int size, const std::vector<std::uint8_t>& colored,
 /// Memory: one 8-bit RGB page plus one float page per view that sees any face.
 void blend_natural(const Mesh& mesh, const std::vector<PreparedView>& views,
                    const FaceViews& face_views, const std::vector<TexelRef>& map,
-                   const std::vector<std::array<double, 3>>& gains, int size,
+                   const std::vector<std::array<double, 3>>& gains,
+                   const std::vector<std::array<double, 3>>& offsets, int size,
                    bool color_correction, bool anti_aliasing, const ViewFilter* filter,
                    std::vector<std::array<float, 3>>& colors, std::vector<std::uint8_t>& colored) {
     const std::size_t nv = views.size();
@@ -995,7 +1071,9 @@ void blend_natural(const Mesh& mesh, const std::vector<PreparedView>& views,
                 for (int c = 0; c < 3; ++c) {
                     const double g =
                         color_correction ? gains[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)] : 1.0;
-                    const double val = std::clamp(samp[c] * g, 0.0, 255.0);
+                    const double o =
+                        color_correction ? offsets[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)] : 0.0;
+                    const double val = std::clamp(samp[c] * g + o, 0.0, 255.0);
                     acc[c] += w * val;
                     page.at(i, j, c) = static_cast<std::uint8_t>(std::lround(val));
                 }
@@ -1150,8 +1228,18 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
 
     // Gains come first: the colour pass consumes them.
     std::vector<std::array<double, 3>> gains(prepared.size(), {1.0, 1.0, 1.0});
+    std::vector<std::array<double, 3>> offsets(prepared.size(), {0.0, 0.0, 0.0});
     if (options.color_correction && options.blending != BlendingMode::Disabled && !prepared.empty()) {
-        gains = solve_gains(mesh, prepared, face_views);
+        if (options.calibrate_colors) {
+            const std::vector<ViewLevel> levels =
+                solve_levels(mesh, prepared, face_views, static_cast<double>(options.brightness_tolerance));
+            for (std::size_t v = 0; v < levels.size(); ++v) {
+                gains[v] = levels[v].gain;
+                offsets[v] = levels[v].offset;
+            }
+        } else {
+            gains = solve_gains(mesh, prepared, face_views);
+        }
     }
 
     const std::size_t n = static_cast<std::size_t>(texture_size) *
@@ -1165,8 +1253,8 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
     const bool cpu_only = options.blending == BlendingMode::Natural ||
                           options.blending == BlendingMode::Min ||
                           options.blending == BlendingMode::Max || options.anti_aliasing ||
-                          options.sharpening > 0.0F || options.remove_ghosts ||
-                          options.out_of_focus_filter;
+                          options.sharpening > 0.0F || options.calibrate_colors ||
+                          options.remove_ghosts || options.out_of_focus_filter;
     if (!cpu_only && bake_gpu_supported(views, texture_size)) {
         std::vector<std::int32_t> texel_face(n);
         std::vector<float> texel_bary(n * 3);
@@ -1194,11 +1282,12 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
     const ViewFilter* filter = filtering ? &view_filter : nullptr;
 
     if (options.blending == BlendingMode::Natural) {
-        blend_natural(mesh, prepared, face_views, map, gains, texture_size,
+        blend_natural(mesh, prepared, face_views, map, gains, offsets, texture_size,
                       options.color_correction, options.anti_aliasing, filter, colors, colored);
     } else {
-        colour_texels(mesh, prepared, face_views, map, gains, texture_size, options.blending,
-                      options.color_correction, options.anti_aliasing, filter, colors, colored);
+        colour_texels(mesh, prepared, face_views, map, gains, offsets, texture_size,
+                      options.blending, options.color_correction, options.anti_aliasing, filter,
+                      colors, colored);
     }
 
     // Stage 5: fill in-chart holes from already-coloured neighbours (any chart),
@@ -1250,6 +1339,25 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
         out.at(x, y, 2) = rgb[2];
     }
     return out;
+}
+
+std::vector<ViewLevel> estimate_view_levels(const Mesh& mesh, const std::vector<TexView>& views,
+                                            const FaceViews& face_views, double tolerance) {
+    if (face_views.best.size() != mesh.faces.size() ||
+        face_views.visible.size() != mesh.faces.size()) {
+        throw ValueError("estimate_view_levels: face_views size does not match faces");
+    }
+    for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
+        const int b = face_views.best[f];
+        bool ok = b >= -1 && (b < 0 || static_cast<std::size_t>(b) < views.size());
+        for (int vis : face_views.visible[f]) {
+            ok = ok && vis >= 0 && static_cast<std::size_t>(vis) < views.size();
+        }
+        if (!ok) {
+            throw ValueError("estimate_view_levels: face_views references an unknown view");
+        }
+    }
+    return solve_levels(mesh, prepare_views(views), face_views, tolerance);
 }
 
 }  // namespace alphashape::texturing

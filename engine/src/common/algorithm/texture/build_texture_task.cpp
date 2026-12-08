@@ -21,8 +21,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <iomanip>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -71,6 +73,8 @@ struct ResolvedOptions {
     double ghost_threshold = 0.25;
     bool out_of_focus_filter = false;
     bool color_correction = true;
+    bool calibrate_colors = false;
+    double brightness_tolerance = 0.1;
     bool anti_aliasing = false;
     double sharpening = 0.0;
     int dilation_px = kDilationPx;
@@ -105,6 +109,11 @@ ResolvedOptions resolve_options(const Params& params) {
     }
     resolved.out_of_focus_filter = params.get_bool("out_of_focus_filter");
     resolved.color_correction = params.get_bool("color_correction");
+    resolved.calibrate_colors = params.get_bool("calibrate_colors");
+    resolved.brightness_tolerance = params.get_float("brightness_tolerance");
+    if (!(resolved.brightness_tolerance > 0.0 && resolved.brightness_tolerance <= 1.0)) {
+        throw ValueError("BuildTexture: brightness_tolerance must be in (0, 1]");
+    }
     resolved.anti_aliasing = params.get_bool("anti_aliasing");
     resolved.sharpening = params.get_float("sharpening");
     if (!(resolved.sharpening >= 0.0 && resolved.sharpening <= 1.0)) {
@@ -303,6 +312,13 @@ void BuildTextureTask::declare_params(Params& params) const {
                     "output."});
     params.declare({"color_correction", ParamType::Bool, true,
                     "Level each view's gain before mixing (ours; not in Metashape's API)."});
+    params.declare({"calibrate_colors", ParamType::Bool, false,
+                    "Level each view with a per-channel gain AND offset found by RANSAC over "
+                    "overlapping views, instead of the gain-only solve; needs color_correction "
+                    "(ours). Off keeps the gain-only levelling."});
+    params.declare({"brightness_tolerance", ParamType::Float, 0.1,
+                    "Inlier band of the calibrate_colors fit as a fraction of the 0..255 range, "
+                    "in (0, 1] (ours)."});
     params.declare({"anti_aliasing", ParamType::Bool, false,
                     "Supersample each texel 2x2 where it covers more than one source pixel."});
     params.declare({"sharpening", ParamType::Float, 0.0,
@@ -435,6 +451,8 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
     bake_options.blending = resolved.blending;
     bake_options.fill_holes = resolved.fill_holes;
     bake_options.color_correction = resolved.color_correction;
+    bake_options.calibrate_colors = resolved.calibrate_colors;
+    bake_options.brightness_tolerance = static_cast<float>(resolved.brightness_tolerance);
     bake_options.dilation_px = resolved.dilation_px;
     bake_options.anti_aliasing = resolved.anti_aliasing;
     bake_options.sharpening = static_cast<float>(resolved.sharpening);
@@ -504,6 +522,59 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
                             << resolved.texture_size << "x" << resolved.texture_size << " "
                             << texturing::to_string(resolved.blending) << " page";
     }
+}
+
+void CalibrateColorsTask::declare_params(Params& params) const {
+    params.declare({"brightness_tolerance", ParamType::Float, 0.1,
+                    "Inlier band of the fit as a fraction of the 0..255 range, in (0, 1] (ours)."});
+}
+
+std::vector<Stage> CalibrateColorsTask::stages() const {
+    return {Stage{"select_views", 0}, Stage{"calibrate", 0}};
+}
+
+void CalibrateColorsTask::apply(Document& document, Params& params, const Progress& progress) {
+    progress.update("select_views", 0.0);
+    const double tolerance = params.get_float("brightness_tolerance");
+    if (!(tolerance > 0.0 && tolerance <= 1.0)) {
+        throw ValueError("CalibrateColors: brightness_tolerance must be in (0, 1]");
+    }
+    Chunk* chunk = document.active_chunk();
+    if (chunk == nullptr) {
+        throw Error("CalibrateColors needs an active chunk");
+    }
+    const Chunk& source_chunk = *chunk;
+    const Mesh& mesh = source_chunk.model();
+    if (mesh.empty()) {
+        throw ValueError("CalibrateColors: build a model first");
+    }
+    ViewSet set = collect_views(document, *chunk);
+    if (set.views.empty()) {
+        throw ValueError("CalibrateColors: no enabled cameras to sample from");
+    }
+    texturing::FaceViewOptions view_options;
+    const texturing::FaceViews face_views =
+        texturing::select_face_views(mesh, set.views, view_options);
+    progress.update("select_views", 1.0);
+
+    progress.update("calibrate", 0.0);
+    const std::vector<texturing::ViewLevel> levels =
+        texturing::estimate_view_levels(mesh, set.views, face_views, tolerance);
+    // Commit: one meta entry per enabled camera, "gainR gainG gainB offR offG offB"
+    // (offsets in 0..255 units: corrected = gain * value + offset).
+    Meta& meta = chunk->meta();
+    for (std::size_t v = 0; v < levels.size(); ++v) {
+        std::ostringstream text;
+        text << std::setprecision(9);
+        for (int c = 0; c < 3; ++c) {
+            text << levels[v].gain[static_cast<std::size_t>(c)] << ' ';
+        }
+        for (int c = 0; c < 3; ++c) {
+            text << levels[v].offset[static_cast<std::size_t>(c)] << (c < 2 ? " " : "");
+        }
+        meta.set("CalibrateColors/gain/" + std::to_string(set.views[v].camera_id), text.str());
+    }
+    progress.update("calibrate", 1.0);
 }
 
 }  // namespace alphashape

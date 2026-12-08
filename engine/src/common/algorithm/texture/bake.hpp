@@ -12,7 +12,9 @@
 // This header declares the interface only. bake_texture() is a stub until the
 // texturing milestone lands its implementation.
 
+#include <array>
 #include <string>
+#include <vector>
 
 #include "image/image.hpp"
 #include "model/mesh/mesh.hpp"
@@ -76,6 +78,13 @@ struct BakeOptions {
     /// Unsharp-mask strength in [0, 1] applied once to the finished page
     /// (sigma 1 px, amount = sharpening * 0.5). 0 = off.
     float sharpening = 0.0F;
+    /// Estimate a per-view, per-channel gain AND offset by RANSAC over samples
+    /// of the same surface points in neighbouring views (see radiometry.hpp),
+    /// and use it instead of the gain-only solve. Needs color_correction on.
+    /// Off by default; CPU path only.
+    bool calibrate_colors = false;
+    /// Inlier band of that estimate, as a fraction of the 0..255 range.
+    float brightness_tolerance = 0.1F;
     /// Drop, at each texel, the views that disagree with the majority of the
     /// views seeing it (a moving object appears in one photograph only). See
     /// ghosting.hpp. Off by default; needs three or more views on a texel to act.
@@ -86,6 +95,17 @@ struct BakeOptions {
     /// focus_filter.hpp), as long as another view remains. Off by default.
     bool out_of_focus_filter = false;
 };
+
+/// One view's colour correction: corrected = gain * value + offset (0..255).
+struct ViewLevel {
+    std::array<double, 3> gain = {1.0, 1.0, 1.0};
+    std::array<double, 3> offset = {0.0, 0.0, 0.0};
+};
+
+/// The per-view affine levels the calibrate_colors bake would use, one per entry
+/// of `views`. Views that share no usable samples with another keep the identity.
+std::vector<ViewLevel> estimate_view_levels(const Mesh& mesh, const std::vector<TexView>& views,
+                                            const FaceViews& face_views, double tolerance);
 
 /// Bake one RGB texture page of `texture_size` x `texture_size` pixels for a
 /// mesh with uvs / uv_faces, sampling from `views` according to `face_views`.

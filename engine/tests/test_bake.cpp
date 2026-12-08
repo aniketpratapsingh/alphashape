@@ -506,6 +506,59 @@ TEST(Bake, ColorCorrectionLevelsViews) {
     EXPECT_LT(corrected, uncorrected);
 }
 
+// calibrate_colors (gain and offset by RANSAC) must level a darkened view at
+// least as well as leaving the views alone, and stay off by default.
+TEST(Bake, CalibrateColorsLevelsViews) {
+    EXPECT_FALSE(BakeOptions{}.calibrate_colors);
+    Scene scene = build_scene(512, 4);
+    for (int y = 0; y < scene.images[0].height(); ++y) {
+        for (int x = 0; x < scene.images[0].width(); ++x) {
+            for (int c = 0; c < 3; ++c) {
+                const double v = static_cast<double>(scene.images[0].at(x, y, c)) * 0.7;
+                scene.images[0].at(x, y, c) = static_cast<std::uint8_t>(std::lround(v));
+            }
+        }
+    }
+    const int S = scene.texture_size;
+    const auto deviation = [&](bool calibrate) -> double {
+        BakeOptions opts;
+        opts.blending = BlendingMode::Mosaic;
+        opts.color_correction = calibrate;
+        opts.calibrate_colors = calibrate;
+        opts.fill_holes = false;
+        opts.dilation_px = 0;
+        const Image page = bake_texture(scene.mesh, scene.views, scene.fv, S, opts);
+        std::vector<double> ratios;
+        for (int j = 0; j < S; ++j) {
+            for (int i = 0; i < S; ++i) {
+                Eigen::Vector3d X;
+                if (!texel_point(scene.mesh, S, i, j, X)) {
+                    continue;
+                }
+                const double truth = field(X, 1);
+                if (truth < 20.0) {
+                    continue;
+                }
+                ratios.push_back(static_cast<double>(page.at(i, j, 1)) / truth);
+            }
+        }
+        if (ratios.empty()) {
+            return 1e9;
+        }
+        std::sort(ratios.begin(), ratios.end());
+        const double med = ratios[ratios.size() / 2];
+        double dev = 0.0;
+        for (double r : ratios) {
+            dev += std::abs(r - med);
+        }
+        return dev / static_cast<double>(ratios.size());
+    };
+    const double plain = deviation(false);
+    const double calibrated = deviation(true);
+    std::printf("Bake calibrate_colors: seam dev plain=%.4f calibrated=%.4f\n", plain, calibrated);
+    EXPECT_LT(calibrated, plain);
+}
+
 // ---------------------------------------------------------------------------
 // Holes. Forcing one face's best view to -1 leaves its in-chart texels
 // uncoloured with fill_holes off; with it on they are coloured from neighbours
