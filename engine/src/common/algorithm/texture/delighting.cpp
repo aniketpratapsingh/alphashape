@@ -734,7 +734,7 @@ void RemoveLightingTask::apply(Document& document, Params& params, const Progres
     if (current.empty()) {
         throw ValueError("RemoveLighting: the model has no texture; run BuildTexture first");
     }
-    if (static_cast<int>(current.size()) < mesh_page_count(mesh)) {
+    if (static_cast<int>(current.size()) < texturing::mesh_page_count(mesh)) {
         throw ValueError("RemoveLighting: the texture has fewer pages than the UV layout; run "
                          "BuildTexture again");
     }
