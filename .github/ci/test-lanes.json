@@ -37,7 +37,7 @@
     { "name": "ground-perf", "tests": ["Ground.PerfAxelssonOneMillionPoints"] },
     { "name": "height-field-perf", "tests": ["BuildModelHeightField.PerfLargeGrid"] },
     { "name": "graph-cuts-perf", "tests": ["GraphCuts.PerfTwoHundredThousandPoints"] },
-    { "name": "height-field-perf", "tests": ["BuildModelHeightField.PerfLargeGrid", "BlockModel.PerfFourBlocks"] },
+    { "name": "block-model-perf", "tests": ["BlockModel.PerfFourBlocks"] },
     { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
   ]
 }
