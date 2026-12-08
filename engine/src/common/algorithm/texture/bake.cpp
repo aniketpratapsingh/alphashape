@@ -35,6 +35,7 @@
 
 #include "base/utils/error.hpp"
 #include "common/algorithm/texture/bake_gpu.hpp"
+#include "common/algorithm/texture/pyramid.hpp"
 #include "model/camera/calibration.hpp"
 
 namespace alphashape::texturing {
@@ -140,6 +141,114 @@ bool sample_prepared(const PreparedView& view, const Eigen::Vector3d& X, double 
     return sample_image(*view.image, pixel[0] - 0.5, pixel[1] - 0.5, out);
 }
 
+/// Project `X` into `view`; false when it is behind the camera or off the sensor.
+bool project_view(const PreparedView& view, const Eigen::Vector3d& X, double pixel[2]) {
+    const Eigen::Vector3d p_cam = view.R * X + view.t;
+    if (p_cam.z() <= kDepthEps) {
+        return false;
+    }
+    if (!try_project_point<double>(view.calibration.type, view.calibration.width,
+                                   view.calibration.height, view.params, p_cam.data(), pixel)) {
+        return false;
+    }
+    const double maxx = static_cast<double>(view.calibration.width) - 1.0;
+    const double maxy = static_cast<double>(view.calibration.height) - 1.0;
+    return !(pixel[0] < 0.0 || pixel[0] > maxx || pixel[1] < 0.0 || pixel[1] > maxy);
+}
+
+/// Four surface points around a texel centre, at +-0.25 texel in u and v
+/// (order: -u-v, +u-v, -u+v, +u+v), used for 2x2 supersampling.
+struct TexelTaps {
+    Eigen::Vector3d X[4];
+};
+
+/// Surface points of the four taps of texel (i, j) of face `f`. Barycentrics are
+/// clamped to the triangle and renormalised so a tap never leaves its face.
+TexelTaps make_taps(const Mesh& mesh, int f, int i, int j, int size) {
+    const Eigen::Vector3i& uvt = mesh.uv_faces[static_cast<std::size_t>(f)];
+    const Eigen::Vector3i& tri = mesh.faces[static_cast<std::size_t>(f)];
+    Eigen::Vector2d u[3];
+    Eigen::Vector3d P[3];
+    for (std::size_t k = 0; k < 3; ++k) {
+        const Eigen::Vector2f& uv = mesh.uvs[static_cast<std::size_t>(uvt[static_cast<int>(k)])];
+        u[k] = Eigen::Vector2d(static_cast<double>(uv.x()), static_cast<double>(uv.y()));
+        P[k] = mesh.vertices[static_cast<std::size_t>(tri[static_cast<int>(k)])];
+    }
+    const double area = (u[1].x() - u[0].x()) * (u[2].y() - u[0].y()) -
+                        (u[2].x() - u[0].x()) * (u[1].y() - u[0].y());
+    const double s = static_cast<double>(size);
+    TexelTaps taps;
+    for (int k = 0; k < 4; ++k) {
+        const double ox = (k & 1) ? 0.25 : -0.25;
+        const double oy = (k & 2) ? 0.25 : -0.25;
+        const double px = (static_cast<double>(i) + 0.5 + ox) / s;
+        const double py = (static_cast<double>(j) + 0.5 + oy) / s;
+        double w0 = ((u[1].x() - px) * (u[2].y() - py) - (u[2].x() - px) * (u[1].y() - py)) / area;
+        double w1 = ((u[2].x() - px) * (u[0].y() - py) - (u[0].x() - px) * (u[2].y() - py)) / area;
+        double w2 = 1.0 - w0 - w1;
+        w0 = std::max(w0, 0.0);
+        w1 = std::max(w1, 0.0);
+        w2 = std::max(w2, 0.0);
+        const double sum = w0 + w1 + w2;
+        taps.X[k] = (w0 * P[0] + w1 * P[1] + w2 * P[2]) / sum;
+    }
+    return taps;
+}
+
+/// Like sample_prepared, plus optional 2x2 supersampling and the image-border
+/// taper. With `taps == nullptr` the colour is exactly sample_prepared's. With
+/// taps, the four tap samples are averaged when the texel's footprint spans more
+/// than one source pixel. `taper` (if given) receives a weight in (0, 1] that
+/// falls to a small floor at the image border.
+bool sample_prepared_aa(const PreparedView& view, const Eigen::Vector3d& X, const TexelTaps* taps,
+                        double out[3], double* taper = nullptr) {
+    double p0[2] = {0.0, 0.0};
+    if (!project_view(view, X, p0) || view.image == nullptr ||
+        !sample_image(*view.image, p0[0] - 0.5, p0[1] - 0.5, out)) {
+        return false;
+    }
+    if (taper != nullptr) {
+        const double maxx = static_cast<double>(view.calibration.width) - 1.0;
+        const double maxy = static_cast<double>(view.calibration.height) - 1.0;
+        const double d = std::min(std::min(p0[0], maxx - p0[0]), std::min(p0[1], maxy - p0[1]));
+        const double ramp = std::max(1.0, 0.05 * std::min(maxx, maxy));
+        *taper = std::clamp(d / ramp, 1e-3, 1.0);
+    }
+    if (taps == nullptr) {
+        return true;
+    }
+    double p[4][2];
+    for (int k = 0; k < 4; ++k) {
+        if (!project_view(view, taps->X[k], p[k])) {
+            return true;  // a tap left the sensor: keep the centre sample
+        }
+    }
+    // Each pair of taps is half a texel apart, so these sums are the full-texel
+    // steps along u (dxx, dxy) and v (dyx, dyy) in source pixels.
+    const double dxx = p[1][0] + p[3][0] - p[0][0] - p[2][0];
+    const double dxy = p[1][1] + p[3][1] - p[0][1] - p[2][1];
+    const double dyx = p[2][0] + p[3][0] - p[0][0] - p[1][0];
+    const double dyy = p[2][1] + p[3][1] - p[0][1] - p[1][1];
+    const double area = std::abs(dxx * dyy - dxy * dyx);
+    if (area <= 1.0) {
+        return true;
+    }
+    double acc[3] = {0.0, 0.0, 0.0};
+    for (int k = 0; k < 4; ++k) {
+        double t[3];
+        if (!sample_image(*view.image, p[k][0] - 0.5, p[k][1] - 0.5, t)) {
+            return true;
+        }
+        for (int c = 0; c < 3; ++c) {
+            acc[c] += t[c];
+        }
+    }
+    for (int c = 0; c < 3; ++c) {
+        out[c] = acc[c] * 0.25;
+    }
+    return true;
+}
+
 /// Outward unit normal of face `f` (faces are CCW seen from outside).
 Eigen::Vector3d face_normal(const Mesh& mesh, int f) {
     const Eigen::Vector3i& tri = mesh.faces[static_cast<std::size_t>(f)];
@@ -194,6 +303,15 @@ BlendingMode parse_blending_mode(const std::string& text) {
     if (text == "disabled") {
         return BlendingMode::Disabled;
     }
+    if (text == "natural") {
+        return BlendingMode::Natural;
+    }
+    if (text == "min") {
+        return BlendingMode::Min;
+    }
+    if (text == "max") {
+        return BlendingMode::Max;
+    }
     throw ValueError("parse_blending_mode: unknown blending mode '" + text + "'");
 }
 
@@ -205,6 +323,12 @@ std::string to_string(BlendingMode mode) {
             return "average";
         case BlendingMode::Disabled:
             return "disabled";
+        case BlendingMode::Natural:
+            return "natural";
+        case BlendingMode::Min:
+            return "min";
+        case BlendingMode::Max:
+            return "max";
     }
     throw ValueError("to_string: unknown blending mode");
 }
@@ -254,6 +378,9 @@ void validate_inputs(const Mesh& mesh, const std::vector<TexView>& views,
     }
     if (options.dilation_px < 0) {
         throw ValueError("bake_texture: dilation_px must not be negative");
+    }
+    if (!(options.sharpening >= 0.0F && options.sharpening <= 1.0F)) {
+        throw ValueError("bake_texture: sharpening must be within [0, 1]");
     }
 }
 
@@ -460,7 +587,7 @@ std::vector<std::array<double, 3>> solve_gains(const Mesh& mesh,
 void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                    const FaceViews& face_views, const std::vector<TexelRef>& map,
                    const std::vector<std::array<double, 3>>& gains, int size,
-                   BlendingMode mode, bool color_correction,
+                   BlendingMode mode, bool color_correction, bool anti_aliasing,
                    std::vector<std::array<float, 3>>& colors, std::vector<std::uint8_t>& colored) {
     for (int j = 0; j < size; ++j) {
 #if defined(ALPHASHAPE_HAVE_OPENMP)
@@ -482,17 +609,24 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                                 static_cast<double>(ref.b[2]) *
                                     mesh.vertices[static_cast<std::size_t>(tri[2])];
 
+            TexelTaps taps_storage;
+            const TexelTaps* taps = nullptr;
+            if (anti_aliasing) {
+                taps_storage = make_taps(mesh, f, i, j, size);
+                taps = &taps_storage;
+            }
+
             // Mosaic and Disabled both take each face's single best view with no
             // cross-face blending; Disabled additionally forces the gain step
             // off, making it Mosaic with color_correction = false (see bake.hpp).
             // Only Average combines several views on a texel.
-            if (mode != BlendingMode::Average) {
+            if (mode == BlendingMode::Mosaic || mode == BlendingMode::Disabled) {
                 const int v = face_views.best[static_cast<std::size_t>(f)];
                 if (v < 0) {
                     continue;  // no best view: leave the texel as a hole
                 }
                 double samp[3] = {0.0, 0.0, 0.0};
-                if (!sample_prepared(views[static_cast<std::size_t>(v)], X, samp)) {
+                if (!sample_prepared_aa(views[static_cast<std::size_t>(v)], X, taps, samp)) {
                     continue;
                 }
                 const bool correct = color_correction && mode != BlendingMode::Disabled;
@@ -502,6 +636,40 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                     colors[ti][static_cast<std::size_t>(c)] = static_cast<float>(samp[c] * g);
                 }
                 colored[ti] = 1;
+            } else if (mode == BlendingMode::Min || mode == BlendingMode::Max) {
+                const std::vector<int>& vis = face_views.visible[static_cast<std::size_t>(f)];
+                const Eigen::Vector3d n = face_normal(mesh, f);
+                const bool want_min = mode == BlendingMode::Min;
+                double best[3] = {0.0, 0.0, 0.0};
+                bool any = false;
+                for (int v : vis) {
+                    const PreparedView& pv = views[static_cast<std::size_t>(v)];
+                    double samp[3] = {0.0, 0.0, 0.0};
+                    if (!sample_prepared_aa(pv, X, taps, samp)) {
+                        continue;
+                    }
+                    const Eigen::Vector3d d = pv.C - X;
+                    const double dist2 = d.squaredNorm();
+                    if (dist2 < kMinViewDistance * kMinViewDistance ||
+                        n.dot(d / std::sqrt(dist2)) <= 0.0) {
+                        continue;
+                    }
+                    for (int c = 0; c < 3; ++c) {
+                        const double g =
+                            color_correction ? gains[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)] : 1.0;
+                        const double val = samp[c] * g;
+                        if (!any || (want_min ? val < best[c] : val > best[c])) {
+                            best[c] = val;
+                        }
+                    }
+                    any = true;
+                }
+                if (any) {
+                    for (int c = 0; c < 3; ++c) {
+                        colors[ti][static_cast<std::size_t>(c)] = static_cast<float>(best[c]);
+                    }
+                    colored[ti] = 1;
+                }
             } else {  // Average
                 const std::vector<int>& vis = face_views.visible[static_cast<std::size_t>(f)];
                 const Eigen::Vector3d n = face_normal(mesh, f);
@@ -510,7 +678,7 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                 for (int v : vis) {
                     const PreparedView& pv = views[static_cast<std::size_t>(v)];
                     double samp[3] = {0.0, 0.0, 0.0};
-                    if (!sample_prepared(pv, X, samp)) {
+                    if (!sample_prepared_aa(pv, X, taps, samp)) {
                         continue;
                     }
                     const Eigen::Vector3d d = pv.C - X;
@@ -605,6 +773,228 @@ std::size_t jacobi_pass(int size, const std::vector<std::uint8_t>& colored,
     return changed;
 }
 
+/// Natural blending: every visible view contributes a full-page image and a
+/// weight map (cos^2 of the viewing angle times the image-border taper, zero
+/// where the view does not cover the texel); the pages are mixed band by band
+/// with multiband_blend. Where a view has no weight its image holds a stand-in
+/// (the weighted average of the views that do cover the texel, extended a few
+/// texels past the charts) so the pyramid low-pass does not pull in black.
+/// Memory: one 8-bit RGB page plus one float page per view that sees any face.
+void blend_natural(const Mesh& mesh, const std::vector<PreparedView>& views,
+                   const FaceViews& face_views, const std::vector<TexelRef>& map,
+                   const std::vector<std::array<double, 3>>& gains, int size,
+                   bool color_correction, bool anti_aliasing,
+                   std::vector<std::array<float, 3>>& colors, std::vector<std::uint8_t>& colored) {
+    const std::size_t nv = views.size();
+    std::vector<std::uint8_t> used(nv, 0);
+    for (const std::vector<int>& vis : face_views.visible) {
+        for (int v : vis) {
+            used[static_cast<std::size_t>(v)] = 1;
+        }
+    }
+    std::vector<Image> contrib(nv);
+    std::vector<FloatImage> weight(nv);
+    for (std::size_t v = 0; v < nv; ++v) {
+        if (used[v] != 0) {
+            contrib[v] = Image(size, size, 3);
+            weight[v] = FloatImage(size, size, 0.0F);
+        }
+    }
+
+    for (int j = 0; j < size; ++j) {
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp parallel for schedule(static)
+#endif
+        for (int i = 0; i < size; ++i) {
+            const std::size_t ti = static_cast<std::size_t>(j) * static_cast<std::size_t>(size) +
+                                   static_cast<std::size_t>(i);
+            const TexelRef& ref = map[ti];
+            if (ref.face < 0) {
+                continue;
+            }
+            const int f = ref.face;
+            const Eigen::Vector3i& tri = mesh.faces[static_cast<std::size_t>(f)];
+            const Eigen::Vector3d X = static_cast<double>(ref.b[0]) *
+                                          mesh.vertices[static_cast<std::size_t>(tri[0])] +
+                                      static_cast<double>(ref.b[1]) *
+                                          mesh.vertices[static_cast<std::size_t>(tri[1])] +
+                                      static_cast<double>(ref.b[2]) *
+                                          mesh.vertices[static_cast<std::size_t>(tri[2])];
+            TexelTaps taps_storage;
+            const TexelTaps* taps = nullptr;
+            if (anti_aliasing) {
+                taps_storage = make_taps(mesh, f, i, j, size);
+                taps = &taps_storage;
+            }
+            const Eigen::Vector3d n = face_normal(mesh, f);
+            double acc[3] = {0.0, 0.0, 0.0};
+            double wsum = 0.0;
+            for (int v : face_views.visible[static_cast<std::size_t>(f)]) {
+                const PreparedView& pv = views[static_cast<std::size_t>(v)];
+                double samp[3] = {0.0, 0.0, 0.0};
+                double taper = 1.0;
+                if (!sample_prepared_aa(pv, X, taps, samp, &taper)) {
+                    continue;
+                }
+                const Eigen::Vector3d d = pv.C - X;
+                const double dist2 = d.squaredNorm();
+                if (dist2 < kMinViewDistance * kMinViewDistance) {
+                    continue;
+                }
+                const double cosang = n.dot(d / std::sqrt(dist2));
+                if (cosang <= 0.0) {
+                    continue;
+                }
+                const double w = cosang * cosang * taper;
+                wsum += w;
+                Image& page = contrib[static_cast<std::size_t>(v)];
+                for (int c = 0; c < 3; ++c) {
+                    const double g =
+                        color_correction ? gains[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)] : 1.0;
+                    const double val = std::clamp(samp[c] * g, 0.0, 255.0);
+                    acc[c] += w * val;
+                    page.at(i, j, c) = static_cast<std::uint8_t>(std::lround(val));
+                }
+                weight[static_cast<std::size_t>(v)].at(i, j) = static_cast<float>(w);
+            }
+            if (wsum > 1e-12) {
+                for (int c = 0; c < 3; ++c) {
+                    colors[ti][static_cast<std::size_t>(c)] = static_cast<float>(acc[c] / wsum);
+                }
+                colored[ti] = 1;
+            }
+        }
+    }
+
+    // Stand-in colours: the weighted average, grown into holes and a short
+    // gutter. Only used to feed the pyramids; texels not in `colored` stay hole.
+    std::vector<std::array<float, 3>> fill = colors;
+    std::vector<std::uint8_t> fill_ok = colored;
+    {
+        std::vector<std::array<float, 3>> next = fill;
+        std::vector<std::uint8_t> next_ok = fill_ok;
+        for (int pass = 0; pass < 16; ++pass) {
+            if (jacobi_pass(size, fill_ok, fill, map, true, next, next_ok) == 0) {
+                break;
+            }
+            fill = next;
+            fill_ok = next_ok;
+        }
+        for (int pass = 0; pass < 8; ++pass) {
+            jacobi_pass(size, fill_ok, fill, map, false, next, next_ok);
+            fill = next;
+            fill_ok = next_ok;
+        }
+    }
+    Image result(size, size, 3);
+    const auto to_u8 = [](float v) {
+        return static_cast<std::uint8_t>(std::lround(std::clamp(static_cast<double>(v), 0.0, 255.0)));
+    };
+    for (int j = 0; j < size; ++j) {
+        for (int i = 0; i < size; ++i) {
+            const std::size_t ti = static_cast<std::size_t>(j) * static_cast<std::size_t>(size) +
+                                   static_cast<std::size_t>(i);
+            if (fill_ok[ti] == 0) {
+                continue;
+            }
+            for (int c = 0; c < 3; ++c) {
+                const std::uint8_t q = to_u8(fill[ti][static_cast<std::size_t>(c)]);
+                result.at(i, j, c) = q;
+                for (std::size_t v = 0; v < nv; ++v) {
+                    if (used[v] != 0 && weight[v].at(i, j) <= 0.0F) {
+                        contrib[v].at(i, j, c) = q;
+                    }
+                }
+            }
+        }
+    }
+
+    std::vector<BlendContribution> parts;
+    for (std::size_t v = 0; v < nv; ++v) {
+        if (used[v] != 0) {
+            parts.emplace_back(&contrib[v], &weight[v]);
+        }
+    }
+    multiband_blend(result, parts, MultibandOptions{});
+    for (int j = 0; j < size; ++j) {
+        for (int i = 0; i < size; ++i) {
+            const std::size_t ti = static_cast<std::size_t>(j) * static_cast<std::size_t>(size) +
+                                   static_cast<std::size_t>(i);
+            if (colored[ti] == 0) {
+                continue;
+            }
+            for (int c = 0; c < 3; ++c) {
+                colors[ti][static_cast<std::size_t>(c)] = static_cast<float>(result.at(i, j, c));
+            }
+        }
+    }
+}
+
+/// Unsharp mask over the finished page: out = c + amount * (c - blur(c)), a
+/// 7-tap Gaussian (sigma 1 px) normalised over covered texels only so empty
+/// texels never darken an edge. Serial and deterministic.
+void sharpen_page(int size, float strength, const std::vector<std::uint8_t>& colored,
+                  std::vector<std::array<float, 3>>& colors) {
+    constexpr int kRadius = 3;
+    float kernel[2 * kRadius + 1];
+    for (int d = -kRadius; d <= kRadius; ++d) {
+        kernel[d + kRadius] = static_cast<float>(std::exp(-0.5 * static_cast<double>(d * d)));
+    }
+    const std::size_t n = static_cast<std::size_t>(size) * static_cast<std::size_t>(size);
+    // Planes: 0..2 = colour * mask, 3 = mask.
+    std::array<std::vector<float>, 4> src;
+    std::array<std::vector<float>, 4> tmp;
+    std::array<std::vector<float>, 4> blur;
+    for (std::size_t p = 0; p < 4; ++p) {
+        src[p].assign(n, 0.0F);
+        tmp[p].assign(n, 0.0F);
+        blur[p].assign(n, 0.0F);
+    }
+    for (std::size_t ti = 0; ti < n; ++ti) {
+        if (colored[ti] != 0) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                src[c][ti] = colors[ti][c];
+            }
+            src[3][ti] = 1.0F;
+        }
+    }
+    const auto at = [size](int x, int y) {
+        return static_cast<std::size_t>(y) * static_cast<std::size_t>(size) + static_cast<std::size_t>(x);
+    };
+    for (std::size_t p = 0; p < 4; ++p) {
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                float acc = 0.0F;
+                for (int d = -kRadius; d <= kRadius; ++d) {
+                    const int xx = std::clamp(x + d, 0, size - 1);
+                    acc += kernel[d + kRadius] * src[p][at(xx, y)];
+                }
+                tmp[p][at(x, y)] = acc;
+            }
+        }
+        for (int y = 0; y < size; ++y) {
+            for (int x = 0; x < size; ++x) {
+                float acc = 0.0F;
+                for (int d = -kRadius; d <= kRadius; ++d) {
+                    const int yy = std::clamp(y + d, 0, size - 1);
+                    acc += kernel[d + kRadius] * tmp[p][at(x, yy)];
+                }
+                blur[p][at(x, y)] = acc;
+            }
+        }
+    }
+    const float amount = strength * 0.5F;
+    for (std::size_t ti = 0; ti < n; ++ti) {
+        if (colored[ti] == 0 || blur[3][ti] <= 1e-6F) {
+            continue;
+        }
+        for (std::size_t c = 0; c < 3; ++c) {
+            const float soft = blur[c][ti] / blur[3][ti];
+            colors[ti][c] = colors[ti][c] + amount * (colors[ti][c] - soft);
+        }
+    }
+}
+
 }  // namespace
 
 Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
@@ -626,7 +1016,13 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
     // Opt-in device path (colour pass, hole fill and dilation on the GPU). It
     // declines, or falls back after a counted failure, by returning false, and
     // the CPU stages below then run exactly as before.
-    if (bake_gpu_supported(views, texture_size)) {
+    // Natural / Min / Max, supersampling and sharpening exist only on the CPU
+    // path, so the device path declines whenever one of them is requested.
+    const bool cpu_only = options.blending == BlendingMode::Natural ||
+                          options.blending == BlendingMode::Min ||
+                          options.blending == BlendingMode::Max || options.anti_aliasing ||
+                          options.sharpening > 0.0F;
+    if (!cpu_only && bake_gpu_supported(views, texture_size)) {
         std::vector<std::int32_t> texel_face(n);
         std::vector<float> texel_bary(n * 3);
         for (std::size_t ti = 0; ti < n; ++ti) {
@@ -645,8 +1041,13 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
     std::vector<std::array<float, 3>> colors(n, {0.0F, 0.0F, 0.0F});
     std::vector<std::uint8_t> colored(n, 0);
 
-    colour_texels(mesh, prepared, face_views, map, gains, texture_size, options.blending,
-                  options.color_correction, colors, colored);
+    if (options.blending == BlendingMode::Natural) {
+        blend_natural(mesh, prepared, face_views, map, gains, texture_size,
+                      options.color_correction, options.anti_aliasing, colors, colored);
+    } else {
+        colour_texels(mesh, prepared, face_views, map, gains, texture_size, options.blending,
+                      options.color_correction, options.anti_aliasing, colors, colored);
+    }
 
     // Stage 5: fill in-chart holes from already-coloured neighbours (any chart),
     // Jacobi-style until a pass changes nothing. `colored` gates the write, so a
@@ -676,6 +1077,10 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
             colors = next_colors;
             colored = next_colored;
         }
+    }
+
+    if (options.sharpening > 0.0F) {
+        sharpen_page(texture_size, options.sharpening, colored, colors);
     }
 
     Image out(texture_size, texture_size, 3);
