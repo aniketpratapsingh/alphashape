@@ -771,7 +771,7 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                         const double o = color_correction
                                              ? offsets[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)]
                                              : 0.0;
-                        acc[c] += w * (samp[c] * g + o);
+                        acc[c] += w * samp[c] * g + w * o;  // same rounding as the gain-only form when o == 0
                     }
                 }
                 if (wsum > 1e-12) {
