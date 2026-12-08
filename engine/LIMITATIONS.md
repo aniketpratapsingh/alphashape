@@ -1812,8 +1812,9 @@ close-out (WP-12.12). The engine guide is
 - **Graph-cuts meshing is capped by a point count.** `BuildModel` with
   `algorithm="graph_cuts"` subsamples larger clouds to `graph_cuts_max_points`.
 - **A height field is single-valued.** `surface_type="height_field"` cannot
-  represent overhangs; the build refuses a scene whose height spread exceeds
-  `max_height_spread`.
+  represent overhangs. Cells whose samples spread over more than
+  `max_height_spread` keep only their top surface (with a warning); the build
+  refuses the scene only when most cells are like that.
 - **Block-model trimming is geometric.** Cracks at block boundaries are
   prevented by trimming against the shared boundary, not by stitching the
   generated triangles exactly.
