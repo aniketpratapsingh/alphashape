@@ -125,7 +125,7 @@ class MeshOpsTests(unittest.TestCase):
         self.chunk.importModel(path=path, replace_asset=True)
         self.assertEqual(self.chunk.model["face_count"], self.faces - 2)
         self.assertEqual(self.chunk.model["statistics"]["boundary_edges"], 4 * (N - 1) + 4)
-        self.chunk.closeHoles(max_hole_size=100)
+        self.chunk.closeHoles(max_hole_size=8)
         model = self.chunk.model
         self.assertGreaterEqual(model["face_count"], self.faces - 2)
         self.assertEqual(model["statistics"]["boundary_edges"], 4 * (N - 1))
