@@ -27,11 +27,13 @@ namespace alphashape {
 class Chunk;
 
 /// The reconstruction volume's bounding box for a BuildModel `source_data`
-/// value: the per-axis 2nd..98th percentile of the source points (tie-point
-/// tracks for "depth_maps", the dense cloud for "point_cloud") grown by a fixed
-/// margin. Exposed because the voxel size the grid ends up with — the longest
-/// edge over `volume_resolution` — is the natural unit for quoting meshing
-/// accuracy, and callers should not have to re-derive the box.
+/// value. When the chunk has a region (set, finite, positive size) the volume
+/// is the axis-aligned box around that region, for every source_data. Without
+/// one it is the per-axis 2nd..98th percentile of the source points (tie-point
+/// tracks for "depth_maps"/"tie_points", the dense cloud for "point_cloud")
+/// grown by a fixed margin, so a few outlier tracks cannot inflate it. Exposed
+/// because the voxel size the grid ends up with (the longest edge over
+/// `volume_resolution`) is the natural unit for quoting meshing accuracy.
 std::pair<Eigen::Vector3d, Eigen::Vector3d> build_model_bbox(const Chunk& chunk,
                                                              const std::string& source_data);
 

@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -179,8 +180,39 @@ std::vector<std::uint8_t> dilate_observed(const std::vector<std::uint8_t>& mask,
 
 }  // namespace
 
+bool chunk_region_bounds(const Region& region, Eigen::Vector3d& lo, Eigen::Vector3d& hi) {
+    if (region == Region{}) {
+        return false;  // the untouched default placeholder: no region was set
+    }
+    if (!region.centre.allFinite() || !region.size.allFinite() || !region.rotation.allFinite() ||
+        (region.size.array() <= 0.0).any()) {
+        return false;
+    }
+    // The meshing grid is axis-aligned, so an oriented region contributes the
+    // axis-aligned box around its eight corners.
+    lo = Eigen::Vector3d::Constant(std::numeric_limits<double>::infinity());
+    hi = Eigen::Vector3d::Constant(-std::numeric_limits<double>::infinity());
+    for (int corner = 0; corner < 8; ++corner) {
+        const Eigen::Vector3d sign((corner & 1) != 0 ? 0.5 : -0.5, (corner & 2) != 0 ? 0.5 : -0.5,
+                                   (corner & 4) != 0 ? 0.5 : -0.5);
+        const Eigen::Vector3d p = region.centre + region.rotation * region.size.cwiseProduct(sign);
+        lo = lo.cwiseMin(p);
+        hi = hi.cwiseMax(p);
+    }
+    return true;
+}
+
 std::pair<Eigen::Vector3d, Eigen::Vector3d> build_model_bbox(const Chunk& chunk,
                                                              const std::string& source_data) {
+    // A region the user (or alignment) set is the reconstruction volume.
+    Eigen::Vector3d region_lo;
+    Eigen::Vector3d region_hi;
+    if (chunk_region_bounds(chunk.region(), region_lo, region_hi)) {
+        return {region_lo, region_hi};
+    }
+    // No region: a robust extent of the source points (per-axis 2nd..98th
+    // percentile plus a margin, see compute_bbox), so far outliers cannot
+    // inflate the volume.
     std::vector<Eigen::Vector3d> points;
     if (source_data == "point_cloud") {
         points = chunk.point_cloud().points;
@@ -1030,7 +1062,7 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         clean_extracted(mesh, resolved);
         progress.update("extract_surface", 1.0);
     } else {
-        // -- bounding box: per-axis percentile of the source points ----------
+        // -- bounding box: the chunk region, else a robust extent of the points
         const std::pair<Eigen::Vector3d, Eigen::Vector3d> box =
             build_model_bbox(*chunk, resolved.source == SourceData::PointCloud ? "point_cloud"
                                                                                : "depth_maps");
