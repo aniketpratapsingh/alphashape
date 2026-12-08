@@ -108,6 +108,7 @@ add_executable(alphashape_tests
     test_uv_charts.cpp
     test_atlas_pack.cpp
     test_multi_page.cpp
+    test_mapping_modes.cpp
     test_texture_io.cpp
     test_rasterize.cpp
     test_face_views.cpp
