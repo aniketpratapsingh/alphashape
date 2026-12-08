@@ -148,6 +148,7 @@ add_library(alphashape_algorithms STATIC
     texture/bake.cpp
     texture/page_layout.cpp
     texture/pyramid.cpp
+    texture/radiometry.cpp
     texture/zncc_views.cpp
     texture/bake_gpu.cpp
     texture/build_uv_task.cpp

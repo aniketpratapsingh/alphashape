@@ -123,6 +123,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<BuildModelTask>());
     registry.register_task(std::make_shared<BuildUVTask>());
     registry.register_task(std::make_shared<BuildTextureTask>());
+    registry.register_task(std::make_shared<CalibrateColorsTask>());
     registry.register_task(std::make_shared<ResizeTextureTask>());
     registry.register_task(std::make_shared<ExportTextureTask>());
     registry.register_task(std::make_shared<ImportTextureTask>());

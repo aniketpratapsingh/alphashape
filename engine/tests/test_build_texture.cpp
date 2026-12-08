@@ -28,6 +28,7 @@
 #include <cstring>
 #include <filesystem>
 #include <random>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -1112,6 +1113,39 @@ TEST(BuildTextureDiagnostics, GroundsTheSeenTexelCoverageGap) {
     std::printf("[gap diag] black texels on a face with an accepted best view: off-image/behind=%zu "
                 "inside=%zu\n",
                 bestview_off, bestview_inside);
+}
+
+TEST(CalibrateColors, PersistsGains) {
+    const std::vector<TruthImage> truth = parse_truth_images("seq_truth.json");
+    Document document = aligned_document(seq_files(4));
+    set_truth_poses(document, truth);
+    set_truth_calibration(document, 480, 360, 500.0);
+    Chunk& chunk = *document.active_chunk();
+    chunk.model() = make_ground_grid(6, 6);
+
+    Params params = make_params(builtin_registry().require("CalibrateColors"));
+    run_task_named(document, "CalibrateColors", params);
+
+    std::size_t found = 0;
+    for (const Camera& camera : chunk.cameras()) {
+        if (!camera.enabled) {
+            continue;
+        }
+        const std::string* value =
+            chunk.meta().find("CalibrateColors/gain/" + std::to_string(camera.id));
+        ASSERT_NE(value, nullptr) << "camera " << camera.id;
+        std::istringstream in(*value);
+        double v[6] = {0, 0, 0, 0, 0, 0};
+        for (double& x : v) {
+            ASSERT_TRUE(static_cast<bool>(in >> x)) << *value;
+        }
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_GE(v[c], 0.5);
+            EXPECT_LE(v[c], 2.0);
+        }
+        ++found;
+    }
+    EXPECT_GT(found, 0U);
 }
 
 }  // namespace alphashape

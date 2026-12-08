@@ -285,7 +285,7 @@ def _prepared_document(task):
             _PREPARED_CACHE[name] = (doc, chunk)
         return doc, chunk
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
-                "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "ExportTexture", "ImportTexture", "ExportPointCloud",
+                "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "ImportModel",
@@ -311,7 +311,7 @@ def _prepared_document(task):
             # pinned for the same reason as below.
             doc.run_task(task, filter_mode="mild")
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
-                      "BuildTexture", "ExportModel", "ResizeTexture", "ExportTexture", "ImportTexture", "ExportPointCloud",
+                      "BuildTexture", "ExportModel", "ResizeTexture", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                       "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
@@ -327,7 +327,7 @@ def _prepared_document(task):
             # which starves the small BuildModel volume used below.
             doc.run_task("BuildDepthMaps", filter_mode="mild")
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
-                        "ExportModel", "ResizeTexture", "ExportTexture", "ImportTexture", "ExportPointCloud", "RenderImages",
+                        "ExportModel", "ResizeTexture", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud", "RenderImages",
                         "SmoothModel", "DecimateModel", "RefineModel", "FilterPointCloud",
                         "ColorizeModel",
                         "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
@@ -342,7 +342,7 @@ def _prepared_document(task):
                 doc.run_task(task)
             if task in ("SplitPointCloud", "DuplicateAsset"):
                 doc.run_task(task)
-            if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "ExportTexture",
+            if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "CalibrateColors", "ExportTexture",
                         "ImportTexture",
                         "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                         "ColorizeModel",
@@ -384,7 +384,7 @@ def _prepared_document(task):
                     doc.run_task("BuildModel", algorithm="graph_cuts",
                                  source_data="point_cloud", graph_cuts_max_points=4000)
             if task in ("SmoothModel", "DecimateModel", "ColorizeModel", "CleanModel",
-                        "CloseHoles", "FixTopology"):
+                        "CloseHoles", "FixTopology", "CalibrateColors"):
                 doc.run_task(task)
             if task == "RemoveComponents":
                 doc.run_task(task, min_component_faces=1)
