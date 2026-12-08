@@ -583,8 +583,13 @@ TEST(BuildModelAutoResolution, DenseGridStaysUnderTheMemoryBudget) {
     EXPECT_GE(resolution, 128);
     EXPECT_LT(resolution, 1024);
     EXPECT_LE(auto_grid_voxels(extent, resolution) * 200.0, 1.5e9);
-    // Even a cubic region too big for the budget at any resolution stays at the floor.
-    EXPECT_EQ(choose_auto_volume_resolution(Eigen::Vector3d(1e5, 1e5, 1e5), 0.01), 128);
+    // A cube has the most voxels per longest-axis step; it backs off further
+    // (190^3 voxels = 1.37 GB) but still fits the budget and the floor.
+    const Eigen::Vector3d cube(1e5, 1e5, 1e5);
+    const int cubic = choose_auto_volume_resolution(cube, 0.01);
+    EXPECT_GE(cubic, 128);
+    EXPECT_LT(cubic, resolution);
+    EXPECT_LE(auto_grid_voxels(cube, cubic) * 200.0, 1.5e9);
 }
 
 
