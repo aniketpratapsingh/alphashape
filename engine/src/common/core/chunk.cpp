@@ -495,6 +495,23 @@ const std::vector<Image>& Chunk::model_textures() const {
     return slot == nullptr ? empty_textures() : slot->textures;
 }
 
+std::vector<TextureMap>& Chunk::model_texture_maps() {
+    if (models_.empty()) {
+        add_model();
+    }
+    ModelAsset* slot = find_slot(models_, active_model_id_);
+    if (slot == nullptr) {
+        slot = &models_.front();
+    }
+    return slot->maps;
+}
+
+const std::vector<TextureMap>& Chunk::model_texture_maps() const {
+    static const std::vector<TextureMap> none;
+    const ModelAsset* slot = find_slot(models_, active_model_id_);
+    return slot == nullptr ? none : slot->maps;
+}
+
 Elevation& Chunk::elevation() {
     if (elevations_.empty()) {
         add_elevation();
