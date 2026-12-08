@@ -1,5 +1,0 @@
-Fixed
-
-- **BuildPointCloud and BuildModel no longer hold every photo in memory.** With `point_colors=true` BuildPointCloud decoded the full-resolution photo of every depth map's camera before fusing and kept them all (about 13 GB for 214 photos of 20 MP, enough to run a 16 GB machine out of memory before any point was fused). Fusion now decodes each photo on demand inside its own input's iteration and frees it right after, so at most one photo per worker thread is resident. BuildModel's vertex colouring streams views the same way. The fused cloud and the mesh colours are byte-identical to before.
-
-- **BuildPointCloud fusion no longer back-projects every depth map before merging.** Depth maps are back-projected in ordered batches (two per worker thread), each merged into the voxel grid in input order and freed before the next, so peak sample memory no longer scales with the number of maps (it ran out of memory on a 214-photo block even with `point_colors=false`). The automatic voxel size is the same median footprint, now taken from the depth buffers in a compact first pass. The fused cloud is byte-identical and independent of thread count.
