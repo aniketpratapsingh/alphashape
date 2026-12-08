@@ -192,7 +192,7 @@ TEST(Texture, Types) {
     };
     Params uv = make_params(builtin_registry().require("BuildUV"));
     uv.set("page_count", ParamValue{std::int64_t{2}});
-    uv.set("texture_size", ParamValue{std::int64_t{64}});
+    uv.set("texture_size", ParamValue{std::int64_t{256}});
     run("BuildUV", uv);
     const int pages = texturing::mesh_page_count(chunk.model());
     ASSERT_GE(pages, 1);
@@ -200,7 +200,7 @@ TEST(Texture, Types) {
     for (const std::string kind : {"normal", "occlusion", "displacement"}) {
         Params tex = make_params(builtin_registry().require("BuildTexture"));
         tex.set("texture_type", ParamValue{kind});
-        tex.set("texture_size", ParamValue{std::int64_t{64}});
+        tex.set("texture_size", ParamValue{std::int64_t{256}});
         tex.set("occlusion_rays", ParamValue{std::int64_t{8}});
         run("BuildTexture", tex);
     }
@@ -214,7 +214,7 @@ TEST(Texture, Types) {
         EXPECT_EQ(map.kind, kinds[k]);
         ASSERT_EQ(map.pages.size(), static_cast<std::size_t>(pages));
         for (const Image& page : map.pages) {
-            EXPECT_EQ(page.width(), 64);
+            EXPECT_EQ(page.width(), 256);
             EXPECT_EQ(page.channels(), channels[k]);
         }
     }
@@ -223,10 +223,10 @@ TEST(Texture, Types) {
     // Rebaking one kind replaces it rather than adding a fourth entry.
     Params again = make_params(builtin_registry().require("BuildTexture"));
     again.set("texture_type", ParamValue{std::string("normal")});
-    again.set("texture_size", ParamValue{std::int64_t{32}});
+    again.set("texture_size", ParamValue{std::int64_t{512}});
     run("BuildTexture", again);
     ASSERT_EQ(chunk.model_texture_maps().size(), 3U);
-    EXPECT_EQ(chunk.model_texture_maps()[0].pages[0].width(), 32);
+    EXPECT_EQ(chunk.model_texture_maps()[0].pages[0].width(), 512);
 
     // The maps survive a project save and load.
     const Chunk before = *document.active_chunk();
@@ -241,7 +241,7 @@ TEST(Texture, Types) {
 
     // A new UV layout makes the maps stale, so BuildUV drops them.
     Params uv2 = make_params(builtin_registry().require("BuildUV"));
-    uv2.set("texture_size", ParamValue{std::int64_t{64}});
+    uv2.set("texture_size", ParamValue{std::int64_t{256}});
     run("BuildUV", uv2);
     EXPECT_TRUE(chunk.model_texture_maps().empty());
 }

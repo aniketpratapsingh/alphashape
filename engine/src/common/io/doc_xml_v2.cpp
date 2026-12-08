@@ -807,15 +807,15 @@ void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
         // Normal / occlusion / displacement maps: one <texture_map> per kind,
         // written only when the model has any.
         for (const TextureMap& map : asset.maps) {
-            XmlNode& node = add_child(e, "texture_map");
-            set_attr(node, "kind", map.kind);
-            set_attr(node, "pages", std::to_string(map.pages.size()));
-            set_attr(node, "range_lo", fmt(static_cast<double>(map.range_lo)));
-            set_attr(node, "range_hi", fmt(static_cast<double>(map.range_hi)));
+            XmlNode& map_node = add_child(e, "texture_map");
+            set_attr(map_node, "kind", map.kind);
+            set_attr(map_node, "pages", std::to_string(map.pages.size()));
+            set_attr(map_node, "range_lo", fmt(static_cast<double>(map.range_lo)));
+            set_attr(map_node, "range_hi", fmt(static_cast<double>(map.range_hi)));
             for (std::size_t page = 0; page < map.pages.size(); ++page) {
                 const std::string entry = texture_map_entry(chunk, asset.id, map.kind, page);
                 sink.add(entry, encode_png(map.pages[page]));
-                set_attr(add_child(node, "page"), "path", entry);
+                set_attr(add_child(map_node, "page"), "path", entry);
             }
         }
     }
@@ -1911,18 +1911,18 @@ void read_models(const XmlNode& node, Chunk& chunk, const ZipSource& source,
                     image_detail::png_decode(bytes.data(), bytes.size()));
             }
         }
-        for (const XmlNode* node : find_children(e, "texture_map")) {
-            warn_unknown_attrs(*node, {"kind", "pages", "range_lo", "range_hi"}, report);
+        for (const XmlNode* map_node : find_children(e, "texture_map")) {
+            warn_unknown_attrs(*map_node, {"kind", "pages", "range_lo", "range_hi"}, report);
             TextureMap map;
-            map.kind = require_attr(*node, "kind");
-            map.range_lo = static_cast<float>(parse_double(attr_or(*node, "range_lo", "0")));
-            map.range_hi = static_cast<float>(parse_double(attr_or(*node, "range_hi", "0")));
-            const std::vector<const XmlNode*> page_nodes = find_children(*node, "page");
-            if (static_cast<long long>(page_nodes.size()) !=
-                parse_ll(attr_or(*node, "pages", "0"))) {
+            map.kind = require_attr(*map_node, "kind");
+            map.range_lo = static_cast<float>(parse_double(attr_or(*map_node, "range_lo", "0")));
+            map.range_hi = static_cast<float>(parse_double(attr_or(*map_node, "range_hi", "0")));
+            const std::vector<const XmlNode*> page_map_nodes = find_children(*map_node, "page");
+            if (static_cast<long long>(page_map_nodes.size()) !=
+                parse_ll(attr_or(*map_node, "pages", "0"))) {
                 throw ProjectIOError("doc.xml: <texture_map> page count does not match");
             }
-            for (const XmlNode* page : page_nodes) {
+            for (const XmlNode* page : page_map_nodes) {
                 warn_unknown_attrs(*page, {"path"}, report);
                 const std::vector<std::uint8_t> bytes =
                     require_entry(source, require_attr(*page, "path"));
