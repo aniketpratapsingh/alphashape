@@ -37,10 +37,19 @@ enum class BlendingMode {
     /// (An earlier revision skipped every texel here and baked a flat black
     /// page; that was a bug -- see colour_texels() in bake.cpp.)
     Disabled,
+    /// Multi-band blend of every visible view: each texel mixes the views'
+    /// samples with weights  cos^2 * border taper, band by band over a Laplacian
+    /// pyramid (Burt and Adelson), so low frequencies change over a long
+    /// distance and fine detail over a short one. Hides exposure seams.
+    Natural,
+    /// Channel-wise minimum over the visible views' samples.
+    Min,
+    /// Channel-wise maximum over the visible views' samples.
+    Max,
 };
 
-/// Parse a baking mode from its lower-case name: "mosaic", "average" or
-/// "disabled". Throws ValueError on any other text. Throws
+/// Parse a baking mode from its lower-case name: "mosaic", "average",
+/// "disabled", "natural", "min" or "max". Throws ValueError on any other text. Throws
 /// Error("parse_blending_mode: not implemented") until implemented.
 BlendingMode parse_blending_mode(const std::string& text);
 
@@ -61,6 +70,12 @@ struct BakeOptions {
     /// Gutter width, in pixels, filled outward beyond each chart's border so
     /// bilinear filtering at the seam does not pull in an uncovered texel.
     int dilation_px = 4;
+    /// Supersample each texel 2x2 (taps at 0.25 / 0.75 of the texel) when its
+    /// footprint covers more than one source pixel. Off by default.
+    bool anti_aliasing = false;
+    /// Unsharp-mask strength in [0, 1] applied once to the finished page
+    /// (sigma 1 px, amount = sharpening * 0.5). 0 = off.
+    float sharpening = 0.0F;
 };
 
 /// Bake one RGB texture page of `texture_size` x `texture_size` pixels for a
