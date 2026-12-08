@@ -29,6 +29,7 @@
 #include "base/utils/log.hpp"
 #include "common/algorithm/texture/bake.hpp"
 #include "common/algorithm/texture/face_views.hpp"
+#include "common/algorithm/texture/page_layout.hpp"
 #include "common/algorithm/texture/zncc_views.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
@@ -219,15 +220,48 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
     bake_options.fill_holes = resolved.fill_holes;
     bake_options.color_correction = resolved.color_correction;
     bake_options.dilation_px = kDilationPx;
-    Image page = texturing::bake_texture(mesh, set.views, face_views,
-                                         static_cast<int>(resolved.texture_size), bake_options);
+    const int page_total = texturing::mesh_page_count(mesh);
+    std::vector<Image> pages;
+    if (page_total <= 1) {
+        // Single page: bake the mesh as it is (the only path before multi-page
+        // atlases existed, kept unchanged).
+        pages.push_back(texturing::bake_texture(mesh, set.views, face_views,
+                                                static_cast<int>(resolved.texture_size),
+                                                bake_options));
+    } else {
+        if (mesh.uv_page.size() != mesh.faces.size()) {
+            throw ValueError("BuildTexture: the page table does not match the faces; "
+                             "run BuildUV again");
+        }
+        for (int page = 0; page < page_total; ++page) {
+            // The page's own sub-mesh and view labels: the faces whose page is
+            // `page`, sharing the vertex array and the uv pool. Pages are baked
+            // one at a time so only one page image is in flight.
+            Mesh sub;
+            sub.vertices = mesh.vertices;
+            sub.uvs = mesh.uvs;
+            texturing::FaceViews sub_views;
+            for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
+                if (mesh.uv_page[f] != page) continue;
+                sub.faces.push_back(mesh.faces[f]);
+                sub.uv_faces.push_back(mesh.uv_faces[f]);
+                sub_views.best.push_back(face_views.best[f]);
+                sub_views.visible.push_back(face_views.visible[f]);
+            }
+            pages.push_back(texturing::bake_texture(sub, set.views, sub_views,
+                                                    static_cast<int>(resolved.texture_size),
+                                                    bake_options));
+            progress.update("bake", static_cast<double>(page + 1) /
+                                        static_cast<double>(page_total));
+        }
+    }
     progress.update("bake", 1.0);
 
     // -- commit --------------------------------------------------------------
-    if (chunk->model_textures().empty()) {
-        chunk->model_textures().emplace_back(std::move(page));
+    if (pages.size() == 1 && !chunk->model_textures().empty()) {
+        chunk->model_textures()[0] = std::move(pages[0]);  // replace, keep the count
     } else {
-        chunk->model_textures()[0] = std::move(page);  // replace, keep the count
+        chunk->model_textures() = std::move(pages);
     }
 
     // The declared parameters are recorded into the chunk meta by run_task, so

@@ -177,8 +177,13 @@ std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
         mesh.uvs.clear();
         mesh.uv_faces.clear();
     }
+    const bool paged = textured && mesh.uv_page.size() == mesh.faces.size();
+    if (!paged) {
+        mesh.uv_page.clear();
+    }
     // Texture index of a directed edge's origin corner, in the face using it.
     std::unordered_map<std::uint64_t, int> edge_uv;
+    std::unordered_map<std::uint64_t, std::int32_t> edge_page;
     for (std::size_t fi = 0; fi < mesh.faces.size(); ++fi) {
         const Eigen::Vector3i& f = mesh.faces[fi];
         if (!valid_face(mesh, f)) {
@@ -188,6 +193,9 @@ std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
             existing_edges.insert(edge_key(f[e], f[(e + 1) % 3]));
             if (textured) {
                 edge_uv.emplace(directed_key(f[e], f[(e + 1) % 3]), mesh.uv_faces[fi][e]);
+                if (paged) {
+                    edge_page.emplace(directed_key(f[e], f[(e + 1) % 3]), mesh.uv_page[fi]);
+                }
             }
         }
         std::array<int, 3> key{f[0], f[1], f[2]};
@@ -200,6 +208,7 @@ std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
     std::size_t closed = 0;
     std::vector<Eigen::Vector3i> added;
     std::vector<Eigen::Vector3i> added_uv;
+    std::vector<std::int32_t> added_page;
     for (const HoleLoop& loop : loops) {
         if (loop.size() < 3 || loop.size() > max_hole_size) {
             continue;
@@ -264,6 +273,17 @@ std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
         }
         if (textured) {
             std::unordered_map<int, int> corner_uv;
+            std::int32_t patch_page = 0;
+            if (paged) {
+                for (std::size_t i = 0; i < loop.size(); ++i) {
+                    const auto hit =
+                        edge_page.find(directed_key(loop[i], loop[(i + 1) % loop.size()]));
+                    if (hit != edge_page.end()) {
+                        patch_page = hit->second;
+                        break;
+                    }
+                }
+            }
             Eigen::Vector2d uv_sum = Eigen::Vector2d::Zero();
             for (std::size_t i = 0; i < loop.size(); ++i) {
                 const auto it = edge_uv.find(directed_key(loop[i], loop[(i + 1) % loop.size()]));
@@ -280,6 +300,9 @@ std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
                     }
                 }
                 added_uv.emplace_back(corner_uv[f[0]], corner_uv[f[1]], corner_uv[f[2]]);
+                if (paged) {
+                    added_page.push_back(patch_page);
+                }
             }
         }
         for (const Eigen::Vector3i& f : patch) {
@@ -294,6 +317,9 @@ std::size_t close_holes(Mesh& mesh, std::size_t max_hole_size,
         mesh.faces.insert(mesh.faces.end(), added.begin(), added.end());
         if (textured) {
             mesh.uv_faces.insert(mesh.uv_faces.end(), added_uv.begin(), added_uv.end());
+            if (paged) {
+                mesh.uv_page.insert(mesh.uv_page.end(), added_page.begin(), added_page.end());
+            }
         }
         if (faces_added != nullptr) {
             *faces_added = added.size();

@@ -12,6 +12,10 @@
 // chunk's mesh with a single move, so a validation error, a chart failure or a
 // pack failure leaves the chunk exactly as it was.
 //
+// Several pages (page_count > 1): charts are balanced across the pages by area
+// and each page is packed on its own (texture/page_layout.hpp); Mesh::uv_page
+// records the page of every face.
+//
 // Clearing textures. A previous BuildTexture page addresses the layout that
 // used to be here. Re-running BuildUV invalidates it, so a successful run
 // clears chunk.model_textures(). Baking again is a separate BuildTexture call.
@@ -25,6 +29,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/texture/page_layout.hpp"
 #include "common/core/document.hpp"
 #include "model/mesh/atlas_pack.hpp"
 #include "model/mesh/mesh.hpp"
@@ -84,8 +89,9 @@ ResolvedOptions resolve_options(const Params& params) {
     if (resolved.page_count < 1) {
         throw ValueError("BuildUV: page_count must be at least 1");
     }
-    if (resolved.page_count > 1) {
-        throw Error("page_count > 1 is not supported yet");
+    if (resolved.page_count > texturing::kMaxTexturePages) {
+        throw ValueError("BuildUV: page_count must be at most " +
+                         std::to_string(texturing::kMaxTexturePages));
     }
 
     resolved.texture_size = params.get_int("texture_size");
@@ -107,6 +113,11 @@ PackResult pack_mesh(Mesh& mesh, const ResolvedOptions& resolved, ChartStats* st
     PackOptions pack_options;
     pack_options.texture_size = static_cast<int>(resolved.texture_size);
     pack_options.padding_px = kAtlasPaddingPx;
+    if (resolved.page_count > 1) {
+        return texturing::pack_atlas_pages(mesh, charts, pack_options,
+                                           static_cast<int>(resolved.page_count));
+    }
+    mesh.uv_page.clear();  // a single page needs no per-face page table
     return pack_atlas(mesh, charts, pack_options);
 }
 
@@ -119,7 +130,8 @@ void BuildUVTask::declare_params(Params& params) const {
                     "How the surface is unwrapped. Only \"generic\" (per-chart "
                     "flattening) is supported."});
     params.declare({"page_count", ParamType::Int, std::int64_t{1},
-                    "Number of texture pages. Only 1 is supported."});
+                    "Number of texture pages, 1 to 100. Charts are spread over the pages by "
+                    "area; with 1 no per-face page table is stored."});
     params.declare({"texture_size", ParamType::Int, kTextureSizeDefault,
                     "Texture page side in pixels."});
 }
