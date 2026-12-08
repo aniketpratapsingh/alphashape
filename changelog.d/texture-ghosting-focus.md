@@ -1,3 +1,0 @@
-Added
-
-- **Texture: ghost removal and out-of-focus filter.** `BuildTexture` accepts `remove_ghosts` (default false), `ghost_threshold` (default 0.25) and `out_of_focus_filter` (default false). With ghost removal on, a view whose colour at a texel departs from the multi-view median (fine and 4x-coarse scale, fused by maximum) is dropped for that texel; with the focus filter on, a view is dropped where the defocus detector marks its photograph as blurred. Both only apply where another view remains, work in mosaic, average, min, max and natural modes, and make the GPU bake decline. Defaults are off, so existing outputs are byte-identical; the older `ghosting_filter` flag is still accepted and still has no effect.

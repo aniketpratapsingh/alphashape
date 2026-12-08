@@ -96,6 +96,71 @@ All notable changes to alphashape are recorded here. The format follows
 
 - **RefineModel task.** `chunk.refineModel(quality="medium", **{"lambda": 0.5}, neighbourhood=8, min_visibility=2)` moves each model vertex along its normal to where the photographs that see it agree best (multi-view ZNCC over a 7x7 tangent patch, coarse-to-fine line search, neighbour-blended shifts); `quality` "low"|"medium"|"high" runs 2/4/8 iterations. Connectivity is unchanged and the edit is one undoable command. It is a new explicit task, so no existing default output changes.
 
+- **Texture bake on the GPU (opt-in).** The per-texel colour pass, the hole fill
+  and the gutter dilation of `bake_texture` can run as Vulkan compute kernels
+  (`bake_texel`, `bake_fill`). It is off by default because it samples in single
+  precision and so differs from the CPU page by about one grey level (mean); set
+  `ALPHASHAPE_BAKE_GPU=1` to enable it. Unsupported inputs (more than 16 views,
+  pages over 8192, very large photographs) and any device failure fall back to the
+  CPU bake, and failures are counted by `gpu::failure_count()`.
+
+- **BuildUV: multi-page atlases.** `page_count` now accepts 1 to 100. Charts are
+  balanced across the pages by area, each page is packed on its own, and the new
+  per-face `Mesh::uv_page` table (stored in the model sidecar only when more
+  than one page is used) says which page a face addresses. BuildTexture bakes
+  every page. The default `page_count = 1` is unchanged: no page table is
+  written and the output and project bytes are identical to before. UDIM tile
+  naming helpers are included for export. A project whose
+  model uses more than one page opens only in 0.6.0 or later; 0.5.0 and earlier
+  refuse it with an "unknown flag bits" error.
+
+- **Texture: natural (multi-band) blending, Min/Max modes, anti-aliasing and sharpening.** `BuildTexture` accepts `blending_mode` "natural" (Burt-Adelson blend of every visible view, weights cos^2 times an image-border taper), "min" and "max" (channel-wise), plus `anti_aliasing` (2x2 supersampling, default off), `sharpening` (unsharp mask 0-1, default 0) and `dilation_px` (default 4). Defaults are unchanged: the existing mosaic, average and disabled outputs are byte-identical, and the GPU bake declines when a new option is active.
+
+- **Texture: ghost removal and out-of-focus filter.** `BuildTexture` accepts `remove_ghosts` (default false), `ghost_threshold` (default 0.25) and `out_of_focus_filter` (default false). With ghost removal on, a view whose colour at a texel departs from the multi-view median (fine and 4x-coarse scale, fused by maximum) is dropped for that texel; with the focus filter on, a view is dropped where the defocus detector marks its photograph as blurred. Both only apply where another view remains, work in mosaic, average, min, max and natural modes, and make the GPU bake decline. Defaults are off, so existing outputs are byte-identical; the older `ghosting_filter` flag is still accepted and still has no effect.
+
+- **Texture: image pyramids and multi-band blend core.** New Gaussian/Laplacian
+  pyramid and `multiband_blend` (Burt-Adelson) building blocks for texturing.
+  Nothing calls them yet, so default outputs are unchanged.
+
+- **ResizeTexture, ExportTexture, ImportTexture and UV statistics.** ResizeTexture resamples one or every texture page with a Lanczos-3 filter (stretched when reducing, so fine detail does not alias); UVs are unchanged. ExportTexture writes pages as png/jpg/tif/tga/bmp, with UDIM tile names (`name.1001.png`) under `save_udim` or `name_<page>.<ext>` for several pages; ImportTexture replaces pages from a file or glob and checks the count against the UV layout. ExportModel to OBJ now writes one UDIM-named PNG and one material per page for multi-page models; single-page exports keep their file names and bytes. A UV statistics routine reports per-page fill ratio, overlap, texel density and degenerate faces. EXR is not available yet and is refused with a clear message. No project-format change.
+
+- **BuildTexture: texture transfer and assigned images.** New opt-in parameters
+  `transfer_texture` (carry another model's texture pages onto this model's UV layout
+  by closest-surface sampling, so the two models may have different topology),
+  `source_model`, `transfer_uv` (copy the source layout when the faces match, with a
+  clear face-count error otherwise) and `use_assigned_images` (the chunk meta entries
+  `AssignImage/<first>-<last>` force a camera, named by id or label, as the only view
+  of those faces). All default to off, so existing output and ImportModel are unchanged.
+
+- **BuildTexture: normal, occlusion and displacement maps.** New `texture_type`
+  parameter (`diffuse` by default, so default output is unchanged) bakes a
+  tangent-space normal map, a ray-cast ambient-occlusion map (`occlusion_rays`,
+  `occlusion_radius`, default 0.05 x the bounding-box diagonal) or a per-chart
+  displacement map from the geometry alone, page by page over multi-page
+  layouts. `use_occlusion_texture` also bakes the occlusion map beside the
+  colour pages (off by default). Maps are stored in the project as new optional
+  `<texture_map>` elements; projects without maps are written byte-identically,
+  and older files load unchanged. Files that carry maps can only be read by this
+  version or later (earlier readers ignore the extra elements and drop the maps).
+
+- **BuildUV: orthophoto, adaptive orthophoto, spherical and camera mappings.**
+  `mapping_mode` now accepts `orthophoto` (top-down projection, u east, v
+  south), `adaptive_orthophoto` (upward-facing faces share one top-down
+  chart, walls use the generic charts; works with `page_count`), `spherical`
+  (equirectangular around the model centre, seam faces pulled to the image
+  edge) and `camera` (projection through the new `camera_label` parameter,
+  falling back to the next aligned camera for faces it cannot use). The
+  default stays `generic` and its output is unchanged. No project-format
+  change: the layouts use the existing UV tables, so any version that opens
+  textured projects opens these.
+
+- **BuildTexture: photoconsistency view selection (opt-in).** New
+  `photoconsistency`, `zncc_window` and `min_zncc` parameters rank each face's
+  candidate photographs by zero-mean normalised cross-correlation against the
+  other views that see it, so a view spoiled by a transient occluder loses to
+  the consensus. `photoconsistency` defaults to off, so default texture output
+  is unchanged.
+
 ### Changed
 
 - **Project files and 0.5.0.** A point cloud that carries classes, a selection
@@ -103,6 +168,14 @@ All notable changes to alphashape are recorded here. The format follows
   0.5.0 and earlier cannot read, so such a project opens only in 0.6.0 or
   later. A cloud without them is still written as `APC1`, byte for byte as
   before, and stays readable by older versions.
+
+### Fixed
+
+- BuildModel no longer builds a useless mesh of a large aerial block. `volume_resolution` now defaults to 0 (automatic): the voxel edge is about eight depth-map pixel footprints, never fewer than 128 voxels on the longest axis (so small scenes are unchanged) and capped to keep the dense grid under 1.5 GB; on a 475 x 241 x 11 m block this is roughly 400 voxels instead of 128. The height-field surface type with an automatic cell size now coarsens the cell to stay under 4 million cells instead of allocating a grid large enough to exhaust memory. Explicit `volume_resolution` and `height_field_resolution` values are unchanged.
+
+- **BuildPointCloud and BuildModel no longer hold every photo in memory.** With `point_colors=true` BuildPointCloud decoded the full-resolution photo of every depth map's camera before fusing and kept them all (about 13 GB for 214 photos of 20 MP, enough to run a 16 GB machine out of memory before any point was fused). Fusion now decodes each photo on demand inside its own input's iteration and frees it right after, so at most one photo per worker thread is resident. BuildModel's vertex colouring streams views the same way. The fused cloud and the mesh colours are byte-identical to before.
+
+- **BuildPointCloud fusion no longer back-projects every depth map before merging.** Depth maps are back-projected in ordered batches (two per worker thread), each merged into the voxel grid in input order and freed before the next, so peak sample memory no longer scales with the number of maps (it ran out of memory on a 214-photo block even with `point_colors=false`). The automatic voxel size is the same median footprint, now taken from the depth buffers in a compact first pass. The fused cloud is byte-identical and independent of thread count.
 
 ## [0.5.0]
 
