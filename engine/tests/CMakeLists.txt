@@ -115,6 +115,7 @@ add_executable(alphashape_tests
     test_pyramid.cpp
     test_natural_blending.cpp
     test_zncc_views.cpp
+    test_texture_transfer.cpp
     test_build_texture.cpp
     test_geotiff.cpp
     test_interpolate.cpp
