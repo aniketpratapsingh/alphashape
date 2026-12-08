@@ -29,6 +29,7 @@
 #include "base/utils/log.hpp"
 #include "common/algorithm/texture/bake.hpp"
 #include "common/algorithm/texture/face_views.hpp"
+#include "common/algorithm/texture/zncc_views.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/camera_image.hpp"
@@ -64,6 +65,8 @@ struct ResolvedOptions {
     bool anti_aliasing = false;
     double sharpening = 0.0;
     int dilation_px = kDilationPx;
+    bool photoconsistency = false;
+    texturing::ZnccOptions zncc;
 };
 
 ResolvedOptions resolve_options(const Params& params) {
@@ -89,6 +92,16 @@ ResolvedOptions resolve_options(const Params& params) {
         throw ValueError("BuildTexture: dilation_px must be between 0 and 64");
     }
     resolved.dilation_px = static_cast<int>(dilation);
+    resolved.photoconsistency = params.get_bool("photoconsistency");
+    const std::int64_t window = params.get_int("zncc_window");
+    if (window < 2 || window > 16) {
+        throw ValueError("BuildTexture: zncc_window must be between 2 and 16");
+    }
+    resolved.zncc.grid = static_cast<int>(window);
+    resolved.zncc.min_zncc = params.get_float("min_zncc");
+    if (!(resolved.zncc.min_zncc >= 0.0 && resolved.zncc.min_zncc <= 1.0)) {
+        throw ValueError("BuildTexture: min_zncc must be between 0 and 1");
+    }
     return resolved;
 }
 
@@ -166,6 +179,13 @@ void BuildTextureTask::declare_params(Params& params) const {
                     "Unsharp-mask strength in [0, 1] applied to the finished page; 0 = off."});
     params.declare({"dilation_px", ParamType::Int, static_cast<std::int64_t>(kDilationPx),
                     "Gutter width in pixels grown outward from each chart."});
+    params.declare({"photoconsistency", ParamType::Bool, false,
+                    "Choose each face's view by agreement with the other views that see it "
+                    "(ZNCC), not by projected area alone (ours). Off keeps the area-only choice."});
+    params.declare({"zncc_window", ParamType::Int, std::int64_t{5},
+                    "Side of the per-face sample grid used by photoconsistency, 2 to 16 (ours)."});
+    params.declare({"min_zncc", ParamType::Float, 0.3,
+                    "Views whose mean ZNCC is below this are dropped for the face (ours)."});
 }
 
 std::vector<Stage> BuildTextureTask::stages() const {
@@ -204,8 +224,12 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
 
     // -- view selection ------------------------------------------------------
     texturing::FaceViewOptions view_options;  // defaults: downscale 2, cos 0.15, smoothing
-    const texturing::FaceViews face_views = texturing::select_face_views(mesh, set.views,
-                                                                         view_options);
+    const texturing::FaceViews face_views =
+        resolved.photoconsistency
+            ? texturing::select_face_views(
+                  mesh, set.views, view_options,
+                  texturing::make_zncc_refiner(mesh, set.views, resolved.zncc))
+            : texturing::select_face_views(mesh, set.views, view_options);
     progress.update("select_views", 1.0);
 
     // -- bake ----------------------------------------------------------------

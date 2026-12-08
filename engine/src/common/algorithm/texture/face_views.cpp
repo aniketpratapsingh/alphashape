@@ -136,11 +136,7 @@ std::vector<std::vector<int>> build_adjacency(const Mesh& mesh) {
     return adj;
 }
 
-/// One (face, view) candidate: the view index and its data term.
-struct Hit {
-    int view = -1;
-    double quality = 0.0;
-};
+using Hit = FaceCandidate;
 
 /// Best first: larger quality, then the lower view index.
 bool hit_better(const Hit& a, const Hit& b) {
@@ -185,6 +181,11 @@ void validate_view(const TexView& view, const FaceViewOptions& options, Calibrat
 
 FaceViews select_face_views(const Mesh& mesh, const std::vector<TexView>& views,
                             const FaceViewOptions& options) {
+    return select_face_views(mesh, views, options, CandidateRefiner{});
+}
+
+FaceViews select_face_views(const Mesh& mesh, const std::vector<TexView>& views,
+                            const FaceViewOptions& options, const CandidateRefiner& refine) {
     validate_request(views, options);
 
     const std::size_t nfaces = mesh.faces.size();
@@ -348,6 +349,22 @@ FaceViews select_face_views(const Mesh& mesh, const std::vector<TexView>& views,
 #else
         scan_faces(0, nfaces);
 #endif
+    }
+
+    // -- Stage A2: optional rescoring (photoconsistency) ------------------
+    // Each face's candidate list is still in view order here, and the hook only
+    // touches its own face, so the outcome is independent of the thread count.
+    if (refine) {
+        const std::int64_t nf = static_cast<std::int64_t>(nfaces);
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp parallel for schedule(dynamic, 256)
+#endif
+        for (std::int64_t f = 0; f < nf; ++f) {
+            std::vector<Hit>& hf = hits[static_cast<std::size_t>(f)];
+            if (!hf.empty()) {
+                refine(static_cast<std::size_t>(f), hf);
+            }
+        }
     }
 
     // -- Stage B: candidate lists and seed labels --------------------------
