@@ -89,7 +89,7 @@ FloatImage pyramid_expand(const FloatImage& src, int width, int height) {
             for (int m = -2; m <= 2; ++m) {
                 const int p = x + m;
                 if ((p & 1) == 0) {
-                    acc += 2.0F * kTap[m + 2] * sp[idx(std::clamp(p / 2 - (p < 0 ? 1 : 0) * 0, 0, sw - 1), y, sw)];
+                    acc += 2.0F * kTap[m + 2] * sp[idx(std::clamp(p / 2, 0, sw - 1), y, sw)];
                 }
             }
             tp[idx(x, y, width)] = acc;

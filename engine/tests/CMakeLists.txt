@@ -110,6 +110,7 @@ add_executable(alphashape_tests
     test_rasterize.cpp
     test_face_views.cpp
     test_bake.cpp
+    test_pyramid.cpp
     test_build_texture.cpp
     test_geotiff.cpp
     test_interpolate.cpp
