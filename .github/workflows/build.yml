@@ -77,6 +77,13 @@ jobs:
               windows: {include: (light($c.light_shards.windows) + (if $full then heavy else [] end))},
               macos:   {include: (light($c.light_shards.macos)   + mac)}
             }'
+          # Lane results are collected by lane name, so a repeated name makes one lane's
+          # results replace the other's. Heavy lanes only run on main, so check it here.
+          dups=$(jq -r '.heavy | map(.name) | group_by(.) | map(select(length > 1) | .[0]) | join(" ")' .github/ci/test-lanes.json)
+          if [ -n "$dups" ]; then
+            echo "::error::duplicate heavy lane names in .github/ci/test-lanes.json: $dups"
+            exit 1
+          fi
           jq -c --argjson full "$FULL" "$prog" .github/ci/test-lanes.json > matrix.json
           for os in linux macos windows; do
             echo "$os=$(jq -c ".$os" matrix.json)" >> "$GITHUB_OUTPUT"
