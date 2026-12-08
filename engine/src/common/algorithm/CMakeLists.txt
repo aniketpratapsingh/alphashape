@@ -153,6 +153,10 @@ add_library(alphashape_algorithms STATIC
     texture/bake_gpu.cpp
     texture/build_uv_task.cpp
     texture/build_texture_task.cpp
+    texture/resize.cpp
+    texture/export_texture.cpp
+    texture/import_texture.cpp
+    texture/uv_stats.cpp
     elevation/interpolate.cpp
     elevation/cell_fusion.cpp
     elevation/sibson.cpp

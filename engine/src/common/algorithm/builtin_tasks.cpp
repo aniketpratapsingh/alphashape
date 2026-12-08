@@ -71,6 +71,9 @@
 #include "common/algorithm/stereo/build_point_cloud_task.hpp"
 #include "common/algorithm/texture/build_texture_task.hpp"
 #include "common/algorithm/texture/build_uv_task.hpp"
+#include "common/algorithm/texture/export_texture.hpp"
+#include "common/algorithm/texture/import_texture.hpp"
+#include "common/algorithm/texture/resize.hpp"
 #include "common/tasks/registry.hpp"
 
 namespace alphashape {
@@ -120,6 +123,9 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<BuildModelTask>());
     registry.register_task(std::make_shared<BuildUVTask>());
     registry.register_task(std::make_shared<BuildTextureTask>());
+    registry.register_task(std::make_shared<ResizeTextureTask>());
+    registry.register_task(std::make_shared<ExportTextureTask>());
+    registry.register_task(std::make_shared<ImportTextureTask>());
     registry.register_task(std::make_shared<BuildDemTask>());
     registry.register_task(std::make_shared<ExportDemTask>());
     registry.register_task(std::make_shared<BuildOrthomosaicTask>());

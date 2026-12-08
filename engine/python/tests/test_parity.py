@@ -285,7 +285,7 @@ def _prepared_document(task):
             _PREPARED_CACHE[name] = (doc, chunk)
         return doc, chunk
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
-                "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ExportPointCloud",
+                "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "ExportTexture", "ImportTexture", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "ImportModel",
@@ -311,7 +311,7 @@ def _prepared_document(task):
             # pinned for the same reason as below.
             doc.run_task(task, filter_mode="mild")
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
-                      "BuildTexture", "ExportModel", "ExportPointCloud",
+                      "BuildTexture", "ExportModel", "ResizeTexture", "ExportTexture", "ImportTexture", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                       "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
@@ -327,7 +327,7 @@ def _prepared_document(task):
             # which starves the small BuildModel volume used below.
             doc.run_task("BuildDepthMaps", filter_mode="mild")
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
-                        "ExportModel", "ExportPointCloud", "RenderImages",
+                        "ExportModel", "ResizeTexture", "ExportTexture", "ImportTexture", "ExportPointCloud", "RenderImages",
                         "SmoothModel", "DecimateModel", "RefineModel", "FilterPointCloud",
                         "ColorizeModel",
                         "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
@@ -342,7 +342,8 @@ def _prepared_document(task):
                 doc.run_task(task)
             if task in ("SplitPointCloud", "DuplicateAsset"):
                 doc.run_task(task)
-            if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel",
+            if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "ExportTexture",
+                        "ImportTexture",
                         "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                         "ColorizeModel",
                         "ImportModel", "CleanModel", "CloseHoles", "FixTopology",
@@ -415,11 +416,20 @@ def _prepared_document(task):
                     with open(model, "w", newline="\n") as handle:
                         handle.write(text + "end of trees\n")
                     doc.run_task(task, path_to_model=model)
-            if task in ("BuildUV", "BuildTexture"):
+            if task in ("BuildUV", "BuildTexture", "ResizeTexture", "ExportTexture",
+                        "ImportTexture"):
                 # BuildTexture needs a UV layout, so BuildUV runs first.
                 doc.run_task("BuildUV", texture_size=256)
-            if task == "BuildTexture":
+            if task in ("BuildTexture", "ResizeTexture", "ExportTexture", "ImportTexture"):
                 doc.run_task("BuildTexture", texture_size=256)
+            if task == "ResizeTexture":
+                doc.run_task(task, width=128, height=128)
+            if task in ("ExportTexture", "ImportTexture"):
+                with tempfile.TemporaryDirectory() as tmp:
+                    tex = os.path.join(tmp, "tex.png")
+                    doc.run_task("ExportTexture", path=tex)
+                    if task == "ImportTexture":
+                        doc.run_task(task, path=tex)
             # Milestone 9: all four product tasks need a DEM (the ortho
             # tasks use it as their surface too).
             if task in ("BuildDem", "BuildOrthomosaic", "ExportDem",
