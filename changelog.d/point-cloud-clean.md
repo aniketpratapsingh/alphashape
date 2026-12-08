@@ -1,3 +1,0 @@
-Added
-
-- **Point-cloud smoothing, cleaning and compaction.** `chunk.smoothPointCloud(strength=0.5, neighbours=8)` denoises along local normals with a bilateral weight that keeps creases; `chunk.cleanPointCloud(min_confidence=0, max_confidence=1, select_only=False, min_component_points=0, component_radius=0)` removes weak points and small isolated components (or only selects them); `chunk.compactPointCloud()` removes the selected points and keeps them in memory, and `chunk.restorePoints()` puts them back bit for bit while the compacted cloud is still active. All are new explicit actions, each one undoable edit; BuildPointCloud output and every default are unchanged.
