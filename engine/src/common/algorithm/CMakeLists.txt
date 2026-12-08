@@ -147,6 +147,7 @@ add_library(alphashape_algorithms STATIC
     texture/face_views.cpp
     texture/bake.cpp
     texture/page_layout.cpp
+    texture/uv_mapping_modes.cpp
     texture/pyramid.cpp
     texture/radiometry.cpp
     texture/zncc_views.cpp

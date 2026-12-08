@@ -225,18 +225,13 @@ TEST(BuildUvParams, RejectsUnknownMappingMode) {
     }
 }
 
-TEST(BuildUvParams, RejectsUnsupportedMappingMode) {
-    // A value Metashape's API names but we do not implement yet is an
-    // "unsupported" Error, not a ValueError (it is a known, understood mode).
+TEST(BuildUvParams, SinglePageModesRejectSeveralPages) {
+    // orthophoto, spherical and camera lay out one page; only generic and
+    // adaptive_orthophoto pack charts across pages.
     Document document = empty_document();
-    Params params = uv_params(1024, "orthophoto");
-    try {
-        run_task_named(document, "BuildUV", params);
-        FAIL() << "expected Error";
-    } catch (const ValueError& error) {
-        FAIL() << "unexpected ValueError: " << error.what();
-    } catch (const Error& error) {
-        EXPECT_TRUE(message_contains(error.what(), "orthophoto mapping is not supported yet"));
+    for (const char* mode : {"orthophoto", "spherical", "camera"}) {
+        Params params = uv_params(1024, mode, 2);
+        EXPECT_THROW(run_task_named(document, "BuildUV", params), ValueError) << mode;
     }
 }
 
