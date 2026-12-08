@@ -216,8 +216,12 @@ sections below give the engineering detail behind each item.
 
 - Point-cloud (Poisson) meshing needs the cloud filtered by confidence first; an
   unfiltered cloud produces floating blobs from weakly supported points.
-- The TV-L1 fusion volume is held in memory in one piece (128 voxels on the
-  longest side by default); large scenes need an out-of-core octree.
+- The TV-L1 fusion volume is held in memory in one piece. The automatic
+  `volume_resolution` picks about eight depth-map pixel footprints per voxel
+  (at least 128 voxels on the longest side, at most 1024) and backs off to keep
+  the grid near 1.5 GB, so a very large region is still meshed coarser than its
+  depth maps; going finer needs an out-of-core octree. Automatic height-field
+  cells are capped at 4 million, which coarsens the cell on very large blocks.
 - Height-field surface type and TGV regularisation for meshing are not built.
 - Poisson at 128 voxels takes ~7 s; a multigrid solver would speed it up.
 - Python returns mesh arrays as plain lists.

@@ -1,0 +1,3 @@
+Fixed
+
+- BuildModel no longer builds a useless mesh of a large aerial block. `volume_resolution` now defaults to 0 (automatic): the voxel edge is about eight depth-map pixel footprints, never fewer than 128 voxels on the longest axis (so small scenes are unchanged) and capped to keep the dense grid under 1.5 GB; on a 475 x 241 x 11 m block this is roughly 400 voxels instead of 128. The height-field surface type with an automatic cell size now coarsens the cell to stay under 4 million cells instead of allocating a grid large enough to exhaust memory. Explicit `volume_resolution` and `height_field_resolution` values are unchanged.

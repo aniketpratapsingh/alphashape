@@ -536,4 +536,56 @@ TEST(BuildModelEndToEnd, MatchesTheSceneOnTruthPoses) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Automatic volume_resolution
+// ---------------------------------------------------------------------------
+
+/// Voxels the grid make_grid builds for `extent` at `resolution` on its longest axis.
+double auto_grid_voxels(const Eigen::Vector3d& extent, int resolution) {
+    const double voxel = extent.maxCoeff() / static_cast<double>(resolution);
+    double count = 1.0;
+    for (int axis = 0; axis < 3; ++axis) {
+        count *= std::max(1.0, std::ceil(extent[axis] / voxel));
+    }
+    return count;
+}
+
+TEST(BuildModelAutoResolution, SmallScenesKeepTheClassic128) {
+    // A few metres of scene at a centimetre-scale footprint wants fewer than 128
+    // voxels; the floor keeps 128 so existing small builds are unchanged. An
+    // unknown footprint (no depth maps) also falls back to 128.
+    EXPECT_EQ(choose_auto_volume_resolution(Eigen::Vector3d(2.0, 2.0, 1.0), 0.02), 128);
+    EXPECT_EQ(choose_auto_volume_resolution(Eigen::Vector3d(40.0, 30.0, 10.0), 0.05), 128);
+    EXPECT_EQ(choose_auto_volume_resolution(Eigen::Vector3d(475.0, 241.0, 11.0), 0.0), 128);
+    EXPECT_EQ(choose_auto_volume_resolution(Eigen::Vector3d(475.0, 241.0, 11.0), -1.0), 128);
+    EXPECT_EQ(choose_auto_volume_resolution(Eigen::Vector3d(0.0, 0.0, 0.0), 0.1), 128);
+}
+
+TEST(BuildModelAutoResolution, WideFlatBlockGetsFarFinerThan128) {
+    // The measured case: a 475 x 241 x 11 m block whose depth maps cover about
+    // 0.15 m per pixel. 128 gives 3.7 m voxels, a third of the relief; the
+    // automatic choice lands on 396 (1.2 m voxels), inside the 300..500 target.
+    const Eigen::Vector3d extent(475.0, 241.0, 11.0);
+    const int resolution = choose_auto_volume_resolution(extent, 0.15);
+    EXPECT_GE(resolution, 300);
+    EXPECT_LE(resolution, 500);
+    const double voxel = extent.maxCoeff() / static_cast<double>(resolution);
+    EXPECT_LT(voxel, 11.0 / 8.0);
+    EXPECT_LT(voxel, 0.5 * extent.maxCoeff() / 128.0);
+}
+
+TEST(BuildModelAutoResolution, DenseGridStaysUnderTheMemoryBudget) {
+    // A huge region at a fine footprint would want the ceiling (1024) and tens
+    // of millions of voxels; the chooser backs off until the grid fits 1.5 GB at
+    // 200 bytes per voxel, without ever dropping below 128.
+    const Eigen::Vector3d extent(20000.0, 20000.0, 500.0);
+    const int resolution = choose_auto_volume_resolution(extent, 0.01);
+    EXPECT_GE(resolution, 128);
+    EXPECT_LT(resolution, 1024);
+    EXPECT_LE(auto_grid_voxels(extent, resolution) * 200.0, 1.5e9);
+    // Even a cubic region too big for the budget at any resolution stays at the floor.
+    EXPECT_EQ(choose_auto_volume_resolution(Eigen::Vector3d(1e5, 1e5, 1e5), 0.01), 128);
+}
+
+
 }  // namespace alphashape

@@ -502,6 +502,31 @@ RasterGrid frame_grid(const PlaneBox& box, double resolution) {
     return grid;
 }
 
+}  // namespace
+
+double cap_cell_size_for_budget(double extent_x, double extent_y, double cell,
+                                std::size_t max_cells) {
+    if (max_cells == 0 || !(cell > 0.0) || !(extent_x > 0.0) || !(extent_y > 0.0) ||
+        !std::isfinite(cell) || !std::isfinite(extent_x) || !std::isfinite(extent_y)) {
+        return cell;
+    }
+    const auto cells_at = [&](double c) {
+        return std::ceil(extent_x / c) * std::ceil(extent_y / c);
+    };
+    const double budget = static_cast<double>(max_cells);
+    if (cells_at(cell) <= budget) {
+        return cell;
+    }
+    double coarse = cell * std::sqrt(extent_x / cell * (extent_y / cell) / budget);
+    // The row/column round-up can leave the count a hair over the budget.
+    for (int guard = 0; guard < 64 && cells_at(coarse) > budget; ++guard) {
+        coarse *= 1.001;
+    }
+    return coarse;
+}
+
+namespace {
+
 /// The cell a sample falls in, or (-1, -1) when it lies outside the grid.
 Eigen::Vector2i cell_of(const RasterGrid& grid, const Eigen::Vector2d& p) {
     const double col = std::floor((p.x() - grid.origin_x) / grid.pixel_size_x);
@@ -1006,6 +1031,21 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
     if (!(resolution > 0.0) || !std::isfinite(resolution)) {
         throw ValueError("build_dem: cannot derive a cell size from the " + source_label +
                          " source; pass an explicit resolution");
+    }
+    if (!(options.resolution > 0.0) && options.max_auto_cells > 0) {
+        const double capped = cap_cell_size_for_budget(
+            box.max.x() - box.min.x(), box.max.y() - box.min.y(), resolution,
+            options.max_auto_cells);
+        if (capped > resolution) {
+            if (Log::enabled(LogLevel::Info)) {
+                log(LogLevel::Info) << "BuildDem: the automatic cell size " << resolution
+                                    << " would give more than " << options.max_auto_cells
+                                    << " cells; using " << capped
+                                    << " to stay within the memory budget (pass an explicit "
+                                       "resolution to override)";
+            }
+            resolution = capped;
+        }
     }
     const RasterGrid grid = frame_grid(box, resolution);
     const std::size_t count =

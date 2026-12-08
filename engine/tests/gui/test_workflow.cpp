@@ -558,7 +558,7 @@ TEST_F(WorkflowTest, OpensTheRealDialogPresetToTheExistingSource) {
     // Everything else is the schema default.
     EXPECT_EQ(params.get_string("face_count"), "medium");
     EXPECT_EQ(params.get_int("face_count_custom"), 200000);
-    EXPECT_EQ(params.get_int("volume_resolution"), 128);
+    EXPECT_EQ(params.get_int("volume_resolution"), 0);  // automatic
     EXPECT_TRUE(params.get_bool("vertex_colors"));
     EXPECT_TRUE(warnings().empty()) << warnings().text();
 }
