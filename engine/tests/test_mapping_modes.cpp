@@ -98,7 +98,7 @@ TEST(MappingModes, SphericalMapping) {
     for (int a = 0; a <= lat; ++a) {
         const double polar = kPi * a / lat;
         for (int b = 0; b < lon; ++b) {
-            const double az = 2.0 * kPi * (b + 0.37) / lon;
+            const double az = 2.0 * kPi * b / lon;
             mesh.vertices.push_back(centre + 3.0 * Eigen::Vector3d(std::sin(polar) * std::sin(az),
                                                                     std::cos(polar),
                                                                     std::sin(polar) * std::cos(az)));
