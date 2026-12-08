@@ -145,6 +145,8 @@ add_library(alphashape_algorithms STATIC
     point_cloud/classify_points_task.cpp
     point_cloud/classify_overlap_task.cpp
     texture/face_views.cpp
+    texture/ghosting.cpp
+    texture/focus_filter.cpp
     texture/bake.cpp
     texture/page_layout.cpp
     texture/pyramid.cpp
