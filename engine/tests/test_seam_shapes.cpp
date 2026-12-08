@@ -413,15 +413,26 @@ TEST(Seamlines, RoofEdgeSnap) {
         }
     }
 
+    // The two outer strips are fixed to their cameras (otherwise "no seam at all"
+    // is the free optimum of two identical views), so a seam must exist and the
+    // only question is where it runs.
+    std::vector<std::uint8_t> pinned(initial.size(), 0);
+    for (int row = 0; row < h; ++row) {
+        for (int col = 0; col < w; ++col) {
+            pinned[at(w, col, row)] = (col < 8 || col >= 72) ? 1 : 0;
+        }
+    }
+
     // Without the mask the straight seam has no reason to move.
     const SeamOptions plain;
-    const std::vector<std::int32_t> unmoved = ortho::refine_seams(w, h, tiles, initial, plain);
+    const std::vector<std::int32_t> unmoved =
+        ortho::refine_seams(w, h, tiles, initial, plain, &initial, &pinned);
     EXPECT_EQ(unmoved, initial);
 
     SeamOptions snapping;
     snapping.roof_edges = &mask;
     const std::vector<std::int32_t> snapped =
-        ortho::refine_seams(w, h, tiles, initial, snapping);
+        ortho::refine_seams(w, h, tiles, initial, snapping, &initial, &pinned);
     // Inside the rows the building spans, the seam follows the wall within 2 cells.
     for (int row = 12; row < 68; ++row) {
         int seam_col = -1;
