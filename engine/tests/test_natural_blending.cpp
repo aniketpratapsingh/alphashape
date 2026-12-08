@@ -276,20 +276,28 @@ TEST(Texture, SharpenIncreasesAcutance) {
     sharp.sharpening = 1.0F;
     const Image a = bake_texture(s.mesh, s.views, s.fv, size, soft);
     const Image b = bake_texture(s.mesh, s.views, s.fv, size, sharp);
+    // Acutance: the sum of squared steps between neighbouring texels across the
+    // edge. A sigma-1 unsharp mask at amount 0.5 cannot raise the single largest
+    // step by 15% on an edge this wide without overshooting, but it raises the
+    // edge's mean squared gradient by about 18-30% (all sub-pixel phases).
     const int row = 64;
-    int slope_a = 0;
-    int slope_b = 0;
+    double acut_a = 0.0;
+    double acut_b = 0.0;
     int lo = 255;
     int hi = 0;
     for (int i = 14; i < size - 14; ++i) {
-        slope_a = std::max(slope_a, std::abs(static_cast<int>(a.at(i + 1, row, 1)) - a.at(i, row, 1)));
-        slope_b = std::max(slope_b, std::abs(static_cast<int>(b.at(i + 1, row, 1)) - b.at(i, row, 1)));
+        const double da = static_cast<double>(a.at(i + 1, row, 1)) - static_cast<double>(a.at(i, row, 1));
+        const double db = static_cast<double>(b.at(i + 1, row, 1)) - static_cast<double>(b.at(i, row, 1));
+        acut_a += da * da;
+        acut_b += db * db;
         lo = std::min(lo, static_cast<int>(b.at(i, row, 1)));
         hi = std::max(hi, static_cast<int>(b.at(i, row, 1)));
     }
-    EXPECT_GE(static_cast<double>(slope_b), 1.15 * static_cast<double>(slope_a));
-    EXPECT_GE(lo, 100 - 5);
-    EXPECT_LE(hi, 140 + 5);
+    ASSERT_GT(acut_a, 0.0);
+    EXPECT_GE(acut_b, 1.15 * acut_a);
+    // No halo beyond 3 grey levels outside the 100..140 edge.
+    EXPECT_GE(lo, 100 - 3);
+    EXPECT_LE(hi, 140 + 3);
 }
 
 TEST(Texture, SharpeningRangeIsChecked) {
