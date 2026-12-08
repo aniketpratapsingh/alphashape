@@ -110,6 +110,7 @@ add_executable(alphashape_tests
     test_multi_page.cpp
     test_mapping_modes.cpp
     test_texture_io.cpp
+    test_delighting.cpp
     test_rasterize.cpp
     test_face_views.cpp
     test_bake.cpp

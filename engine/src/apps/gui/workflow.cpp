@@ -55,6 +55,7 @@ struct ChunkSurvey {
     bool has_point_cloud = false;
     bool has_model = false;
     bool has_model_uvs = false;
+    bool has_model_texture = false;
     bool has_elevation = false;
 };
 
@@ -93,6 +94,7 @@ ChunkSurvey survey(const Chunk& chunk) {
     const Mesh& mesh = chunk.model();
     found.has_model = !mesh.empty();
     found.has_model_uvs = !mesh.uv_faces.empty();
+    found.has_model_texture = !chunk.model_textures().empty();
     found.has_elevation = !chunk.elevation().empty();
     return found;
 }
@@ -164,6 +166,12 @@ QString missing_input(const std::string& task, const ChunkSurvey& chunk) {
             return QObject::tr("Build a model first.");
         }
         return chunk.has_model_uvs ? none : QObject::tr("Build UV coordinates first.");
+    }
+    if (task == "RemoveLighting") {
+        if (!chunk.has_model_uvs) {
+            return QObject::tr("Build UV coordinates first.");
+        }
+        return chunk.has_model_texture ? none : QObject::tr("Build a texture first.");
     }
     if (task == "BuildDem") {
         return chunk.has_depth_maps || chunk.has_point_cloud || chunk.has_model
@@ -258,6 +266,8 @@ std::vector<WorkflowStep> WorkflowController::steps() {
          false},
         {"BuildTexture", QObject::tr("Build &Texture..."),
          QStringLiteral("action.workflow.build_texture"), false},
+        {"RemoveLighting", QObject::tr("Remove &Lighting..."),
+         QStringLiteral("action.workflow.remove_lighting"), false},
         {"BuildDem", QObject::tr("Build D&EM..."), QStringLiteral("action.workflow.build_dem"),
          true},
         {"BuildOrthomosaic", QObject::tr("Build &Orthomosaic..."),

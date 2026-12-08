@@ -285,7 +285,7 @@ def _prepared_document(task):
             _PREPARED_CACHE[name] = (doc, chunk)
         return doc, chunk
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
-                "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
+                "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "ImportModel",
@@ -311,7 +311,7 @@ def _prepared_document(task):
             # pinned for the same reason as below.
             doc.run_task(task, filter_mode="mild")
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
-                      "BuildTexture", "ExportModel", "ResizeTexture", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
+                      "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                       "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
@@ -327,7 +327,7 @@ def _prepared_document(task):
             # which starves the small BuildModel volume used below.
             doc.run_task("BuildDepthMaps", filter_mode="mild")
             if task in ("BuildPointCloud", "BuildModel", "BuildUV", "BuildTexture",
-                        "ExportModel", "ResizeTexture", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud", "RenderImages",
+                        "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud", "RenderImages",
                         "SmoothModel", "DecimateModel", "RefineModel", "FilterPointCloud",
                         "ColorizeModel",
                         "CalculatePointNormals", "SmoothPointCloud", "CleanPointCloud",
@@ -342,7 +342,7 @@ def _prepared_document(task):
                 doc.run_task(task)
             if task in ("SplitPointCloud", "DuplicateAsset"):
                 doc.run_task(task)
-            if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "CalibrateColors", "ExportTexture",
+            if task in ("BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture",
                         "ImportTexture",
                         "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                         "ColorizeModel",
@@ -416,12 +416,18 @@ def _prepared_document(task):
                     with open(model, "w", newline="\n") as handle:
                         handle.write(text + "end of trees\n")
                     doc.run_task(task, path_to_model=model)
-            if task in ("BuildUV", "BuildTexture", "ResizeTexture", "ExportTexture",
-                        "ImportTexture"):
+            if task in ("BuildUV", "BuildTexture", "ResizeTexture", "RemoveLighting",
+                        "ExportTexture", "ImportTexture"):
                 # BuildTexture needs a UV layout, so BuildUV runs first.
                 doc.run_task("BuildUV", texture_size=256)
-            if task in ("BuildTexture", "ResizeTexture", "ExportTexture", "ImportTexture"):
+            if task in ("BuildTexture", "ResizeTexture", "RemoveLighting", "ExportTexture",
+                        "ImportTexture"):
                 doc.run_task("BuildTexture", texture_size=256)
+            if task == "RemoveLighting":
+                # The shading model reads world normals derived from the mesh, so
+                # no normal map has to be baked first; a baked one is harmless.
+                doc.run_task("BuildTexture", texture_type="normal", texture_size=256)
+                doc.run_task(task)
             if task == "ResizeTexture":
                 doc.run_task(task, width=128, height=128)
             if task in ("ExportTexture", "ImportTexture"):
