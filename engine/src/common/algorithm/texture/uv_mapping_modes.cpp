@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include <Eigen/Geometry>
+
 #include "base/utils/error.hpp"
 
 namespace alphashape::texturing {
