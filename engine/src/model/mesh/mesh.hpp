@@ -48,6 +48,11 @@ struct Mesh {
     std::vector<Eigen::Vector2f> uvs;
     /// Empty, or one entry per face: pool indices for the face's 3 corners.
     std::vector<Eigen::Vector3i> uv_faces;
+    /// Empty (every face is on page 0), or one texture page index per face. The
+    /// pool above is shared by all pages; a face's coordinates are page-local
+    /// in [0,1] and this array says which page they address. A single-page
+    /// layout leaves it empty so its stored form is unchanged.
+    std::vector<std::int32_t> uv_page;
 
     /// Empty, or 3 bytes (RGB) per vertex.
     std::vector<std::uint8_t> colours;
@@ -60,7 +65,7 @@ struct Mesh {
 
     bool operator==(const Mesh& other) const {
         return vertices == other.vertices && faces == other.faces && uvs == other.uvs &&
-               uv_faces == other.uv_faces && colours == other.colours &&
+               uv_faces == other.uv_faces && uv_page == other.uv_page && colours == other.colours &&
                confidence == other.confidence;
     }
 };

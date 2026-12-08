@@ -172,14 +172,18 @@ std::size_t remove_small_components(Mesh& mesh, double min_fraction) {
     const bool has_uv_faces = mesh.uv_faces.size() == mesh.faces.size();
     std::vector<Eigen::Vector3i> kept_uv_faces;
     if (has_uv_faces) kept_uv_faces.reserve(mesh.uv_faces.size());
+    const bool has_uv_page = mesh.uv_page.size() == mesh.faces.size();
+    std::vector<std::int32_t> kept_uv_page;
     for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
         const std::size_t count = component_faces[uf.find(f)];
         if (static_cast<double>(count) < threshold) continue;
         kept.push_back(mesh.faces[f]);
         if (has_uv_faces) kept_uv_faces.push_back(mesh.uv_faces[f]);
+        if (has_uv_page) kept_uv_page.push_back(mesh.uv_page[f]);
     }
     const std::size_t removed = mesh.faces.size() - kept.size();
     mesh.faces = std::move(kept);
+    mesh.uv_page = has_uv_page ? std::move(kept_uv_page) : std::vector<std::int32_t>{};
     if (has_uv_faces) {
         mesh.uv_faces = std::move(kept_uv_faces);
     } else if (!mesh.uv_faces.empty()) {
