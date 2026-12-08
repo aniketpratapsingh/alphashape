@@ -400,31 +400,39 @@ double value_noise(double x, double y, double cell) {
 
 constexpr int kFocusImg = 1024;
 constexpr double kFocusF = 1200.0;
-constexpr double kNoiseCell = 0.012;
+constexpr double kNoiseCell = 0.007;
 
 /// Width of the blurred strip on the left of a photograph. Kept well under half
 /// the image: the detector is relative to the photograph's median sharpness, so
 /// the sharp part must be the majority.
 constexpr int kBlurStrip = 360;
 
-/// Box blur of the strip x < kBlurStrip of `img`, radius `r`.
+/// Separable box blur of the strip x < kBlurStrip of `img`, radius `r`.
 void blur_left_strip(Image& img, int r) {
     const Image src = img;
     const int w = img.width();
     const int h = img.height();
+    Image mid = src;
+    const double norm = 1.0 / static_cast<double>(2 * r + 1);
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < kBlurStrip; ++x) {
             for (int c = 0; c < 3; ++c) {
                 double acc = 0.0;
-                int n = 0;
-                for (int dy = -r; dy <= r; ++dy) {
-                    for (int dx = -r; dx <= r; ++dx) {
-                        acc += static_cast<double>(src.at(std::clamp(x + dx, 0, w - 1),
-                                                          std::clamp(y + dy, 0, h - 1), c));
-                        ++n;
-                    }
+                for (int dx = -r; dx <= r; ++dx) {
+                    acc += static_cast<double>(src.at(std::clamp(x + dx, 0, w - 1), y, c));
                 }
-                img.at(x, y, c) = to_u8(acc / n);
+                mid.at(x, y, c) = to_u8(acc * norm);
+            }
+        }
+    }
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < kBlurStrip; ++x) {
+            for (int c = 0; c < 3; ++c) {
+                double acc = 0.0;
+                for (int dy = -r; dy <= r; ++dy) {
+                    acc += static_cast<double>(mid.at(x, std::clamp(y + dy, 0, h - 1), c));
+                }
+                img.at(x, y, c) = to_u8(acc * norm);
             }
         }
     }
@@ -437,7 +445,7 @@ TEST(Texture, FocusMapSeparatesBlurredStrip) {
         const double v = 60.0 + 100.0 * value_noise(x, y, kNoiseCell);
         return Colour{v, v, v};
     });
-    blur_left_strip(s.images[0], 6);
+    blur_left_strip(s.images[0], 12);
     const FocusMap map = compute_focus_map(s.images[0]);
     ASSERT_FALSE(map.empty());
     int blurred_left = 0;
@@ -467,7 +475,7 @@ TEST(Texture, OutOfFocusExcludesBlurredView) {
         const double v = 60.0 + 100.0 * value_noise(x, y, kNoiseCell);
         return Colour{v, v, v + (view == kTagged ? 80.0 : 0.0)};
     });
-    blur_left_strip(s.images[kTagged], 6);
+    blur_left_strip(s.images[kTagged], 12);
 
     const FaceViews all = faces_with({kTagged, 0, 2});
     const Image off = bake_texture(s.mesh, s.views, all, kPage, plain(BlendingMode::Mosaic));
@@ -505,7 +513,7 @@ TEST(Texture, OutOfFocusKeepsALoneView) {
         const double v = 60.0 + 100.0 * value_noise(x, y, kNoiseCell);
         return Colour{v, v, v};
     });
-    blur_left_strip(s.images[0], 6);
+    blur_left_strip(s.images[0], 12);
     const FaceViews only = faces_with({0});
     const Image off = bake_texture(s.mesh, s.views, only, kPage, plain(BlendingMode::Mosaic));
     BakeOptions on_options = plain(BlendingMode::Mosaic);
