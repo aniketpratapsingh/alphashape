@@ -586,24 +586,6 @@ void colour_vertices(const Document& document, const Chunk& chunk, const FusionV
         return;
     }
 
-    // Decode each view's full-resolution image once, in view order.
-    std::vector<Image> images(set.views.size());
-    for (std::size_t v = 0; v < set.views.size(); ++v) {
-        const std::int32_t camera_id = set.maps[v]->camera_id;
-        const Camera* camera = nullptr;
-        for (const Camera& candidate : chunk.cameras()) {
-            if (candidate.id == camera_id) {
-                camera = &candidate;
-                break;
-            }
-        }
-        if (camera == nullptr) {
-            throw ValueError("BuildModel: camera " + std::to_string(camera_id) +
-                             " has no linked frame to colour from");
-        }
-        images[v] = load_camera_image(document, chunk, *camera);
-    }
-
     // Pre-pack each view's calibration parameters for the inner loop.
     std::vector<std::array<double, kCalibrationParamCount>> params(set.views.size());
     for (std::size_t v = 0; v < set.views.size(); ++v) {
@@ -616,16 +598,33 @@ void colour_vertices(const Document& document, const Chunk& chunk, const FusionV
     const std::size_t view_count = set.views.size();
     const Eigen::Vector3d* vertices = mesh.vertices.data();
 
+    // View-outer: each view's full-resolution photo is decoded, sampled for
+    // every vertex and released before the next is loaded, so one photo (not
+    // every camera's) is resident. Per vertex the integer-valued channel sums
+    // and the support count accumulate over views in the same view order as a
+    // vertex-outer loop, so the result is identical.
+    for (std::size_t v = 0; v < view_count; ++v) {
+        const std::int32_t camera_id = set.maps[v]->camera_id;
+        const Camera* camera = nullptr;
+        for (const Camera& candidate : chunk.cameras()) {
+            if (candidate.id == camera_id) {
+                camera = &candidate;
+                break;
+            }
+        }
+        if (camera == nullptr) {
+            throw ValueError("BuildModel: camera " + std::to_string(camera_id) +
+                             " has no linked frame to colour from");
+        }
+        const Image image = load_camera_image(document, chunk, *camera);
+        const DepthMap& map = *set.maps[v];
+        const int ds = map.downscale;
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #pragma omp parallel for schedule(static)
 #endif
-    for (std::int64_t vi = 0; vi < static_cast<std::int64_t>(vertex_count); ++vi) {
-        const std::size_t index = static_cast<std::size_t>(vi);
-        const Eigen::Vector3d& world = vertices[index];
-        Eigen::Vector3d sum = Eigen::Vector3d::Zero();
-        std::uint32_t views_seen = 0U;
-        for (std::size_t v = 0; v < view_count; ++v) {
-            const DepthMap& map = *set.maps[v];
+        for (std::int64_t vi = 0; vi < static_cast<std::int64_t>(vertex_count); ++vi) {
+            const std::size_t index = static_cast<std::size_t>(vi);
+            const Eigen::Vector3d& world = vertices[index];
             const Eigen::Vector3d cam = set.rotations[v] * world + set.translations[v];
             if (!(cam.z() > kProjectZEpsilon)) {
                 continue;  // at or behind the image plane for a Frame sensor
@@ -659,20 +658,16 @@ void colour_vertices(const Document& document, const Chunk& chunk, const FusionV
             // Full-resolution pixel: the depth-map pixel (mu, mv) covers the
             // full-res block starting at (mu * ds, mv * ds) (calibration comment:
             // full-res u = depth-map u' * ds).
-            const int ds = map.downscale;
-            const Image& image = images[v];
             const int fx = mu * ds;
             const int fy = mv * ds;
             if (fx < 0 || fy < 0 || fx >= image.width() || fy >= image.height()) {
                 continue;
             }
-            sum.x() += static_cast<double>(image.at(fx, fy, 0));
-            sum.y() += static_cast<double>(image.at(fx, fy, image.channels() > 1 ? 1 : 0));
-            sum.z() += static_cast<double>(image.at(fx, fy, image.channels() > 2 ? 2 : 0));
-            ++views_seen;
+            accum[index].x() += static_cast<double>(image.at(fx, fy, 0));
+            accum[index].y() += static_cast<double>(image.at(fx, fy, image.channels() > 1 ? 1 : 0));
+            accum[index].z() += static_cast<double>(image.at(fx, fy, image.channels() > 2 ? 2 : 0));
+            ++support[index];
         }
-        accum[index] = sum;
-        support[index] = views_seen;
     }
 
     // The extraction / decimation stages leave the attribute vectors empty, so
