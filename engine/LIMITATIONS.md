@@ -1849,3 +1849,9 @@ close-out (WP-12.12). The engine guide is
 ## BuildTexture memory
 
 - **BuildTexture decodes every enabled camera's full-resolution photo up front and keeps all of them for the bake**, because each texel samples several views. Peak photo memory is therefore about the sum of all decoded photos (roughly 13 GB for 214 photos of 20 MP, 3 bytes per pixel), which can exhaust a 16 GB machine on large blocks.
+
+## Python texture surface
+
+- **No `removeLighting` shortcut yet.** The texture shortcuts (`build_uv`, `build_texture`, `export_texture`, `import_texture`, `resize_texture`, and camelCase twins) cover every texture task that exists; delighting has no task, so it has no binding. It joins the same block in `module.cpp` with its task.
+- **`texture_pages` and `texture_maps` copy the pixels.** Each access builds Python `bytes` for every page, like `model_texture` always has, so reading a large atlas repeatedly costs memory and time; keep the list in a variable.
+- **`uv_stats(texture_size)` is computed on demand** from the active model's UVs (it rasterises every face), not cached.

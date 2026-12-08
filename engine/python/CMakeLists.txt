@@ -122,6 +122,11 @@ alphashape_add_python_test(python_dem_ortho ${CMAKE_CURRENT_SOURCE_DIR}/tests/te
 alphashape_add_python_test(python_assets ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_assets.py
     TIMEOUT 600)
 
+# The texture surface: multi-page UV, BuildTexture, texture_pages / uv_stats and
+# the texture task shortcuts, with an export/import and save/re-open round trip.
+alphashape_add_python_test(python_texture ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_texture.py
+    TIMEOUT 600)
+
 # Model groups (addModelGroup, Asset.group, undo) and mergeModels.
 alphashape_add_python_test(python_model_groups ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_groups.py
     TIMEOUT 300)

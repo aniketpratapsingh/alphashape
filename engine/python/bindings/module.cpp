@@ -49,6 +49,7 @@
 #include "common/algorithm/point_cloud/point_classification.hpp"
 #include "common/algorithm/point_cloud/statistics.hpp"
 #include "common/algorithm/sfm/tiepoint_ops.hpp"
+#include "common/algorithm/texture/uv_stats.hpp"
 #include "common/algorithm/markers/marker_sheet.hpp"
 #include "common/algorithm/reference/convert_reference.hpp"
 #include "common/algorithm/reference/reference_table.hpp"
@@ -481,6 +482,18 @@ void run_chunk_task(py::object self, const char* name, py::kwargs kwargs) {
     const alphashape::Chunk& chunk = self.cast<const alphashape::Chunk&>();
     document.cast<alphashape::Document&>().set_active_chunk_id(chunk.id());
     run_task_kwargs(std::move(document), name, std::move(kwargs));
+}
+
+/// One texture page as the dict the `model_texture` view has always used:
+/// {width, height, channels, data: bytes}.
+py::dict texture_page_dict(const alphashape::Image& page) {
+    py::dict out;
+    out[py::str("width")] = py::int_(page.width());
+    out[py::str("height")] = py::int_(page.height());
+    out[py::str("channels")] = py::int_(page.channels());
+    out[py::str("data")] =
+        py::bytes(reinterpret_cast<const char*>(page.data()), page.size_bytes());
+    return out;
 }
 
 /// The DEM view (milestone 9). Holds the chunk's shared_ptr so the raster it
@@ -4088,15 +4101,72 @@ void alphashape_python_bind_module(py::module_& m) {
             if (pages.empty() || pages[0].empty()) {
                 return py::none();
             }
-            const alphashape::Image& page = pages[0];
-            py::dict out;
-            out[py::str("width")] = py::int_(page.width());
-            out[py::str("height")] = py::int_(page.height());
-            out[py::str("channels")] = py::int_(page.channels());
-            out[py::str("data")] =
-                py::bytes(reinterpret_cast<const char*>(page.data()), page.size_bytes());
+            return texture_page_dict(pages[0]);
+        })
+        // Every texture page of the active model (BuildUV page_count pages), in
+        // page order; each entry is the same dict as `model_texture`. Empty
+        // list when the model has no texture.
+        .def_property_readonly("texture_pages", [](const Chunk& c) {
+            py::list out;
+            for (const alphashape::Image& page : c.model_textures()) {
+                out.append(texture_page_dict(page));
+            }
             return out;
         })
+        .def_property_readonly("texture_page_count", [](const Chunk& c) {
+            return c.model_textures().size();
+        })
+        // The per-model normal / occlusion / displacement maps: a list of
+        // {kind, page_count, range (lo, hi), pages: [page dicts]}.
+        .def_property_readonly("texture_maps", [](const Chunk& c) {
+            py::list out;
+            for (const alphashape::TextureMap& map : c.model_texture_maps()) {
+                py::dict entry;
+                entry[py::str("kind")] = py::str(map.kind);
+                entry[py::str("page_count")] = py::int_(map.pages.size());
+                entry[py::str("range")] = py::make_tuple(
+                    static_cast<double>(map.range_lo), static_cast<double>(map.range_hi));
+                py::list pages;
+                for (const alphashape::Image& page : map.pages) {
+                    pages.append(texture_page_dict(page));
+                }
+                entry[py::str("pages")] = std::move(pages);
+                out.append(std::move(entry));
+            }
+            return out;
+        })
+        // Layout statistics of the active model's UVs: {pages: [{face_count,
+        // fill_ratio, overlap_ratio, has_overlap, density_min, density_median,
+        // density_max}], degenerate_faces}. `texture_size` is the page side
+        // the density figures use; 0 takes the first baked page's width, or
+        // 1024 when nothing is baked yet.
+        .def("uv_stats", [](const Chunk& c, int texture_size) {
+            if (texture_size < 0) {
+                throw alphashape::ValueError("uv_stats: texture_size must not be negative");
+            }
+            if (texture_size == 0) {
+                const std::vector<alphashape::Image>& baked = c.model_textures();
+                texture_size = (!baked.empty() && baked[0].width() > 0) ? static_cast<int>(baked[0].width()) : 1024;
+            }
+            const alphashape::texturing::UvStats stats =
+                alphashape::texturing::compute_uv_stats(c.model(), texture_size);
+            py::list pages;
+            for (const alphashape::texturing::PageUvStats& page : stats.pages) {
+                py::dict entry;
+                entry[py::str("face_count")] = py::int_(page.face_count);
+                entry[py::str("fill_ratio")] = py::float_(page.fill_ratio);
+                entry[py::str("overlap_ratio")] = py::float_(page.overlap_ratio);
+                entry[py::str("has_overlap")] = py::bool_(page.has_overlap);
+                entry[py::str("density_min")] = py::float_(page.density_min);
+                entry[py::str("density_median")] = py::float_(page.density_median);
+                entry[py::str("density_max")] = py::float_(page.density_max);
+                pages.append(std::move(entry));
+            }
+            py::dict out;
+            out[py::str("pages")] = std::move(pages);
+            out[py::str("degenerate_faces")] = py::int_(stats.degenerate_faces);
+            return out;
+        }, py::arg("texture_size") = 0)
         // The DEM (milestone 9, BuildDem), or None. The view holds the chunk's
         // shared_ptr plus a pointer into the ACTIVE elevation asset, so it
         // outlives `del chunk`; a later buildDem() makes a NEW asset active and
@@ -4181,6 +4251,69 @@ void alphashape_python_bind_module(py::module_& m) {
         // run_task, so an unknown keyword is still an InvalidArgumentError.
         // They need the owning Document, which the Document bindings attach as
         // the `_document` attribute on every chunk they hand out.
+        // Texture tasks (BuildUV, BuildTexture, ExportTexture, ImportTexture,
+        // ResizeTexture): camelCase like the other shortcuts plus snake_case.
+        // There is no removeLighting yet; it joins this block with its task.
+        .def("buildUV", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "BuildUV", std::move(kwargs));
+        })
+        .def("build_uv", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "BuildUV", std::move(kwargs));
+        })
+        .def("buildTexture", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "BuildTexture", std::move(kwargs));
+        })
+        .def("build_texture", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "BuildTexture", std::move(kwargs));
+        })
+        .def("exportTexture", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ExportTexture", std::move(kwargs));
+        })
+        .def("export_texture", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ExportTexture", std::move(kwargs));
+        })
+        .def("importTexture", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ImportTexture", std::move(kwargs));
+        })
+        .def("import_texture", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ImportTexture", std::move(kwargs));
+        })
+        .def("resizeTexture", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ResizeTexture", std::move(kwargs));
+        })
+        .def("resize_texture", [](py::object self, py::kwargs kwargs) {
+            if (kwargs.contains("progress")) {
+                kwargs.attr("pop")(py::str("progress"));
+            }
+            run_chunk_task(self, "ResizeTexture", std::move(kwargs));
+        })
         .def("buildDem", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "BuildDem", std::move(kwargs));
         })
