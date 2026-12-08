@@ -5,6 +5,7 @@
 // per cell) into a single dense point cloud, with per-point normals, RGB and
 // confidence carried through where available.
 
+#include <cstddef>
 #include <functional>
 #include <vector>
 
@@ -35,6 +36,9 @@ struct FusionOptions {
     double voxel_size = 0.0;      // 0 = automatic
     bool colours = true;
     float min_confidence = 0.0F;
+    // Inputs back-projected per batch (0 = two per worker thread). A memory
+    // knob and test hook: the result never depends on it.
+    std::size_t max_batch_inputs = 0;
 };
 
 PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionOptions& options);

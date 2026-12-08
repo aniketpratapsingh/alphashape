@@ -6,6 +6,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -133,13 +136,30 @@ void push_colour(PointCloud& cloud, double mean) {
 }  // namespace
 
 /// Automatic voxel size: the median world-space pixel footprint across every
-/// valid sample (depth / f per map). 0.0 when no sample yields a footprint.
-double auto_voxel_size(const std::vector<std::vector<Sample>>& per_input) {
+/// valid sample (depth / f per map), computed from the depth buffers alone so no
+/// Sample needs to exist yet. The admission tests and the float rounding mirror
+/// the back-projection exactly, so the value equals the median over the samples
+/// it would produce. 0.0 when no sample yields a footprint.
+double auto_voxel_size(const std::vector<FusionInput>& inputs, float min_confidence) {
     std::vector<float> footprints;
-    for (const std::vector<Sample>& samples : per_input) {
-        for (const Sample& s : samples) {
-            if (s.footprint > 0.0F) {
-                footprints.push_back(s.footprint);
+    for (const FusionInput& in : inputs) {
+        const DepthMap& map = *in.map;
+        if (!(std::abs(in.calibration.f) > 1e-12)) {
+            continue;  // footprint stays -1 for every sample of this map
+        }
+        const bool unfiltered = map.confidence.empty();
+        for (std::size_t idx = 0; idx < map.depths.size(); ++idx) {
+            const float depth = map.depths[idx];
+            if (!(depth > 0.0F)) {
+                continue;
+            }
+            if (!unfiltered && map.confidence[idx] < min_confidence) {
+                continue;
+            }
+            const float footprint =
+                static_cast<float>(static_cast<double>(depth) / in.calibration.f);
+            if (footprint > 0.0F) {
+                footprints.push_back(footprint);
             }
         }
     }
@@ -241,11 +261,34 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
     // those voxels black, so require an image everywhere.
     const bool coloured = options.colours && all_image;
 
-    // -- back-project every valid pixel into per-input sample buffers --------
-    // Each input writes only its own buffer, so the loop is embarrassingly
-    // parallel; the merge below is serial and in input order, keeping the
-    // result independent of the thread count.
-    std::vector<std::vector<Sample>> per_input(inputs.size());
+    // -- choose the voxel size ----------------------------------------------
+    double voxel = options.voxel_size;
+    if (!(voxel > 0.0)) {
+        voxel = auto_voxel_size(inputs, options.min_confidence);
+    }
+    if (!(voxel > 0.0)) {
+        // No valid samples (or no usable footprint): nothing to merge.
+        return cloud;
+    }
+
+    // -- back-project in ordered batches and merge each into the grid --------
+    // Samples of every input coexisting would cost tens of GB on a large block,
+    // so a batch of inputs is back-projected in parallel (each input writes only
+    // its own buffer), merged into the grid serially in input order, and freed
+    // before the next batch. Voxel accumulation order is therefore the input
+    // order exactly as with a single batch, so the result does not depend on the
+    // batch size or the thread count.
+    std::unordered_map<VoxelKey, VoxelAccumulator, VoxelKeyHash> grid;
+    std::size_t batch_size = 4;
+#ifdef _OPENMP
+    batch_size = static_cast<std::size_t>(std::max(1, omp_get_max_threads())) * 2U;
+#endif
+    if (options.max_batch_inputs > 0) {
+        batch_size = options.max_batch_inputs;
+    }
+    for (std::size_t batch_begin = 0; batch_begin < inputs.size(); batch_begin += batch_size) {
+        const std::size_t batch_end = std::min(inputs.size(), batch_begin + batch_size);
+    std::vector<std::vector<Sample>> per_input(batch_end - batch_begin);
     // An exception must not leave an OpenMP region: the first one is parked here
     // and rethrown after the loop; later iterations then skip their work.
     std::exception_ptr failure;
@@ -253,8 +296,8 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic)
 #endif
-    for (std::int64_t input_index = 0;
-         input_index < static_cast<std::int64_t>(inputs.size()); ++input_index) {
+    for (std::int64_t input_index = static_cast<std::int64_t>(batch_begin);
+         input_index < static_cast<std::int64_t>(batch_end); ++input_index) {
         const FusionInput& in = inputs[static_cast<std::size_t>(input_index)];
         const DepthMap& map = *in.map;
         const int ds = map.downscale;
@@ -272,8 +315,10 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
             photo = &loaded;
         }
         const bool want_colour = coloured && photo != nullptr;
-        std::vector<Sample>& out = per_input[static_cast<std::size_t>(input_index)];
-        out.reserve(static_cast<std::size_t>(map.width) * static_cast<std::size_t>(map.height));
+        std::vector<Sample>& out = per_input[static_cast<std::size_t>(input_index) - batch_begin];
+        out.reserve(static_cast<std::size_t>(
+            std::count_if(map.depths.begin(), map.depths.end(),
+                          [](float d) { return d > 0.0F; })));
 
         const Eigen::Matrix3d Rt = in.R.transpose();
         for (int j = 0; j < map.height; ++j) {
@@ -346,24 +391,13 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
         std::rethrow_exception(failure);
     }
 
-    // -- choose the voxel size ----------------------------------------------
-    double voxel = options.voxel_size;
-    if (!(voxel > 0.0)) {
-        voxel = auto_voxel_size(per_input);
-    }
-    if (!(voxel > 0.0)) {
-        // No valid samples (or no usable footprint): nothing to merge.
-        return cloud;
-    }
-
-    // -- merge samples, deterministically, in input order --------------------
-    std::unordered_map<VoxelKey, VoxelAccumulator, VoxelKeyHash> grid;
-    for (const std::vector<Sample>& samples : per_input) {
-        for (const Sample& s : samples) {
-            const VoxelKey key{floor_div(s.position.x(), voxel),
-                               floor_div(s.position.y(), voxel),
-                               floor_div(s.position.z(), voxel)};
-            accumulate(grid[key], s);
+        for (const std::vector<Sample>& samples : per_input) {
+            for (const Sample& s : samples) {
+                const VoxelKey key{floor_div(s.position.x(), voxel),
+                                   floor_div(s.position.y(), voxel),
+                                   floor_div(s.position.z(), voxel)};
+                accumulate(grid[key], s);
+            }
         }
     }
 

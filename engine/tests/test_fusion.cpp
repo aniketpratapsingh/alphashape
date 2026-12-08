@@ -586,6 +586,66 @@ TEST(Fusion, ImageLoaderExceptionPropagates) {
     EXPECT_THROW(fuse_depth_maps({in, in}, FusionOptions{}), ValueError);
 }
 
+TEST(Fusion, BatchSizeAndThreadCountDoNotChangeTheCloud) {
+    const Calibration cal = map_calibration();
+    constexpr int kViews = 7;
+    std::vector<DepthMap> maps;
+    maps.reserve(kViews);
+    std::vector<Image> images;
+    std::vector<FusionInput> inputs;
+    for (int k = 0; k < kViews; ++k) {
+        const Matrix3d R = rot(0.015 * k, -0.02 * k, 0.01 * k);
+        const Vector3d t(0.15 * static_cast<double>(k), 0.04 * static_cast<double>(k), 0.0);
+        maps.push_back(make_plane_map(cal, R, t, Plane{}, k));
+        if (k % 3 == 1) {
+            // Knock out some depths and give one map a confidence buffer.
+            DepthMap& m = maps.back();
+            m.confidence.assign(m.depths.size(), 2.0F);
+            for (std::size_t i = 0; i < m.depths.size(); i += 5) {
+                m.depths[i] = -1.0F;
+                m.confidence[i] = 0.0F;
+            }
+        }
+        images.push_back(gradient_image(cal.width * 2, cal.height * 2, k));
+    }
+    for (int k = 0; k < kViews; ++k) {
+        FusionInput in;
+        in.map = &maps[static_cast<std::size_t>(k)];
+        in.calibration = cal;
+        in.R = rot(0.015 * k, -0.02 * k, 0.01 * k);
+        in.t = Vector3d(0.15 * static_cast<double>(k), 0.04 * static_cast<double>(k), 0.0);
+        in.image = &images[static_cast<std::size_t>(k)];
+        inputs.push_back(in);
+    }
+    for (const double voxel : {0.0, 0.01}) {  // automatic and fixed voxel size
+        FusionOptions options;
+        options.voxel_size = voxel;
+        options.min_confidence = 1.0F;
+        options.max_batch_inputs = static_cast<std::size_t>(kViews);  // one batch
+#ifdef _OPENMP
+        omp_set_dynamic(0);
+        omp_set_num_threads(1);
+#endif
+        const PointCloud reference = fuse_depth_maps(inputs, options);
+        ASSERT_GT(reference.points.size(), 0U);
+        for (const std::size_t batch : {std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
+            for (const int threads : {1, 4}) {
+#ifdef _OPENMP
+                omp_set_num_threads(threads);
+#else
+                (void)threads;
+#endif
+                options.max_batch_inputs = batch;
+                const PointCloud got = fuse_depth_maps(inputs, options);
+                EXPECT_EQ(reference.points, got.points);
+                EXPECT_EQ(reference.colours, got.colours);
+                EXPECT_EQ(reference.normals, got.normals);
+                EXPECT_EQ(reference.confidence, got.confidence);
+            }
+        }
+    }
+}
+
 TEST(Fusion, InvalidInputsThrow) {
     const Calibration cal = map_calibration();
     const DepthMap good = make_plane_map(cal, Matrix3d::Identity(), Vector3d::Zero(), Plane{}, 0);
