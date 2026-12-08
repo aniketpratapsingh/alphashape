@@ -25,6 +25,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "common/algorithm/texture/page_layout.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "image/io/image_io.hpp"
@@ -42,6 +43,7 @@
 namespace alphashape {
 namespace {
 
+using texturing::udim_name;
 namespace fs = std::filesystem;
 
 /// The resolved, validated parameters of one export invocation.
@@ -179,6 +181,22 @@ void write_model_obj(const std::string& obj_path, const Mesh& mesh, const ModelA
                      const Chunk& chunk, const ExportOptions& options) {
     const std::vector<Image>& pages = asset.textures;
     const bool has_page = !pages.empty() && !pages[0].empty();
+    if (options.save_texture && pages.size() > 1 && mesh.uv_page.size() == mesh.faces.size()) {
+        // Several pages: one PNG per page named with its UDIM tile, one material per page.
+        std::vector<std::string> names;
+        for (std::size_t p = 0; p < pages.size(); ++p) {
+            const fs::path obj(obj_path);
+            const std::string png = udim_name((obj.parent_path() / obj.stem()).string(),
+                                              static_cast<int>(p), "png");
+            if (pages[p].empty()) {
+                throw Error("ExportModel: texture page " + std::to_string(p) + " is empty");
+            }
+            write_png(png, pages[p]);
+            names.push_back(fs::path(png).filename().string());
+        }
+        write_obj_pages(obj_path, mesh, names, export_transform(chunk, options));
+        return;
+    }
     std::string texture_name;
     if (options.save_texture && has_page) {
         const std::string png_path = texture_path_for(obj_path);
