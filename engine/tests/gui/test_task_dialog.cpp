@@ -224,7 +224,7 @@ TEST_F(TaskDialogTest, DeclaredRangesBindTheEditors) {
     EXPECT_EQ(faces->minimum(), 1);
     auto* volume = qobject_cast<QSpinBox*>(model.editor("volume_resolution"));
     ASSERT_NE(volume, nullptr);
-    EXPECT_EQ(volume->minimum(), 16);
+    EXPECT_EQ(volume->minimum(), 0);  // 0 = automatic
     EXPECT_EQ(volume->maximum(), 512);
 
     // A Float lower bound is honoured too: resolution 0 means "automatic", never negative.
