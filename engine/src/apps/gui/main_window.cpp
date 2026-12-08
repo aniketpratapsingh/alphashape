@@ -521,6 +521,21 @@ void MainWindow::create_actions() {
     QAction* axes = make_action(QStringLiteral("action.view.show_axes"), tr("Show &Axes"));
     axes->setCheckable(true);
     axes->setChecked(true);
+    // UV layout overlay (texture tools): a checkable twin of the viewport's own UV toggle, kept in
+    // step through texture_view_changed. Disabled while the model has no UV layout.
+    QAction* uv_overlay = make_action(QStringLiteral("action.view.uv_overlay"), tr("Show &UV Layout"));
+    uv_overlay->setCheckable(true);
+    uv_overlay->setEnabled(false);
+    uv_overlay->setToolTip(tr("Show the model's UV layout over the viewport"));
+    connect(uv_overlay, &QAction::triggered, this, [this, uv_overlay](bool on) {
+        if (!viewport_->set_uv_overlay(on)) {
+            uv_overlay->setChecked(false);
+        }
+    });
+    connect(viewport_, &ViewportWidget::texture_view_changed, uv_overlay, [this, uv_overlay]() {
+        uv_overlay->setEnabled(viewport_->texture_facts().has_uv);
+        uv_overlay->setChecked(viewport_->uv_overlay());
+    });
     connect(fit, &QAction::triggered, this, [this]() { viewport_->fit_scene(); });
     connect(orthographic, &QAction::triggered, this,
             [this](bool on) { viewport_->set_orthographic(on); });
@@ -677,6 +692,7 @@ void MainWindow::create_menus() {
     view->addAction(act("action.view.orthographic"));
     view->addAction(act("action.view.show_grid"));
     view->addAction(act("action.view.show_axes"));
+    view->addAction(act("action.view.uv_overlay"));
     view->addSeparator();
     view->addAction(act("action.view.reset_layout"));
 

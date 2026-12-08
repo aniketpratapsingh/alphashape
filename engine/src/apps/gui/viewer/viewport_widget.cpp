@@ -9,8 +9,11 @@
 #include <utility>
 #include <vector>
 
+#include <QCheckBox>
 #include <QColor>
+#include <QComboBox>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLinearGradient>
@@ -21,6 +24,7 @@
 #include <QPointF>
 #include <QPolygonF>
 #include <QResizeEvent>
+#include <QStandardItemModel>
 #include <QWheelEvent>
 // The class is QRhiWidget (capital R); the camel-case header is the portable spelling.
 #include <QtWidgets/QRhiWidget>
@@ -174,6 +178,49 @@ ViewportWidget::ViewportWidget(GuiApp& app, Theme& theme, QWidget* parent)
     overlay_ = new Overlay(this);
     overlay_->setObjectName(QStringLiteral("viewport.overlay"));
 
+    // Texture controls: the layer combo and the UV overlay toggle sit top-left, the UV view
+    // bottom-left. They stay hidden until the model has something to show (sync_texture_controls).
+    texture_bar_ = new QWidget(this);
+    texture_bar_->setObjectName(QStringLiteral("viewport.texture_bar"));
+    texture_bar_->setAttribute(Qt::WA_NoMousePropagation);
+    auto* bar_layout = new QHBoxLayout(texture_bar_);
+    bar_layout->setContentsMargins(6, 4, 6, 4);
+    bar_layout->setSpacing(8);
+    texture_combo_ = new QComboBox(texture_bar_);
+    texture_combo_->setObjectName(QStringLiteral("viewport.texture_mode"));
+    texture_combo_->setToolTip(tr("Texture layer shown on the model"));
+    texture_combo_->setAccessibleName(tr("Texture layer"));
+    for (TextureViewMode mode : kTextureViewModes) {
+        texture_combo_->addItem(texture_mode_label(mode), static_cast<int>(mode));
+    }
+    bar_layout->addWidget(texture_combo_);
+    uv_toggle_ = new QCheckBox(tr("UV"), texture_bar_);
+    uv_toggle_->setObjectName(QStringLiteral("viewport.uv_toggle"));
+    uv_toggle_->setToolTip(tr("Show the UV layout: chart outlines, fill ratio and texel density"));
+    bar_layout->addWidget(uv_toggle_);
+    texture_bar_->adjustSize();
+    texture_bar_->hide();
+    QObject::connect(texture_combo_, &QComboBox::currentIndexChanged, this, [this](int index) {
+        if (syncing_texture_controls_ || index < 0) {
+            return;
+        }
+        const auto mode = static_cast<TextureViewMode>(texture_combo_->itemData(index).toInt());
+        if (!set_texture_view_mode(mode)) {
+            sync_texture_controls();
+        }
+    });
+    QObject::connect(uv_toggle_, &QCheckBox::toggled, this, [this](bool on) {
+        if (syncing_texture_controls_) {
+            return;
+        }
+        if (!set_uv_overlay(on)) {
+            sync_texture_controls();
+        }
+    });
+    uv_view_ = new UvView(this);
+    uv_view_->setAttribute(Qt::WA_NoMousePropagation);
+    uv_view_->hide();
+
     message_ = new QLabel(this);
     message_->setObjectName(QStringLiteral("viewport.message"));
     message_->setAlignment(Qt::AlignCenter);
@@ -274,13 +321,39 @@ void ViewportWidget::rebuild_scene() {
     // call (uploads, the renderer's own state) runs unlocked. Building off the GUI thread is the
     // Phase 2 follow-up: it needs the build to run on the worker against the same locked
     // snapshot, which the job manager does not provide yet.
+    TextureFacts facts;
+    std::shared_ptr<const UvLayout> layout;
     Scene scene = app_.read_document([&](const Document& document) {
+        if (const Chunk* chunk = document.active_chunk(); chunk != nullptr) {
+            facts = gui::texture_facts(*chunk);
+            if (uv_overlay_on_ && facts.has_uv) {
+                const Image* diffuse = texture_page_for(*chunk, TextureViewMode::Diffuse);
+                const int size = diffuse != nullptr ? diffuse->width() : 2048;
+                layout = std::make_shared<const UvLayout>(extract_uv_layout(chunk->model(), size));
+            }
+        }
         // The camera highlight is only meaningful within the active chunk (camera ids are per
         // chunk), so it is resolved against the same snapshot the scene is built from.
         options.highlight_camera = selected_camera(selection_, document.active_chunk_id());
         return build_scene(document, style, options);
     });
     last_highlight_ = options.highlight_camera;
+    const bool facts_changed = !(facts == texture_facts_);
+    texture_facts_ = facts;
+    uv_layout_ = std::move(layout);
+    if (options_.texture_view != TextureViewMode::Diffuse &&
+        !texture_facts_.is_available(options_.texture_view)) {
+        // The new document (or a rebuilt model) has no such layer: the scene was built with the
+        // diffuse fallback, so the selection follows.
+        options_.texture_view = TextureViewMode::Diffuse;
+    }
+    if (uv_overlay_on_ && !texture_facts_.has_uv) {
+        uv_overlay_on_ = false;
+    }
+    sync_texture_controls();
+    if (facts_changed) {
+        Q_EMIT texture_view_changed();
+    }
     // The region box is part of the live view while a gizmo mode is active. During a drag the
     // preview state is authoritative; otherwise the committed chunk region is read.
     if (region_mode_ != RegionGizmoMode::None || region_preview_) {
@@ -396,6 +469,18 @@ void ViewportWidget::place_children() {
     }
     if (message_ != nullptr) {
         message_->setGeometry(rect());
+    }
+    if (texture_bar_ != nullptr) {
+        texture_bar_->adjustSize();
+        texture_bar_->move(8, 8);
+        texture_bar_->raise();
+    }
+    if (uv_view_ != nullptr) {
+        uv_view_->move(8, std::max(height() - uv_view_->height() - 8, 8));
+        uv_view_->raise();
+    }
+    if (message_ != nullptr && message_->isVisible()) {
+        message_->raise();
     }
 }
 
@@ -598,6 +683,64 @@ void ViewportWidget::cancel_region_drag() {
     region_preview_.reset();
     region_chunk_id_ = -1;
     refresh_gizmo_preview();
+}
+
+// --- Texture view -------------------------------------------------------------------
+
+bool ViewportWidget::set_texture_view_mode(TextureViewMode mode) {
+    if (mode != TextureViewMode::Diffuse && !texture_facts_.is_available(mode)) {
+        return false;
+    }
+    if (options_.texture_view == mode) {
+        return true;
+    }
+    options_.texture_view = mode;
+    rebuild_scene();
+    sync_texture_controls();
+    Q_EMIT texture_view_changed();
+    return true;
+}
+
+bool ViewportWidget::set_uv_overlay(bool on) {
+    if (on && !texture_facts_.has_uv) {
+        return false;
+    }
+    if (uv_overlay_on_ == on) {
+        return true;
+    }
+    uv_overlay_on_ = on;
+    if (!on) {
+        uv_layout_.reset();
+    }
+    rebuild_scene();
+    sync_texture_controls();
+    Q_EMIT texture_view_changed();
+    return true;
+}
+
+void ViewportWidget::sync_texture_controls() {
+    if (texture_bar_ == nullptr) {
+        return;
+    }
+    syncing_texture_controls_ = true;
+    auto* model = qobject_cast<QStandardItemModel*>(texture_combo_->model());
+    for (TextureViewMode mode : kTextureViewModes) {
+        const int index = static_cast<int>(mode);
+        if (model != nullptr && model->item(index) != nullptr) {
+            // Diffuse stays selectable even for an untextured model: it is the default view.
+            model->item(index)->setEnabled(mode == TextureViewMode::Diffuse ||
+                                           texture_facts_.is_available(mode));
+        }
+    }
+    texture_combo_->setCurrentIndex(static_cast<int>(options_.texture_view));
+    uv_toggle_->setEnabled(texture_facts_.has_uv);
+    uv_toggle_->setChecked(uv_overlay_on_);
+    syncing_texture_controls_ = false;
+
+    texture_bar_->setVisible(texture_facts_.any());
+    uv_view_->set_layout(uv_layout_);
+    uv_view_->setVisible(uv_overlay_on_ && uv_layout_ != nullptr);
+    place_children();
 }
 
 // --- Point-cloud display and tools ------------------------------------------------

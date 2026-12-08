@@ -21,6 +21,7 @@
 #include <QVBoxLayout>
 
 #include "apps/gui/app.hpp"
+#include "apps/gui/assign_image_dialog.hpp"
 #include "apps/gui/jobs/estimate.hpp"
 #include "apps/gui/modal_hooks.hpp"
 #include "apps/gui/task_dialog.hpp"
@@ -222,6 +223,12 @@ CloudModelTools::CloudModelTools(GuiApp& app, ViewportWidget* viewport, QMenuBar
             return std::string();
         }
         return choice->currentData().toString().toStdString();
+    };
+
+    assign_images_handler_ = [this](std::int32_t chunk_id,
+                                    std::vector<std::uint8_t> vertex_selection) {
+        AssignImageDialog dialog(app_, chunk_id, std::move(vertex_selection), dialog_parent_);
+        return dialog.exec() == QDialog::Accepted && dialog.changed();
     };
 
     build_point_cloud_menu_into(menu_bar);
@@ -440,6 +447,9 @@ void CloudModelTools::build_model_menu_into(QMenuBar* menu_bar) {
                                                   transform_model_vertices(name);
                                               }
                                           });
+    menu->addSeparator();
+    assign_images_ = add_command_action(menu, QStringLiteral("action.model.assign_images"),
+                                        tr("Assign &Images..."), [this]() { assign_images(); });
     connect(menu, &QMenu::aboutToShow, this, [this]() { update_enabled(); });
 }
 
@@ -578,6 +588,7 @@ void CloudModelTools::update_enabled() {
     set(remove_model_, model_reason(true));
     set(invert_model_, model_reason(false));
     set(transform_model_, model_reason(false));
+    set(assign_images_, model_reason(false));
 }
 
 void CloudModelTools::set_params_handler(ParamsHandler handler) {
@@ -590,6 +601,9 @@ void CloudModelTools::set_error_handler(ErrorHandler handler) {
     error_handler_ = std::move(handler);
 }
 void CloudModelTools::set_info_handler(InfoHandler handler) { info_handler_ = std::move(handler); }
+void CloudModelTools::set_assign_images_handler(AssignImagesHandler handler) {
+    assign_images_handler_ = std::move(handler);
+}
 void CloudModelTools::set_transform_handler(TransformHandler handler) {
     transform_handler_ = std::move(handler);
 }
@@ -766,6 +780,28 @@ bool CloudModelTools::transform_model_vertices(const std::string& name) {
             return make_transform_model_vertices_command(chunk, named_model_transform(chunk, name));
         },
         tr("Transform Vertices failed"));
+}
+
+bool CloudModelTools::assign_images() {
+    if (app_.jobs().busy() || !assign_images_handler_) {
+        return false;
+    }
+    const std::optional<std::int32_t> chunk_id = active_chunk_id();
+    if (!chunk_id || facts().faces == 0) {
+        return false;
+    }
+    std::vector<std::uint8_t> selection;
+    if (viewport_ != nullptr) {
+        selection = viewport_->model_selection();
+    }
+    try {
+        return assign_images_handler_(*chunk_id, std::move(selection));
+    } catch (const std::exception& problem) {
+        if (error_handler_) {
+            error_handler_(tr("Assign Images"), QString::fromUtf8(problem.what()));
+        }
+        return false;
+    }
 }
 
 void CloudModelTools::show_statistics() {

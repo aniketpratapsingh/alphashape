@@ -23,6 +23,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -35,9 +36,13 @@
 #include "apps/gui/viewer/cloud_tools.hpp"
 #include "apps/gui/viewer/region_gizmo.hpp"
 #include "apps/gui/viewer/scene.hpp"
+#include "apps/gui/viewer/texture_tools.hpp"
+#include "apps/gui/viewer/uv_view.hpp"
 #include "apps/gui/viewer/viewport_renderer.hpp"
 
 QT_BEGIN_NAMESPACE
+class QCheckBox;
+class QComboBox;
 class QKeyEvent;
 class QLabel;
 class QPaintEvent;
@@ -124,6 +129,22 @@ public:
     /// Escape: drop the in-progress edit and restore the original box; no command.
     void cancel_region_drag();
 
+    // --- Texture view (WP texture tools) --------------------------------------------------
+
+    /// Which texture layer a textured model shows (Diffuse by default). A layer the model has no
+    /// page for is refused (returns false) and the mode stays. Rebuilds the scene.
+    bool set_texture_view_mode(TextureViewMode mode);
+    TextureViewMode texture_view_mode() const { return options_.texture_view; }
+    /// What the active model offers, as of the last scene build.
+    const TextureFacts& texture_facts() const { return texture_facts_; }
+
+    /// Show the 2-D UV overlay (charts, fill ratio, overlap warning, texel-density heat map).
+    /// Refused (false) when the model has no UV layout.
+    bool set_uv_overlay(bool on);
+    bool uv_overlay() const { return uv_overlay_on_; }
+    /// The layout statistics the overlay shows; null while the overlay is off.
+    const UvLayout* uv_layout() const { return uv_layout_.get(); }
+
     // --- Point-cloud display and tools --------------------------------------------
 
     /// How the dense cloud is coloured (default Colors). Rebuilds the scene.
@@ -173,6 +194,8 @@ Q_SIGNALS:
     void model_selection_changed();
     /// The projection changed (the View menu keeps its checkable entry in step).
     void projection_changed(bool orthographic);
+    /// The texture view mode or the UV overlay changed, or the model's texture layers did.
+    void texture_view_changed();
 
 protected:
     void paintEvent(QPaintEvent* event) override;
@@ -187,6 +210,8 @@ private:
     class Overlay;
 
     void rebuild_scene();
+    /// Bring the combo, the overlay toggle and the UV view in line with texture_facts_.
+    void sync_texture_controls();
     /// Update the camera highlight after the Workspace selection changed: a colour-only change,
     /// so it restyles the existing scene instead of rebuilding it.
     void reselect_camera();
@@ -241,6 +266,15 @@ private:
     BrushOptions brush_options_;
     std::int32_t brush_chunk_id_ = -1;
     Overlay* overlay_ = nullptr;
+
+    TextureFacts texture_facts_;
+    bool uv_overlay_on_ = false;
+    std::shared_ptr<const UvLayout> uv_layout_;
+    QWidget* texture_bar_ = nullptr;
+    QComboBox* texture_combo_ = nullptr;
+    QCheckBox* uv_toggle_ = nullptr;
+    UvView* uv_view_ = nullptr;
+    bool syncing_texture_controls_ = false;
     bool gesture_active_ = false;
     std::vector<Eigen::Vector2d> gesture_;
     std::vector<std::uint8_t> model_selection_;

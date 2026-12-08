@@ -141,6 +141,9 @@ public:
     bool transform_model_vertices(const std::string& name);
     /// Show the statistics of the active chunk's point cloud / model.
     void show_statistics();
+    /// Open the Assign Images dialog for the active chunk's model (faces pinned to a camera for
+    /// BuildTexture's use_assigned_images). True when the dialog changed the document.
+    bool assign_images();
 
     /// Asked for a task's parameters; nullopt = cancelled. The count line (when `info` is not
     /// empty) is shown above the parameters. Default: a TaskDialog.
@@ -156,6 +159,11 @@ public:
     /// Shows a read-only text (statistics). Default: a message box.
     using InfoHandler = std::function<void(const QString& title, const QString& text)>;
     void set_info_handler(InfoHandler handler);
+    /// Runs the Assign Images dialog for (chunk id, the viewport's vertex selection); returns
+    /// true when it changed the document. Default: an AssignImageDialog, run modally.
+    using AssignImagesHandler =
+        std::function<bool(std::int32_t chunk_id, std::vector<std::uint8_t> vertex_selection)>;
+    void set_assign_images_handler(AssignImagesHandler handler);
     /// Asks which transform to apply (returns "chunk" / "chunk_inverse"; "" = cancelled).
     using TransformHandler = std::function<std::string()>;
     void set_transform_handler(TransformHandler handler);
@@ -199,6 +207,7 @@ private:
     QAction* remove_model_ = nullptr;
     QAction* invert_model_ = nullptr;
     QAction* transform_model_ = nullptr;
+    QAction* assign_images_ = nullptr;
     QAction* statistics_points_ = nullptr;
     QAction* statistics_model_ = nullptr;
     ParamsHandler params_handler_;
@@ -206,6 +215,7 @@ private:
     ErrorHandler error_handler_;
     InfoHandler info_handler_;
     TransformHandler transform_handler_;
+    AssignImagesHandler assign_images_handler_;
 };
 
 }  // namespace alphashape::gui
