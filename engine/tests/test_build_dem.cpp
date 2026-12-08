@@ -1977,5 +1977,25 @@ TEST(Dem, RobustFusionIsDeterministicAndDefaultStaysMedian) {
     EXPECT_THROW(run_build_dem(bogus_document, bogus), ValueError);
 }
 
+TEST(BuildDemCellBudget, CapsAHugeAutomaticGrid) {
+    // The measured case: a 475 x 241 m block whose automatic cell (0.0935 m) gives
+    // 13.1 M cells. A 4 M cell budget coarsens the cell until the grid fits.
+    const double coarse = elevation::cap_cell_size_for_budget(475.0, 241.0, 0.0935, 4'000'000);
+    EXPECT_GT(coarse, 0.0935);
+    const double cells = std::ceil(475.0 / coarse) * std::ceil(241.0 / coarse);
+    EXPECT_LE(cells, 4.0e6);
+    EXPECT_GT(cells, 3.5e6);  // coarsened only as far as needed
+    // A region of tens of kilometres stays within budget too, with no overflow.
+    const double huge = elevation::cap_cell_size_for_budget(5.0e4, 5.0e4, 0.05, 4'000'000);
+    EXPECT_LE(std::ceil(5.0e4 / huge) * std::ceil(5.0e4 / huge), 4.0e6);
+}
+
+TEST(BuildDemCellBudget, LeavesFittingAndDisabledCellsAlone) {
+    EXPECT_DOUBLE_EQ(elevation::cap_cell_size_for_budget(100.0, 80.0, 0.5, 4'000'000), 0.5);
+    EXPECT_DOUBLE_EQ(elevation::cap_cell_size_for_budget(475.0, 241.0, 0.0935, 0), 0.0935);
+    EXPECT_DOUBLE_EQ(elevation::cap_cell_size_for_budget(0.0, 241.0, 0.0935, 1000), 0.0935);
+    EXPECT_DOUBLE_EQ(elevation::cap_cell_size_for_budget(475.0, 241.0, 0.0, 1000), 0.0);
+}
+
 }  // namespace
 }  // namespace alphashape

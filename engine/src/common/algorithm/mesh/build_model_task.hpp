@@ -35,6 +35,14 @@ class Chunk;
 std::pair<Eigen::Vector3d, Eigen::Vector3d> build_model_bbox(const Chunk& chunk,
                                                              const std::string& source_data);
 
+/// The automatic volume_resolution (BuildModel volume_resolution = 0): voxels on
+/// the longest axis of a box of size `extent` so the voxel edge is about eight
+/// depth-map pixel footprints (`pixel_footprint`, world units; <= 0 or
+/// non-finite means unknown). Never below 128 (so small scenes keep the classic
+/// grid), at most 1024, and reduced until the dense grid's working set fits a
+/// 1.5 GB budget.
+int choose_auto_volume_resolution(const Eigen::Vector3d& extent, double pixel_footprint);
+
 class BuildModelTask : public AbstractTask {
 public:
     std::string name() const override { return "BuildModel"; }

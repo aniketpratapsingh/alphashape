@@ -152,6 +152,7 @@ add_library(alphashape_algorithms STATIC
     texture/uv_mapping_modes.cpp
     texture/pyramid.cpp
     texture/radiometry.cpp
+    texture/texture_types.cpp
     texture/zncc_views.cpp
     texture/transfer.cpp
     texture/bake_gpu.cpp

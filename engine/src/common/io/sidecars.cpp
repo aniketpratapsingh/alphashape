@@ -1721,6 +1721,24 @@ void validate_model_textures(const Chunk& chunk) {
     }
 }
 
+void validate_texture_maps(const Chunk& chunk) {
+    for (const ModelAsset& asset : chunk.models()) {
+        for (const TextureMap& map : asset.maps) {
+            for (const Image& image : map.pages) {
+                const std::uint64_t expected =
+                    static_cast<std::uint64_t>(image.width()) *
+                    static_cast<std::uint64_t>(image.height()) *
+                    static_cast<std::uint64_t>(image.channels());
+                if (image.width() <= 0 || image.height() <= 0 ||
+                    (image.channels() != 1 && image.channels() != 3) ||
+                    image.size_bytes() != expected) {
+                    throw ProjectIOError("mesh " + map.kind + " map page is malformed");
+                }
+            }
+        }
+    }
+}
+
 void validate_products(const Chunk& chunk) {
     for (const ElevationAsset& asset : chunk.elevations()) {
         if (asset.data == nullptr) {

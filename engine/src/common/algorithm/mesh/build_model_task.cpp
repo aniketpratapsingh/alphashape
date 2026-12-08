@@ -90,6 +90,23 @@ constexpr std::uint8_t kUnseenColour = 128;
 constexpr std::int64_t kVolumeResolutionMin = 16;
 constexpr std::int64_t kVolumeResolutionMax = 512;
 
+/// Automatic volume_resolution (volume_resolution = 0). The voxel edge targets
+/// kAutoVoxelFootprints median depth-map pixel footprints (depth / focal at the
+/// map's own downscale): a TV-L1 voxel much finer than that adds no detail, one
+/// much coarser (the old fixed 128 over a block hundreds of metres wide) loses
+/// the relief. The result never drops below kAutoResolutionFloor, so a small
+/// scene keeps the classic 128, and is capped by a dense-grid memory budget and
+/// by kAutoResolutionCeiling (solver time grows with the voxel count).
+constexpr double kAutoVoxelFootprints = 8.0;
+constexpr int kAutoResolutionFloor = 128;
+constexpr int kAutoResolutionCeiling = 1024;
+/// Dense working set per voxel of the TV-L1 / screened Poisson solvers (8-bin
+/// histogram counts and weights, the field, its dual and the masks), rounded up.
+constexpr double kBytesPerVoxel = 200.0;
+constexpr double kVolumeMemoryBudget = 1.5e9;
+/// At most this many pixels per depth map are sampled for its footprint.
+constexpr int kFootprintSamplesPerMap = 4096;
+
 /// face_count presets: the decimation target as a fraction of the extracted
 /// face count (low / medium / high), plus the default for "custom".
 constexpr double kFaceCountLow = 1.0 / 20.0;
@@ -179,6 +196,30 @@ std::vector<std::uint8_t> dilate_observed(const std::vector<std::uint8_t>& mask,
 
 }  // namespace
 
+int choose_auto_volume_resolution(const Eigen::Vector3d& extent, double pixel_footprint) {
+    const double longest = extent.maxCoeff();
+    if (!(pixel_footprint > 0.0) || !std::isfinite(pixel_footprint) || !(longest > 0.0) ||
+        !std::isfinite(longest)) {
+        return kAutoResolutionFloor;
+    }
+    const double wanted = std::ceil(longest / (kAutoVoxelFootprints * pixel_footprint));
+    int resolution = static_cast<int>(
+        std::min(static_cast<double>(kAutoResolutionCeiling), std::max(wanted, 1.0)));
+    // Voxel count the grid make_grid builds at `n` voxels on the longest axis.
+    const auto bytes_at = [&](int n) {
+        const double voxel = longest / static_cast<double>(n);
+        double count = 1.0;
+        for (int axis = 0; axis < 3; ++axis) {
+            count *= std::max(1.0, std::ceil(extent[axis] / voxel));
+        }
+        return count * kBytesPerVoxel;
+    };
+    while (resolution > kAutoResolutionFloor && bytes_at(resolution) > kVolumeMemoryBudget) {
+        resolution = std::max(kAutoResolutionFloor, static_cast<int>(resolution * 0.95));
+    }
+    return std::max(resolution, kAutoResolutionFloor);
+}
+
 std::pair<Eigen::Vector3d, Eigen::Vector3d> build_model_bbox(const Chunk& chunk,
                                                              const std::string& source_data) {
     std::vector<Eigen::Vector3d> points;
@@ -210,7 +251,7 @@ enum class SourceData { DepthMaps, PointCloud, TiePoints };
 struct ResolvedOptions {
     SourceData source = SourceData::DepthMaps;
     Interpolation interpolation = Interpolation::Enabled;
-    std::int64_t volume_resolution = 128;
+    std::int64_t volume_resolution = 0;  ///< 0 = automatic
     std::string face_count = "medium";
     std::int64_t face_count_custom = kFaceCountCustomDefault;
     bool vertex_colors = true;
@@ -317,6 +358,54 @@ void carve_volume_with_masks(const Chunk& chunk, const FusionViewSet& set,
     }
 }
 
+/// The grid resolution to build with: the explicit volume_resolution, or (0)
+/// the automatic choice for this box and depth-map footprint.
+std::int64_t resolve_volume_resolution(const ResolvedOptions& resolved,
+                                       const Eigen::Vector3d& bbox_min,
+                                       const Eigen::Vector3d& bbox_max, double footprint) {
+    if (resolved.volume_resolution > 0) {
+        return resolved.volume_resolution;
+    }
+    const int chosen = choose_auto_volume_resolution(bbox_max - bbox_min, footprint);
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "BuildModel: automatic volume_resolution " << chosen
+                            << " (median pixel footprint " << footprint << ")";
+    }
+    return chosen;
+}
+
+/// The median over the usable maps of (median valid depth / focal length): the
+/// world-space footprint of one depth-map pixel. 0 when no map yields one.
+double median_pixel_footprint(const FusionViewSet& set) {
+    std::vector<double> per_map;
+    for (std::size_t i = 0; i < set.maps.size(); ++i) {
+        const DepthMap& map = *set.maps[i];
+        const double focal = set.calibrations[i].f;
+        if (!(focal > 0.0) || map.depths.empty()) {
+            continue;
+        }
+        const std::size_t stride =
+            std::max<std::size_t>(1, map.depths.size() / kFootprintSamplesPerMap);
+        std::vector<double> depths;
+        for (std::size_t p = 0; p < map.depths.size(); p += stride) {
+            const double depth = static_cast<double>(map.depths[p]);
+            if (depth > 0.0 && std::isfinite(depth)) {
+                depths.push_back(depth);
+            }
+        }
+        if (depths.empty()) {
+            continue;
+        }
+        std::sort(depths.begin(), depths.end());
+        per_map.push_back(percentile(depths, 0.5) / focal);
+    }
+    if (per_map.empty()) {
+        return 0.0;
+    }
+    std::sort(per_map.begin(), per_map.end());
+    return percentile(per_map, 0.5);
+}
+
 /// Build the volume from the depth maps by TV-L1 fusion.
 meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
                                                    const Eigen::Vector3d& bbox_min,
@@ -328,7 +417,8 @@ meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
         throw ValueError("No depth maps");
     }
     meshing::TvFusionOptions options;
-    options.max_resolution = static_cast<int>(resolved.volume_resolution);
+    options.max_resolution = static_cast<int>(
+        resolve_volume_resolution(resolved, bbox_min, bbox_max, median_pixel_footprint(set)));
     // Device path with an automatic per-build CPU fallback (M10). The GPU run
     // differs from the CPU only in arithmetic precision (float32 vs double) and
     // in stopping at a settle threshold; see LIMITATIONS.md. The alternative
@@ -380,7 +470,8 @@ PointCloud tie_point_cloud(const Chunk& chunk) {
 meshing::VolumeResult build_volume_from_point_cloud(const PointCloud& cloud,
                                                     const Eigen::Vector3d& bbox_min,
                                                     const Eigen::Vector3d& bbox_max,
-                                                    const ResolvedOptions& resolved) {
+                                                    const ResolvedOptions& resolved,
+                                                    double footprint) {
     if (cloud.points.empty()) {
         throw ValueError("No point cloud");
     }
@@ -389,7 +480,8 @@ meshing::VolumeResult build_volume_from_point_cloud(const PointCloud& cloud,
                          "reconstruction needs them (run BuildPointCloud first)");
     }
     meshing::PoissonOptions options;
-    options.max_resolution = static_cast<int>(resolved.volume_resolution);
+    options.max_resolution = static_cast<int>(
+        resolve_volume_resolution(resolved, bbox_min, bbox_max, footprint));
     return meshing::screened_poisson(cloud, bbox_min, bbox_max, options);
 }
 
@@ -734,9 +826,12 @@ void BuildModelTask::declare_params(Params& params) const {
     params.declare({"vertex_confidence", ParamType::Bool, true,
                     "Store a per-vertex confidence (the number of supporting views)."});
 
-    ParamSpec volume_resolution{"volume_resolution", ParamType::Int, std::int64_t{128},
-                                "Voxels along the longest bounding-box axis."};
-    volume_resolution.minimum = kVolumeResolutionMin;
+    ParamSpec volume_resolution{
+        "volume_resolution", ParamType::Int, std::int64_t{0},
+        "Voxels along the longest bounding-box axis. 0 = automatic: the voxel edge is about "
+        "eight median depth-map pixel footprints, never fewer than 128 voxels, capped by a "
+        "1.5 GB working-set budget. Explicit values are used as given."};
+    volume_resolution.minimum = std::int64_t{0};
     volume_resolution.maximum = kVolumeResolutionMax;
     params.declare(volume_resolution);
 
@@ -854,9 +949,9 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
             throw ValueError("BuildModel: face_count_custom must be at least 1");
         }
         r.volume_resolution = params.get_int("volume_resolution");
-        if (r.volume_resolution < kVolumeResolutionMin ||
+        if ((r.volume_resolution != 0 && r.volume_resolution < kVolumeResolutionMin) ||
             r.volume_resolution > kVolumeResolutionMax) {
-            throw ValueError("BuildModel: volume_resolution must be between " +
+            throw ValueError("BuildModel: volume_resolution must be 0 (automatic) or between " +
                              std::to_string(kVolumeResolutionMin) + " and " +
                              std::to_string(kVolumeResolutionMax));
         }
@@ -1037,11 +1132,21 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         if (resolved.source == SourceData::DepthMaps) {
             volume = build_volume_from_depth_maps(*chunk, box.first, box.second, resolved, progress);
         } else if (resolved.source == SourceData::PointCloud) {
+            // The cloud has no footprint of its own; use the depth maps' when
+            // the chunk still has them (otherwise the automatic choice is 128).
+            double footprint = 0.0;
+            if (resolved.volume_resolution == 0 && !source_chunk.depth_maps().empty()) {
+                try {
+                    footprint = median_pixel_footprint(collect_fusion_views(source_chunk));
+                } catch (const ValueError&) {
+                    footprint = 0.0;
+                }
+            }
             volume = build_volume_from_point_cloud(source_chunk.point_cloud(), box.first,
-                                                   box.second, resolved);
+                                                   box.second, resolved, footprint);
         } else {
             volume = build_volume_from_point_cloud(tie_point_cloud(source_chunk), box.first,
-                                                   box.second, resolved);
+                                                   box.second, resolved, 0.0);
         }
         progress.update("build_volume", 1.0);
 

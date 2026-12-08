@@ -255,6 +255,7 @@ void BuildUVTask::apply(Document& document, Params& params, const Progress& prog
     const std::size_t stale_pages = source_chunk.model_textures().size();
     chunk->model() = std::move(mesh);
     chunk->model_textures().clear();
+    chunk->model_texture_maps().clear();
 
     if (Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildUV: " << chart_faces << " faces, " << chart_uvs

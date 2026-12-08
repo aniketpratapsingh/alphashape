@@ -90,7 +90,19 @@ struct DemOptions {
     /// Optional output: one byte per cell (row-major, same grid as the result),
     /// 1 where the spread rule above chose the maximum. Resized by build_dem.
     std::vector<std::uint8_t>* spread_flags = nullptr;
+    /// When > 0 and `resolution` is automatic, the derived cell size is coarsened
+    /// until the grid holds at most this many cells (an Info line says so). An
+    /// explicit `resolution` is never changed. 0 = no cap (the DEM default).
+    std::size_t max_auto_cells = 0;
 };
+
+/// The smallest cell size >= `cell` for which a grid covering
+/// `extent_x` x `extent_y` plane units holds at most `max_cells` cells (rows and
+/// columns rounded up, as the DEM grid does). Returns `cell` unchanged when it
+/// already fits, when `max_cells` is 0, or when an input is not a positive
+/// finite number.
+double cap_cell_size_for_budget(double extent_x, double extent_y, double cell,
+                                std::size_t max_cells);
 
 /// Build the DEM and return it (the caller commits it to the chunk). `progress`
 /// receives fractions in [0, 1]. Throws ValueError for an unknown source or

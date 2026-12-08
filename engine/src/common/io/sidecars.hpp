@@ -271,6 +271,8 @@ void validate_tie_points(const Chunk& chunk);
 void validate_dense(const Chunk& chunk);
 void validate_mesh(const Chunk& chunk);
 void validate_model_textures(const Chunk& chunk);
+/// Same checks for the normal / occlusion / displacement map pages.
+void validate_texture_maps(const Chunk& chunk);
 void validate_products(const Chunk& chunk);
 
 /// Structural invariants of the M11 containers (masks, shapes, trajectories,

@@ -14,6 +14,12 @@
 namespace alphashape::meshing {
 namespace {
 
+/// Largest grid an AUTOMATIC cell size may produce. Per cell the pipeline holds
+/// the raster, the spread flag, a vertex index, a vertex with its normal and
+/// colour and two triangles, roughly 100 bytes, so this is about 400 MB. A
+/// larger block gets a coarser automatic cell; an explicit resolution is kept.
+constexpr std::size_t kMaxAutoGridCells = 4'000'000;
+
 /// More than this fraction of the occupied cells flagged as wide means the
 /// source is mostly vertical or overhanging, which no height field can hold.
 constexpr double kMaxFlaggedFraction = 0.5;
@@ -39,6 +45,7 @@ HeightFieldResult build_height_field(const Chunk& chunk, const HeightFieldOption
     dem.source = options.source;
     dem.interpolation = "disabled";
     dem.resolution = options.resolution;
+    dem.max_auto_cells = kMaxAutoGridCells;
     dem.tgv = false;
     dem.cell_spread_max = options.max_height_spread;
     dem.spread_flags = &spread_flags;
