@@ -213,6 +213,7 @@ if(ALPHASHAPE_USE_PROJ)
         test_colorize_georef.cpp
         test_point_select_georef.cpp
         test_reproject.cpp
+        test_transform_raster.cpp
         test_las.cpp)
     # PROJ is linked PRIVATE by alphashape_crs, and this test includes <proj.h>
     # directly for the raw-API assertions; linking the interface target keeps
