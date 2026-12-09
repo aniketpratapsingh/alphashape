@@ -331,6 +331,20 @@ void write_tiff(const std::string& path, int width, int height, int channels,
 
 }  // namespace
 
+std::vector<std::uint8_t> encode_jpeg_bytes(int width, int height, int channels,
+                                            const std::uint8_t* pixels, int quality) {
+    if (channels != 1 && channels != 3) {
+        throw ValueError("JPEG encoding needs 1 or 3 channels");
+    }
+    if (width <= 0 || height <= 0 || pixels == nullptr || quality < 1 || quality > 100) {
+        throw ValueError("JPEG encoding: invalid size or quality");
+    }
+    const std::vector<std::uint8_t> px(
+        pixels, pixels + static_cast<std::size_t>(width) * static_cast<std::size_t>(height) *
+                             static_cast<std::size_t>(channels));
+    return encode_jpeg(width, height, channels, px, quality);
+}
+
 bool parse_output_format(const std::string& text, OutputFormat& format) {
     const std::string name = lower(text);
     if (name == "tif" || name == "tiff") {

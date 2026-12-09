@@ -42,6 +42,12 @@ std::string output_format_error(const std::string& text);
 /// File extension without the dot: "tif", "png", "jpg", "bmp" or "tga".
 const char* output_format_extension(OutputFormat format);
 
+/// Encode a tightly packed 8-bit grey (1) or RGB (3) buffer as a JPEG byte stream.
+/// Throws ValueError for another channel count or a quality outside 1..100 and
+/// ProjectIOError when libjpeg fails.
+std::vector<std::uint8_t> encode_jpeg_bytes(int width, int height, int channels,
+                                            const std::uint8_t* pixels, int quality);
+
 /// Encode `image` (and `alpha`, when non-null, one byte per pixel with the
 /// image's width * height entries) and write it to `path`. Throws ValueError
 /// for an invalid argument and ProjectIOError when the file cannot be written.
