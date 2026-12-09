@@ -4637,6 +4637,10 @@ Params update_task_params(const std::string& task) {
     return params;
 }
 
+void run_update_task(OrthoSetup& s, const std::string& task, Params params) {
+    run_task(builtin_registry(), s.document, task, params);
+}
+
 std::size_t seamline_shape_count(const Chunk& chunk) {
     return static_cast<std::size_t>(
         std::count_if(chunk.shapes().features.begin(), chunk.shapes().features.end(),
@@ -4650,7 +4654,7 @@ TEST(UpdateOrthomosaic, NothingChangedCopiesEveryBlock) {
     const std::size_t assets = chunk.orthomosaics().size();
     const std::int32_t base_id = chunk.active_orthomosaic_id();
 
-    run_task(builtin_registry(), s.document, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
+    run_update_task(s, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
     const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
     ASSERT_EQ(chunk.orthomosaics().size(), assets + 1U) << "the update appends an asset";
     EXPECT_NE(chunk.active_orthomosaic_id(), base_id);
@@ -4681,7 +4685,7 @@ TEST(UpdateOrthomosaic, SeamEditReusesTheLocalReblend) {
     SeamLayerGuard guard(chunk);
     add_square_polygon(chunk, base.raster.grid, cx, cy, half, spot.west);
 
-    run_task(builtin_registry(), s.document, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
+    run_update_task(s, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
     const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
     const Orthomosaic updated = chunk.orthomosaic();
     EXPECT_GE(stats.blocks_processed, 1U);
@@ -4719,7 +4723,7 @@ TEST(UpdateOrthomosaic, DisabledCameraIsDroppedFromTheLabels) {
             camera.enabled = false;
         }
     }
-    run_task(builtin_registry(), s.document, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
+    run_update_task(s, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
     const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
     EXPECT_GE(stats.blocks_processed, 1U);
     const Orthomosaic& updated = chunk.orthomosaic();
@@ -4772,7 +4776,7 @@ TEST(ResetOrthomosaic, DiscardsTheEditsAndRestoresAutomaticSeams) {
     SeamLayerGuard guard(chunk);
     add_square_polygon(chunk, base.raster.grid, cx, cy, half, spot.west);
 
-    run_task(builtin_registry(), s.document, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
+    run_update_task(s, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
     const Orthomosaic edited = chunk.orthomosaic();
     const std::size_t assets = chunk.orthomosaics().size();
     const SquareCount forced = count_in_square(edited, cx, cy, half, spot.west, spot.east);
@@ -4791,7 +4795,7 @@ TEST(ResetOrthomosaic, DiscardsTheEditsAndRestoresAutomaticSeams) {
         chunk.shapes().features = saved;
     }
 
-    run_task(builtin_registry(), s.document, "ResetOrthomosaic", update_task_params("ResetOrthomosaic"));
+    run_update_task(s, "ResetOrthomosaic", update_task_params("ResetOrthomosaic"));
     const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
     EXPECT_EQ(chunk.orthomosaics().size(), assets + 1U);
     EXPECT_EQ(seamline_shape_count(chunk), 0U) << "the constraints are spent";
@@ -4804,7 +4808,7 @@ TEST(ResetOrthomosaic, DiscardsTheEditsAndRestoresAutomaticSeams) {
     EXPECT_LT(back.camera * 10U, back.inside * 9U);
 
     // Nothing left to reset in the layer: a second reset is a plain no-op.
-    run_task(builtin_registry(), s.document, "ResetOrthomosaic", update_task_params("ResetOrthomosaic"));
+    run_update_task(s, "ResetOrthomosaic", update_task_params("ResetOrthomosaic"));
     EXPECT_EQ(chunk.orthomosaics().size(), assets + 1U);
 }
 
@@ -4835,7 +4839,7 @@ TEST(UpdateOrthomosaic, UndoAndSaveReload) {
     SeamLayerGuard guard(chunk);
     add_square_polygon(chunk, base.raster.grid, static_cast<double>(spot.col) + 1.0,
                        static_cast<double>(spot.row) + 0.5, 6.0, spot.west);
-    run_task(builtin_registry(), s.document, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
+    run_update_task(s, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
     const std::int32_t updated_id = chunk.active_orthomosaic_id();
     ASSERT_NE(updated_id, base_id);
     const Orthomosaic updated = chunk.orthomosaic();
