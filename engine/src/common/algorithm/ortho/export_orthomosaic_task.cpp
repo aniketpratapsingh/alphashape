@@ -10,6 +10,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/elevation/export_crs.hpp"
+#include "common/algorithm/elevation/export_formats.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "model/raster/geotiff.hpp"
@@ -70,6 +71,8 @@ void ExportOrthomosaicTask::declare_params(Params& params) const {
                          "geographic CRS). 0 keeps the mosaic's own ground sample distance."};
     resolution.minimum = 0.0;
     params.declare(resolution);
+    // Tile formats; the default "geotiff" changes nothing.
+    elevation::declare_format_params(params, /*elevation=*/false);
 }
 
 std::vector<Stage> ExportOrthomosaicTask::stages() const {
@@ -140,6 +143,7 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
     const elevation::ExportCrs target =
         elevation::parse_export_crs(params.get_int("projection"), params.get_string("crs"),
                                     params.get_float("resolution"), "ExportOrthomosaic");
+    const std::string format = elevation::selected_format(params, false, "ExportOrthomosaic");
     progress.update("validate", 1.0);
 
     progress.update("write", 0.0);
@@ -152,6 +156,14 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
         options.crs.emplace(static_cast<crs::CoordinateSystem>(target.crs));
     }
 #endif
+    if (format != "geotiff") {
+        // A requested target CRS is what the reprojected raster is in.
+        elevation::export_orthomosaic_format(
+            format, path, raster, target.requested() ? target.crs : orthomosaic.crs, params,
+            "ExportOrthomosaic");
+        progress.update("write", 1.0);
+        return;
+    }
     if (alpha) {
         write_geotiff(path, raster, options);
     } else {

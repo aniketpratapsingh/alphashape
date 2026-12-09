@@ -8,6 +8,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/elevation/export_crs.hpp"
+#include "common/algorithm/elevation/export_formats.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "model/raster/geotiff.hpp"
@@ -68,6 +69,8 @@ void ExportDemTask::declare_params(Params& params) const {
                          "geographic CRS). 0 keeps the DEM's own ground sample distance."};
     resolution.minimum = 0.0;
     params.declare(resolution);
+    // Tile / grid / contour formats; the default "geotiff" changes nothing.
+    elevation::declare_format_params(params, /*elevation=*/true);
 }
 
 std::vector<Stage> ExportDemTask::stages() const {
@@ -134,6 +137,7 @@ void ExportDemTask::apply(Document& document, Params& params, const Progress& pr
     const elevation::ExportCrs target =
         elevation::parse_export_crs(params.get_int("projection"), params.get_string("crs"),
                                     params.get_float("resolution"), "ExportDem");
+    const std::string format = elevation::selected_format(params, true, "ExportDem");
     progress.update("validate", 1.0);
 
     progress.update("write", 0.0);
@@ -147,6 +151,15 @@ void ExportDemTask::apply(Document& document, Params& params, const Progress& pr
         options.crs.emplace(static_cast<crs::CoordinateSystem>(target.crs));
     }
 #endif
+    if (format != "geotiff") {
+        // A requested target CRS is what the reprojected raster is in.
+        elevation::export_elevation_format(format, path, raster,
+                                           target.requested() ? target.crs : elevation.crs,
+                                           static_cast<float>(params.get_float("nodata")),
+                                           params, "ExportDem");
+        progress.update("write", 1.0);
+        return;
+    }
     write_geotiff(path, raster, options);
     if (world_file) {
         write_world_file(world_file_path(path), raster.grid);

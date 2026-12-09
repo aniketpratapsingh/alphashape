@@ -174,6 +174,8 @@ add_library(alphashape_algorithms STATIC
     elevation/build_dem_task.cpp
     elevation/export_crs.cpp
     elevation/export_dem_task.cpp
+    elevation/contours.cpp
+    elevation/export_formats.cpp
     ortho/orthorectify.cpp
     ortho/photo_tile_store.cpp
     ortho/seamlines.cpp
@@ -190,6 +192,7 @@ add_library(alphashape_algorithms STATIC
     ortho/export_orthophotos_task.cpp
     ortho/render_model.cpp
     ortho/build_seamlines_task.cpp
+    ortho/ortho_update_tasks.cpp
     mask/guided_filter.cpp
     ml/lightgbm_loader.cpp
     ml/gbdt_trainer.cpp
