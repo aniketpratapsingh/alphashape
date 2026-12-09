@@ -572,5 +572,42 @@ TEST(Crs, ReaderReadsEsriGtCitation) {
     std::remove(path.c_str());
 }
 
+/// EPSG 32632 and a custom WKT survive the Cloud-Optimized layout (overviews
+/// included), and the vertical CRS code rides in key 4096.
+TEST(GeoTiff, WktGeokeysRoundTrip) {
+    {
+        GeoTiffOptions options;
+        options.crs = CoordinateSystem::from_epsg(32632);
+        options.cog = true;
+        options.overview_levels = 1;
+        options.tile_size = 16;
+        options.vertical_epsg = 5703;
+        const std::string path = temp_path("cog_epsg.tif");
+        write_geotiff(path, make_raster(40, 40), options);
+        const GeoTiffInfo info = read_geotiff_info(path);
+        EXPECT_EQ(info.epsg, 32632);
+        EXPECT_EQ(info.vertical_epsg, 5703);
+        ASSERT_TRUE(info.crs.has_value());
+        EXPECT_TRUE(info.crs->is_equivalent_to(CoordinateSystem::from_epsg(32632)));
+        std::remove(path.c_str());
+    }
+    {
+        const CoordinateSystem custom = custom_crs();
+        GeoTiffOptions options;
+        options.crs = custom;
+        options.cog = true;
+        options.overview_levels = 1;
+        options.tile_size = 16;
+        const std::string path = temp_path("cog_custom.tif");
+        write_geotiff(path, make_raster(40, 40), options);
+        const GeoTiffInfo info = read_geotiff_info(path);
+        EXPECT_EQ(info.epsg, 0);
+        EXPECT_EQ(info.vertical_epsg, 0);
+        ASSERT_TRUE(info.crs.has_value());
+        EXPECT_TRUE(info.crs->is_equivalent_to(custom));
+        std::remove(path.c_str());
+    }
+}
+
 }  // namespace
 }  // namespace alphashape
