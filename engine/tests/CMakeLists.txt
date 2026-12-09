@@ -123,6 +123,7 @@ add_executable(alphashape_tests
     test_texture_transfer.cpp
     test_build_texture.cpp
     test_geotiff.cpp
+    test_geotiff_cog.cpp
     test_interpolate.cpp
     test_tgv_denoise.cpp
     test_step_edges.cpp

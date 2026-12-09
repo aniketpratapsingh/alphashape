@@ -13,7 +13,11 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <cctype>
+#include <cmath>
 #include <memory>
+#include <optional>
+#include <type_traits>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -41,6 +45,7 @@ constexpr std::uint16_t kKeyGeographicType = 2048;
 constexpr std::uint16_t kKeyGeogCitation = 2049;
 constexpr std::uint16_t kKeyProjectedCstType = 3072;
 constexpr std::uint16_t kKeyPcsCitation = 3073;
+constexpr std::uint16_t kKeyVerticalCsType = 4096;
 
 constexpr std::uint16_t kModelProjected = 1;
 constexpr std::uint16_t kModelGeographic = 2;
@@ -249,10 +254,11 @@ GeoKeyEncoding build_geo_keys(const GeoTiffOptions& options) {
     const GeoKeyPlan plan = plan_geo_keys(options);
     const bool has_type = plan.type_key != 0;
     const bool has_citation = has_type && !plan.citation.empty();
+    const bool has_vertical = options.vertical_epsg > 0 && options.vertical_epsg <= 0xFFFF;
     GeoKeyEncoding out;
     out.keys = {1, 1, 0,
-                static_cast<std::uint16_t>(2 + (has_type ? 1 : 0) +
-                                           (has_citation ? 1 : 0))};
+                static_cast<std::uint16_t>(2 + (has_type ? 1 : 0) + (has_citation ? 1 : 0) +
+                                           (has_vertical ? 1 : 0))};
     push_inline_key(out.keys, kKeyGtModelType, plan.model_type);
     push_inline_key(out.keys, kKeyGtRasterType, kRasterTypePixelIsArea);
     if (has_type) {
@@ -260,6 +266,10 @@ GeoKeyEncoding build_geo_keys(const GeoTiffOptions& options) {
         if (has_citation) {
             push_ascii_key(out.keys, out.ascii, plan.citation_key, plan.citation);
         }
+    }
+    if (has_vertical) {
+        push_inline_key(out.keys, kKeyVerticalCsType,
+                        static_cast<std::uint16_t>(options.vertical_epsg));
     }
     return out;
 }
@@ -286,9 +296,68 @@ void write_geo_tags(TIFF* tif, const RasterGrid& g, const GeoTiffOptions& option
     }
 }
 
-/// The layout choices (tiling, compression, predictor) common to both writers.
+/// The libtiff codec for `options`, validated against the pixel type. Default
+/// resolves through the historical `deflate` flag.
+std::uint16_t resolve_codec(const GeoTiffOptions& options, bool is_float, int channels) {
+    std::uint16_t code = COMPRESSION_NONE;
+    switch (options.compression) {
+        case GeoTiffCompression::Default:
+            code = options.deflate ? COMPRESSION_ADOBE_DEFLATE : COMPRESSION_NONE;
+            break;
+        case GeoTiffCompression::None:
+            code = COMPRESSION_NONE;
+            break;
+        case GeoTiffCompression::Deflate:
+            code = COMPRESSION_ADOBE_DEFLATE;
+            break;
+        case GeoTiffCompression::Lzw:
+            code = COMPRESSION_LZW;
+            break;
+        case GeoTiffCompression::Jpeg:
+            code = COMPRESSION_JPEG;
+            if (is_float || (channels != 1 && channels != 3)) {
+                throw ValueError(
+                    "GeoTIFF: JPEG compression needs an 8-bit raster with 1 or 3 channels");
+            }
+            if (options.jpeg_quality < 1 || options.jpeg_quality > 100) {
+                throw ValueError("GeoTIFF: jpeg_quality must be in 1..100");
+            }
+            break;
+    }
+    if (code != COMPRESSION_NONE && TIFFFindCODEC(code) == nullptr) {
+        throw ValueError("GeoTIFF: this build of libtiff has no codec for the requested "
+                         "compression");
+    }
+    return code;
+}
+
+/// Predictor used with `codec`: differencing for Deflate/LZW, none otherwise.
+std::uint16_t predictor_for(std::uint16_t codec, bool is_float) {
+    if (codec == COMPRESSION_ADOBE_DEFLATE || codec == COMPRESSION_LZW) {
+        return is_float ? PREDICTOR_FLOATINGPOINT : PREDICTOR_HORIZONTAL;
+    }
+    return PREDICTOR_NONE;
+}
+
+/// JPEG parameters; call after the photometric interpretation is set. A no-op
+/// for every other codec.
+void apply_codec_tags(TIFF* tif, std::uint16_t codec, const GeoTiffOptions& options,
+                      int channels) {
+    if (codec != COMPRESSION_JPEG) {
+        return;
+    }
+    TIFFSetField(tif, TIFFTAG_JPEGQUALITY, options.jpeg_quality);
+    if (channels == 3) {
+        TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
+        if (options.jpeg_quality >= 90) {
+            TIFFSetField(tif, TIFFTAG_YCBCRSUBSAMPLING, 1, 1);
+        }
+    }
+}
+
+/// The layout choices (tiling, compression) common to both writers.
 void apply_common_tags(TIFF* tif, int width, int height, const GeoTiffOptions& options,
-                       int samples_per_pixel, int bits_per_sample) {
+                       int samples_per_pixel, int bits_per_sample, std::uint16_t codec) {
     if (options.tiled) {
         TIFFSetField(tif, TIFFTAG_TILEWIDTH, options.tile_size);
         TIFFSetField(tif, TIFFTAG_TILELENGTH, options.tile_size);
@@ -299,21 +368,644 @@ void apply_common_tags(TIFF* tif, int width, int height, const GeoTiffOptions& o
     TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, bits_per_sample);
     TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
     TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
-    if (options.deflate) {
-        TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_ADOBE_DEFLATE);
-    } else {
-        TIFFSetField(tif, TIFFTAG_COMPRESSION, COMPRESSION_NONE);
-    }
+    TIFFSetField(tif, TIFFTAG_COMPRESSION, codec);
 }
 
 /// Opens for writing, choosing BigTIFF when the raw payload would overflow a
 /// classic 4 GB TIFF. Registering the tags happens inside.
-TIFF* open_for_write(const std::string& path, std::uint64_t raw_bytes, TiffOpener& opener) {
-    const char* mode = raw_bytes > (std::uint64_t{7} << 29) ? "w8" : "w";
+TIFF* open_for_write(const std::string& path, std::uint64_t raw_bytes, TiffOpener& opener,
+                     bool force_bigtiff = false) {
+    const char* mode = force_bigtiff || raw_bytes > (std::uint64_t{7} << 29) ? "w8" : "w";
     return opener.open(path, mode);
 }
 
+// ---------------------------------------------------------------------------
+// Cloud-Optimized layout
+//
+// Every IFD (full resolution first, then each overview) is placed ahead of all
+// pixel data, tile-offset arrays and other out-of-line tag values included;
+// the tiles follow, overviews from the smallest up and the full-resolution
+// tiles last. libtiff cannot place directories before data, so the pixels are
+// first compressed into a sibling scratch file by libtiff (one directory per
+// level) and then streamed, as raw compressed tiles, into the final file next
+// to hand-built directories. Only one tile is held in memory at a time.
+// ---------------------------------------------------------------------------
+
+bool uses_cog_layout(const GeoTiffOptions& options) {
+    return options.cog || options.overview_levels != 0;
+}
+
+constexpr std::uint16_t kTypeAscii = 2;
+constexpr std::uint16_t kTypeShort = 3;
+constexpr std::uint16_t kTypeLong = 4;
+constexpr std::uint16_t kTypeUndefined = 7;
+constexpr std::uint16_t kTypeDouble = 12;
+constexpr std::uint16_t kTypeLong8 = 16;
+
+std::size_t type_size(std::uint16_t type) {
+    switch (type) {
+        case kTypeShort:
+            return 2;
+        case kTypeLong:
+            return 4;
+        case kTypeDouble:
+        case kTypeLong8:
+            return 8;
+        default:
+            return 1;
+    }
+}
+
+void put_le(std::vector<std::uint8_t>& out, std::uint64_t value, std::size_t bytes) {
+    for (std::size_t i = 0; i < bytes; ++i) {
+        out.push_back(static_cast<std::uint8_t>((value >> (8U * i)) & 0xFFU));
+    }
+}
+
+void store_le(std::vector<std::uint8_t>& buffer, std::uint64_t pos, std::uint64_t value,
+              std::size_t bytes) {
+    for (std::size_t i = 0; i < bytes; ++i) {
+        buffer[static_cast<std::size_t>(pos) + i] =
+            static_cast<std::uint8_t>((value >> (8U * i)) & 0xFFU);
+    }
+}
+
+/// One directory entry with its value already encoded little-endian.
+struct IfdEntry {
+    std::uint16_t tag = 0;
+    std::uint16_t type = kTypeShort;
+    std::uint64_t count = 0;
+    std::vector<std::uint8_t> bytes;
+};
+
+IfdEntry shorts_entry(std::uint32_t tag, const std::vector<std::uint16_t>& values) {
+    IfdEntry e;
+    e.tag = static_cast<std::uint16_t>(tag);
+    e.type = kTypeShort;
+    e.count = values.size();
+    for (const std::uint16_t v : values) {
+        put_le(e.bytes, v, 2);
+    }
+    return e;
+}
+
+IfdEntry long_entry(std::uint32_t tag, std::uint32_t value) {
+    IfdEntry e;
+    e.tag = static_cast<std::uint16_t>(tag);
+    e.type = kTypeLong;
+    e.count = 1;
+    put_le(e.bytes, value, 4);
+    return e;
+}
+
+IfdEntry doubles_entry(std::uint32_t tag, const std::vector<double>& values) {
+    IfdEntry e;
+    e.tag = static_cast<std::uint16_t>(tag);
+    e.type = kTypeDouble;
+    e.count = values.size();
+    for (const double v : values) {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &v, sizeof(bits));
+        put_le(e.bytes, bits, 8);
+    }
+    return e;
+}
+
+/// ASCII value including its terminating NUL.
+IfdEntry ascii_entry(std::uint32_t tag, const std::string& text) {
+    IfdEntry e;
+    e.tag = static_cast<std::uint16_t>(tag);
+    e.type = kTypeAscii;
+    e.count = text.size() + 1;
+    e.bytes.assign(text.begin(), text.end());
+    e.bytes.push_back(0);
+    return e;
+}
+
+IfdEntry raw_entry(std::uint32_t tag, std::uint16_t type, const std::uint8_t* data,
+                   std::size_t size) {
+    IfdEntry e;
+    e.tag = static_cast<std::uint16_t>(tag);
+    e.type = type;
+    e.count = size / type_size(type);
+    e.bytes.assign(data, data + size);
+    return e;
+}
+
+/// What the layout needs to know about one level.
+struct CogLevel {
+    int width = 0;
+    int height = 0;
+    std::vector<IfdEntry> entries;  // everything except TileOffsets/TileByteCounts
+    std::vector<std::uint64_t> byte_counts;
+};
+
+/// The level's entries plus the two strile arrays, sorted by tag.
+std::vector<IfdEntry> assemble_entries(const CogLevel& level, bool big,
+                                       const std::vector<std::uint64_t>& tile_offsets) {
+    std::vector<IfdEntry> all = level.entries;
+    IfdEntry offsets;
+    offsets.tag = static_cast<std::uint16_t>(TIFFTAG_TILEOFFSETS);
+    offsets.type = big ? kTypeLong8 : kTypeLong;
+    offsets.count = level.byte_counts.size();
+    IfdEntry counts;
+    counts.tag = static_cast<std::uint16_t>(TIFFTAG_TILEBYTECOUNTS);
+    counts.type = offsets.type;
+    counts.count = level.byte_counts.size();
+    const std::size_t width = big ? 8U : 4U;
+    for (std::size_t t = 0; t < level.byte_counts.size(); ++t) {
+        const std::uint64_t offset = t < tile_offsets.size() ? tile_offsets[t] : std::uint64_t{0};
+        put_le(offsets.bytes, offset, width);
+        put_le(counts.bytes, level.byte_counts[t], width);
+    }
+    all.push_back(std::move(offsets));
+    all.push_back(std::move(counts));
+    std::sort(all.begin(), all.end(),
+              [](const IfdEntry& a, const IfdEntry& b) { return a.tag < b.tag; });
+    return all;
+}
+
+std::uint64_t align8(std::uint64_t v) { return (v + 7U) & ~std::uint64_t{7}; }
+
+struct CogLayout {
+    bool big = false;
+    std::vector<std::uint64_t> ifd_offset;
+    std::vector<std::vector<std::uint64_t>> blob_offset;  // per level, per entry; 0 = inline
+    std::vector<std::vector<std::uint64_t>> tile_offset;  // per level
+    std::uint64_t data_start = 0;
+    std::uint64_t total = 0;
+};
+
+CogLayout compute_layout(const std::vector<CogLevel>& levels, bool big) {
+    CogLayout layout;
+    layout.big = big;
+    const std::uint64_t inline_cap = big ? 8U : 4U;
+    std::uint64_t pos = big ? 16U : 8U;
+    const std::size_t n_levels = levels.size();
+    layout.ifd_offset.resize(n_levels);
+    layout.blob_offset.resize(n_levels);
+    layout.tile_offset.resize(n_levels);
+    std::vector<std::vector<IfdEntry>> entries(n_levels);
+    for (std::size_t i = 0; i < n_levels; ++i) {
+        entries[i] = assemble_entries(levels[i], big, {});
+        layout.ifd_offset[i] = pos;
+        const std::uint64_t n = entries[i].size();
+        pos += big ? 8U + 20U * n + 8U : 2U + 12U * n + 4U;
+    }
+    for (std::size_t i = 0; i < n_levels; ++i) {
+        layout.blob_offset[i].assign(entries[i].size(), 0);
+        for (std::size_t e = 0; e < entries[i].size(); ++e) {
+            if (entries[i][e].bytes.size() > inline_cap) {
+                pos = align8(pos);
+                layout.blob_offset[i][e] = pos;
+                pos += entries[i][e].bytes.size();
+            }
+        }
+    }
+    pos = align8(pos);
+    layout.data_start = pos;
+    for (std::size_t k = n_levels; k-- > 0;) {
+        layout.tile_offset[k].resize(levels[k].byte_counts.size());
+        for (std::size_t t = 0; t < levels[k].byte_counts.size(); ++t) {
+            layout.tile_offset[k][t] = pos;
+            pos += levels[k].byte_counts[t];
+        }
+    }
+    layout.total = pos;
+    return layout;
+}
+
+/// Header, all IFDs and out-of-line values, as laid out by `layout`.
+std::vector<std::uint8_t> serialize_head(const std::vector<CogLevel>& levels,
+                                         const CogLayout& layout) {
+    const bool big = layout.big;
+    std::vector<std::uint8_t> head;
+    head.push_back('I');
+    head.push_back('I');
+    if (big) {
+        put_le(head, 43, 2);
+        put_le(head, 8, 2);
+        put_le(head, 0, 2);
+        put_le(head, layout.ifd_offset[0], 8);
+    } else {
+        put_le(head, 42, 2);
+        put_le(head, layout.ifd_offset[0], 4);
+    }
+    head.resize(static_cast<std::size_t>(layout.data_start), 0);
+    const std::size_t inline_cap = big ? 8U : 4U;
+    for (std::size_t i = 0; i < levels.size(); ++i) {
+        const std::vector<IfdEntry> entries =
+            assemble_entries(levels[i], big, layout.tile_offset[i]);
+        std::uint64_t pos = layout.ifd_offset[i];
+        store_le(head, pos, entries.size(), big ? 8U : 2U);
+        pos += big ? 8U : 2U;
+        for (std::size_t e = 0; e < entries.size(); ++e) {
+            const IfdEntry& entry = entries[e];
+            store_le(head, pos, entry.tag, 2);
+            store_le(head, pos + 2, entry.type, 2);
+            store_le(head, pos + 4, entry.count, big ? 8U : 4U);
+            pos += big ? 12U : 8U;
+            if (entry.bytes.size() <= inline_cap) {
+                for (std::size_t b = 0; b < entry.bytes.size(); ++b) {
+                    head[static_cast<std::size_t>(pos) + b] = entry.bytes[b];
+                }
+            } else {
+                const std::uint64_t at = layout.blob_offset[i][e];
+                store_le(head, pos, at, inline_cap);
+                std::copy(entry.bytes.begin(), entry.bytes.end(),
+                          head.begin() + static_cast<std::ptrdiff_t>(at));
+            }
+            pos += inline_cap;
+        }
+        const std::uint64_t next =
+            i + 1 < levels.size() ? layout.ifd_offset[i + 1] : std::uint64_t{0};
+        store_le(head, pos, next, big ? 8U : 4U);
+    }
+    return head;
+}
+
+/// Pixel storage for one level: the caller's raster for level 0, an owned
+/// reduction for the overviews.
+template <typename T>
+struct CogPlane {
+    int width = 0;
+    int height = 0;
+    std::vector<T> owned;
+    const T* data = nullptr;
+};
+
+/// 2x2 mean of a float level. Cells that are NaN or equal the nodata value do
+/// not contribute; a block with no valid cell stays nodata (0 without one).
+std::vector<float> halve_level(const float* src, int w, int h, int /*channels*/,
+                               const std::optional<double>& nodata) {
+    const int ow = (w + 1) / 2;
+    const int oh = (h + 1) / 2;
+    const float nd = nodata.has_value() ? static_cast<float>(*nodata) : 0.0F;
+    std::vector<float> out(static_cast<std::size_t>(ow) * static_cast<std::size_t>(oh), nd);
+    for (int y = 0; y < oh; ++y) {
+        for (int x = 0; x < ow; ++x) {
+            double sum = 0.0;
+            int n = 0;
+            for (int dy = 0; dy < 2; ++dy) {
+                for (int dx = 0; dx < 2; ++dx) {
+                    const int yy = 2 * y + dy;
+                    const int xx = 2 * x + dx;
+                    if (yy >= h || xx >= w) {
+                        continue;
+                    }
+                    const float v = src[static_cast<std::size_t>(yy) * static_cast<std::size_t>(w) +
+                                        static_cast<std::size_t>(xx)];
+                    // "Equals nodata" written without ==, which -Wfloat-equal dislikes.
+                    if (std::isnan(v) || (nodata.has_value() && !(v < nd) && !(v > nd))) {
+                        continue;
+                    }
+                    sum += static_cast<double>(v);
+                    ++n;
+                }
+            }
+            if (n > 0) {
+                out[static_cast<std::size_t>(y) * static_cast<std::size_t>(ow) +
+                    static_cast<std::size_t>(x)] = static_cast<float>(sum / static_cast<double>(n));
+            }
+        }
+    }
+    return out;
+}
+
+/// 2x2 mean of an 8-bit level. With an alpha channel the colour channels are
+/// alpha-weighted so transparent pixels do not darken the edges.
+std::vector<std::uint8_t> halve_level(const std::uint8_t* src, int w, int h, int channels,
+                                      const std::optional<double>& /*nodata*/) {
+    const int ow = (w + 1) / 2;
+    const int oh = (h + 1) / 2;
+    const std::size_t ch = static_cast<std::size_t>(channels);
+    std::vector<std::uint8_t> out(
+        static_cast<std::size_t>(ow) * static_cast<std::size_t>(oh) * ch, 0);
+    for (int y = 0; y < oh; ++y) {
+        for (int x = 0; x < ow; ++x) {
+            const std::uint8_t* px[4] = {nullptr, nullptr, nullptr, nullptr};
+            std::size_t n = 0;
+            for (int dy = 0; dy < 2; ++dy) {
+                for (int dx = 0; dx < 2; ++dx) {
+                    const int yy = 2 * y + dy;
+                    const int xx = 2 * x + dx;
+                    if (yy < h && xx < w) {
+                        px[n++] = src + (static_cast<std::size_t>(yy) * static_cast<std::size_t>(w) +
+                                         static_cast<std::size_t>(xx)) *
+                                            ch;
+                    }
+                }
+            }
+            std::uint8_t* dst = out.data() + (static_cast<std::size_t>(y) *
+                                                  static_cast<std::size_t>(ow) +
+                                              static_cast<std::size_t>(x)) *
+                                                 ch;
+            std::uint32_t alpha_sum = 0;
+            if (channels == 4) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    alpha_sum += static_cast<std::uint32_t>(px[i][3]);
+                }
+            }
+            const auto count = static_cast<std::uint32_t>(n);
+            for (std::size_t c = 0; c < ch; ++c) {
+                std::uint32_t sum = 0;
+                if (channels == 4 && c < 3 && alpha_sum > 0) {
+                    for (std::size_t i = 0; i < n; ++i) {
+                        sum += static_cast<std::uint32_t>(px[i][c]) *
+                               static_cast<std::uint32_t>(px[i][3]);
+                    }
+                    dst[c] = static_cast<std::uint8_t>((sum + alpha_sum / 2U) / alpha_sum);
+                } else {
+                    for (std::size_t i = 0; i < n; ++i) {
+                        sum += static_cast<std::uint32_t>(px[i][c]);
+                    }
+                    dst[c] = static_cast<std::uint8_t>((sum + count / 2U) / count);
+                }
+            }
+        }
+    }
+    return out;
+}
+
+template <typename T>
+T pad_value(const std::optional<double>& nodata) {
+    return nodata.has_value() ? static_cast<T>(*nodata) : T{0};
+}
+
+/// Writes every tile of one level, padding the partial edge tiles.
+template <typename T>
+void write_level_tiles(TIFF* tif, const T* data, int width, int height, int channels, int ts,
+                       T pad, const std::string& path) {
+    const std::size_t ch = static_cast<std::size_t>(channels);
+    const std::size_t tile_row = static_cast<std::size_t>(ts) * ch;
+    std::vector<T> tile(static_cast<std::size_t>(ts) * tile_row, pad);
+    for (int y = 0; y < height; y += ts) {
+        for (int x = 0; x < width; x += ts) {
+            const int copy_w = std::min(ts, width - x);
+            const int copy_h = std::min(ts, height - y);
+            std::fill(tile.begin(), tile.end(), pad);
+            for (int ty = 0; ty < copy_h; ++ty) {
+                const T* src = data + (static_cast<std::size_t>(y + ty) *
+                                           static_cast<std::size_t>(width) +
+                                       static_cast<std::size_t>(x)) *
+                                          ch;
+                std::copy(src, src + static_cast<std::size_t>(copy_w) * ch,
+                          tile.data() + static_cast<std::size_t>(ty) * tile_row);
+            }
+            if (TIFFWriteTile(tif, tile.data(), static_cast<std::uint32_t>(x),
+                              static_cast<std::uint32_t>(y), 0, 0) < 0) {
+                throw ProjectIOError("GeoTIFF: failed to write a tile for '" + path + "'");
+            }
+        }
+    }
+}
+
+/// Removes the scratch file however the writer exits.
+struct ScratchGuard {
+    std::string path;
+    ScratchGuard() = default;
+    explicit ScratchGuard(std::string p) : path(std::move(p)) {}
+    ScratchGuard(const ScratchGuard&) = delete;
+    ScratchGuard& operator=(const ScratchGuard&) = delete;
+    ~ScratchGuard() {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+};
+
+template <typename T>
+void write_cog(const std::string& path, const T* base, const RasterGrid& grid, int channels,
+               const GeoTiffOptions& options, std::uint16_t codec) {
+    constexpr bool kIsFloat = std::is_same<T, float>::value;
+    constexpr int kBits = static_cast<int>(sizeof(T) * 8U);
+    constexpr std::uint16_t kSampleFormat = kIsFloat ? SAMPLEFORMAT_IEEEFP : SAMPLEFORMAT_UINT;
+    if (!options.tiled) {
+        throw ValueError("GeoTIFF: the Cloud-Optimized layout needs a tiled GeoTIFF");
+    }
+    const int ts = options.tile_size;
+    constexpr int kMaxLevels = 30;
+    if (options.overview_levels > kMaxLevels) {
+        throw ValueError("GeoTIFF: too many overview levels requested");
+    }
+    int overviews = options.overview_levels;
+    if (overviews < 0) {
+        overviews = 0;
+        int edge = std::max(grid.width, grid.height);
+        while (edge > ts && overviews < kMaxLevels) {
+            edge = (edge + 1) / 2;
+            ++overviews;
+        }
+    }
+
+    std::vector<CogPlane<T>> planes(static_cast<std::size_t>(overviews) + 1U);
+    planes[0].width = grid.width;
+    planes[0].height = grid.height;
+    planes[0].data = base;
+    for (std::size_t k = 1; k < planes.size(); ++k) {
+        const CogPlane<T>& prev = planes[k - 1];
+        if (prev.width <= 1 && prev.height <= 1) {
+            throw ValueError("GeoTIFF: the raster is too small for that many overview levels");
+        }
+        planes[k].width = (prev.width + 1) / 2;
+        planes[k].height = (prev.height + 1) / 2;
+        planes[k].owned = halve_level(prev.data, prev.width, prev.height, channels, options.nodata);
+        planes[k].data = planes[k].owned.data();
+    }
+
+    std::uint64_t raw_total = 0;
+    for (const CogPlane<T>& plane : planes) {
+        raw_total += static_cast<std::uint64_t>(plane.width) *
+                     static_cast<std::uint64_t>(plane.height) *
+                     static_cast<std::uint64_t>(channels) * sizeof(T);
+    }
+
+    // Pass 1: libtiff compresses every level into a scratch file.
+    const ScratchGuard scratch(path + ".cogpart");
+    {
+        TiffOpener opener;
+        TiffCloser close;
+        const bool big_scratch = options.bigtiff || raw_total > (std::uint64_t{7} << 29);
+        close.tif = opener.open(scratch.path, big_scratch ? "w8" : "w");
+        TIFF* tif = close.tif;
+        const T pad = pad_value<T>(options.nodata);
+        const std::uint16_t predictor = predictor_for(codec, kIsFloat);
+        for (const CogPlane<T>& plane : planes) {
+            apply_common_tags(tif, plane.width, plane.height, options, channels, kBits, codec);
+            TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, static_cast<int>(kSampleFormat));
+            TIFFSetField(tif, TIFFTAG_PHOTOMETRIC,
+                         channels == 1 || kIsFloat ? PHOTOMETRIC_MINISBLACK : PHOTOMETRIC_RGB);
+            if (!kIsFloat && channels == 4) {
+                const std::uint16_t extra = EXTRASAMPLE_UNASSALPHA;
+                TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra);
+            }
+            apply_codec_tags(tif, codec, options, channels);
+            if (predictor != PREDICTOR_NONE) {
+                TIFFSetField(tif, TIFFTAG_PREDICTOR, static_cast<int>(predictor));
+            }
+            write_level_tiles<T>(tif, plane.data, plane.width, plane.height, channels, ts, pad,
+                                 path);
+            if (TIFFWriteDirectory(tif) != 1) {
+                throw ProjectIOError("GeoTIFF: failed to write a directory for '" + path + "'");
+            }
+        }
+    }
+
+    // Pass 2: read the compressed strile sizes and per-level codec tags back.
+    TiffOpener reader;
+    TiffCloser reader_close;
+    reader_close.tif = reader.open(scratch.path, "r");
+    TIFF* scratch_tif = reader_close.tif;
+    if (TIFFIsBigEndian(scratch_tif) != 0) {
+        throw ProjectIOError("GeoTIFF: the Cloud-Optimized writer needs a little-endian host");
+    }
+    const GeoKeyEncoding geo = build_geo_keys(options);
+    std::vector<CogLevel> levels(planes.size());
+    const auto samples = static_cast<std::uint16_t>(channels);
+    for (std::size_t k = 0; k < planes.size(); ++k) {
+        if (TIFFSetDirectory(scratch_tif, static_cast<tdir_t>(k)) != 1) {
+            throw ProjectIOError("GeoTIFF: cannot revisit a scratch directory");
+        }
+        CogLevel& level = levels[k];
+        level.width = planes[k].width;
+        level.height = planes[k].height;
+        const std::uint32_t n_tiles = TIFFNumberOfTiles(scratch_tif);
+        std::uint64_t* counts = nullptr;
+        if (TIFFGetField(scratch_tif, TIFFTAG_TILEBYTECOUNTS, &counts) == 0 || counts == nullptr) {
+            throw ProjectIOError("GeoTIFF: scratch file has no tile byte counts");
+        }
+        level.byte_counts.assign(counts, counts + n_tiles);
+
+        std::uint16_t photometric = PHOTOMETRIC_MINISBLACK;
+        TIFFGetFieldDefaulted(scratch_tif, TIFFTAG_PHOTOMETRIC, &photometric);
+        std::uint16_t predictor = PREDICTOR_NONE;
+        TIFFGetFieldDefaulted(scratch_tif, TIFFTAG_PREDICTOR, &predictor);
+
+        std::vector<IfdEntry>& entries = level.entries;
+        if (k > 0) {
+            entries.push_back(long_entry(TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE));
+        }
+        entries.push_back(long_entry(TIFFTAG_IMAGEWIDTH, static_cast<std::uint32_t>(level.width)));
+        entries.push_back(
+            long_entry(TIFFTAG_IMAGELENGTH, static_cast<std::uint32_t>(level.height)));
+        entries.push_back(shorts_entry(
+            TIFFTAG_BITSPERSAMPLE,
+            std::vector<std::uint16_t>(samples, static_cast<std::uint16_t>(kBits))));
+        entries.push_back(shorts_entry(TIFFTAG_COMPRESSION, std::vector<std::uint16_t>{codec}));
+        entries.push_back(
+            shorts_entry(TIFFTAG_PHOTOMETRIC, std::vector<std::uint16_t>{photometric}));
+        entries.push_back(shorts_entry(
+            TIFFTAG_ORIENTATION, std::vector<std::uint16_t>{static_cast<std::uint16_t>(ORIENTATION_TOPLEFT)}));
+        entries.push_back(
+            shorts_entry(TIFFTAG_SAMPLESPERPIXEL, std::vector<std::uint16_t>{samples}));
+        entries.push_back(shorts_entry(
+            TIFFTAG_PLANARCONFIG, std::vector<std::uint16_t>{static_cast<std::uint16_t>(PLANARCONFIG_CONTIG)}));
+        if (predictor != PREDICTOR_NONE) {
+            entries.push_back(
+                shorts_entry(TIFFTAG_PREDICTOR, std::vector<std::uint16_t>{predictor}));
+        }
+        entries.push_back(long_entry(TIFFTAG_TILEWIDTH, static_cast<std::uint32_t>(ts)));
+        entries.push_back(long_entry(TIFFTAG_TILELENGTH, static_cast<std::uint32_t>(ts)));
+        if (!kIsFloat && channels == 4) {
+            entries.push_back(shorts_entry(
+                TIFFTAG_EXTRASAMPLES,
+                std::vector<std::uint16_t>{static_cast<std::uint16_t>(EXTRASAMPLE_UNASSALPHA)}));
+        }
+        entries.push_back(shorts_entry(TIFFTAG_SAMPLEFORMAT,
+                                       std::vector<std::uint16_t>(samples, kSampleFormat)));
+        std::uint32_t tables_len = 0;
+        const void* tables = nullptr;
+        if (codec == COMPRESSION_JPEG &&
+            TIFFGetField(scratch_tif, TIFFTAG_JPEGTABLES, &tables_len, &tables) != 0 &&
+            tables != nullptr && tables_len > 0) {
+            entries.push_back(raw_entry(TIFFTAG_JPEGTABLES, kTypeUndefined,
+                                        static_cast<const std::uint8_t*>(tables), tables_len));
+        }
+        if (codec == COMPRESSION_JPEG && channels == 3) {
+            std::uint16_t sub_h = 2;
+            std::uint16_t sub_v = 2;
+            TIFFGetFieldDefaulted(scratch_tif, TIFFTAG_YCBCRSUBSAMPLING, &sub_h, &sub_v);
+            entries.push_back(
+                shorts_entry(TIFFTAG_YCBCRSUBSAMPLING, std::vector<std::uint16_t>{sub_h, sub_v}));
+        }
+        if (k == 0) {
+            entries.push_back(doubles_entry(kTagModelPixelScale,
+                                            {grid.pixel_size_x, grid.pixel_size_y, 0.0}));
+            entries.push_back(doubles_entry(
+                kTagModelTiepoint, {0.0, 0.0, 0.0, grid.origin_x, grid.origin_y, 0.0}));
+            entries.push_back(shorts_entry(kTagGeoKeyDirectory, geo.keys));
+            if (!geo.ascii.empty()) {
+                entries.push_back(ascii_entry(kTagGeoAsciiParams, geo.ascii));
+            }
+            if (options.nodata.has_value()) {
+                char buffer[64];
+                std::snprintf(buffer, sizeof(buffer), "%.17g", *options.nodata);
+                entries.push_back(ascii_entry(kTagGdalNodata, buffer));
+            }
+        }
+    }
+
+    // Layout: classic unless forced or the payload overflows 32-bit offsets.
+    CogLayout layout = compute_layout(levels, options.bigtiff);
+    if (!layout.big && layout.total > std::uint64_t{0xFFFFFFFFU}) {
+        layout = compute_layout(levels, true);
+    }
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw ProjectIOError("GeoTIFF: cannot open '" + path + "' for writing");
+    }
+    const std::vector<std::uint8_t> head = serialize_head(levels, layout);
+    out.write(reinterpret_cast<const char*>(head.data()),
+              static_cast<std::streamsize>(head.size()));
+
+    // Data: overviews smallest first, the full-resolution tiles last.
+    std::vector<std::uint8_t> buffer;
+    for (std::size_t k = levels.size(); k-- > 0;) {
+        if (TIFFSetDirectory(scratch_tif, static_cast<tdir_t>(k)) != 1) {
+            throw ProjectIOError("GeoTIFF: cannot revisit a scratch directory");
+        }
+        for (std::size_t t = 0; t < levels[k].byte_counts.size(); ++t) {
+            const auto size = static_cast<tmsize_t>(levels[k].byte_counts[t]);
+            buffer.resize(static_cast<std::size_t>(size));
+            if (TIFFReadRawTile(scratch_tif, static_cast<std::uint32_t>(t), buffer.data(), size) !=
+                size) {
+                throw ProjectIOError("GeoTIFF: failed to read back a compressed tile");
+            }
+            out.write(reinterpret_cast<const char*>(buffer.data()),
+                      static_cast<std::streamsize>(buffer.size()));
+        }
+    }
+    out.flush();
+    if (!out) {
+        throw ProjectIOError("GeoTIFF: failed to write '" + path + "'");
+    }
+}
+
 }  // namespace
+
+GeoTiffCompression parse_geotiff_compression(const std::string& name) {
+    std::string lower;
+    for (const char c : name) {
+        lower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
+    }
+    if (lower.empty() || lower == "default") {
+        return GeoTiffCompression::Default;
+    }
+    if (lower == "none") {
+        return GeoTiffCompression::None;
+    }
+    if (lower == "deflate") {
+        return GeoTiffCompression::Deflate;
+    }
+    if (lower == "lzw") {
+        return GeoTiffCompression::Lzw;
+    }
+    if (lower == "jpeg") {
+        return GeoTiffCompression::Jpeg;
+    }
+    throw ValueError("GeoTIFF: unknown compression '" + name +
+                     "' (use none, deflate, lzw or jpeg)");
+}
 
 void write_geotiff(const std::string& path, const GeoRaster<float>& raster,
                    const GeoTiffOptions& options) {
@@ -331,16 +1023,22 @@ void write_geotiff(const std::string& path, const GeoRaster<float>& raster,
         throw ValueError("GeoTIFF: tile_size must be a positive multiple of 16");
     }
 
+    const std::uint16_t codec = resolve_codec(options, true, 1);
+    if (uses_cog_layout(options)) {
+        write_cog(path, raster.data.data(), raster.grid, 1, options, codec);
+        return;
+    }
+
     TiffOpener opener;
     const std::uint64_t raw_bytes = static_cast<std::uint64_t>(raster.data.size()) * sizeof(float);
     TiffCloser close;
-    close.tif = open_for_write(path, raw_bytes, opener);
+    close.tif = open_for_write(path, raw_bytes, opener, options.bigtiff);
     TIFF* tif = close.tif;
 
-    apply_common_tags(tif, raster.grid.width, raster.grid.height, options, 1, 32);
+    apply_common_tags(tif, raster.grid.width, raster.grid.height, options, 1, 32, codec);
     TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_IEEEFP);
     TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
-    if (options.deflate) {
+    if (predictor_for(codec, true) != PREDICTOR_NONE) {
         // Predictor 3 (floating-point horizontal differencing) needs the
         // samples to be written as raw IEEE bytes, which the default byte
         // order gives us.
@@ -409,12 +1107,20 @@ void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raste
         throw ValueError("GeoTIFF: tile_size must be a positive multiple of 16");
     }
 
+    const std::uint16_t codec = resolve_codec(options, false, raster.channels);
+    if (uses_cog_layout(options)) {
+        write_cog(path, raster.data.data(), raster.grid, raster.channels, options, codec);
+        return;
+    }
+
     TiffOpener opener;
     TiffCloser close;
-    close.tif = open_for_write(path, static_cast<std::uint64_t>(raster.data.size()), opener);
+    close.tif = open_for_write(path, static_cast<std::uint64_t>(raster.data.size()), opener,
+                               options.bigtiff);
     TIFF* tif = close.tif;
 
-    apply_common_tags(tif, raster.grid.width, raster.grid.height, options, raster.channels, 8);
+    apply_common_tags(tif, raster.grid.width, raster.grid.height, options, raster.channels, 8,
+                      codec);
     TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_UINT);
     TIFFSetField(tif, TIFFTAG_PHOTOMETRIC,
                  raster.channels == 1 ? PHOTOMETRIC_MINISBLACK : PHOTOMETRIC_RGB);
@@ -422,7 +1128,8 @@ void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raste
         const std::uint16_t extra = EXTRASAMPLE_UNASSALPHA;
         TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra);
     }
-    if (options.deflate) {
+    apply_codec_tags(tif, codec, options, raster.channels);
+    if (predictor_for(codec, false) != PREDICTOR_NONE) {
         TIFFSetField(tif, TIFFTAG_PREDICTOR, PREDICTOR_HORIZONTAL);
     }
     write_geo_tags(tif, raster.grid, options);
@@ -518,6 +1225,14 @@ ReadLayout read_layout(TIFF* tif, const std::string& path) {
 
     if (planar != PLANARCONFIG_CONTIG) {
         throw ProjectIOError("'" + path + "': only planar-contiguous TIFF is supported");
+    }
+    {
+        // JPEG-in-TIFF stores YCbCr; ask libtiff to hand back RGB.
+        std::uint16_t codec = COMPRESSION_NONE;
+        TIFFGetFieldDefaulted(tif, TIFFTAG_COMPRESSION, &codec);
+        if (codec == COMPRESSION_JPEG && samples == 3) {
+            TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
+        }
     }
     if (bits != 8 && bits != 32) {
         throw ProjectIOError("'" + path + "': only 8- and 32-bit samples are supported (got " +
@@ -619,6 +1334,7 @@ struct GeoKeys {
     std::uint16_t model_type = kModelUserDefined;
     int epsg = 0;
     std::optional<std::string> citation;  // CRS name or, for a custom CRS, WKT
+    int vertical_epsg = 0;
 };
 
 /// The `count` characters at `offset` of a GeoAsciiParams string, minus the
@@ -683,6 +1399,11 @@ GeoKeys read_geo_keys(TIFF* tif) {
             case kKeyProjectedCstType:
                 if (location == 0 && n >= 1) {
                     projected_type = value;
+                }
+                break;
+            case kKeyVerticalCsType:
+                if (location == 0 && n >= 1 && value != kModelUserDefined) {
+                    out.vertical_epsg = static_cast<int>(value);
                 }
                 break;
             case kKeyGeogCitation: {
@@ -857,6 +1578,7 @@ GeoTiffInfo read_geotiff_info(const std::string& path) {
     info.is_float = layout.is_float;
     ReadCrsInfo crs_info = read_crs(tif);
     info.epsg = crs_info.epsg;
+    info.vertical_epsg = read_geo_keys(tif).vertical_epsg;
     info.crs = std::move(crs_info.crs);
     info.tiled = layout.tiled;
     info.nodata = read_nodata(tif);

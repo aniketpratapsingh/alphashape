@@ -13,6 +13,11 @@
 
 namespace alphashape {
 
+/// Pixel compression of a written GeoTIFF. `Default` keeps the historical
+/// behaviour (Deflate when GeoTiffOptions::deflate is set, none otherwise); any
+/// other value overrides `deflate`.
+enum class GeoTiffCompression { Default, None, Deflate, Lzw, Jpeg };
+
 /// How a GeoRaster is laid out in the GeoTIFF container. `epsg` selects the
 /// GeoKey model: 0 = unknown/local (user-defined model type), 4326/4xxx =
 /// geographic (x = lon deg, y = lat deg), any other non-zero code = projected.
@@ -32,7 +37,35 @@ struct GeoTiffOptions {
     int tile_size = 256;  // multiple of 16
     bool deflate = true;  // ADOBE_DEFLATE + predictor (2 for u8, 3 for float)
     std::optional<double> nodata;  // GDAL_NODATA (42113), ASCII
+
+    // --- Extended layout options. Every default reproduces the historical
+    // writer's bytes exactly. ---
+
+    /// Pixel codec. Lzw/Deflate use a predictor (2 for u8, 3 for float). Jpeg
+    /// is only valid for 8-bit raster with 1 or 3 channels and requires a
+    /// tiled or stripped layout of 16-aligned blocks (tile_size already is).
+    GeoTiffCompression compression = GeoTiffCompression::Default;
+    int jpeg_quality = 90;  // 1..100, Jpeg only
+    /// Write the Cloud-Optimized GeoTIFF layout: every IFD (full resolution
+    /// first, then the overviews) precedes all pixel data; overview tiles come
+    /// first (smallest level first) and the full-resolution tiles last. Needs
+    /// a tiled layout. Any non-zero `overview_levels` implies this layout.
+    bool cog = false;
+    /// Reduced-resolution levels written inside the file (each half the size of
+    /// the previous, 2x2 mean). 0 = none, N > 0 = exactly N, < 0 = as many as
+    /// it takes for the smallest level to fit in one tile.
+    int overview_levels = 0;
+    /// Force a BigTIFF container (it is also chosen automatically when the
+    /// payload would not fit a classic 4 GB TIFF).
+    bool bigtiff = false;
+    /// EPSG code of the vertical CRS, written as VerticalCSTypeGeoKey (4096).
+    /// 0 = none.
+    int vertical_epsg = 0;
 };
+
+/// Parses a compression name ("", "default", "none", "deflate", "lzw", "jpeg";
+/// case-insensitive). Throws ValueError on anything else.
+GeoTiffCompression parse_geotiff_compression(const std::string& name);
 
 /// Writes a single-band float32 GeoTIFF (DEM / elevation raster).
 void write_geotiff(const std::string& path, const GeoRaster<float>& raster,
@@ -58,6 +91,8 @@ struct GeoTiffInfo {
     std::optional<crs::CoordinateSystem> crs;
     bool tiled = false;
     std::optional<double> nodata;
+    /// VerticalCSTypeGeoKey (4096), 0 when absent or user-defined.
+    int vertical_epsg = 0;
 };
 
 /// Reads the header/GeoTIFF tags of `path`. Throws ProjectIOError if the file

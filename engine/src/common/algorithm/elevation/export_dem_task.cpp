@@ -34,6 +34,22 @@ void ExportDemTask::declare_params(Params& params) const {
     params.declare({"tiled", ParamType::Bool, true, "Write a tiled GeoTIFF."});
     params.declare({"tile_size", ParamType::Int, std::int64_t{256},
                     "Tile edge in pixels (a multiple of 16) when tiled."});
+    params.declare({"compression", ParamType::String, std::string{},
+                    "Pixel compression: none, deflate, lzw or jpeg (jpeg: 8-bit grey/RGB "
+                    "only). Empty keeps the historical Deflate."});
+    params.declare({"jpeg_quality", ParamType::Int, std::int64_t{90},
+                    "JPEG quality 1..100 when compression is jpeg."});
+    params.declare({"cog", ParamType::Bool, false,
+                    "Write the Cloud-Optimized GeoTIFF layout (needs tiled)."});
+    params.declare({"overview_levels", ParamType::Int, std::int64_t{0},
+                    "Internal overview levels (each half the previous). 0 = none, "
+                    "N = N levels, -1 = until the smallest fits one tile. Non-zero "
+                    "implies the Cloud-Optimized layout."});
+    params.declare({"bigtiff", ParamType::Bool, false,
+                    "Force a BigTIFF container (automatic above 4 GB)."});
+    params.declare({"vertical_epsg", ParamType::Int, std::int64_t{0},
+                    "EPSG code of the vertical CRS, written as VerticalCSTypeGeoKey. "
+                    "0 writes none."});
     params.declare({"world_file", ParamType::Bool, false,
                     "Also write an ESRI world file next to the GeoTIFF."});
     params.declare({"asset_id", ParamType::Int, std::int64_t{-1},
@@ -105,6 +121,12 @@ void ExportDemTask::apply(Document& document, Params& params, const Progress& pr
     options.tiled = params.get_bool("tiled");
     options.tile_size = static_cast<int>(params.get_int("tile_size"));
     options.deflate = true;
+    options.compression = parse_geotiff_compression(params.get_string("compression"));
+    options.jpeg_quality = static_cast<int>(params.get_int("jpeg_quality"));
+    options.cog = params.get_bool("cog");
+    options.overview_levels = static_cast<int>(params.get_int("overview_levels"));
+    options.bigtiff = params.get_bool("bigtiff");
+    options.vertical_epsg = static_cast<int>(params.get_int("vertical_epsg"));
     options.nodata = params.get_float("nodata");
     const bool world_file = params.get_bool("world_file");
     // The export CRS request (WP-12.9): an unset request writes the raster as
