@@ -30,6 +30,12 @@ add_library(alphashape_model STATIC
     mesh/render.cpp
     raster/geotiff.cpp
     raster/reproject.cpp
+    raster/writers/tile_pyramid.cpp
+    raster/writers/geopackage.cpp
+    raster/writers/mbtiles.cpp
+    raster/writers/xyz.cpp
+    raster/writers/kmz.cpp
+    raster/writers/grid_text.cpp
 )
 
 target_include_directories(alphashape_model PUBLIC ${ALPHASHAPE_INCLUDE_DIR})
@@ -42,6 +48,21 @@ target_link_libraries(alphashape_model
     PRIVATE
         alphashape_warnings
         TIFF::TIFF)
+
+# GeoPackage and MBTiles are SQLite containers. SQLite is optional (the job
+# database falls back without it): a build that did not find it keeps the
+# writers' signatures and they throw a clear error.
+if(SQLite3_FOUND)
+    if(TARGET SQLite3::SQLite3)
+        set(_alphashape_model_sqlite SQLite3::SQLite3)
+    elseif(TARGET SQLite::SQLite3)
+        set(_alphashape_model_sqlite SQLite::SQLite3)
+    endif()
+endif()
+if(DEFINED _alphashape_model_sqlite)
+    target_compile_definitions(alphashape_model PRIVATE ALPHASHAPE_USE_SQLITE3=1)
+    target_link_libraries(alphashape_model PRIVATE ${_alphashape_model_sqlite})
+endif()
 
 add_subdirectory(crs)
 

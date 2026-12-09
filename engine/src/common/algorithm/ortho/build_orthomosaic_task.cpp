@@ -9,6 +9,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <sstream>
@@ -424,6 +425,14 @@ struct ResolvedOptions {
     std::string seamlines_layer;
     std::int32_t seamlines_base = -1;
     int seamlines_edit_radius = 16;
+    /// Update mode (only meaningful with `seamlines_base`): camera ids that
+    /// changed since the base was built (re-aligned, newly enabled). A block a
+    /// changed camera reaches, or whose base labels name a changed or no longer
+    /// usable camera, is re-solved instead of copied from the base.
+    std::vector<std::int32_t> update_cameras;
+    /// The constraints of `seamlines_layer` only mark WHERE the seams may move
+    /// (the edit zone); they are not enforced. Used to undo an edit.
+    bool seamlines_release = false;
     /// Pull seams onto DEM discontinuities (roof borders, walls).
     bool seam_roof_edges = false;
     /// Straighten building tops in the working DEM copy before rectifying.
@@ -541,6 +550,26 @@ ResolvedOptions resolve_options(const Params& params) {
         throw ValueError("BuildOrthomosaic: seamlines_edit_radius must be 0..4096 cells");
     }
     options.seamlines_edit_radius = static_cast<int>(edit_radius);
+    for (const std::string& text : params.get_string_list("update_cameras")) {
+        std::size_t used = 0;
+        long long value = -1;
+        try {
+            value = std::stoll(text, &used);
+        } catch (const std::exception&) {
+            used = 0;
+        }
+        if (used == 0 || used != text.size() || value < 0 ||
+            value > std::numeric_limits<std::int32_t>::max()) {
+            throw ValueError("BuildOrthomosaic: update_cameras entry \"" + text +
+                             "\" is not a camera id");
+        }
+        options.update_cameras.push_back(static_cast<std::int32_t>(value));
+    }
+    options.seamlines_release = params.get_bool("seamlines_release");
+    if (!options.update_cameras.empty() && options.seamlines_base < 0) {
+        throw ValueError("BuildOrthomosaic: update_cameras needs seamlines_base (the "
+                         "orthomosaic being updated)");
+    }
     options.seam_roof_edges = params.get_bool("seam_roof_edges");
     options.roof_edge_interpolation = params.get_bool("roof_edge_interpolation");
     options.roof_gradient_threshold = params.get_float("roof_gradient_threshold");
@@ -2506,6 +2535,23 @@ double median_ground_sample_distance(const std::vector<FootprintCamera>& cameras
 
 }  // namespace ortho
 
+namespace {
+std::mutex g_block_stats_mutex;
+OrthoBlockRunStats g_block_stats;
+}  // namespace
+
+void record_block_run_stats(std::size_t total, std::size_t reused) {
+    const std::lock_guard<std::mutex> lock(g_block_stats_mutex);
+    g_block_stats.blocks_total = total;
+    g_block_stats.blocks_reused = reused;
+    g_block_stats.blocks_processed = total >= reused ? total - reused : 0;
+}
+
+OrthoBlockRunStats last_orthomosaic_block_stats() {
+    const std::lock_guard<std::mutex> lock(g_block_stats_mutex);
+    return g_block_stats;
+}
+
 void BuildOrthomosaicTask::declare_params(Params& params) const {
     // Names follow Metashape's public buildOrthomosaic() Python API;
     // the accepted values, defaults and the true-ortho implementation are ours.
@@ -2633,6 +2679,15 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
     seamlines_radius.minimum = std::int64_t{0};
     seamlines_radius.maximum = std::int64_t{4096};
     params.declare(seamlines_radius);
+    params.declare({"update_cameras", ParamType::StringList, std::vector<std::string>{},
+                    "With seamlines_base: ids of cameras that changed since the base was "
+                    "built. Blocks those cameras reach are re-rectified and re-blended "
+                    "(the seams there are free to move); the rest is copied. Blocks whose "
+                    "base labels name a camera that is no longer enabled are re-solved "
+                    "regardless. Used by UpdateOrthomosaic."});
+    params.declare({"seamlines_release", ParamType::Bool, false,
+                    "With seamlines_layer: the layer's shapes only mark where the seams may "
+                    "move; they are not enforced. Used by ResetOrthomosaic."});
     params.declare({"seam_roof_edges", ParamType::Bool, false,
                     "Pull seams onto DEM discontinuities (building walls and roof borders; "
                     "see roof_gradient_threshold) with a full-resolution seam pass. Off by "
@@ -3572,6 +3627,57 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             return zone.x0 < x1 && x0 < zone.x1 && zone.y0 < y1 && y0 < zone.y1;
         });
     };
+    // Update mode: which blocks a camera change makes stale. A block is stale
+    // when its base labels name a camera that is no longer usable (disabled,
+    // removed, lost its pose or image) or one the caller reports as changed, or
+    // when a changed camera's footprint reaches its window.
+    std::vector<std::int32_t> usable_camera_ids;
+    for (const CameraEntry& entry : cameras) {
+        usable_camera_ids.push_back(entry.camera_id);
+    }
+    std::sort(usable_camera_ids.begin(), usable_camera_ids.end());
+    std::vector<std::int32_t> changed_camera_ids = options.update_cameras;
+    std::sort(changed_camera_ids.begin(), changed_camera_ids.end());
+    const auto block_camera_dirty = [&](int bx0, int by0, int bx1, int by1,
+                                        const RasterGrid& window, int wx0, int wy0) {
+        if (!edit_base) {
+            return false;
+        }
+        std::vector<std::int32_t> base_row_labels(static_cast<std::size_t>(bx1 - bx0));
+        for (int scan_row = by0; scan_row < by1; ++scan_row) {
+            edit_base->labels.read_row(scan_row, bx0, bx1 - bx0, base_row_labels.data());
+            for (const std::int32_t base_label : base_row_labels) {
+                if (base_label < 0) {
+                    continue;
+                }
+                if (!std::binary_search(usable_camera_ids.begin(), usable_camera_ids.end(),
+                                        base_label) ||
+                    std::binary_search(changed_camera_ids.begin(), changed_camera_ids.end(),
+                                       base_label)) {
+                    return true;
+                }
+            }
+        }
+        if (changed_camera_ids.empty()) {
+            return false;
+        }
+        if (block_lattice.has_value()) {
+            block_lattice->col_offset = wx0;
+            block_lattice->row_offset = wy0;
+        }
+        const auto probe_map =
+            make_plane_to_local(frame, window, surface, surface_nodata, fallback_height,
+                                block_lattice.has_value() ? &*block_lattice : nullptr);
+        const Eigen::Vector2d probe_metres =
+            frame.metres_per_plane_unit(window.pixel_center(0, window.height / 2).y());
+        for (const std::size_t reach_slot : cameras_reaching(window, probe_map, probe_metres)) {
+            if (std::binary_search(changed_camera_ids.begin(), changed_camera_ids.end(),
+                                   cameras[reach_slot].camera_id)) {
+                return true;
+            }
+        }
+        return false;
+    };
     std::size_t edit_reused_blocks = 0;
     std::size_t edit_forced_cells = 0;
     std::size_t edit_unmet_cells = 0;
@@ -3652,8 +3758,11 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // A local seam edit re-blends only the blocks a constraint can reach:
         // every other block is copied from the orthomosaic being edited. (A
         // single-piece run is one block, which is always processed.)
-        if (edit_base && plan.block_cells > 0 &&
-            !edit_zone_touches(wx0, wy0, wx0 + window.width, wy0 + window.height)) {
+        const bool zone_hit =
+            edit_zone_touches(wx0, wy0, wx0 + window.width, wy0 + window.height);
+        const bool camera_dirty =
+            edit_base && block_camera_dirty(bx0, by0, bx1, by1, window, wx0, wy0);
+        if (edit_base && plan.block_cells > 0 && !zone_hit && !camera_dirty) {
             ensure_result_storage();
             std::vector<std::int32_t> copied(static_cast<std::size_t>(bx1 - bx0));
             for (int row = by0; row < by1; ++row) {
@@ -3918,10 +4027,12 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             static_cast<std::size_t>(ew) +
                         static_cast<std::size_t>(col + edit_radius);
                     if (edit_pinned[e] != 0) {
-                        seed[wc] = edit_labels[e];
-                        frozen[wc] = 1;
-                        edit_cell[wc] = 1;
-                    } else if (edit_base && zone[e] == 0 && frozen[wc] == 0) {
+                        if (!options.seamlines_release) {
+                            seed[wc] = edit_labels[e];
+                            frozen[wc] = 1;
+                            edit_cell[wc] = 1;
+                        }
+                    } else if (edit_base && !camera_dirty && zone[e] == 0 && frozen[wc] == 0) {
                         seed[wc] = base_row[static_cast<std::size_t>(col)];
                         frozen[wc] = 1;
                     }
@@ -4564,6 +4675,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << " deviant camera-cell(s) and removed "
                             << ghost_speckles_removed << " speckle component(s)";
     }
+    record_block_run_stats(static_cast<std::size_t>(total_blocks), edit_reused_blocks);
     if (!options.seamlines_layer.empty() && Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildOrthomosaic: seam constraints from layer \""
                             << options.seamlines_layer << "\": " << edit_constraints.size()
