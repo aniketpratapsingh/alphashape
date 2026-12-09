@@ -174,6 +174,8 @@ add_library(alphashape_algorithms STATIC
     elevation/build_dem_task.cpp
     elevation/export_crs.cpp
     elevation/export_dem_task.cpp
+    elevation/contours.cpp
+    elevation/export_formats.cpp
     ortho/orthorectify.cpp
     ortho/photo_tile_store.cpp
     ortho/seamlines.cpp

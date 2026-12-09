@@ -124,6 +124,8 @@ add_executable(alphashape_tests
     test_build_texture.cpp
     test_geotiff.cpp
     test_geotiff_cog.cpp
+    test_tile_writers.cpp
+    test_contours.cpp
     test_interpolate.cpp
     test_tgv_denoise.cpp
     test_step_edges.cpp
@@ -226,6 +228,18 @@ endif()
 # headers TIFF is a PRIVATE dependency of alphashape_model must be reachable
 # from this suite as well.
 target_link_libraries(alphashape_tests PRIVATE TIFF::TIFF)
+
+# test_tile_writers.cpp reads the GeoPackage / MBTiles files back with SQLite
+# itself; without SQLite those cases skip (the writers then throw).
+if(SQLite3_FOUND)
+    if(TARGET SQLite3::SQLite3)
+        target_link_libraries(alphashape_tests PRIVATE SQLite3::SQLite3)
+        target_compile_definitions(alphashape_tests PRIVATE ALPHASHAPE_USE_SQLITE3=1)
+    elseif(TARGET SQLite::SQLite3)
+        target_link_libraries(alphashape_tests PRIVATE SQLite::SQLite3)
+        target_compile_definitions(alphashape_tests PRIVATE ALPHASHAPE_USE_SQLITE3=1)
+    endif()
+endif()
 
 target_link_libraries(alphashape_tests PRIVATE
     alphashape_algorithms
