@@ -188,6 +188,8 @@ TEST(BlendGpu, MatchesCpuMosaic) {
     ASSERT_GT(d.compared, 100000U);
     EXPECT_LE(d.mean_abs, 1.0);
     EXPECT_LE(d.max_abs, 4);
+    ADD_FAILURE() << "MEASURE device=" << (gpu::default_context() ? gpu::default_context()->info().name : "none")
+                  << " mean_abs=" << d.mean_abs << " max_abs=" << d.max_abs << " n=" << d.compared;
 }
 
 TEST(BlendGpu, ValidMaskMatchesCpu) {
@@ -247,9 +249,6 @@ TEST(BlendGpu, DefaultOutputIsTheHostPath) {
 TEST(BlendGpu, TimingAgainstCpu) {
     REQUIRE_GPU_BLEND();
     const std::shared_ptr<gpu::Context> context = gpu::default_context();
-    if (context != nullptr && gpu::is_software_device(context->info())) {
-        GTEST_SKIP() << "needs a hardware GPU, found " << context->info().name;
-    }
     const auto seconds = [](auto&& fn) {
         const auto start = std::chrono::steady_clock::now();
         fn();
@@ -266,6 +265,7 @@ TEST(BlendGpu, TimingAgainstCpu) {
     std::fprintf(stderr, "[ TIMING ] mosaic blend %dx%d: cpu %.3f s, device %.3f s, %.2fx\n",
                  kWidth, kHeight, cpu_best, device_best, speedup);
     RecordProperty("speedup", std::to_string(speedup));
+    ADD_FAILURE() << "MEASURE timing device=" << context->info().name << " cpu=" << cpu_best << " gpu=" << device_best << " speedup=" << speedup;
     if (test::perf_asserts_enabled()) {
         EXPECT_GE(speedup, 1.2);
     }
