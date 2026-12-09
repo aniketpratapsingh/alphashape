@@ -169,6 +169,7 @@ add_library(alphashape_algorithms STATIC
     elevation/tgv_denoise.cpp
     elevation/tgv_gpu.cpp
     elevation/step_edges.cpp
+    elevation/dem_sources.cpp
     elevation/surface_frame.cpp
     elevation/dem_builder.cpp
     elevation/build_dem_task.cpp
@@ -177,6 +178,9 @@ add_library(alphashape_algorithms STATIC
     ortho/orthorectify.cpp
     ortho/photo_tile_store.cpp
     ortho/seamlines.cpp
+    ortho/seam_shapes.cpp
+    ortho/seam_layer.cpp
+    ortho/roof_edges.cpp
     ortho/blend.cpp
     ortho/gain.cpp
     ortho/colour_model.cpp
@@ -184,6 +188,8 @@ add_library(alphashape_algorithms STATIC
     ortho/texture_fill.cpp
     ortho/build_orthomosaic_task.cpp
     ortho/export_orthomosaic_task.cpp
+    ortho/build_seamlines_task.cpp
+    ortho/ortho_update_tasks.cpp
     mask/guided_filter.cpp
     ml/lightgbm_loader.cpp
     ml/gbdt_trainer.cpp

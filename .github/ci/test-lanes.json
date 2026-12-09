@@ -38,6 +38,8 @@
     { "name": "height-field-perf", "tests": ["BuildModelHeightField.PerfLargeGrid"] },
     { "name": "graph-cuts-perf", "tests": ["GraphCuts.PerfTwoHundredThousandPoints"] },
     { "name": "block-model-perf", "tests": ["BlockModel.PerfFourBlocks"] },
-    { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] }
+    { "name": "ortho-ghosting", "tests": ["BuildOrthomosaic.GhostingAbsentIsByteIdenticalToExplicitFalse", "BuildOrthomosaic.GhostingFilterRemovesATransientObjectFromOnePhoto"] },
+    { "name": "ortho-seamlines", "tests": ["BuildOrthomosaic.SeamEditingAbsentIsByteIdentical", "BuildOrthomosaic.SeamPolygonAssignsItsInteriorToTheNamedCamera", "BuildOrthomosaic.LocalSeamEditKeepsTheLabelsFarFromTheEdit", "BuildSeamlines.ExportsTheSeamsAndAppliesEdits"] },
+    { "name": "ortho-update", "tests": ["UpdateOrthomosaic.NothingChangedCopiesEveryBlock", "UpdateOrthomosaic.SeamEditReusesTheLocalReblend", "UpdateOrthomosaic.DisabledCameraIsDroppedFromTheLabels", "UpdateOrthomosaic.ChangedCameraRegeneratesTheBlocksItSees", "UpdateOrthomosaic.RejectsMissingBaseAndLayer", "ResetOrthomosaic.DiscardsTheEditsAndRestoresAutomaticSeams", "ResetOrthomosaic.FullRebuildReproducesTheOriginalBuild", "UpdateOrthomosaic.UndoAndSaveReload"] }
   ]
 }

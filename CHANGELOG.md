@@ -8,6 +8,27 @@ All notable changes to alphashape are recorded here. The format follows
 
 ### Added
 
+- **GUI texture tools.** The viewport has a texture layer combo (Diffuse, Normal, Occlusion, Displacement, taken from the model's texture maps and composited into the displayed page on the CPU) and a UV overlay (chart outlines, texel-density heat map, fill ratio and overlap readout; View > Show UV Layout). Model > Assign Images... pins faces to a camera through the `AssignImage/<faces>` entries that `use_assigned_images` reads, as one undoable edit. Remove Lighting is not part of this change. Defaults and saved projects are unchanged.
+
+- **Python texture API.** `Chunk.texture_pages`, `texture_page_count`,
+  `texture_maps` (kind, pages, range) and `uv_stats()` expose the baked pages and
+  UV layout statistics, and `build_uv`, `build_texture`, `export_texture`,
+  `import_texture` and `resize_texture` (plus camelCase twins) run the texture
+  tasks. Purely additive; no default output changes.
+
+- **RemoveLighting task (texture delighting).** Fits a second-order spherical-harmonic
+  shading model to each diffuse page against mesh-derived world normals, divides it out,
+  mattes hard cast shadows with a Poisson solve over the shadow boundary, and blends the
+  result by `strength` (default 0.5; 0 leaves the pages byte-identical). Available as
+  `chunk.remove_lighting()` / `chunk.removeLighting()` and as Workflow > Remove Lighting.
+  New task only: no existing output changes.
+
+- **BuildTexture: per-image radiometry (opt-in) and CalibrateColors.** New `calibrate_colors` (default false) and `brightness_tolerance` parameters replace the gain-only levelling with a per-view, per-channel gain and offset found by a seeded RANSAC line fit over readings of the same surface points in overlapping views, then a global least-squares solve. The new `CalibrateColors` task stores each enabled camera's levels in the chunk meta as `CalibrateColors/gain/<camera_id>` ("gR gG gB oR oG oB"). `calibrate_colors` defaults to off and runs on the CPU path only (the GPU bake declines), so default texture output is unchanged and project files are unchanged unless the new task is run (older versions read them and ignore the extra meta entries).
+
+## [0.6.0]
+
+### Added
+
 - **BuildModel: block models and model groups.** `split_in_blocks` (with
   `blocks_width`, `blocks_height`, `block_size`, `block_overlap`) cuts the surface
   into a grid of per-block model assets, collected in a new model group, with grid

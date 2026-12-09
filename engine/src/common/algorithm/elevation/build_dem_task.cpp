@@ -7,6 +7,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/elevation/dem_builder.hpp"
+#include "common/algorithm/elevation/dem_sources.hpp"
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
@@ -100,6 +101,17 @@ DemOptions resolve_options(const Params& params) {
     options.step_min_length = params.get_float("step_min_length");
     if (!(options.step_min_length > 0.0) || !std::isfinite(options.step_min_length)) {
         throw ValueError("BuildDem: step_min_length must be a finite value > 0 (metres)");
+    }
+    options.classes = elevation::parse_class_names(params.get_string_list("classes"));
+    if (!options.classes.empty() && options.source != "point_cloud") {
+        throw ValueError("BuildDem: classes needs source_data \"point_cloud\" (got \"" +
+                         options.source + "\")");
+    }
+    options.region = elevation::parse_region(params.get_string("region"));
+    options.clip_to_boundary = params.get_bool("clip_to_boundary");
+    options.boundary_layer = params.get_string("boundary_layer");
+    if (options.clip_to_boundary && options.boundary_layer.empty()) {
+        throw ValueError("BuildDem: clip_to_boundary needs a non-empty boundary_layer");
     }
     return options;
 }
@@ -199,6 +211,20 @@ void BuildDemTask::declare_params(Params& params) const {
                     "Run the TGV smoothing on the GPU when one is usable (float32, so the "
                     "heights differ from the CPU's by float rounding noise; falls back to the "
                     "CPU on any device failure or an oversize grid). Off by default."});
+    params.declare({"classes", ParamType::StringList, std::vector<std::string>{},
+                    "point_cloud source: build the surface from points of these classes only "
+                    "(names such as \"Ground\", or class indices). Empty (default) uses every "
+                    "point. A cloud without class data counts every point as \"Created\". An "
+                    "unknown name is an error that lists the 18 valid ones."});
+    params.declare({"region", ParamType::String, std::string{},
+                    "Restrict the DEM to a rectangle \"cx,cy,sx,sy\" (centre and full size, in "
+                    "projection units). The grid shrinks to the rectangle and cells outside it "
+                    "are nodata. Empty (default) = no restriction."});
+    params.declare({"clip_to_boundary", ParamType::Bool, false,
+                    "Mask cells whose centre lies outside the polygons of `boundary_layer` "
+                    "(even-odd rule); the grid shrinks to the polygons' bounding box."});
+    params.declare({"boundary_layer", ParamType::String, std::string("boundary"),
+                    "Shape layer holding the boundary polygons used by clip_to_boundary."});
 
     params.declare({"label", ParamType::String, std::string{},
                     "Label for the new elevation asset. Empty selects \"Elevation <n>\", "

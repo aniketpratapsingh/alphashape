@@ -261,6 +261,52 @@ class TestOrthomosaicView(unittest.TestCase):
                 self.assertIn(label, camera_ids)
 
 
+class TestBuildSeamlines(unittest.TestCase):
+    """BuildSeamlines writes the orthomosaic's seams as polylines (layer
+    "seamlines"); a second run replaces them instead of piling up."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.doc, cls.chunk = built_document("disabled")
+
+    def seam_shapes(self):
+        return [shape for shape in self.chunk.shapes if shape["layer"] == "seamlines"]
+
+    def test_polylines_name_the_cameras_on_each_side(self):
+        self.chunk.buildSeamlines()
+        camera_ids = {camera.id for camera in self.chunk.cameras}
+        shapes = self.seam_shapes()
+        labels = {label for row in self.chunk.orthomosaic.labels() for label in row}
+        labels.discard(-1)
+        if len(labels) > 1:
+            self.assertGreater(len(shapes), 0)
+        for shape in shapes:
+            self.assertEqual(shape["type"], "polyline")
+            self.assertGreaterEqual(len(shape["vertices"]), 2)
+            attributes = shape["attributes"]
+            self.assertEqual(attributes["generated"], "BuildSeamlines")
+            self.assertIn(int(attributes["left_camera"]), camera_ids)
+            self.assertIn(int(attributes["right_camera"]), camera_ids)
+            self.assertNotEqual(attributes["left_camera"], attributes["right_camera"])
+
+    def test_a_second_run_replaces_the_first(self):
+        self.chunk.buildSeamlines()
+        first = len(self.seam_shapes())
+        self.chunk.buildSeamlines()
+        self.assertEqual(len(self.seam_shapes()), first)
+
+    def test_bad_refine_mode_is_a_value_error(self):
+        with self.assertRaises(alphashape.ValueError):
+            self.chunk.buildSeamlines(refine_seamlines="sideways")
+
+    def test_without_an_orthomosaic_it_is_an_error(self):
+        doc = alphashape.Document()
+        chunk = doc.add_chunk("Empty")
+        doc.active_chunk = chunk
+        with self.assertRaises(alphashape.ValueError):
+            chunk.buildSeamlines()
+
+
 class TestArgumentValidation(unittest.TestCase):
     """The convenience methods bind against the shared task schema."""
 
