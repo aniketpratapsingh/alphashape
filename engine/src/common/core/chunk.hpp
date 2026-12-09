@@ -274,6 +274,12 @@ struct Elevation {
     /// BuildOrthomosaic task does not clip the ortho to it (see
     /// ortho::OrthoSupport).
     std::vector<std::uint8_t> support;
+    /// Per-cell EDITED mask, width*height cells: 1 = the cell was written by a
+    /// DEM edit (patch fill, erase, clip), so DemUpdate leaves it alone unless
+    /// asked to overwrite patches. Empty means "no cell was edited"; it is
+    /// allocated by the first edit and persisted in the project only when set,
+    /// so a project that never edits a DEM keeps its bytes.
+    std::vector<std::uint8_t> edited;
 
     /// EPSG code of `crs` (0 for the local frame or a custom CRS).
     int epsg() const { return crs.epsg; }
