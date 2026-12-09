@@ -188,6 +188,7 @@ add_library(alphashape_algorithms STATIC
     ortho/build_orthomosaic_task.cpp
     ortho/export_orthomosaic_task.cpp
     ortho/build_seamlines_task.cpp
+    ortho/ortho_update_tasks.cpp
     mask/guided_filter.cpp
     ml/lightgbm_loader.cpp
     ml/gbdt_trainer.cpp
