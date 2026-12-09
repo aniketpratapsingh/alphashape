@@ -1831,6 +1831,30 @@ void alphashape_python_bind_module(py::module_& m) {
                 return out;
             },
             py::arg("polygon"), py::arg("base") = std::vector<double>{0.0})
+        // The same, with a flat base given as one height.
+        .def(
+            "volume",
+            [](const ElevationView& v, const std::vector<std::pair<double, double>>& polygon,
+               double base) {
+                alphashape::elevation::DemPolygon ring;
+                ring.reserve(polygon.size());
+                for (const auto& p : polygon) {
+                    ring.emplace_back(p.first, p.second);
+                }
+                alphashape::elevation::BasePlane plane;
+                plane.c = base;
+                const auto result = alphashape::elevation::volume(
+                    *v.elevation, ring, alphashape::elevation::base_from_plane(plane));
+                py::dict out;
+                out["above"] = result.above;
+                out["below"] = result.below;
+                out["net"] = result.net;
+                out["area"] = result.area;
+                out["cells"] = result.cells;
+                out["skipped"] = result.skipped_cells;
+                return out;
+            },
+            py::arg("polygon"), py::arg("base"))
         // Statistics of the valid cells, optionally inside a polygon:
         // {"cells", "nodata_cells", "area", "min", "max", "mean", "median", "stddev"}.
         .def(
