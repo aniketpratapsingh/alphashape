@@ -4337,6 +4337,12 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("exportOrthomosaic", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ExportOrthomosaic", std::move(kwargs));
         })
+        .def("exportOrthophotos", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ExportOrthophotos", std::move(kwargs));
+        })
+        .def("export_orthophotos", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ExportOrthophotos", std::move(kwargs));
+        })
         .def("buildSeamlines", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "BuildSeamlines", std::move(kwargs));
         })

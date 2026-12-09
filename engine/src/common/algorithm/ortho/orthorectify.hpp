@@ -35,6 +35,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -45,6 +46,8 @@
 #include "model/raster/geo_raster.hpp"
 
 namespace alphashape::ortho {
+
+struct MeshDepthMap;
 
 /// A camera expressed in the plane frame: X_cam = R X_plane + t.
 ///
@@ -125,6 +128,13 @@ struct OrthoCamera {
     /// grid's x/y are degrees. Only consulted together with `plane_centre`
     /// (otherwise the pose and the grid are already in the same units).
     Eigen::Vector2d plane_metres_per_unit = Eigen::Vector2d(1.0, 1.0);
+
+    /// Optional mesh depth buffer for this camera (see render_model.hpp). When
+    /// set, a surface point the mesh hides from the camera is left invalid, in
+    /// addition to the DEM occlusion march. Null keeps the DEM-only visibility.
+    std::shared_ptr<const MeshDepthMap> mesh_depth;
+    /// Absolute depth tolerance for the mesh test, in metres.
+    double mesh_depth_tolerance = 0.0;
 
     /// The optical centre in the frame R, t act in (chunk-local when
     /// plane_to_local is set, plane frame otherwise): X = -R^T t.

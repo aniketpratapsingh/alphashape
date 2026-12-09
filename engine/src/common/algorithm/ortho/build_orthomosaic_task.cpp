@@ -33,6 +33,7 @@
 #include "common/algorithm/ortho/ghosting.hpp"
 #include "common/algorithm/ortho/orthorectify.hpp"
 #include "common/algorithm/ortho/photo_tile_store.hpp"
+#include "common/algorithm/ortho/render_model.hpp"
 #include "common/algorithm/ortho/roof_edges.hpp"
 #include "common/algorithm/ortho/seam_layer.hpp"
 #include "common/algorithm/ortho/seam_shapes.hpp"
@@ -54,6 +55,9 @@ namespace fs = std::filesystem;
 /// cell counts as occluded. A quarter DEM cell is the scale of the interpolant's
 /// own error over one cell, so it does not hide genuine walls.
 constexpr double kOcclusionToleranceCells = 0.25;
+
+/// Long side of the per-camera mesh depth buffer (visibility = "mesh").
+constexpr int kMeshDepthMaxSide = 1536;
 
 /// Round to three significant figures, matching BuildDem's automatic-resolution
 /// contract (0.101 -> 0.101, 0.12334 -> 0.123).
@@ -429,6 +433,8 @@ struct ResolvedOptions {
     /// Straighten building tops in the working DEM copy before rectifying.
     bool roof_edge_interpolation = false;
     double roof_gradient_threshold = 0.5;
+    /// True when visibility = "mesh": the chunk's mesh also occludes.
+    bool mesh_visibility = false;
 };
 
 /// Parse the `color_correction` choice. The parameter used to be a Bool; a
@@ -547,6 +553,12 @@ ResolvedOptions resolve_options(const Params& params) {
     if (!std::isfinite(options.roof_gradient_threshold) || options.roof_gradient_threshold < 0.0) {
         throw ValueError("BuildOrthomosaic: roof_gradient_threshold must be a finite value >= 0");
     }
+    const std::string visibility = params.get_string("visibility");
+    if (visibility != "surface" && visibility != "mesh") {
+        throw ValueError("BuildOrthomosaic: visibility must be \"surface\" or \"mesh\" (got \"" +
+                         visibility + "\")");
+    }
+    options.mesh_visibility = visibility == "mesh";
     return options;
 }
 
@@ -2647,6 +2659,13 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
         "seam_roof_edges and roof_edge_interpolation."};
     roof_gradient.minimum = 0.0;
     params.declare(roof_gradient);
+    ParamSpec visibility{"visibility", ParamType::String, std::string("surface"),
+                         "\"surface\" (default) hides a ground point behind the surface "
+                         "raster only; \"mesh\" also hides it behind any triangle of the "
+                         "chunk's mesh, so walls and overhangs a height field lacks still "
+                         "occlude. Needs a mesh."};
+    visibility.choices = {"surface", "mesh"};
+    params.declare(visibility);
 
     // Internal A/B switch for the label-first path. Not documented to users: it
     // exists so tests can run the previous "rectify every camera over the whole
@@ -2710,6 +2729,10 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // surface "model" a DSM is rasterised from the mesh into the same frame at
     // the ortho resolution and used in its place.
     const Elevation& dem = source_chunk.elevation();
+    if (options.mesh_visibility && source_chunk.model().empty()) {
+        throw ValueError("BuildOrthomosaic: visibility=\"mesh\" needs a mesh; run BuildModel "
+                         "first");
+    }
     if (options.surface == "elevation" && dem.empty()) {
         throw ValueError("BuildOrthomosaic: the chunk has no elevation model; run BuildDem "
                          "first or use surface_data=\"model\" or "
@@ -3286,6 +3309,10 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // rectification and surface-point projection: the occlusion march skips over
     // terrain the climbing ray is already above instead of sampling every step.
     // The output is byte-identical to the null-pointer march.
+    // The mesh that also occludes (visibility = "mesh"); null keeps the DEM-only
+    // visibility, which is the default and leaves every output byte unchanged.
+    const Mesh* const mesh_for_visibility =
+        options.mesh_visibility ? &source_chunk.model() : nullptr;
     const ortho::OcclusionMaxPyramid occlusion_pyramid =
         ortho::build_occlusion_max_pyramid(surface, surface_nodata);
 
@@ -3990,6 +4017,11 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                     };
                     camera.plane_centre = plane_centres[block_cameras[k]];
                 }
+                if (mesh_for_visibility != nullptr) {
+                    camera.mesh_depth = std::make_shared<const ortho::MeshDepthMap>(
+                        ortho::render_mesh_depth(*mesh_for_visibility, camera, kMeshDepthMaxSide));
+                    camera.mesh_depth_tolerance = occlusion_tolerance;
+                }
                 const auto decode_started = std::chrono::steady_clock::now();
                 ortho::ImageCropBox box;
                 if (photos_source.spilled()) {
@@ -4099,6 +4131,11 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                     return frame.to_plane(p);
                 };
                 camera.plane_centre = plane_centres[block_cameras[k]];
+            }
+            if (mesh_for_visibility != nullptr) {
+                camera.mesh_depth = std::make_shared<const ortho::MeshDepthMap>(
+                    ortho::render_mesh_depth(*mesh_for_visibility, camera, kMeshDepthMaxSide));
+                camera.mesh_depth_tolerance = occlusion_tolerance;
             }
             // The part of the photograph this block can read. With the spill
             // active the crop box is computed from the window's ground footprint
