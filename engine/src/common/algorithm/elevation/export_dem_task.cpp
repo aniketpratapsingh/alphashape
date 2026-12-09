@@ -8,6 +8,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/elevation/export_crs.hpp"
+#include "common/algorithm/elevation/palette.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "model/raster/geotiff.hpp"
@@ -68,6 +69,20 @@ void ExportDemTask::declare_params(Params& params) const {
                          "geographic CRS). 0 keeps the DEM's own ground sample distance."};
     resolution.minimum = 0.0;
     params.declare(resolution);
+    params.declare({"palette", ParamType::String, std::string{},
+                    "Write a coloured RGBA GeoTIFF instead of the float heights: a built-in "
+                    "palette name (terrain, grey, viridis, spectral, elevation). Empty (default) "
+                    "writes the float DEM. Needs an 8-bit-capable compression (not jpeg)."});
+    params.declare({"palette_lut", ParamType::String, std::string{},
+                    "Path of a user colour table (one \"r g b\" line per colour) used instead of "
+                    "a named palette; implies a coloured export."});
+    params.declare({"palette_min", ParamType::Float, 0.0,
+                    "Height at the low end of the palette. With palette_max <= palette_min the "
+                    "DEM's own range is used."});
+    params.declare({"palette_max", ParamType::Float, 0.0, "Height at the high end of the palette."});
+    params.declare({"palette_reverse", ParamType::Bool, false, "Flip the palette."});
+    params.declare({"hillshade", ParamType::Bool, false,
+                    "Modulate the palette colours by a hillshade (coloured export only)."});
 }
 
 std::vector<Stage> ExportDemTask::stages() const {
@@ -147,7 +162,27 @@ void ExportDemTask::apply(Document& document, Params& params, const Progress& pr
         options.crs.emplace(static_cast<crs::CoordinateSystem>(target.crs));
     }
 #endif
-    write_geotiff(path, raster, options);
+    const std::string palette = params.get_string("palette");
+    const std::string palette_lut = params.get_string("palette_lut");
+    if (!palette.empty() || !palette_lut.empty()) {
+        Elevation shown;
+        shown.raster = raster;
+        shown.nodata = static_cast<float>(params.get_float("nodata"));
+        elevation::PaletteOptions colours;
+        if (!palette.empty()) {
+            colours.name = palette;
+        }
+        if (!palette_lut.empty()) {
+            colours.lut = elevation::read_lut_file(palette_lut);
+        }
+        colours.min_height = params.get_float("palette_min");
+        colours.max_height = params.get_float("palette_max");
+        colours.reverse = params.get_bool("palette_reverse");
+        colours.hillshade = params.get_bool("hillshade");
+        write_geotiff(path, elevation::render_dem_rgba(shown, colours), options);
+    } else {
+        write_geotiff(path, raster, options);
+    }
     if (world_file) {
         write_world_file(world_file_path(path), raster.grid);
     }

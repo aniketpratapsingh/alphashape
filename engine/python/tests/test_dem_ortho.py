@@ -170,6 +170,72 @@ class TestElevationView(unittest.TestCase):
         self.assertIsNone(dem.height_at(ox - 10.0 * rx, oy))
         self.assertIsNone(dem.height_at(ox, oy + 10.0 * ry))
 
+    def test_queries(self):
+        dem = self.dem
+        x, y = centre_of(dem)
+        rx, ry = dem.resolution
+        sa = dem.slope_aspect(x, y)
+        self.assertIsNotNone(sa)
+        height, slope, aspect = sa
+        self.assertTrue(math.isfinite(height))
+        self.assertGreaterEqual(slope, 0.0)
+        self.assertLess(slope, 90.0)
+        self.assertTrue(aspect == -1.0 or 0.0 <= aspect < 360.0)
+        self.assertIsNone(dem.slope_aspect(x + 1.0e6, y))
+
+        picked = dem.pick_point(x, y)
+        self.assertIsNotNone(picked)
+        self.assertEqual(len(picked), 3)
+
+        # Profile across the middle: sampled every cell, ending on the last vertex.
+        half = 0.25 * dem.width * rx
+        line = [(x - half, y), (x + half, y)]
+        samples = dem.profile(line, rx)
+        self.assertGreaterEqual(len(samples), 3)
+        self.assertAlmostEqual(samples[0][2], 0.0)
+        self.assertAlmostEqual(samples[-1][2], 2.0 * half, places=6)
+        with self.assertRaises(alphashape.ValueError):
+            dem.profile(line, 0.0)
+
+        # Volume of the DEM above a plane far below it equals area * mean depth.
+        box = [(x - half, y - half), (x + half, y - half),
+               (x + half, y + half), (x - half, y + half)]
+        stats = dem.statistics(box)
+        self.assertGreater(stats["cells"], 0)
+        floor = stats["min"] - 10.0
+        vol = dem.volume(box, floor)
+        self.assertAlmostEqual(vol["below"], 0.0)
+        self.assertAlmostEqual(vol["above"], vol["area"] * (stats["mean"] - floor),
+                               delta=1.0e-6 * vol["above"])
+        self.assertEqual(vol["cells"], stats["cells"])
+        with self.assertRaises(alphashape.ValueError):
+            dem.volume(box, [1.0, 2.0])
+        whole = dem.statistics()
+        self.assertEqual(whole["cells"] + whole["nodata_cells"], dem.width * dem.height)
+
+    def test_palette_rendering(self):
+        dem = self.dem
+        names = alphashape.dem_palettes()
+        self.assertEqual(names, ["terrain", "grey", "viridis", "spectral", "elevation"])
+        for name in names:
+            rgba = dem.render_rgba(palette=name)
+            self.assertEqual(len(rgba), dem.width * dem.height * 4)
+        shaded = dem.render_rgba(palette="grey", hillshade=True)
+        self.assertEqual(len(shaded), dem.width * dem.height * 4)
+        with self.assertRaises(alphashape.ValueError):
+            dem.render_rgba(palette="rainbow")
+
+    def test_export_with_palette_is_opt_in(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = os.path.join(tmp, "plain.tif")
+            coloured = os.path.join(tmp, "coloured.tif")
+            self.chunk.exportDem(path=plain)
+            self.chunk.exportDem(path=coloured, palette="viridis", hillshade=True)
+            self.assertGreater(os.path.getsize(plain), 0)
+            self.assertGreater(os.path.getsize(coloured), 0)
+            with open(plain, "rb") as a, open(coloured, "rb") as b:
+                self.assertNotEqual(a.read(), b.read())
+
     def test_nodata_cells_report_the_sentinel(self):
         # interpolation="enabled" fills the whole of this fixture (the DEM grid is
         # inside the 4x3 block's footprints), so the sentinel is exercised on a
