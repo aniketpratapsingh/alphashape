@@ -122,8 +122,28 @@ TEST(Seamlines, ShapeOutputQuality) {
     }
     // The three regions share three boundaries (3|7, 3|9 and 7|9).
     EXPECT_EQ(pairs.size(), 3U);
-    // The simplification is real: the staircase collapses to a few vertices.
-    EXPECT_LT(simplified_points * 2, exact_points);
+    // The simplification is real: collinear runs collapse and the staircase loses
+    // vertices (a 1:4 staircase deviates by ~0.97 cell from any chord, so most of
+    // its corners must stay at a half-cell tolerance).
+    EXPECT_LT(simplified_points, exact_points);
+}
+
+TEST(Seamlines, AGentleSlopeCollapsesToItsEndpoints) {
+    // One cell of drift per 16 rows: every staircase corner is within half a cell
+    // of the chord through the two ends, so Douglas-Peucker keeps only the ends.
+    const int w = 40;
+    const int h = 32;
+    std::vector<std::int32_t> labels(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+    for (int row = 0; row < h; ++row) {
+        for (int col = 0; col < w; ++col) {
+            labels[at(w, col, row)] = col < 10 + row / 16 ? 1 : 2;
+        }
+    }
+    const std::vector<SeamChain> exact = ortho::extract_seam_chains(w, h, labels, 0.0);
+    const std::vector<SeamChain> chains = ortho::extract_seam_chains(w, h, labels, 0.5);
+    ASSERT_EQ(chains.size(), 1U);
+    EXPECT_GT(exact[0].points.size(), 3U);
+    EXPECT_EQ(chains[0].points.size(), 2U);
 }
 
 TEST(Seamlines, ChainOrientationPutsTheFirstLabelOnTheLeft) {
