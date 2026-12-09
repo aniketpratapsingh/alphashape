@@ -69,7 +69,7 @@ Params make_build_params(const Params& params, const Orthomosaic& base,
     return build;
 }
 
-const OrthomosaicAsset& select_base(const Chunk& chunk, const std::string& task,
+const OrthomosaicAsset* select_base(const Chunk& chunk, const std::string& task,
                                     std::int64_t asset_id) {
     if (asset_id > std::numeric_limits<std::int32_t>::max()) {
         throw ValueError(task + ": asset_id " + std::to_string(asset_id) + " is out of range");
@@ -88,7 +88,7 @@ const OrthomosaicAsset& select_base(const Chunk& chunk, const std::string& task,
                                           static_cast<std::size_t>(asset->data->raster.grid.height)) {
         throw ValueError(task + ": the orthomosaic has no seam label field to update");
     }
-    return *asset;
+    return asset;
 }
 
 bool is_generated_shape(const Shape& shape) {
@@ -134,12 +134,12 @@ void UpdateOrthomosaicTask::apply(Document& document, Params& params, const Prog
     if (chunk == nullptr) {
         throw Error("UpdateOrthomosaic needs an active chunk");
     }
-    const OrthomosaicAsset& base_asset =
-        select_base(*chunk, "UpdateOrthomosaic", params.get_int("asset_id"));
+    const OrthomosaicAsset* const base_asset =
+        select_base(*chunk, std::string("UpdateOrthomosaic"), params.get_int("asset_id"));
     const std::string layer = checked_layer(params, "UpdateOrthomosaic");
-    const std::int32_t base_id = base_asset.id;
+    const std::int32_t base_id = base_asset->id;
 
-    Params build = make_build_params(params, *base_asset.data, "Updated");
+    Params build = make_build_params(params, *base_asset->data, "Updated");
     build.set("seamlines_layer", ParamValue{layer});
     build.set("seamlines_base", ParamValue{static_cast<std::int64_t>(base_id)});
     build.set("update_cameras", ParamValue{params.get_string_list("changed_cameras")});
@@ -181,19 +181,19 @@ void ResetOrthomosaicTask::apply(Document& document, Params& params, const Progr
     if (chunk == nullptr) {
         throw Error("ResetOrthomosaic needs an active chunk");
     }
-    const OrthomosaicAsset& base_asset =
-        select_base(*chunk, "ResetOrthomosaic", params.get_int("asset_id"));
+    const OrthomosaicAsset* const base_asset =
+        select_base(*chunk, std::string("ResetOrthomosaic"), params.get_int("asset_id"));
     const std::string layer = checked_layer(params, "ResetOrthomosaic");
     const bool full = params.get_bool("full");
     const bool rebuild = params.get_bool("rebuild");
-    const std::int32_t base_id = base_asset.id;
+    const std::int32_t base_id = base_asset->id;
     const bool constrained = ortho::has_seam_constraints(*chunk, layer);
     progress.update("validate", 1.0);
 
     progress.update("reset", 0.0);
     bool built = false;
     if (rebuild && (full || constrained)) {
-        Params build = make_build_params(params, *base_asset.data, "Reset");
+        Params build = make_build_params(params, *base_asset->data, "Reset");
         if (full) {
             build.set("seamlines_layer", ParamValue{std::string{}});
         } else {
