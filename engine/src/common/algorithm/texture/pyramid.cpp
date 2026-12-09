@@ -165,6 +165,132 @@ FloatImage reconstruct_from_laplacian(const std::vector<FloatImage>& laplacian) 
     return cur;
 }
 
+MultibandAccumulator::MultibandAccumulator(int width, int height, int channels,
+                                           const MultibandOptions& options)
+    : width_(width), height_(height), channels_(channels), options_(options) {
+    if (width <= 0 || height <= 0) {
+        throw ValueError("MultibandAccumulator: empty output size");
+    }
+    if (channels != 1 && channels != 3) {
+        throw ValueError("MultibandAccumulator: channel count must be 1 or 3");
+    }
+    const int levels = pyramid_level_count(width, height, options.levels);
+    int lw = width;
+    int lh = height;
+    den_.reserve(static_cast<std::size_t>(levels));
+    for (int lv = 0; lv < levels; ++lv) {
+        den_.emplace_back(lw, lh, 0.0F);
+        lw = (lw + 1) / 2;
+        lh = (lh + 1) / 2;
+    }
+    num_.resize(static_cast<std::size_t>(channels));
+    for (std::vector<FloatImage>& per_channel : num_) {
+        per_channel.reserve(den_.size());
+        for (const FloatImage& d : den_) {
+            per_channel.emplace_back(d.width(), d.height(), 0.0F);
+        }
+    }
+}
+
+void MultibandAccumulator::add(const Image& img, const FloatImage& weight) {
+    if (img.width() != width_ || img.height() != height_ || img.channels() != channels_ ||
+        weight.width() != width_ || weight.height() != height_) {
+        throw ValueError("MultibandAccumulator: contribution size or channel count differs");
+    }
+    const PyramidOptions popt{options_.levels};
+
+    // Weight pyramid, built once and shared by all channels.
+    FloatImage wt = weight;
+    for (float& v : wt.pixels()) {
+        v = (v > 0.0F && std::isfinite(v)) ? v : 0.0F;
+    }
+    const std::vector<FloatImage> wpyr = gaussian_pyramid(wt, popt);
+    wt = FloatImage();
+    const std::size_t levels = wpyr.size();
+
+    for (std::size_t lv = 0; lv < levels; ++lv) {
+        std::vector<float>& dp = den_[lv].pixels();
+        const std::vector<float>& wp = wpyr[lv].pixels();
+        for (std::size_t k = 0; k < dp.size(); ++k) {
+            dp[k] += wp[k];
+        }
+    }
+
+    for (int c = 0; c < channels_; ++c) {
+        FloatImage plane(width_, height_);
+        for (int y = 0; y < height_; ++y) {
+            for (int x = 0; x < width_; ++x) {
+                plane.at(x, y) = static_cast<float>(img.at(x, y, c));
+            }
+        }
+        const std::vector<FloatImage> lpyr = laplacian_pyramid(gaussian_pyramid(plane, popt));
+        for (std::size_t lv = 0; lv < levels; ++lv) {
+            std::vector<float>& np = num_[static_cast<std::size_t>(c)][lv].pixels();
+            const std::vector<float>& wp = wpyr[lv].pixels();
+            const std::vector<float>& lp = lpyr[lv].pixels();
+            const std::ptrdiff_t count = static_cast<std::ptrdiff_t>(np.size());
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (std::ptrdiff_t k = 0; k < count; ++k) {
+                const std::size_t u = static_cast<std::size_t>(k);
+                np[u] += wp[u] * lp[u];
+            }
+        }
+    }
+    ++count_;
+}
+
+void MultibandAccumulator::finish(Image& out) const {
+    if (out.empty()) {
+        throw ValueError("MultibandAccumulator: output image is empty");
+    }
+    if (out.width() != width_ || out.height() != height_ || out.channels() != channels_) {
+        throw ValueError("MultibandAccumulator: output size or channel count differs");
+    }
+    if (count_ == 0) {
+        return;
+    }
+    const std::size_t levels = den_.size();
+    for (int c = 0; c < channels_; ++c) {
+        std::vector<FloatImage> blended;
+        blended.reserve(levels);
+        for (std::size_t lv = 0; lv < levels; ++lv) {
+            const FloatImage& num = num_[static_cast<std::size_t>(c)][lv];
+            const FloatImage& den = den_[lv];
+            const int lw = den.width();
+            const int lh = den.height();
+            FloatImage band(lw, lh);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+            for (int y = 0; y < lh; ++y) {
+                for (int x = 0; x < lw; ++x) {
+                    const float n = num.at(x, y);
+                    const float d = den.at(x, y);
+                    if (options_.normalize_weights) {
+                        band.at(x, y) = d >= options_.weight_floor ? n / d : 0.0F;
+                    } else {
+                        band.at(x, y) = n;
+                    }
+                }
+            }
+            blended.push_back(std::move(band));
+        }
+        const FloatImage result = reconstruct_from_laplacian(blended);
+        for (int y = 0; y < height_; ++y) {
+            for (int x = 0; x < width_; ++x) {
+                // den_[0] is the summed clamped weight, accumulated in contribution order.
+                if (den_[0].at(x, y) <= 0.0F) {
+                    continue;
+                }
+                const float v = std::clamp(result.at(x, y), 0.0F, 255.0F);
+                out.at(x, y, c) = static_cast<std::uint8_t>(std::lround(v));
+            }
+        }
+    }
+}
+
 void multiband_blend(Image& out, const std::vector<BlendContribution>& contributions,
                      const MultibandOptions& options) {
     if (out.empty()) {
@@ -185,74 +311,11 @@ void multiband_blend(Image& out, const std::vector<BlendContribution>& contribut
     if (contributions.empty()) {
         return;
     }
-    const std::size_t n = contributions.size();
-    const PyramidOptions popt{options.levels};
-
-    // Weight pyramids are shared by all channels.
-    std::vector<std::vector<FloatImage>> wpyr(n);
-    for (std::size_t i = 0; i < n; ++i) {
-        FloatImage wt = *contributions[i].second;
-        for (float& v : wt.pixels()) {
-            v = (v > 0.0F && std::isfinite(v)) ? v : 0.0F;
-        }
-        wpyr[i] = gaussian_pyramid(wt, popt);
+    MultibandAccumulator acc(w, h, ch, options);
+    for (const BlendContribution& c : contributions) {
+        acc.add(*c.first, *c.second);
     }
-    const std::size_t levels = wpyr[0].size();
-
-    for (int c = 0; c < ch; ++c) {
-        std::vector<std::vector<FloatImage>> lpyr(n);
-        for (std::size_t i = 0; i < n; ++i) {
-            const Image& im = *contributions[i].first;
-            FloatImage plane(w, h);
-            for (int y = 0; y < h; ++y) {
-                for (int x = 0; x < w; ++x) {
-                    plane.at(x, y) = static_cast<float>(im.at(x, y, c));
-                }
-            }
-            lpyr[i] = laplacian_pyramid(gaussian_pyramid(plane, popt));
-        }
-        std::vector<FloatImage> blended;
-        blended.reserve(levels);
-        for (std::size_t lv = 0; lv < levels; ++lv) {
-            const int lw = wpyr[0][lv].width();
-            const int lh = wpyr[0][lv].height();
-            FloatImage band(lw, lh);
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-            for (int y = 0; y < lh; ++y) {
-                for (int x = 0; x < lw; ++x) {
-                    float num = 0.0F;
-                    float den = 0.0F;
-                    for (std::size_t i = 0; i < n; ++i) {
-                        const float wv = wpyr[i][lv].at(x, y);
-                        num += wv * lpyr[i][lv].at(x, y);
-                        den += wv;
-                    }
-                    if (options.normalize_weights) {
-                        band.at(x, y) = den >= options.weight_floor ? num / den : 0.0F;
-                    } else {
-                        band.at(x, y) = num;
-                    }
-                }
-            }
-            blended.push_back(std::move(band));
-        }
-        const FloatImage result = reconstruct_from_laplacian(blended);
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                float total = 0.0F;
-                for (std::size_t i = 0; i < n; ++i) {
-                    total += wpyr[i][0].at(x, y);
-                }
-                if (total <= 0.0F) {
-                    continue;
-                }
-                const float v = std::clamp(result.at(x, y), 0.0F, 255.0F);
-                out.at(x, y, c) = static_cast<std::uint8_t>(std::lround(v));
-            }
-        }
-    }
+    acc.finish(out);
 }
 
 }  // namespace alphashape::texturing
