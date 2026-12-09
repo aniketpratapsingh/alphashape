@@ -396,7 +396,8 @@ bool sample_float(const GeoRaster<float>& src, Resampling kernel, double px, dou
 /// footprint lies inside the raster.
 bool sample_u8_blend(const GeoRaster<std::uint8_t>& src, Resampling kernel, double px,
                      double py, std::uint8_t* out) {
-    const int channels = src.channels;
+    // The caller only blends rasters of at most four channels.
+    const int channels = std::min(src.channels, 4);
     const bool rgba = channels == 4;
     const double cx = px - 0.5;
     const double cy = py - 0.5;
@@ -472,7 +473,7 @@ bool sample_u8_blend(const GeoRaster<std::uint8_t>& src, Resampling kernel, doub
                 }
                 sums[3] += w * a;
             } else {
-                for (int ch = 0; ch < std::min(channels, 4); ++ch) {
+                for (int ch = 0; ch < channels; ++ch) {
                     sums[ch] += w * static_cast<double>(src.at(col, row, ch));
                 }
             }
@@ -489,15 +490,7 @@ bool sample_u8_blend(const GeoRaster<std::uint8_t>& src, Resampling kernel, doub
         return true;
     }
     for (int ch = 0; ch < channels; ++ch) {
-        // Channels past the fourth are not blended by this sampler's fixed
-        // accumulator; take the nearest tap for them.
-        if (ch < 4) {
-            out[ch] = to_u8(sums[ch] / weight);
-        } else {
-            const int sc = std::clamp(static_cast<int>(std::floor(px)), 0, src.grid.width - 1);
-            const int sr = std::clamp(static_cast<int>(std::floor(py)), 0, src.grid.height - 1);
-            out[ch] = src.at(sc, sr, ch);
-        }
+        out[ch] = to_u8(sums[ch] / weight);
     }
     return true;
 }
