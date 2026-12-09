@@ -14,6 +14,7 @@
 // Python API; the implementation (true orthorectification with a DEM occlusion
 // test) is ours.
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -322,5 +323,26 @@ private:
     /// raises.
     void run(Document& document, Params& params, const Progress& progress);
 };
+
+/// What the processing blocks of the most recent BuildOrthomosaic run did.
+///
+/// The orthomosaic is processed (and, on a local update, regenerated) in square
+/// blocks of output cells; a block copied unchanged from the orthomosaic being
+/// updated is "reused", every other block is "processed" (rectified, seamed and
+/// blended, then written). A run on a grid that fits one piece has one block.
+/// Exposed so a test -- or a front end that reports an update's cost -- can see
+/// how many tiles an update really rewrote.
+struct OrthoBlockRunStats {
+    std::size_t blocks_total = 0;
+    std::size_t blocks_processed = 0;
+    std::size_t blocks_reused = 0;
+};
+
+/// The stats of the last BuildOrthomosaic run to finish in this process (all
+/// zero before the first run). Thread-safe.
+OrthoBlockRunStats last_orthomosaic_block_stats();
+
+/// Record the stats of a finished run (called by the task itself).
+void record_block_run_stats(std::size_t total, std::size_t reused);
 
 }  // namespace alphashape
