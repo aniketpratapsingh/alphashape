@@ -33,6 +33,9 @@
 #include "common/algorithm/ortho/ghosting.hpp"
 #include "common/algorithm/ortho/orthorectify.hpp"
 #include "common/algorithm/ortho/photo_tile_store.hpp"
+#include "common/algorithm/ortho/roof_edges.hpp"
+#include "common/algorithm/ortho/seam_layer.hpp"
+#include "common/algorithm/ortho/seam_shapes.hpp"
 #include "common/algorithm/ortho/seamlines.hpp"
 #include "common/io/camera_image.hpp"
 #include "model/camera/film_geometry.hpp"
@@ -412,6 +415,20 @@ struct ResolvedOptions {
     /// "rectify every camera over the whole window, then assign_seams" path.
     /// Not documented to users; tests set it to compare the two.
     bool label_first = true;
+    /// Seam editing (opt-in; all off by default, which leaves the product
+    /// byte-identical). `seamlines_layer` names a shape layer whose hand-drawn
+    /// shapes are hard seam constraints; `seamlines_base` (an orthomosaic asset
+    /// id, -1 = none) turns the run into a LOCAL edit of that orthomosaic: seams
+    /// farther than `seamlines_edit_radius` cells from every constraint keep the
+    /// base's labels, and blocks that no constraint reaches are copied from it.
+    std::string seamlines_layer;
+    std::int32_t seamlines_base = -1;
+    int seamlines_edit_radius = 16;
+    /// Pull seams onto DEM discontinuities (roof borders, walls).
+    bool seam_roof_edges = false;
+    /// Straighten building tops in the working DEM copy before rectifying.
+    bool roof_edge_interpolation = false;
+    double roof_gradient_threshold = 0.5;
 };
 
 /// Parse the `color_correction` choice. The parameter used to be a Bool; a
@@ -437,9 +454,10 @@ ColourMode parse_colour_mode(const std::string& text) {
 ResolvedOptions resolve_options(const Params& params) {
     ResolvedOptions options;
     options.surface = params.get_string("surface_data");
-    if (options.surface != "elevation" && options.surface != "model") {
-        throw ValueError("BuildOrthomosaic: surface_data must be \"elevation\" or \"model\" "
-                         "(got \"" +
+    if (options.surface != "elevation" && options.surface != "model" &&
+        options.surface != "point_cloud") {
+        throw ValueError("BuildOrthomosaic: surface_data must be \"elevation\", \"model\" or "
+                         "\"point_cloud\" (got \"" +
                          options.surface + "\")");
     }
     // parse_blending() raises ValueError for any other text, which is the
@@ -507,6 +525,27 @@ ResolvedOptions resolve_options(const Params& params) {
     // (label-first on); a test sets it to false to run the previous path.
     if (params.declares("label_first")) {
         options.label_first = params.get_bool("label_first");
+    }
+    options.seamlines_layer = params.get_string("seamlines_layer");
+    const std::int64_t base_id = params.get_int("seamlines_base");
+    if (base_id >= 0 && options.seamlines_layer.empty()) {
+        throw ValueError("BuildOrthomosaic: seamlines_base needs seamlines_layer (the shapes "
+                         "that say what to edit)");
+    }
+    if (base_id > std::numeric_limits<std::int32_t>::max()) {
+        throw ValueError("BuildOrthomosaic: seamlines_base is out of range");
+    }
+    options.seamlines_base = base_id < 0 ? std::int32_t{-1} : static_cast<std::int32_t>(base_id);
+    const std::int64_t edit_radius = params.get_int("seamlines_edit_radius");
+    if (edit_radius < 0 || edit_radius > 4096) {
+        throw ValueError("BuildOrthomosaic: seamlines_edit_radius must be 0..4096 cells");
+    }
+    options.seamlines_edit_radius = static_cast<int>(edit_radius);
+    options.seam_roof_edges = params.get_bool("seam_roof_edges");
+    options.roof_edge_interpolation = params.get_bool("roof_edge_interpolation");
+    options.roof_gradient_threshold = params.get_float("roof_gradient_threshold");
+    if (!std::isfinite(options.roof_gradient_threshold) || options.roof_gradient_threshold < 0.0) {
+        throw ValueError("BuildOrthomosaic: roof_gradient_threshold must be a finite value >= 0");
     }
     return options;
 }
@@ -666,6 +705,47 @@ FineRegion fine_region_for(int tile_index, std::int32_t camera_id,
     region.x1 = std::min(width, max_col + dilation + 1);
     region.y1 = std::min(height, max_row + dilation + 1);
     return region;
+}
+
+/// The square (Chebyshev) dilation of a byte mask by `radius` cells: a cell is set
+/// when any cell within `radius` of it, in both axes, is. Two box passes over
+/// running counts, so the cost does not depend on the radius.
+std::vector<std::uint8_t> dilate_square(const std::vector<std::uint8_t>& mask, int width,
+                                        int height, int radius) {
+    const std::size_t w = static_cast<std::size_t>(width);
+    const std::size_t h = static_cast<std::size_t>(height);
+    std::vector<std::uint8_t> out(mask.size(), 0);
+    if (radius <= 0) {
+        out = mask;
+        return out;
+    }
+    std::vector<std::int32_t> prefix(std::max(w, h) + 1, 0);
+    std::vector<std::uint8_t> horizontal(mask.size(), 0);
+    for (std::size_t row = 0; row < h; ++row) {
+        for (std::size_t col = 0; col < w; ++col) {
+            prefix[col + 1] = prefix[col] + (mask[row * w + col] != 0 ? 1 : 0);
+        }
+        for (std::size_t col = 0; col < w; ++col) {
+            const std::size_t lo = col >= static_cast<std::size_t>(radius)
+                                       ? col - static_cast<std::size_t>(radius)
+                                       : 0;
+            const std::size_t hi = std::min(w, col + static_cast<std::size_t>(radius) + 1);
+            horizontal[row * w + col] = prefix[hi] - prefix[lo] > 0 ? 1 : 0;
+        }
+    }
+    for (std::size_t col = 0; col < w; ++col) {
+        for (std::size_t row = 0; row < h; ++row) {
+            prefix[row + 1] = prefix[row] + (horizontal[row * w + col] != 0 ? 1 : 0);
+        }
+        for (std::size_t row = 0; row < h; ++row) {
+            const std::size_t lo = row >= static_cast<std::size_t>(radius)
+                                       ? row - static_cast<std::size_t>(radius)
+                                       : 0;
+            const std::size_t hi = std::min(h, row + static_cast<std::size_t>(radius) + 1);
+            out[row * w + col] = prefix[hi] - prefix[lo] > 0 ? 1 : 0;
+        }
+    }
+    return out;
 }
 
 /// Resolve a camera-id pin field to tile indices for one tile set, dropping a
@@ -2430,9 +2510,10 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
     // Names follow Metashape's public buildOrthomosaic() Python API;
     // the accepted values, defaults and the true-ortho implementation are ours.
     ParamSpec surface_data{"surface_data", ParamType::String, std::string("elevation"),
-                           "Surface the ortho is projected on: \"elevation\" (the chunk DEM) or "
-                           "\"model\" (a DSM rasterised from the mesh)."};
-    surface_data.choices = {"elevation", "model"};
+                           "Surface the ortho is projected on: \"elevation\" (the chunk DEM), "
+                           "\"model\" (a DSM rasterised from the mesh) or \"point_cloud\" "
+                           "(a DSM built from the dense cloud)."};
+    surface_data.choices = {"elevation", "model", "point_cloud"};
     params.declare(surface_data);
 
     ParamSpec blending_mode{"blending_mode", ParamType::String, std::string("mosaic"),
@@ -2530,6 +2611,43 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
     block_size.minimum = std::int64_t{0};
     params.declare(block_size);
 
+    params.declare({"seamlines_layer", ParamType::String, std::string{},
+                    "Name of a shape layer (normally \"seamlines\") whose hand-drawn shapes "
+                    "are hard seam constraints: a polygon with a `camera` attribute assigns "
+                    "its interior to that camera, a polyline with `left_camera` / "
+                    "`right_camera` pins a seam along itself. Shapes BuildSeamlines wrote "
+                    "(generated=BuildSeamlines) are results and are ignored. Empty = off."});
+    ParamSpec seamlines_base{
+        "seamlines_base", ParamType::Int, std::int64_t{-1},
+        "Id of an existing orthomosaic on the same grid to EDIT: seams farther than "
+        "seamlines_edit_radius cells from every constraint keep that orthomosaic's labels "
+        "and the blocks no constraint reaches are copied from it, so only the affected "
+        "blocks are rectified and re-blended. -1 = rebuild everything. Needs "
+        "seamlines_layer. Keep blending, colour and hole-fill settings the same as the "
+        "base's run."};
+    seamlines_base.minimum = std::int64_t{-1};
+    params.declare(seamlines_base);
+    ParamSpec seamlines_radius{
+        "seamlines_edit_radius", ParamType::Int, std::int64_t{16},
+        "With seamlines_base: how far (cells) around a constraint the seams may move."};
+    seamlines_radius.minimum = std::int64_t{0};
+    seamlines_radius.maximum = std::int64_t{4096};
+    params.declare(seamlines_radius);
+    params.declare({"seam_roof_edges", ParamType::Bool, false,
+                    "Pull seams onto DEM discontinuities (building walls and roof borders; "
+                    "see roof_gradient_threshold) with a full-resolution seam pass. Off by "
+                    "default."});
+    params.declare({"roof_edge_interpolation", ParamType::Bool, false,
+                    "Straighten building tops in the working copy of the DEM the "
+                    "orthorectifier uses (a plane per roof face, cut at the walls). The "
+                    "stored DEM is not changed. Off by default."});
+    ParamSpec roof_gradient{
+        "roof_gradient_threshold", ParamType::Float, 0.5,
+        "Rise per horizontal metre above which a DEM cell is a roof edge, for "
+        "seam_roof_edges and roof_edge_interpolation."};
+    roof_gradient.minimum = 0.0;
+    params.declare(roof_gradient);
+
     // Internal A/B switch for the label-first path. Not documented to users: it
     // exists so tests can run the previous "rectify every camera over the whole
     // window" path and compare the two products.
@@ -2594,7 +2712,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const Elevation& dem = source_chunk.elevation();
     if (options.surface == "elevation" && dem.empty()) {
         throw ValueError("BuildOrthomosaic: the chunk has no elevation model; run BuildDem "
-                         "first or use surface_data=\"model\"");
+                         "first or use surface_data=\"model\" or "
+                         "\"point_cloud\"");
     }
     progress.update("initialize", 0.2);
 
@@ -2641,7 +2760,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // blanked too: it is in the OLD plane, so measuring the automatic cell on
     // it would read the wrong coordinates. The DSM supplies that measurement
     // below, exactly as it does for a run with no DEM.
-    if (options.surface == "model" && !dem.empty() && dem.crs.is_set() &&
+    if (options.surface != "elevation" && !dem.empty() && dem.crs.is_set() &&
         options.crs.is_set() && frame.epsg() != options.crs.epsg) {
         surface = GeoRaster<float>{};
         surface_crs = options.crs;
@@ -2784,7 +2903,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     double measured_gsd_metres = 0.0;
     double resolution = options.resolution;  // plane units; 0 = automatic
     if (!(resolution > 0.0)) {
-        if (surface.empty() && options.surface != "model") {
+        if (surface.empty() && options.surface == "elevation") {
             throw ValueError("BuildOrthomosaic: the chunk has no elevation model");
         }
         if (!surface.empty()) {
@@ -2805,16 +2924,22 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // resolved below once the DSM exists.
     }
 
-    if (options.surface == "model") {
-        // A DSM from the mesh, in the same frame and at the ortho resolution.
-        // The builder picks its own grid from the mesh extent, which is what
-        // the ortho should cover when the DEM is missing or stale.
-        if (source_chunk.model().empty()) {
+    if (options.surface != "elevation") {
+        // A DSM from the mesh (or the dense cloud), in the same frame and at
+        // the ortho resolution. The builder picks its own grid from the
+        // source's extent, which is what the ortho should cover when the DEM
+        // is missing or stale.
+        const bool from_cloud = options.surface == "point_cloud";
+        if (from_cloud && source_chunk.point_cloud().points.empty()) {
+            throw ValueError("BuildOrthomosaic: surface_data=\"point_cloud\" needs a dense "
+                             "cloud; run BuildPointCloud first");
+        }
+        if (!from_cloud && source_chunk.model().empty()) {
             throw ValueError("BuildOrthomosaic: surface_data=\"model\" needs a mesh; run "
                              "BuildModel first");
         }
         elevation::DemOptions dsm_options;
-        dsm_options.source = "model";
+        dsm_options.source = from_cloud ? "point_cloud" : "model";
         dsm_options.interpolation = "enabled";
         // Without a DEM the mesh has to be rasterised before a footprint can be
         // measured on it; rasterise coarsely first, measure, then rebuild at the
@@ -2866,6 +2991,24 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // reject; guard against a non-positive grid rather than divide by zero.
         throw ValueError("BuildOrthomosaic: cannot derive an output resolution; pass "
                          "resolution explicitly");
+    }
+
+    // Opt-in: straighten building tops in the working DEM copy. The stored
+    // elevation asset is untouched; `surface` is this run's own copy.
+    if (options.roof_edge_interpolation && !surface.empty()) {
+        ortho::RoofEdgeOptions roof_options;
+        roof_options.gradient_threshold = options.roof_gradient_threshold;
+        const Eigen::Vector2d unit = frame.metres_per_plane_unit(
+            surface.grid.pixel_center(0, surface.grid.height / 2).y());
+        roof_options.metres_per_unit_x = unit.x();
+        roof_options.metres_per_unit_y = unit.y();
+        const ortho::RoofEdgeReport roof_report =
+            ortho::interpolate_dem_roof_edges(surface, surface_nodata, roof_options);
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildOrthomosaic: roof-edge interpolation fitted "
+                                << roof_report.components << " plane(s) and snapped "
+                                << roof_report.snapped << " edge cell(s)";
+        }
     }
 
     const std::uint64_t budget = platform::memory_budget_bytes();
@@ -3365,6 +3508,95 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             return reaching;
         };
 
+    // -- seam editing (opt-in) -----------------------------------------------
+    // The hand-drawn constraints of the named layer, and -- for a LOCAL edit --
+    // the orthomosaic they edit. Everything here is empty/off by default, and the
+    // block loop then runs exactly as before.
+    std::vector<ortho::SeamConstraint> edit_constraints;
+    std::shared_ptr<const Orthomosaic> edit_base;
+    if (!options.seamlines_layer.empty()) {
+        edit_constraints =
+            ortho::collect_seam_constraints(*chunk, frame, grid, options.seamlines_layer);
+        if (options.seamlines_base >= 0) {
+            const OrthomosaicAsset* base_asset =
+                find_asset(chunk->orthomosaics(), options.seamlines_base);
+            if (base_asset == nullptr || !base_asset->data || base_asset->data->empty()) {
+                throw ValueError("BuildOrthomosaic: seamlines_base " +
+                                 std::to_string(options.seamlines_base) +
+                                 " names no orthomosaic in this chunk");
+            }
+            if (!(base_asset->data->raster.grid == grid) ||
+                base_asset->data->labels.width() != grid.width ||
+                base_asset->data->labels.height() != grid.height ||
+                base_asset->data->raster.channels != 4) {
+                throw ValueError("BuildOrthomosaic: seamlines_base is on a different grid from "
+                                 "this run (the surface or resolution changed); rebuild "
+                                 "without seamlines_base");
+            }
+            edit_base = base_asset->data;
+        }
+    }
+    const int edit_radius = edit_base ? options.seamlines_edit_radius : 0;
+    // The cell rectangles, [x0, x1) x [y0, y1), a local edit can change: the
+    // constraints' bounding boxes grown by the edit radius (plus the band the
+    // constraint rasteriser pins).
+    struct ZoneRect {
+        int x0;
+        int y0;
+        int x1;
+        int y1;
+    };
+    std::vector<ZoneRect> edit_zones;
+    for (const ortho::SeamConstraint& constraint : edit_constraints) {
+        if (constraint.points.empty()) {
+            continue;
+        }
+        double min_x = constraint.points.front().x;
+        double max_x = min_x;
+        double min_y = constraint.points.front().y;
+        double max_y = min_y;
+        for (const ortho::SeamPoint& point : constraint.points) {
+            min_x = std::min(min_x, point.x);
+            max_x = std::max(max_x, point.x);
+            min_y = std::min(min_y, point.y);
+            max_y = std::max(max_y, point.y);
+        }
+        const int pad = edit_radius + 2;
+        edit_zones.push_back({static_cast<int>(std::floor(min_x)) - pad,
+                              static_cast<int>(std::floor(min_y)) - pad,
+                              static_cast<int>(std::ceil(max_x)) + pad,
+                              static_cast<int>(std::ceil(max_y)) + pad});
+    }
+    const auto edit_zone_touches = [&edit_zones](int x0, int y0, int x1, int y1) {
+        return std::any_of(edit_zones.begin(), edit_zones.end(), [=](const ZoneRect& zone) {
+            return zone.x0 < x1 && x0 < zone.x1 && zone.y0 < y1 && y0 < zone.y1;
+        });
+    };
+    std::size_t edit_reused_blocks = 0;
+    std::size_t edit_forced_cells = 0;
+    std::size_t edit_unmet_cells = 0;
+    // Roof-edge mask of the (working) surface, on the surface's own grid.
+    std::vector<std::uint8_t> surface_roof_mask;
+    if (options.seam_roof_edges && !surface.empty()) {
+        ortho::RoofEdgeOptions roof_options;
+        roof_options.gradient_threshold = options.roof_gradient_threshold;
+        const Eigen::Vector2d unit = frame.metres_per_plane_unit(
+            surface.grid.pixel_center(0, surface.grid.height / 2).y());
+        roof_options.metres_per_unit_x = unit.x();
+        roof_options.metres_per_unit_y = unit.y();
+        surface_roof_mask = ortho::roof_edge_mask(surface, surface_nodata, roof_options);
+    }
+
+    // The assembled output is allocated lazily by the first block that writes.
+    const auto ensure_result_storage = [&]() {
+        if (result.raster.data.empty()) {
+            result.raster.data.assign(output_cells * 4U, 0);
+            if (!single_piece) {
+                result.labels = RunLengthLabels(grid.width, grid.height, -1);
+            }
+        }
+    };
+
     // Ghosting diagnostics accumulated over every block (one INFO line at the
     // end, rather than one per block).
     std::size_t ghost_deviant_cells = 0;
@@ -3416,6 +3648,32 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         const RasterGrid& window = block_window.grid;
         const int wx0 = block_window.x0;
         const int wy0 = block_window.y0;
+
+        // A local seam edit re-blends only the blocks a constraint can reach:
+        // every other block is copied from the orthomosaic being edited. (A
+        // single-piece run is one block, which is always processed.)
+        if (edit_base && plan.block_cells > 0 &&
+            !edit_zone_touches(wx0, wy0, wx0 + window.width, wy0 + window.height)) {
+            ensure_result_storage();
+            std::vector<std::int32_t> copied(static_cast<std::size_t>(bx1 - bx0));
+            for (int row = by0; row < by1; ++row) {
+                const std::size_t offset =
+                    (static_cast<std::size_t>(row) * static_cast<std::size_t>(grid.width) +
+                     static_cast<std::size_t>(bx0)) *
+                    4U;
+                std::copy_n(edit_base->raster.data.begin() + static_cast<std::ptrdiff_t>(offset),
+                            static_cast<std::size_t>(bx1 - bx0) * 4U,
+                            result.raster.data.begin() + static_cast<std::ptrdiff_t>(offset));
+                edit_base->labels.read_row(row, bx0, bx1 - bx0, copied.data());
+                result.labels.write_row(row, bx0, bx1 - bx0, copied.data());
+            }
+            ++edit_reused_blocks;
+            progress.update("seamlines", static_cast<double>(block_index + 1) /
+                                             static_cast<double>(total_blocks));
+            progress.update("blend", static_cast<double>(block_index + 1) /
+                                         static_cast<double>(total_blocks));
+            continue;
+        }
 
         // Per-block phase timers. The loop is single-threaded, so these are
         // wall seconds; the OpenMP regions inside each phase are joined before
@@ -3615,6 +3873,58 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                     // is dropped at that point.
                     seed[wc] = camera_id;
                     frozen[wc] = 1;
+                }
+            }
+        }
+
+        // -- seam edits: the constraints, and the frozen rest ---------------------
+        // The constraint cells are pinned to their forced camera (they win over
+        // an inherited pin). For a local edit, every other cell farther than the
+        // edit radius from a constraint is pinned to the base orthomosaic's label,
+        // unless an earlier block already pinned it. The constraints are
+        // rasterised over the window grown by the radius so a constraint just
+        // outside the window still defines the zone.
+        std::vector<std::uint8_t> edit_cell;
+        if (!edit_constraints.empty() || edit_base) {
+            const std::size_t window_cells =
+                static_cast<std::size_t>(window.width) * static_cast<std::size_t>(window.height);
+            if (seed.size() != window_cells) {
+                seed.assign(window_cells, -1);
+                frozen.assign(window_cells, 0);
+            }
+            const int ew = window.width + 2 * edit_radius;
+            const int eh = window.height + 2 * edit_radius;
+            std::vector<std::int32_t> edit_labels;
+            std::vector<std::uint8_t> edit_pinned;
+            ortho::rasterize_seam_constraints(edit_constraints, ew, eh, wx0 - edit_radius,
+                                              wy0 - edit_radius, edit_labels, edit_pinned);
+            std::vector<std::uint8_t> zone;
+            std::vector<std::int32_t> base_row;
+            if (edit_base) {
+                zone = dilate_square(edit_pinned, ew, eh, edit_radius);
+                base_row.resize(static_cast<std::size_t>(window.width));
+            }
+            edit_cell.assign(window_cells, 0);
+            for (int row = 0; row < window.height; ++row) {
+                if (edit_base) {
+                    edit_base->labels.read_row(wy0 + row, wx0, window.width, base_row.data());
+                }
+                for (int col = 0; col < window.width; ++col) {
+                    const std::size_t wc = static_cast<std::size_t>(row) *
+                                               static_cast<std::size_t>(window.width) +
+                                           static_cast<std::size_t>(col);
+                    const std::size_t e =
+                        static_cast<std::size_t>(row + edit_radius) *
+                            static_cast<std::size_t>(ew) +
+                        static_cast<std::size_t>(col + edit_radius);
+                    if (edit_pinned[e] != 0) {
+                        seed[wc] = edit_labels[e];
+                        frozen[wc] = 1;
+                        edit_cell[wc] = 1;
+                    } else if (edit_base && zone[e] == 0 && frozen[wc] == 0) {
+                        seed[wc] = base_row[static_cast<std::size_t>(col)];
+                        frozen[wc] = 1;
+                    }
                 }
             }
         }
@@ -3939,6 +4249,26 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         if (!frozen.empty()) {
             resolve_camera_pins(seed, frozen, block_cameras, camera_slot, tiles, window.width);
         }
+        if (!edit_cell.empty()) {
+            // A forced cell whose camera does not see it (or is disabled) cannot
+            // be honoured: its pin was dropped above.
+            std::size_t forced = 0;
+            std::size_t unmet = 0;
+            for (std::size_t wc = 0; wc < edit_cell.size(); ++wc) {
+                if (edit_cell[wc] != 0) {
+                    ++forced;
+                    unmet += frozen[wc] == 0 ? 1U : 0U;
+                }
+            }
+            edit_forced_cells += forced;
+            edit_unmet_cells += unmet;
+            if (unmet != 0) {
+                log(LogLevel::Warn) << "BuildOrthomosaic: block " << block_index << ": " << unmet
+                                    << " of " << forced
+                                    << " constrained cell(s) could not take their camera (it "
+                                       "does not see them or is not enabled)";
+            }
+        }
 
         std::vector<std::int32_t> labels;
         ortho::SeamOptions seam_options;
@@ -3948,6 +4278,31 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         }
         if (options.ghosting_filter) {
             seam_options.avoid = &deviant_masks;
+        }
+        // Roof-edge snapping (opt-in): the surface's edge mask resampled onto
+        // this window's cells (nearest surface cell).
+        std::vector<std::uint8_t> window_roof_mask;
+        if (!surface_roof_mask.empty()) {
+            window_roof_mask.assign(
+                static_cast<std::size_t>(window.width) * static_cast<std::size_t>(window.height),
+                0);
+            for (int row = 0; row < window.height; ++row) {
+                for (int col = 0; col < window.width; ++col) {
+                    const Eigen::Vector2d centre = window.pixel_center(col, row);
+                    const Eigen::Vector2d px = surface.grid.to_pixel(centre.x(), centre.y());
+                    const int sc = static_cast<int>(std::floor(px.x()));
+                    const int sr = static_cast<int>(std::floor(px.y()));
+                    if (surface.grid.contains_pixel(sc, sr)) {
+                        window_roof_mask[static_cast<std::size_t>(row) *
+                                             static_cast<std::size_t>(window.width) +
+                                         static_cast<std::size_t>(col)] =
+                            surface_roof_mask[static_cast<std::size_t>(sr) *
+                                                  static_cast<std::size_t>(surface.grid.width) +
+                                              static_cast<std::size_t>(sc)];
+                    }
+                }
+            }
+            seam_options.roof_edges = &window_roof_mask;
         }
         if (label_first_used) {
             // The coarse level already chose which camera covers each area; the
@@ -4055,12 +4410,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // Copy the interior only: the margin exists to make the seams and
         // the blend continuous, it is not part of this block's output.
         const auto copy_started = std::chrono::steady_clock::now();
-        if (result.raster.data.empty()) {
-            result.raster.data.assign(output_cells * 4U, 0);
-            if (!single_piece) {
-                result.labels = RunLengthLabels(grid.width, grid.height, -1);
-            }
-        }
+        ensure_result_storage();
         // The single-piece path assembles a dense label vector (one block over
         // the whole grid) and converts it to runs after the loop; the blocked
         // path writes each block's interior rows straight into the run
@@ -4213,6 +4563,16 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << ghost_deviant_cells
                             << " deviant camera-cell(s) and removed "
                             << ghost_speckles_removed << " speckle component(s)";
+    }
+    if (!options.seamlines_layer.empty() && Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "BuildOrthomosaic: seam constraints from layer \""
+                            << options.seamlines_layer << "\": " << edit_constraints.size()
+                            << " shape(s), " << edit_forced_cells << " cell(s) forced, "
+                            << edit_unmet_cells << " not honoured"
+                            << (edit_base ? ", " + std::to_string(edit_reused_blocks) +
+                                                " block(s) copied from orthomosaic " +
+                                                std::to_string(options.seamlines_base)
+                                          : std::string{});
     }
     if (options.seam_min_region > 0 && Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildOrthomosaic: merged " << seam_regions_removed

@@ -286,7 +286,7 @@ def _prepared_document(task):
         return doc, chunk
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
-                "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
+                "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic", "BuildSeamlines",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "ImportModel",
                 "ColorizeModel",
@@ -312,7 +312,7 @@ def _prepared_document(task):
             doc.run_task(task, filter_mode="mild")
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
-                      "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
+                      "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic", "BuildSeamlines",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                       "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
                       "CleanPointCloud", "CompactPointCloud", "RestorePoints",
@@ -439,9 +439,9 @@ def _prepared_document(task):
             # Milestone 9: all four product tasks need a DEM (the ortho
             # tasks use it as their surface too).
             if task in ("BuildDem", "BuildOrthomosaic", "ExportDem",
-                        "ExportOrthomosaic"):
+                        "ExportOrthomosaic", "BuildSeamlines"):
                 doc.run_task("BuildDem")
-            if task in ("BuildOrthomosaic", "ExportOrthomosaic"):
+            if task in ("BuildOrthomosaic", "ExportOrthomosaic", "BuildSeamlines"):
                 doc.run_task("BuildOrthomosaic", refine_seamlines=False,
                              color_correction="none")
             if task in ("ExportModel", "ExportPointCloud"):
@@ -462,6 +462,9 @@ def _prepared_document(task):
             if task in ("ExportDem", "ExportOrthomosaic"):
                 with tempfile.TemporaryDirectory() as tmp:
                     doc.run_task(task, path=os.path.join(tmp, "export.tif"))
+            if task == "BuildSeamlines":
+                # Exports the seams of the orthomosaic built just above.
+                doc.run_task(task)
         _PREPARED_CACHE[task] = (doc, chunk)
         return doc, chunk
     if task == "ExportSTMap":

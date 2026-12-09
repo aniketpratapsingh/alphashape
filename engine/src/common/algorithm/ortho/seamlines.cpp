@@ -37,6 +37,9 @@ struct Field {
     const std::uint8_t* pinned = nullptr;
     /// The pinned label values, consulted only where `pinned` is non-zero.
     const std::int32_t* pinned_label = nullptr;
+    /// Optional roof-edge mask on the field's own grid (nullptr = none; see
+    /// SeamOptions::roof_edges). Only the full-resolution field carries one.
+    const std::uint8_t* roof_edge = nullptr;
     /// Tile crop boxes and buffer row strides, in FIELD cells (a coarse level
     /// scales them down with its own grid).
     std::vector<int> x0;
@@ -245,6 +248,20 @@ inline double pair_cost_at(const Field& field, int a, int b, int pcol, int prow,
     // not even evaluated, so a zero weight cannot change any arithmetic.
     if (options.gradient_weight > 0.0) {
         cost += options.gradient_weight * gradient_term_at(field, a, b, pcol, prow, qcol, qrow);
+    }
+    // Opt-in roof-edge snapping: a seam running along a DEM discontinuity (a
+    // building wall or roof border) pays less of the constant change penalty, so
+    // the optimiser prefers to put the seam there. Not evaluated without a mask.
+    if (field.roof_edge != nullptr) {
+        const std::size_t pcell = static_cast<std::size_t>(prow) *
+                                      static_cast<std::size_t>(field.width) +
+                                  static_cast<std::size_t>(pcol);
+        const std::size_t qcell = static_cast<std::size_t>(qrow) *
+                                      static_cast<std::size_t>(field.width) +
+                                  static_cast<std::size_t>(qcol);
+        if (field.roof_edge[pcell] != 0 || field.roof_edge[qcell] != 0) {
+            cost -= options.smoothness * options.roof_edge_discount;
+        }
     }
     return cost;
 }
@@ -813,6 +830,15 @@ void attach_avoid(Field& field, const std::vector<OrthoTile>& tiles,
     }
 }
 
+/// Point the full-resolution field at the options' roof-edge mask when it fits
+/// the grid. A mask of the wrong size is ignored (the objective stays plain).
+void attach_roof_edges(Field& field, const SeamOptions& options) {
+    if (options.roof_edges != nullptr && options.roof_edges->size() == field.cells() &&
+        options.roof_edge_discount > 0.0) {
+        field.roof_edge = options.roof_edges->data();
+    }
+}
+
 /// A full-resolution Field viewing the tiles directly (no copy).
 Field fine_field(const std::vector<OrthoTile>& tiles, int width, int height) {
     Field field;
@@ -930,6 +956,7 @@ std::vector<std::int32_t> assign_seams(int width, int height,
 
     Field fine = fine_field(tiles, width, height);
     attach_avoid(fine, tiles, options);
+    attach_roof_edges(fine, options);
 
     // A block-wise caller pins the margin cells already decided by an earlier
     // block. A pin only survives when the pinned tile actually covers the cell;
@@ -1022,6 +1049,12 @@ std::vector<std::int32_t> assign_seams(int width, int height,
             alpha_expansion(fine, labels, options, cycles, &region, &alphas);
         }
     }
+    // Roof-edge snapping moves a seam a long way along a flat cost plateau,
+    // which one-cell ICM moves cannot do; a full-resolution expansion can. It
+    // only runs when the caller supplied a roof-edge mask.
+    if (fine.roof_edge != nullptr) {
+        alpha_expansion(fine, labels, options, std::max(1, options.expansion_cycles));
+    }
     // The coarse levels carry the global structure; from the upsampled labels
     // only the cheap ICM polish runs at full resolution.
     for (int iteration = 0; iteration < options.iterations; ++iteration) {
@@ -1034,6 +1067,7 @@ double energy(int width, int height, const std::vector<OrthoTile>& tiles,
               const std::vector<std::int32_t>& labels, const SeamOptions& options) {
     Field field = fine_field(tiles, width, height);
     attach_avoid(field, tiles, options);
+    attach_roof_edges(field, options);
     return total_energy(field, labels, options);
 }
 
@@ -1052,6 +1086,7 @@ std::vector<std::int32_t> refine_seams(int width, int height,
 
     Field fine = fine_field(tiles, width, height);
     attach_avoid(fine, tiles, options);
+    attach_roof_edges(fine, options);
 
     // The pins, resolved exactly as assign_seams() resolves them: a pin only
     // survives where the pinned tile actually covers the cell.
@@ -1093,6 +1128,10 @@ std::vector<std::int32_t> refine_seams(int width, int height,
         labels[cell] = covers(fine, label, cell) ? label : argmax_at(fine, cell);
     }
 
+    // Roof-edge snapping (opt-in): see assign_seams().
+    if (fine.roof_edge != nullptr) {
+        alpha_expansion(fine, labels, options, std::max(1, options.expansion_cycles));
+    }
     // The same full-resolution ICM polish assign_seams() finishes with.
     for (int iteration = 0; iteration < options.iterations; ++iteration) {
         icm_sweep(fine, labels, options);

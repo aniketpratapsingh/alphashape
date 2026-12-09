@@ -131,11 +131,13 @@ add_executable(alphashape_tests
     test_step_edges.cpp
     test_aerial_fixture.cpp
     test_build_dem.cpp
+    test_dem_sources.cpp
     test_ortho.cpp
     test_ortho_blend.cpp
     test_ortho_gain.cpp
     test_ortho_ghosting.cpp
     test_ortho_seam_costs.cpp
+    test_seam_shapes.cpp
     test_ortho_texture_fill.cpp
     test_build_orthomosaic.cpp
     test_chunk_ops.cpp
