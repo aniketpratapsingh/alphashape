@@ -23,11 +23,13 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "common/algorithm/elevation/interpolate.hpp"
 #include "common/algorithm/elevation/tgv_denoise.hpp"
+#include "common/algorithm/elevation/dem_sources.hpp"
 #include "common/core/chunk.hpp"
 
 namespace alphashape::elevation {
@@ -94,6 +96,17 @@ struct DemOptions {
     /// until the grid holds at most this many cells (an Info line says so). An
     /// explicit `resolution` is never changed. 0 = no cap (the DEM default).
     std::size_t max_auto_cells = 0;
+    /// Point classes feeding the surface (point_cloud source only). Empty = all
+    /// points. A cloud without class data counts every point as Created.
+    std::vector<PointClass> classes;
+    /// Restrict the DEM to this rectangle (plane units). The grid shrinks to it
+    /// and cells whose centre lies outside stay nodata. Unset = no restriction.
+    std::optional<PlaneRect> region;
+    /// Mask cells whose centre lies outside the polygons of `boundary_layer`
+    /// (even-odd rule); the grid shrinks to the polygons' bounding box.
+    bool clip_to_boundary = false;
+    /// Shape layer holding the boundary polygons.
+    std::string boundary_layer = "boundary";
 };
 
 /// The smallest cell size >= `cell` for which a grid covering

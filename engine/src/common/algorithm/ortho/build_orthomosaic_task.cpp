@@ -437,9 +437,10 @@ ColourMode parse_colour_mode(const std::string& text) {
 ResolvedOptions resolve_options(const Params& params) {
     ResolvedOptions options;
     options.surface = params.get_string("surface_data");
-    if (options.surface != "elevation" && options.surface != "model") {
-        throw ValueError("BuildOrthomosaic: surface_data must be \"elevation\" or \"model\" "
-                         "(got \"" +
+    if (options.surface != "elevation" && options.surface != "model" &&
+        options.surface != "point_cloud") {
+        throw ValueError("BuildOrthomosaic: surface_data must be \"elevation\", \"model\" or "
+                         "\"point_cloud\" (got \"" +
                          options.surface + "\")");
     }
     // parse_blending() raises ValueError for any other text, which is the
@@ -2430,9 +2431,10 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
     // Names follow Metashape's public buildOrthomosaic() Python API;
     // the accepted values, defaults and the true-ortho implementation are ours.
     ParamSpec surface_data{"surface_data", ParamType::String, std::string("elevation"),
-                           "Surface the ortho is projected on: \"elevation\" (the chunk DEM) or "
-                           "\"model\" (a DSM rasterised from the mesh)."};
-    surface_data.choices = {"elevation", "model"};
+                           "Surface the ortho is projected on: \"elevation\" (the chunk DEM), "
+                           "\"model\" (a DSM rasterised from the mesh) or \"point_cloud\" "
+                           "(a DSM built from the dense cloud)."};
+    surface_data.choices = {"elevation", "model", "point_cloud"};
     params.declare(surface_data);
 
     ParamSpec blending_mode{"blending_mode", ParamType::String, std::string("mosaic"),
@@ -2594,7 +2596,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const Elevation& dem = source_chunk.elevation();
     if (options.surface == "elevation" && dem.empty()) {
         throw ValueError("BuildOrthomosaic: the chunk has no elevation model; run BuildDem "
-                         "first or use surface_data=\"model\"");
+                         "first or use surface_data=\"model\" or "
+                         "\"point_cloud\"");
     }
     progress.update("initialize", 0.2);
 
@@ -2641,7 +2644,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // blanked too: it is in the OLD plane, so measuring the automatic cell on
     // it would read the wrong coordinates. The DSM supplies that measurement
     // below, exactly as it does for a run with no DEM.
-    if (options.surface == "model" && !dem.empty() && dem.crs.is_set() &&
+    if (options.surface != "elevation" && !dem.empty() && dem.crs.is_set() &&
         options.crs.is_set() && frame.epsg() != options.crs.epsg) {
         surface = GeoRaster<float>{};
         surface_crs = options.crs;
@@ -2784,7 +2787,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     double measured_gsd_metres = 0.0;
     double resolution = options.resolution;  // plane units; 0 = automatic
     if (!(resolution > 0.0)) {
-        if (surface.empty() && options.surface != "model") {
+        if (surface.empty() && options.surface == "elevation") {
             throw ValueError("BuildOrthomosaic: the chunk has no elevation model");
         }
         if (!surface.empty()) {
@@ -2805,16 +2808,22 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // resolved below once the DSM exists.
     }
 
-    if (options.surface == "model") {
-        // A DSM from the mesh, in the same frame and at the ortho resolution.
-        // The builder picks its own grid from the mesh extent, which is what
-        // the ortho should cover when the DEM is missing or stale.
-        if (source_chunk.model().empty()) {
+    if (options.surface != "elevation") {
+        // A DSM from the mesh (or the dense cloud), in the same frame and at
+        // the ortho resolution. The builder picks its own grid from the
+        // source's extent, which is what the ortho should cover when the DEM
+        // is missing or stale.
+        const bool from_cloud = options.surface == "point_cloud";
+        if (from_cloud && source_chunk.point_cloud().points.empty()) {
+            throw ValueError("BuildOrthomosaic: surface_data=\"point_cloud\" needs a dense "
+                             "cloud; run BuildPointCloud first");
+        }
+        if (!from_cloud && source_chunk.model().empty()) {
             throw ValueError("BuildOrthomosaic: surface_data=\"model\" needs a mesh; run "
                              "BuildModel first");
         }
         elevation::DemOptions dsm_options;
-        dsm_options.source = "model";
+        dsm_options.source = from_cloud ? "point_cloud" : "model";
         dsm_options.interpolation = "enabled";
         // Without a DEM the mesh has to be rasterised before a footprint can be
         // measured on it; rasterise coarsely first, measure, then rebuild at the

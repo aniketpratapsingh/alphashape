@@ -129,6 +129,7 @@ add_executable(alphashape_tests
     test_step_edges.cpp
     test_aerial_fixture.cpp
     test_build_dem.cpp
+    test_dem_sources.cpp
     test_ortho.cpp
     test_ortho_blend.cpp
     test_ortho_gain.cpp
