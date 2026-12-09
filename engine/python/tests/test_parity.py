@@ -286,7 +286,9 @@ def _prepared_document(task):
         return doc, chunk
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
-                "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic", "BuildSeamlines",
+                "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
+                "TransformRaster",
+                "BuildSeamlines",
                 "UpdateOrthomosaic", "ResetOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "ImportModel",
@@ -313,7 +315,9 @@ def _prepared_document(task):
             doc.run_task(task, filter_mode="mild")
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
-                      "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic", "BuildSeamlines",
+                      "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
+                      "TransformRaster",
+                      "BuildSeamlines",
                       "UpdateOrthomosaic", "ResetOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                       "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
@@ -441,9 +445,11 @@ def _prepared_document(task):
             # Milestone 9: all four product tasks need a DEM (the ortho
             # tasks use it as their surface too).
             if task in ("BuildDem", "BuildOrthomosaic", "ExportDem",
-                        "ExportOrthomosaic", "BuildSeamlines", "UpdateOrthomosaic",
-                        "ResetOrthomosaic"):
+                        "ExportOrthomosaic", "TransformRaster", "BuildSeamlines",
+                        "UpdateOrthomosaic", "ResetOrthomosaic"):
                 doc.run_task("BuildDem")
+            if task == "TransformRaster":
+                doc.run_task(task)
             if task in ("BuildOrthomosaic", "ExportOrthomosaic", "BuildSeamlines",
                         "UpdateOrthomosaic", "ResetOrthomosaic"):
                 doc.run_task("BuildOrthomosaic", refine_seamlines=False,
