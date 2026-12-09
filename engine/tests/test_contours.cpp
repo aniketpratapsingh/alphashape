@@ -153,12 +153,18 @@ TEST(Contours, SimplificationTolerance) {
     for (int i = 0; i <= 10; ++i) {
         line.emplace_back(static_cast<double>(i), i == 5 ? 1.0 : 0.0, 7.0);
     }
-    EXPECT_EQ(simplify_polyline(line, 0.5).size(), 3U);
+    // At 0.5 the spike's feet stay too: (4, 0) lies 4/sqrt(26) = 0.78 from the
+    // chord (0, 0)-(5, 1), so the result is 0, 4, 5, 6, 10.
+    EXPECT_EQ(simplify_polyline(line, 0.5).size(), 5U);
     EXPECT_EQ(simplify_polyline(line, 2.0).size(), 2U);
     EXPECT_EQ(simplify_polyline(line, 0.0).size(), line.size());
     const std::vector<Eigen::Vector3d> kept = simplify_polyline(line, 0.5);
-    EXPECT_EQ(kept[1].x(), 5.0);
-    EXPECT_EQ(kept[1].z(), 7.0);
+    ASSERT_EQ(kept.size(), 5U);
+    EXPECT_EQ(kept[1].x(), 4.0);
+    EXPECT_EQ(kept[2].x(), 5.0);
+    EXPECT_EQ(kept[2].y(), 1.0);
+    EXPECT_EQ(kept[2].z(), 7.0);
+    EXPECT_EQ(kept[3].x(), 6.0);
 }
 
 TEST(Contours, SaddleDisambiguation) {
