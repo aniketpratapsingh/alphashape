@@ -128,6 +128,7 @@ add_executable(alphashape_tests
     test_contours.cpp
     test_interpolate.cpp
     test_tgv_denoise.cpp
+    test_tgv_gpu.cpp
     test_step_edges.cpp
     test_aerial_fixture.cpp
     test_build_dem.cpp

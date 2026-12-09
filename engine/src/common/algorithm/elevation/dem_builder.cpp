@@ -19,6 +19,7 @@
 #include "common/algorithm/elevation/cell_fusion.hpp"
 #include "common/algorithm/elevation/dem_sources.hpp"
 #include "common/algorithm/elevation/step_edges.hpp"
+#include "common/algorithm/elevation/tgv_gpu.hpp"
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/io/camera_image.hpp"
 #include "model/camera/calibration.hpp"
@@ -1424,7 +1425,11 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         }
         if (any_weight) {
             TgvOptions tgv_options = options.tgv_options;
-            tgv2_denoise(grid.width, grid.height, f, weights, u, tgv_options);
+            if (options.tgv_gpu) {
+                tgv2_denoise_device(grid.width, grid.height, f, weights, u, tgv_options);
+            } else {
+                tgv2_denoise(grid.width, grid.height, f, weights, u, tgv_options);
+            }
             for (std::size_t i = 0; i < count; ++i) {
                 if (final_valid[i] != 0U) {
                     final_values[i] =
