@@ -185,10 +185,30 @@ TgvResult tgv2_denoise_tiled(int width, int height, const std::vector<float>& f,
     const std::vector<int> ys = split_points(height, ny);
     const int ramp = 2 * tiles.overlap;
 
-    // Blend accumulators. `u` doubles as the weighted sum, so the extra memory
-    // is one weight field.
-    std::vector<float> accum(count, 0.0F);
-    std::vector<float> weight_sum(count, 0.0F);
+    // Blend accumulator: `u` itself holds the weighted sum. The tiles form a
+    // product grid and the ramp weight is separable, so the weight total at a
+    // cell is the product of two 1-D totals -- no full-size weight field.
+    std::vector<float> accum;
+    std::vector<float>& sum_out = warm_from_caller ? accum : u;
+    sum_out.assign(count, 0.0F);
+    std::vector<double> total_x(static_cast<std::size_t>(width), 0.0);
+    std::vector<double> total_y(static_cast<std::size_t>(height), 0.0);
+    for (int tx = 0; tx < nx; ++tx) {
+        const int a = std::max(0, xs[static_cast<std::size_t>(tx)] - tiles.overlap);
+        const int b = std::min(width, xs[static_cast<std::size_t>(tx) + 1U] + tiles.overlap);
+        for (int x = a; x < b; ++x) {
+            total_x[static_cast<std::size_t>(x)] +=
+                ramp_weight(x - a, 0, b - a, ramp, a > 0, b < width);
+        }
+    }
+    for (int ty = 0; ty < ny; ++ty) {
+        const int a = std::max(0, ys[static_cast<std::size_t>(ty)] - tiles.overlap);
+        const int b = std::min(height, ys[static_cast<std::size_t>(ty) + 1U] + tiles.overlap);
+        for (int y = a; y < b; ++y) {
+            total_y[static_cast<std::size_t>(y)] +=
+                ramp_weight(y - a, 0, b - a, ramp, a > 0, b < height);
+        }
+    }
 
     for (int ty = 0; ty < ny; ++ty) {
         for (int tx = 0; tx < nx; ++tx) {
@@ -238,16 +258,18 @@ TgvResult tgv2_denoise_tiled(int width, int height, const std::vector<float>& f,
                 for (int x = 0; x < tw; ++x) {
                     const double w = wy * ramp_weight(x, 0, tw, ramp, lo_x, hi_x);
                     const std::size_t dst = index_of(width, x0 + x, y0 + y);
-                    accum[dst] += static_cast<float>(w * static_cast<double>(tu[index_of(tw, x, y)]));
-                    weight_sum[dst] += static_cast<float>(w);
+                    sum_out[dst] += static_cast<float>(w * static_cast<double>(tu[index_of(tw, x, y)]));
                 }
             }
         }
     }
 
-    u.assign(count, 0.0F);
-    for (std::size_t i = 0; i < count; ++i) {
-        u[i] = weight_sum[i] > 0.0F ? accum[i] / weight_sum[i] : mean_f;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t i = index_of(width, x, y);
+            const double w = total_x[static_cast<std::size_t>(x)] * total_y[static_cast<std::size_t>(y)];
+            u[i] = w > 0.0 ? static_cast<float>(static_cast<double>(sum_out[i]) / w) : mean_f;
+        }
     }
     return total;
 }
