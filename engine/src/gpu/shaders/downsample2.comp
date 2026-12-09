@@ -1,0 +1,27 @@
+#version 450
+// Decimate by two: dst is ceil(sw / 2) x ceil(sh / 2) and takes source sample
+// (2x, 2y), clamped to the last row and column. The source is already blurred.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) buffer Src { vec4 src[]; };
+layout(binding = 1) buffer Dst { vec4 dst[]; };
+
+layout(push_constant) uniform Params {
+    uint sw;
+    uint sh;
+    uint dw;
+    uint dh;
+} pc;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    int sw = int(pc.sw);
+    int sh = int(pc.sh);
+    int dw = int(pc.dw);
+    int dh = int(pc.dh);
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || x >= dw || y >= dh) {
+        return;
+    }
+    dst[y * dw + x] = src[min(2 * y, sh - 1) * sw + min(2 * x, sw - 1)];
+}

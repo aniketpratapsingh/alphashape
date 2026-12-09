@@ -132,6 +132,7 @@ add_executable(alphashape_tests
     test_dem_sources.cpp
     test_ortho.cpp
     test_ortho_blend.cpp
+    test_blend_gpu.cpp
     test_ortho_gain.cpp
     test_ortho_ghosting.cpp
     test_ortho_seam_costs.cpp

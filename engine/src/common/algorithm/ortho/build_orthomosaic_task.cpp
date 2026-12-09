@@ -400,6 +400,8 @@ struct ResolvedOptions {
     HoleFillMethod hole_fill_method = HoleFillMethod::Smooth;
     bool refine_seamlines = true;
     bool ghosting_filter = false;
+    /// Opt-in: run the mosaic blend's pyramids on the GPU (default off).
+    bool gpu_blend = false;
     /// Opt-in seam costs (both default off, so the product is unchanged).
     double seam_gradient_weight = 0.0;  ///< weight of the gradient-matching term
     int seam_min_region = 0;            ///< merge seam regions smaller than this (cells)
@@ -476,6 +478,7 @@ ResolvedOptions resolve_options(const Params& params) {
     }
     options.refine_seamlines = params.get_bool("refine_seamlines");
     options.ghosting_filter = params.get_bool("ghosting_filter");
+    options.gpu_blend = params.get_bool("gpu_blend");
     options.seam_gradient_weight = params.get_float("seam_gradient_weight");
     if (!std::isfinite(options.seam_gradient_weight) || options.seam_gradient_weight < 0.0) {
         throw ValueError("BuildOrthomosaic: seam_gradient_weight must be a finite value >= 0");
@@ -2546,6 +2549,12 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
                     "(average blending also drops them). Needs at least three overlapping "
                     "views for a majority to exist. Off by default pending the quality "
                     "benchmark."});
+    params.declare({"gpu_blend", ParamType::Bool, false,
+                    "Run the mosaic blend's pyramid work on the GPU. Off by default: the CPU "
+                    "path is the reference and its output is unchanged. The GPU result agrees "
+                    "with it to a few grey levels (float summation order differs), and any "
+                    "device failure falls back to the CPU. Only affects blending_mode "
+                    "\"mosaic\"."});
     ParamSpec seam_gradient_weight{"seam_gradient_weight", ParamType::Float, 0.0,
                                    "Weight of the gradient-matching seam term; 0 = off"};
     seam_gradient_weight.minimum = 0.0;
@@ -4388,7 +4397,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         const auto mosaic_started = std::chrono::steady_clock::now();
         const ortho::OrthoMosaic mosaic =
             ortho::blend(window.width, window.height, tiles, labels, options.blending,
-                         plan.levels, options.ghosting_filter ? &deviant_masks : nullptr);
+                         plan.levels, options.ghosting_filter ? &deviant_masks : nullptr,
+                         options.gpu_blend);
         t_mosaic = seconds_between(mosaic_started, std::chrono::steady_clock::now());
         progress.update("blend", static_cast<double>(block_index + 1) /
                                      static_cast<double>(total_blocks));

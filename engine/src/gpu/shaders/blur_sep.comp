@@ -1,0 +1,45 @@
+#version 450
+// One pass of the separable 5-tap Gaussian [1 4 6 4 1] / 16 over a row-major
+// vec4 image (colour in xyz, label weight in w), clamp-to-edge. pc.vertical == 0
+// blurs along x, otherwise along y. pc.channels is a bit set (bit i = component
+// i): components outside it are copied through untouched, which lets the first
+// pass soften only the weight component.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) buffer Src { vec4 src[]; };
+layout(binding = 1) buffer Dst { vec4 dst[]; };
+
+layout(push_constant) uniform Params {
+    uint w;
+    uint h;
+    uint vertical;
+    uint channels;
+} pc;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    int w = int(pc.w);
+    int h = int(pc.h);
+    if (w <= 0 || h <= 0 || x >= w || y >= h) {
+        return;
+    }
+    const float k[5] = float[5](1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0);
+    precise vec4 acc = vec4(0.0);
+    // Fixed five taps, lowest first, exactly the host loop; indices are clamped.
+    for (int m = -2; m <= 2; ++m) {
+        int idx;
+        if (pc.vertical == 0u) {
+            idx = y * w + clamp(x + m, 0, w - 1);
+        } else {
+            idx = clamp(y + m, 0, h - 1) * w + x;
+        }
+        acc += k[m + 2] * src[idx];
+    }
+    vec4 own = src[y * w + x];
+    vec4 result;
+    for (int c = 0; c < 4; ++c) {
+        result[c] = ((pc.channels >> uint(c)) & 1u) != 0u ? acc[c] : own[c];
+    }
+    dst[y * w + x] = result;
+}
