@@ -20,6 +20,23 @@ struct ProjectedVertex {
 
 constexpr double kRelativeSlack = 0.01;
 
+/// The calibration in the parameter order try_project_point() expects.
+void pack_calibration(const Calibration& c, double* params) {
+    params[0] = c.f;
+    params[1] = c.cx;
+    params[2] = c.cy;
+    params[3] = c.b1;
+    params[4] = c.b2;
+    params[5] = c.k1;
+    params[6] = c.k2;
+    params[7] = c.k3;
+    params[8] = c.k4;
+    params[9] = c.p1;
+    params[10] = c.p2;
+    params[11] = c.p3;
+    params[12] = c.p4;
+}
+
 }  // namespace
 
 bool MeshDepthMap::occludes(double u, double v, double z, double tolerance) const {
@@ -49,8 +66,8 @@ MeshDepthMap render_mesh_depth(const Mesh& mesh, const OrthoCamera& camera, int 
     map.depth.assign(static_cast<std::size_t>(map.width) * static_cast<std::size_t>(map.height),
                      std::numeric_limits<float>::infinity());
 
-    double params[kCalibrationParamCount];
-    calibration_params(camera.calibration, params);
+    double params[kCalibrationParamCount] = {};
+    pack_calibration(camera.calibration, params);
 
     std::vector<ProjectedVertex> projected(mesh.vertices.size());
     for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
