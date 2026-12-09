@@ -530,6 +530,7 @@ TEST(DemEditTasks, FillEraseClipAndMergeRun) {
     ElevationAsset& second = scene.chunk().add_elevation("Second");
     *second.data = make_plane_dem();
     const std::int32_t second_id = second.id;
+    const std::shared_ptr<Elevation> second_data = second.data;  // `second` dangles once an asset is added
     Params merge = make_params(registry.require("DemMerge"));
     merge.set("asset_id", ParamValue{static_cast<std::int64_t>(second_id)});
     merge.set("base_asset_id", ParamValue{static_cast<std::int64_t>(scene.asset_id)});
@@ -538,7 +539,7 @@ TEST(DemEditTasks, FillEraseClipAndMergeRun) {
     ASSERT_EQ(scene.chunk().elevations().size(), 3U);
     const Elevation& merged = *scene.chunk().elevations().back().data;
     EXPECT_EQ(scene.chunk().active_elevation_id(), scene.chunk().elevations().back().id);
-    EXPECT_FLOAT_EQ(merged.raster.at(15, 5), second.data->raster.at(15, 5));
+    EXPECT_FLOAT_EQ(merged.raster.at(15, 5), second_data->raster.at(15, 5));
     EXPECT_FALSE(merged.edited.empty());  // base's patch flags survive
 
     Params clip = make_params(registry.require("DemClipToPolygon"));
