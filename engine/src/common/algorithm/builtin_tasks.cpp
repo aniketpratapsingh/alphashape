@@ -34,6 +34,7 @@
 #include "common/algorithm/mesh/smooth_task.hpp"
 #include "common/algorithm/ml/download_models_task.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
+#include "common/algorithm/ortho/build_seamlines_task.hpp"
 #include "common/algorithm/point_cloud/calculate_normals_task.hpp"
 #include "common/algorithm/point_cloud/colorize_task.hpp"
 #include "common/algorithm/point_cloud/classify_overlap_task.hpp"
@@ -133,6 +134,7 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<ExportDemTask>());
     registry.register_task(std::make_shared<BuildOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportOrthomosaicTask>());
+    registry.register_task(std::make_shared<BuildSeamlinesTask>());
     registry.register_task(std::make_shared<ExportModelTask>());
     registry.register_task(std::make_shared<RenderImagesTask>());
     registry.register_task(std::make_shared<ImportModelTask>());

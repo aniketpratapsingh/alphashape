@@ -4502,6 +4502,12 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("exportOrthomosaic", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ExportOrthomosaic", std::move(kwargs));
         })
+        .def("buildSeamlines", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "BuildSeamlines", std::move(kwargs));
+        })
+        .def("build_seamlines", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "BuildSeamlines", std::move(kwargs));
+        })
         // Reference import/export (WP-13.2). The public Python API spellings;
         // each is the same run_task call as the task names. In a build without
         // PROJ the tasks are not registered and the call raises
