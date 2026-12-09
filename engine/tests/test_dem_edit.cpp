@@ -37,6 +37,11 @@ constexpr int kWidth = 150;  // wider than two diff tiles on purpose
 constexpr int kHeight = 100;
 constexpr float kNodata = -9999.0F;
 
+std::size_t cell_at(int col, int row) {
+    return static_cast<std::size_t>(row) * static_cast<std::size_t>(kWidth) +
+           static_cast<std::size_t>(col);
+}
+
 double plane_z(double x, double y) { return 0.5 * x + 0.25 * y + 10.0; }
 
 /// A plane DEM: origin (100, 200), 1 unit cells, z = 0.5 x + 0.25 y + 10.
@@ -115,10 +120,10 @@ TEST(DemEdit, ConstantFill) {
             const bool inside = col >= 10 && col <= 14 && row >= 8 && row <= 12;
             if (inside) {
                 EXPECT_FLOAT_EQ(dem.raster.at(col, row), 7.5F);
-                EXPECT_EQ(dem.edited[static_cast<std::size_t>(row) * kWidth + col], 1);
+                EXPECT_EQ(dem.edited[cell_at(col, row)], 1);
             } else {
                 EXPECT_EQ(dem.raster.at(col, row), original.raster.at(col, row));
-                EXPECT_EQ(dem.edited[static_cast<std::size_t>(row) * kWidth + col], 0);
+                EXPECT_EQ(dem.edited[cell_at(col, row)], 0);
             }
         }
     }
@@ -171,7 +176,7 @@ TEST(DemEdit, PlaneFillMatchesLeastSquares) {
     std::vector<std::uint8_t> mask(fresh.raster.data.size(), 0);
     for (int row = r0; row <= r1; ++row) {
         for (int col = c0; col <= c1; ++col) {
-            mask[static_cast<std::size_t>(row) * kWidth + col] = 1;
+            mask[cell_at(col, row)] = 1;
         }
     }
     const elevation::PlaneFit fit = elevation::fit_boundary_plane(fresh, mask);
@@ -246,7 +251,7 @@ TEST(DemEdit, EraseAndClip) {
         DemEditRecorder recorder(dem);
         const std::size_t cut =
             elevation::clip_to_rings(recorder, {cell_square(dem.raster.grid, 10, 19, 10, 19)});
-        EXPECT_EQ(cut, static_cast<std::size_t>(kWidth) * kHeight - 100U);
+        EXPECT_EQ(cut, static_cast<std::size_t>(kWidth) * static_cast<std::size_t>(kHeight) - 100U);
         recorder.finish();
     }
     EXPECT_EQ(dem.raster.at(10, 10), original.raster.at(10, 10));
@@ -352,11 +357,11 @@ TEST(DemUpdate, PreservesPatches) {
     // Asked to overwrite patches, the update takes them over and unflags them.
     stack.execute(elevation::make_dem_update_command(scene.chunk_id, scene.asset_id, fresh, true));
     EXPECT_FLOAT_EQ(scene.dem().raster.at(25, 25), 500.0F);
-    EXPECT_EQ(scene.dem().edited[static_cast<std::size_t>(25) * kWidth + 25], 0);
+    EXPECT_EQ(scene.dem().edited[cell_at(25, 25)], 0);
 
     stack.undo();
     EXPECT_FLOAT_EQ(scene.dem().raster.at(25, 25), 99.0F);
-    EXPECT_EQ(scene.dem().edited[static_cast<std::size_t>(25) * kWidth + 25], 1);
+    EXPECT_EQ(scene.dem().edited[cell_at(25, 25)], 1);
 }
 
 TEST(DemUpdate, OnlyFillsGaps) {
@@ -479,7 +484,7 @@ TEST(DemMerge, UnitesEditedMasks) {
     const Elevation b = flat_dem(5.0, 15.0, 20.0F);
     const Elevation merged = elevation::merge_dems(a, b, MergeMethod::Highest);
     ASSERT_EQ(merged.edited.size(), merged.raster.data.size());
-    EXPECT_EQ(merged.edited[static_cast<std::size_t>(5) * 15 + 0], 1);  // a's cell (0, 0)
+    EXPECT_EQ(merged.edited[std::size_t{75}], 1);  // a's cell (0, 0)
     EXPECT_EQ(std::count(merged.edited.begin(), merged.edited.end(), std::uint8_t{1}), 1);
 }
 
