@@ -108,6 +108,20 @@ struct SeamOptions {
     /// region at once and pays the seam only on its perimeter. With nothing
     /// marked the pass is skipped, so runtime matches a plain run.
     double avoid_cost = 1.0;
+
+    /// Optional roof-edge mask (roof_edges.hpp): one byte per output cell of the
+    /// grid assign_seams()/refine_seams()/energy() are called on, non-zero where
+    /// the DEM has a discontinuity (a building wall or roof border). A label
+    /// change on a grid edge that touches a flagged cell pays
+    /// `smoothness * roof_edge_discount` less, so seams are drawn to those
+    /// lines, and a full-resolution alpha-expansion pass is run so a seam can
+    /// move there across a flat stretch. A mask whose size is not width*height
+    /// is ignored. Nullptr (the default) leaves the objective, and the output,
+    /// exactly unchanged. The mask must outlive the call.
+    const std::vector<std::uint8_t>* roof_edges = nullptr;
+    /// Fraction of `smoothness` removed on a flagged grid edge (kept below 1, so
+    /// a seam stays a strictly positive cost).
+    double roof_edge_discount = 0.8;
 };
 
 /// Label per output cell: the index of the winning tile, or -1 where no tile is
