@@ -168,10 +168,10 @@ QImage colourise(const GeoRaster<float>& values, const std::string& palette) {
             const float v = values.at(col, row);
             const std::size_t o = static_cast<std::size_t>(col) * 4U;
             if (!std::isfinite(v)) {
-                line[o] = 0;
-                line[o + 1U] = 0;
-                line[o + 2U] = 0;
-                line[o + 3U] = 0;
+                line[o] = std::uint8_t{0};
+                line[o + 1U] = std::uint8_t{0};
+                line[o + 2U] = std::uint8_t{0};
+                line[o + 3U] = std::uint8_t{0};
                 continue;
             }
             const double t = range > 0.0 ? std::clamp((static_cast<double>(v) - lo) / range, 0.0, 1.0)
@@ -189,7 +189,7 @@ QImage colourise(const GeoRaster<float>& values, const std::string& palette) {
                 line[o + 1U] = grey;
                 line[o + 2U] = grey;
             }
-            line[o + 3U] = 255;
+            line[o + 3U] = std::uint8_t{255};
         }
     }
     return image;
