@@ -370,24 +370,34 @@ void apply_multispectral(Document& document, Chunk& chunk, const Mesh& mesh,
 
     // -- the base band's views and view selection ----------------------------
     // The base band is the first entry of texture_bands. Its views and labels
-    // are what every band reuses, so the bands line up texel for texel.
+    // are what every band reuses, so the bands line up texel for texel. The
+    // base band's photograph is decoded as stored sample 0 of the multiband
+    // source (the whole-image decode rejects a band stack), and the same views
+    // are then baked as band 0.
     progress.update("select_views", 0.0);
     const std::vector<CameraFrame> cameras = enabled_camera_frames(document, chunk);
     if (cameras.empty()) {
         throw ValueError("BuildTexture: no enabled cameras to sample from");
     }
-    // The base band's photograph is the stored sample `primary_channel` (or the
-    // whole image when the camera has none), exactly as the ordinary path reads
-    // it. Its views are only needed for view selection; the band planes are
-    // decoded per band below.
-    ViewSet base = collect_views(document, chunk);
+    std::vector<texturing::BandView> base_band = collect_band_views(document, chunk, 0);
+    std::vector<texturing::TexView> base_views;
+    base_views.reserve(base_band.size());
+    for (const texturing::BandView& band_view : base_band) {
+        texturing::TexView view;
+        view.camera_id = band_view.camera_id;
+        view.image = &band_view.image;
+        view.calibration = band_view.calibration;
+        view.R = band_view.R;
+        view.t = band_view.t;
+        base_views.push_back(std::move(view));
+    }
     texturing::FaceViewOptions view_options;
     texturing::FaceViews face_views =
         resolved.photoconsistency
             ? texturing::select_face_views(
-                  mesh, base.views, view_options,
-                  texturing::make_zncc_refiner(mesh, base.views, resolved.zncc))
-            : texturing::select_face_views(mesh, base.views, view_options);
+                  mesh, base_views, view_options,
+                  texturing::make_zncc_refiner(mesh, base_views, resolved.zncc))
+            : texturing::select_face_views(mesh, base_views, view_options);
     if (resolved.use_assigned_images) {
         std::vector<std::pair<std::int32_t, std::string>> camera_labels;
         for (const Camera& camera : chunk.cameras()) {
@@ -396,7 +406,7 @@ void apply_multispectral(Document& document, Chunk& chunk, const Mesh& mesh,
         const std::vector<texturing::FaceAssignment> assignments =
             texturing::parse_assigned_images(chunk.meta(), mesh.faces.size(), camera_labels);
         if (!assignments.empty()) {
-            texturing::apply_assigned_images(face_views, assignments, base.views);
+            texturing::apply_assigned_images(face_views, assignments, base_views);
         }
     }
     progress.update("select_views", 1.0);
@@ -446,11 +456,13 @@ void apply_multispectral(Document& document, Chunk& chunk, const Mesh& mesh,
         if (progress.is_cancelled()) {
             throw Error("BuildTexture: cancelled");
         }
-        std::vector<texturing::BandView> band_views = collect_band_views(document, chunk, band);
-        if (band_views.size() != base.views.size()) {
+        // Band 0's views are already decoded for view selection; reuse them.
+        std::vector<texturing::BandView> band_views =
+            band == 0 ? std::move(base_band) : collect_band_views(document, chunk, band);
+        if (band_views.size() != base_views.size()) {
             throw ValueError("BuildTexture: band " + std::to_string(band) + " has " +
                              std::to_string(band_views.size()) + " views, expected " +
-                             std::to_string(base.views.size()));
+                             std::to_string(base_views.size()));
         }
         std::vector<Image> band_pages = texturing::bake_band_group(
             mesh, band_views, face_views, page_count, static_cast<int>(resolved.texture_size),

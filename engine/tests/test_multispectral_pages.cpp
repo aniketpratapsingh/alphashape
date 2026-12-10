@@ -279,19 +279,40 @@ TEST(Multispectral, ValuesMatchSourceBand) {
         EXPECT_EQ(page.channels(), 3);
     }
 
-    // The scene is a flat ground at z = 0, so a texel's ground position is its
-    // uv position mapped through the grid. Compare each band's page against the
-    // source band DN of the ground point the texel covers. The bake samples the
-    // photograph, so the comparison is against the source DN reduced to 8 bits
-    // (the page is 8-bit), within one digital number.
+    // The scene is a flat ground at z = 0 seen by one nadir camera, so a texel's
+    // 3-D point projects to a source pixel by the pinhole model. For every
+    // covered texel, interpolate the 3-D point at the texel centre, sample the
+    // source band plane there, and compare to the baked grey. The page is 8-bit
+    // and the source is 16-bit, so the comparison is against the source DN
+    // reduced to 8 bits, within one digital number.
     const Mesh& mesh = scene.chunk->model();
     const BandImage source = read_band_image((scene.dir / "cam0.tif").string());
     ASSERT_EQ(source.bands, kBands);
 
-    // The camera is nadir at 50 m with focal 200 px over a 200 px sensor, so
-    // one pixel covers 0.25 m. The ground grid spans x in [-6, 6], y in
-    // [-12, 0]; the photograph covers x, y in [-12.5, 12.5] at z = 0.
     const double ground_per_px = 50.0 / kFocal;  // metres per source pixel
+    const auto source_at = [&](int band, double x, double y) {
+        // Bilinear sample of the source band plane at a ground position.
+        const double px = x / ground_per_px + kWidth / 2.0 - 0.5;
+        const double py = y / ground_per_px + kHeight / 2.0 - 0.5;
+        const double cx = std::clamp(px, 0.0, static_cast<double>(kWidth - 1));
+        const double cy = std::clamp(py, 0.0, static_cast<double>(kHeight - 1));
+        const int x0 = std::min(static_cast<int>(std::floor(cx)), kWidth - 1);
+        const int y0 = std::min(static_cast<int>(std::floor(cy)), kHeight - 1);
+        const int x1 = std::min(x0 + 1, kWidth - 1);
+        const int y1 = std::min(y0 + 1, kHeight - 1);
+        const double fx = cx - static_cast<double>(x0);
+        const double fy = cy - static_cast<double>(y0);
+        const auto& plane = source.planes[static_cast<std::size_t>(band)].data;
+        const auto at = [&](int col, int row) {
+            return static_cast<double>(
+                plane[static_cast<std::size_t>(row) * static_cast<std::size_t>(kWidth) +
+                      static_cast<std::size_t>(col)]);
+        };
+        const double top = at(x0, y0) + (at(x1, y0) - at(x0, y0)) * fx;
+        const double bot = at(x0, y1) + (at(x1, y1) - at(x0, y1)) * fx;
+        return (top + (bot - top) * fy) * 255.0 / 65535.0;
+    };
+
     std::size_t compared = 0;
     double sum_abs = 0.0;
     for (int band = 0; band < kBands; ++band) {
@@ -301,33 +322,34 @@ TEST(Multispectral, ValuesMatchSourceBand) {
             for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
                 if (mesh.uv_page[f] != page) continue;
                 const Eigen::Vector3i& tri = mesh.uv_faces[f];
-                // Texel centre of the face's uv centroid.
-                Eigen::Vector2d uv(0.0, 0.0);
-                for (int k = 0; k < 3; ++k) {
-                    uv += Eigen::Vector2d(mesh.uvs[static_cast<std::size_t>(tri[k])].x(),
-                                           mesh.uvs[static_cast<std::size_t>(tri[k])].y());
-                }
-                uv /= 3.0;
-                const int tx = std::clamp(static_cast<int>(uv.x() * 256.0), 0, 255);
-                const int ty = std::clamp(static_cast<int>(uv.y() * 256.0), 0, 255);
-                // The face's 3-D centroid -> ground position -> source pixel.
-                Eigen::Vector3d X(0.0, 0.0, 0.0);
-                for (int k = 0; k < 3; ++k) {
-                    X += mesh.vertices[static_cast<std::size_t>(mesh.faces[f][k])];
-                }
-                X /= 3.0;
-                const int sx = std::clamp(
-                    static_cast<int>(std::lround(X.x() / ground_per_px + kWidth / 2.0)), 0,
-                    kWidth - 1);
-                const int sy = std::clamp(
-                    static_cast<int>(std::lround(X.y() / ground_per_px + kHeight / 2.0)), 0,
-                    kHeight - 1);
-                const double expected =
-                    static_cast<double>(source.planes[static_cast<std::size_t>(band)]
-                                            .data[static_cast<std::size_t>(sy) *
-                                                      static_cast<std::size_t>(kWidth) +
-                                                  static_cast<std::size_t>(sx)]) *
-                    255.0 / 65535.0;
+                const Eigen::Vector2d u0(mesh.uvs[static_cast<std::size_t>(tri[0])].x(),
+                                         mesh.uvs[static_cast<std::size_t>(tri[0])].y());
+                const Eigen::Vector2d u1(mesh.uvs[static_cast<std::size_t>(tri[1])].x(),
+                                         mesh.uvs[static_cast<std::size_t>(tri[1])].y());
+                const Eigen::Vector2d u2(mesh.uvs[static_cast<std::size_t>(tri[2])].x(),
+                                         mesh.uvs[static_cast<std::size_t>(tri[2])].y());
+                // The texel the face's uv centroid falls in, and that texel's
+                // centre in uv.
+                const Eigen::Vector2d centroid = (u0 + u1 + u2) / 3.0;
+                const int tx = std::clamp(static_cast<int>(centroid.x() * 256.0), 0, 255);
+                const int ty = std::clamp(static_cast<int>(centroid.y() * 256.0), 0, 255);
+                const Eigen::Vector2d p((static_cast<double>(tx) + 0.5) / 256.0,
+                                        (static_cast<double>(ty) + 0.5) / 256.0);
+                // Barycentric coordinates of p in the face's uv triangle.
+                const Eigen::Vector2d v0 = u1 - u0;
+                const Eigen::Vector2d v1 = u2 - u0;
+                const Eigen::Vector2d v2 = p - u0;
+                const double den = v0.x() * v1.y() - v1.x() * v0.y();
+                if (std::abs(den) < 1e-20) continue;
+                const double b1 = (v2.x() * v1.y() - v1.x() * v2.y()) / den;
+                const double b2 = (v0.x() * v2.y() - v2.x() * v0.y()) / den;
+                const double b0 = 1.0 - b1 - b2;
+                if (b0 < -1e-6 || b1 < -1e-6 || b2 < -1e-6) continue;  // texel centre outside
+                const Eigen::Vector3d X =
+                    b0 * mesh.vertices[static_cast<std::size_t>(mesh.faces[f][0])] +
+                    b1 * mesh.vertices[static_cast<std::size_t>(mesh.faces[f][1])] +
+                    b2 * mesh.vertices[static_cast<std::size_t>(mesh.faces[f][2])];
+                const double expected = source_at(band, X.x(), X.y());
                 const double got = static_cast<double>(image.at(tx, ty, 0));
                 sum_abs += std::abs(got - expected);
                 ++compared;
