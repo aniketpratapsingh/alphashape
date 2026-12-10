@@ -52,12 +52,10 @@ struct BandPalette {
     bool reverse = false;
 };
 
-/// Resolve the palette list for `band_count` bands from the `texture_bands`
-/// names and the `band_palettes` names. Both lists may be shorter than the band
-/// count; a missing entry means "no palette" (grey). Throws ValueError for an
-/// unknown ramp name.
-std::vector<BandPalette> resolve_band_palettes(const std::vector<std::string>& band_names,
-                                              const std::vector<std::string>& palette_names,
+/// Resolve the palette list for `band_count` bands from the `band_palettes`
+/// names. The list may be shorter than the band count; a missing entry means
+/// "no palette" (grey). Throws ValueError for an unknown ramp name.
+std::vector<BandPalette> resolve_band_palettes(const std::vector<std::string>& palette_names,
                                               int band_count);
 
 /// Colour a single-channel grey page through `palette`. An empty palette name

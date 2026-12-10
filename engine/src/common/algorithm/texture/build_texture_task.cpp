@@ -432,8 +432,8 @@ void apply_multispectral(Document& document, Chunk& chunk, const Mesh& mesh,
                          "; reduce the band count or the photograph size");
     }
 
-    const std::vector<texturing::BandPalette> palettes = texturing::resolve_band_palettes(
-        resolved.texture_bands, resolved.band_palettes, band_count);
+    const std::vector<texturing::BandPalette> palettes =
+        texturing::resolve_band_palettes(resolved.band_palettes, band_count);
 
     texturing::BakeOptions bake_options;
     bake_options.blending = resolved.blending;

@@ -64,8 +64,7 @@ std::vector<Image> bake_band_pages(const Mesh& mesh, const std::vector<BandView>
 
 }  // namespace
 
-std::vector<BandPalette> resolve_band_palettes(const std::vector<std::string>& band_names,
-                                              const std::vector<std::string>& palette_names,
+std::vector<BandPalette> resolve_band_palettes(const std::vector<std::string>& palette_names,
                                               int band_count) {
     if (band_count < 1 || band_count > kMaxTextureBands) {
         throw ValueError("resolve_band_palettes: band_count must be between 1 and " +
@@ -81,9 +80,6 @@ std::vector<BandPalette> resolve_band_palettes(const std::vector<std::string>& b
         elevation::palette_stops(palette_names[index]);
         out[index].name = palette_names[index];
     }
-    // `band_names` is accepted for symmetry with the task's parameter list; the
-    // palette list is positional, so the names only document the order.
-    (void)band_names;
     return out;
 }
 
