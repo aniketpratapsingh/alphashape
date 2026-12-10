@@ -188,7 +188,7 @@ QnrResult run_method(const SyntheticScene& scene, PansharpenMethod method, int w
 }
 
 void report(const char* method, const QnrResult& result) {
-    std::printf("Pansharpen %s: QNR=%.4f D_lambda=%.4f D_s=%.4f\n", method, result.qnr,
+    std::printf("[pansharpen] %s: QNR=%.4f D_lambda=%.4f D_s=%.4f\n", method, result.qnr,
                 result.d_lambda, result.d_s);
     testing::Test::RecordProperty(std::string("qnr_") + method, result.qnr);
     testing::Test::RecordProperty(std::string("d_lambda_") + method, result.d_lambda);
@@ -249,7 +249,7 @@ TEST(Pansharpen, CoalignShift) {
     // The shift that undoes it is (-3, 2), which is what estimate_shift returns.
     const GeoRaster<float> moving = ortho::shift_plane(reference, 3.0, -2.0);
     const Eigen::Vector2d shift = ortho::estimate_shift(reference, moving);
-    std::printf("Pansharpen co-align: recovered (%.3f, %.3f) for a (3, -2) shift\n",
+    std::printf("[pansharpen] co-align: recovered (%.3f, %.3f) for a (3, -2) shift\n",
                 shift.x(), shift.y());
     testing::Test::RecordProperty("shift_x", shift.x());
     testing::Test::RecordProperty("shift_y", shift.y());
@@ -288,7 +288,7 @@ TEST(Pansharpen, Perf4096) {
     const std::vector<GeoRaster<float>> fused = ortho::pansharpen(ms_up, pan, options);
     const auto stop = std::chrono::steady_clock::now();
     const double seconds = std::chrono::duration<double>(stop - start).count();
-    std::printf("Pansharpen 4096^2 4-band gram_schmidt: %.2f s\n", seconds);
+    std::printf("[pansharpen] 4096^2 4-band gram_schmidt: %.2f s\n", seconds);
     testing::Test::RecordProperty("seconds", seconds);
     EXPECT_EQ(fused.size(), 4U);
 #if !defined(ALPHASHAPE_SANITIZED_BUILD)
