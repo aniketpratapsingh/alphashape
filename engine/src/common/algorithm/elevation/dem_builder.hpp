@@ -77,6 +77,15 @@ struct DemOptions {
     /// Run the TGV^2 smoothing / inpainting pass (never for the model source).
     bool tgv = true;
     TgvOptions tgv_options = dem_smoothing_options();
+    /// Solve the TGV^2 pass in overlapping tiles with a coarse warm start so the
+    /// solver's memory is bounded by one tile (tgv_tiled.hpp). Opt-in: a grid
+    /// that fits in one tile gives the untiled result byte for byte, a larger
+    /// grid gives a close but not identical surface. This is a CPU path; it
+    /// takes precedence over `tgv_gpu` when both are set.
+    bool tgv_tiled = false;
+    /// Tile core edge and overlap, in cells, when `tgv_tiled`.
+    int tgv_tile = 512;
+    int tgv_overlap = 64;
     /// Run the TGV^2 pass on the GPU (tgv_gpu.hpp), falling back to the CPU when
     /// no device is usable. The device solver is float32 and does not reproduce
     /// the CPU's double-precision output bit for bit, so this is opt-in.

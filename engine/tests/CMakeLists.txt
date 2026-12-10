@@ -124,6 +124,7 @@ add_executable(alphashape_tests
     test_build_texture.cpp
     test_geotiff.cpp
     test_geotiff_cog.cpp
+    test_export_raster.cpp
     test_tile_writers.cpp
     test_contours.cpp
     test_interpolate.cpp
@@ -133,6 +134,8 @@ add_executable(alphashape_tests
     test_aerial_fixture.cpp
     test_build_dem.cpp
     test_dem_sources.cpp
+    test_dem_queries.cpp
+    test_dem_tgv_tiled.cpp
     test_dem_edit.cpp
     test_ortho.cpp
     test_ortho_blend.cpp
