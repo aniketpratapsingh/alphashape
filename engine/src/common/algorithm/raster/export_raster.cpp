@@ -507,8 +507,10 @@ void export_elevation(const GeoRaster<float>& elevation, const CRS& crs,
     if (is_tile_format(format)) {
         const std::optional<crs::CoordinateSystem> engine = engine_crs(out_crs);
         const TileOptions tile = tile_options(options, format, /*elevation=*/true);
-        const PyramidProducer produce = [&raster, &engine, &out_crs, tile](const TileSink& sink) {
-            return write_tile_pyramid(raster, options.nodata, engine, out_crs.epsg, tile, sink);
+        const float nodata = options.nodata;
+        const PyramidProducer produce = [&raster, &engine, &out_crs, tile, nodata](
+                                            const TileSink& sink) {
+            return write_tile_pyramid(raster, nodata, engine, out_crs.epsg, tile, sink);
         };
         const PyramidInfo info =
             write_container(format, options.path, produce, options, out_crs, engine, tile);

@@ -128,6 +128,23 @@ Document make_document(const GeoRaster<float>& dem, const GeoRaster<std::uint8_t
     return document;
 }
 
+/// A UTM 32N orthomosaic near 9 E, 48.7 N, for the tile formats that need a
+/// real CRS (KMZ, MBTiles, GeoPackage).
+GeoRaster<std::uint8_t> make_utm_ortho(int w, int h) {
+    GeoRaster<std::uint8_t> r = make_ortho(w, h);
+    r.grid = make_grid(w, h, 500000.0, 5400000.0, 0.5);
+    return r;
+}
+
+Document make_utm_document(const GeoRaster<std::uint8_t>& ortho) {
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("Chunk 1");
+    document.set_active_chunk_id(chunk.id());
+    chunk.orthomosaic().raster = ortho;
+    chunk.orthomosaic().set_epsg(32632);
+    return document;
+}
+
 std::string read_text(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
@@ -336,14 +353,16 @@ TEST(RasterExport, AllFormatsRoundTrip) {
         EXPECT_TRUE(fs::exists(fs::path(tiles.path()) / "scheme.json"));
     }
 
-    // KMZ: a zip with doc.kml and at least one tile.
+    // KMZ: a zip with doc.kml and at least one tile. KMZ needs a real CRS.
     {
+        const GeoRaster<std::uint8_t> utm = make_utm_ortho(40, 30);
+        Document utm_doc = make_utm_document(utm);
         Scratch kmz("ortho.kmz");
         Params p = make_params(builtin_registry().require("ExportRaster"));
         p.set("raster_type", ParamValue{std::string("orthomosaic")});
         p.set("path", ParamValue{kmz.path()});
         p.set("global_profile", ParamValue{std::string("geodetic")});
-        run_task(builtin_registry(), document, "ExportRaster", p);
+        run_task(builtin_registry(), utm_doc, "ExportRaster", p);
         const std::vector<std::uint8_t> bytes = image_detail::read_file_bytes(kmz.path());
         const ZipArchive zip = ZipArchive::parse(bytes);
         EXPECT_TRUE(zip.contains("doc.kml"));
@@ -352,24 +371,28 @@ TEST(RasterExport, AllFormatsRoundTrip) {
 #if defined(ALPHASHAPE_USE_SQLITE3)
     // GeoPackage: a tiles table with at least one row.
     {
+        const GeoRaster<std::uint8_t> utm = make_utm_ortho(40, 30);
+        Document utm_doc = make_utm_document(utm);
         Scratch gpkg("ortho.gpkg");
         Params p = make_params(builtin_registry().require("ExportRaster"));
         p.set("raster_type", ParamValue{std::string("orthomosaic")});
         p.set("path", ParamValue{gpkg.path()});
         p.set("global_profile", ParamValue{std::string("source")});
-        run_task(builtin_registry(), document, "ExportRaster", p);
+        run_task(builtin_registry(), utm_doc, "ExportRaster", p);
         ReadDb db(gpkg.path());
         EXPECT_GT(db.integer("SELECT COUNT(*) FROM tiles"), 0);
     }
 
     // MBTiles: a tiles table with at least one row.
     {
+        const GeoRaster<std::uint8_t> utm = make_utm_ortho(40, 30);
+        Document utm_doc = make_utm_document(utm);
         Scratch mb("ortho.mbtiles");
         Params p = make_params(builtin_registry().require("ExportRaster"));
         p.set("raster_type", ParamValue{std::string("orthomosaic")});
         p.set("path", ParamValue{mb.path()});
         p.set("global_profile", ParamValue{std::string("mercator")});
-        run_task(builtin_registry(), document, "ExportRaster", p);
+        run_task(builtin_registry(), utm_doc, "ExportRaster", p);
         ReadDb db(mb.path());
         EXPECT_GT(db.integer("SELECT COUNT(*) FROM tiles"), 0);
     }
