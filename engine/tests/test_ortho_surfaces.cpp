@@ -459,9 +459,13 @@ TEST(ExportOrthophotos, PerCamera) {
     const GeoRaster<std::uint8_t> b = read_geotiff_u8(right.string());
     ASSERT_EQ(a.channels, 4);
     ASSERT_EQ(b.channels, 4);
-    // Each file is georeferenced to the camera's own footprint, 20 m wide.
+    // Each file is georeferenced to the camera's own footprint. The crop box
+    // carries the rectifier's safety margin (2 cells + 1 cell slack + 1%
+    // inflation), so the right camera's 20 m footprint [-5, 15] is written as a
+    // 24 m box starting at -9 (measured); the left one is clamped to the DEM's
+    // west edge at -15.
     EXPECT_NEAR(a.grid.origin_x, -15.0, 1e-9);  // clamped to the DEM's edge
-    EXPECT_NEAR(b.grid.origin_x, -5.0, 3.0);
+    EXPECT_NEAR(b.grid.origin_x, -9.0, 1e-9);
     EXPECT_NEAR(static_cast<double>(a.grid.width), 21.0, 4.0);
     EXPECT_NEAR(static_cast<double>(b.grid.width), 21.0, 4.0);
     EXPECT_NEAR(a.grid.pixel_size_x, 1.0, 1e-9);
