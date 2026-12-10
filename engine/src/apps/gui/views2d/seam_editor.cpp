@@ -41,14 +41,6 @@ QPen seam_pen(bool selected) {
     return pen;
 }
 
-/// The pen of a vertex handle.
-QPen vertex_pen() {
-    QPen pen(QColor(255, 255, 255));
-    pen.setCosmetic(true);
-    pen.setWidthF(1.0);
-    return pen;
-}
-
 }  // namespace
 
 SeamEditor::SeamEditor(GuiApp& app, OrthoView& view, QObject* parent)

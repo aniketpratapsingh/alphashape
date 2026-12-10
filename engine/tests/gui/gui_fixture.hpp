@@ -95,15 +95,19 @@ protected:
         ortho.raster.grid.origin_y = 0.0;
         ortho.raster.grid.pixel_size_x = 1.0;
         ortho.raster.grid.pixel_size_y = 1.0;
-        ortho.raster.data.resize(static_cast<std::size_t>(kWidth) * kHeight * 4);
+        ortho.raster.data.resize(static_cast<std::size_t>(kWidth) *
+                                 static_cast<std::size_t>(kHeight) * 4U);
         for (int row = 0; row < kHeight; ++row) {
             for (int col = 0; col < kWidth; ++col) {
-                const std::size_t index = (static_cast<std::size_t>(row) * kWidth + col) * 4;
+                const std::size_t index =
+                    (static_cast<std::size_t>(row) * static_cast<std::size_t>(kWidth) +
+                     static_cast<std::size_t>(col)) *
+                    4U;
                 const bool left = col < kWidth / 2;
-                ortho.raster.data[index + 0] = left ? 200 : 40;
-                ortho.raster.data[index + 1] = left ? 40 : 200;
-                ortho.raster.data[index + 2] = 40;
-                ortho.raster.data[index + 3] = 255;
+                ortho.raster.data[index] = static_cast<std::uint8_t>(left ? 200 : 40);
+                ortho.raster.data[index + 1U] = static_cast<std::uint8_t>(left ? 40 : 200);
+                ortho.raster.data[index + 2U] = static_cast<std::uint8_t>(40);
+                ortho.raster.data[index + 3U] = static_cast<std::uint8_t>(255);
             }
         }
         ortho.surface = "elevation";
@@ -122,7 +126,8 @@ protected:
         dem.raster.grid.pixel_size_y = 1.0;
         dem.nodata = kNodata;
         dem.source = "point_cloud";
-        dem.raster.data.resize(static_cast<std::size_t>(kWidth) * kHeight);
+        dem.raster.data.resize(static_cast<std::size_t>(kWidth) *
+                               static_cast<std::size_t>(kHeight));
         for (int row = 0; row < kHeight; ++row) {
             for (int col = 0; col < kWidth; ++col) {
                 dem.raster.at(col, row) = static_cast<float>(0.1 * col + 0.2 * row + 5.0);

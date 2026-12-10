@@ -102,18 +102,18 @@ TEST_F(Gui, OrthoViewZoomSelectsACoarserLevel) {
 
 TEST_F(Gui, SeamEditorMoveVertex) {
     show_window();
-    Chunk& chunk = build_ortho_chunk();
+    Chunk& ortho_chunk = build_ortho_chunk();
     view().set_orthomosaic(make_ortho());
     // A seam polyline in the seamlines layer: three vertices along the middle. The ortho grid
     // is north-up (origin_y is the top edge, y decreases with row), so a vertex at chunk-local
     // y = -100 is row 100.
     Shape seam;
-    seam.id = chunk.allocate_id();
+    seam.id = ortho_chunk.allocate_id();
     seam.type = ShapeType::Polyline;
     seam.layer = SeamEditor::kLayer;
     seam.vertices = {Eigen::Vector3d(100.0, 0.0, 0.0), Eigen::Vector3d(100.0, -100.0, 0.0),
                      Eigen::Vector3d(100.0, -200.0, 0.0)};
-    chunk.shapes().features.push_back(seam);
+    ortho_chunk.shapes().features.push_back(seam);
     seams().refresh();
     ASSERT_EQ(seams().polyline_count(), 1);
     const std::vector<QPointF> before = seams().shape_cells(seam.id);
@@ -129,7 +129,7 @@ TEST_F(Gui, SeamEditorMoveVertex) {
     EXPECT_NEAR(after[1].x(), 140.0, 1e-9);
     EXPECT_NEAR(after[1].y(), 60.0, 1e-9);
     // The document holds the moved vertex (y is flipped back to chunk-local).
-    const Shape& stored = chunk.shapes().features.front();
+    const Shape& stored = ortho_chunk.shapes().features.front();
     EXPECT_NEAR(stored.vertices[1].x(), 140.0, 1e-9);
     EXPECT_NEAR(stored.vertices[1].y(), -60.0, 1e-9);
 
@@ -151,14 +151,14 @@ TEST_F(Gui, SeamEditorMoveVertex) {
 
 TEST_F(Gui, SeamEditorIgnoresOtherLayers) {
     show_window();
-    Chunk& chunk = build_ortho_chunk();
+    Chunk& ortho_chunk = build_ortho_chunk();
     view().set_orthomosaic(make_ortho());
     Shape other;
-    other.id = chunk.allocate_id();
+    other.id = ortho_chunk.allocate_id();
     other.type = ShapeType::Polyline;
     other.layer = "Default";
     other.vertices = {Eigen::Vector3d(0.0, 0.0, 0.0), Eigen::Vector3d(10.0, 10.0, 0.0)};
-    chunk.shapes().features.push_back(other);
+    ortho_chunk.shapes().features.push_back(other);
     seams().refresh();
     EXPECT_EQ(seams().polyline_count(), 0);
     EXPECT_TRUE(warnings().empty()) << warnings().text();
@@ -168,11 +168,11 @@ TEST_F(Gui, SeamEditorIgnoresOtherLayers) {
 
 TEST_F(Gui, DemEditUndo) {
     show_window();
-    Chunk& chunk = build_ortho_chunk();
+    Chunk& ortho_chunk = build_ortho_chunk();
     view().set_orthomosaic(make_ortho());
-    const std::int32_t dem_id = chunk.active_elevation_id();
+    const std::int32_t dem_id = ortho_chunk.active_elevation_id();
     ASSERT_GE(dem_id, 0);
-    const Elevation& dem = *find_asset(chunk.elevations(), dem_id)->data;
+    const Elevation& dem = *find_asset(ortho_chunk.elevations(), dem_id)->data;
     // A square over cells [50, 100) x [50, 100).
     const std::vector<QPointF> square = {QPointF(50.0, 50.0), QPointF(100.0, 50.0),
                                          QPointF(100.0, 100.0), QPointF(50.0, 100.0)};
@@ -182,24 +182,24 @@ TEST_F(Gui, DemEditUndo) {
     tools().set_tool(DemTool::FillConstant);
     tools().set_fill_value(42.0);
     ASSERT_TRUE(tools().apply_polygon(square));
-    const Elevation& filled = *find_asset(chunk.elevations(), dem_id)->data;
+    const Elevation& filled = *find_asset(ortho_chunk.elevations(), dem_id)->data;
     EXPECT_FLOAT_EQ(filled.raster.at(75, 75), 42.0F);
     EXPECT_FLOAT_EQ(filled.raster.at(10, 10), before);  // outside the polygon
     EXPECT_FALSE(filled.edited.empty());
 
     // Undo restores the exact previous raster.
     app().undo();
-    const Elevation& undone = *find_asset(chunk.elevations(), dem_id)->data;
+    const Elevation& undone = *find_asset(ortho_chunk.elevations(), dem_id)->data;
     EXPECT_FLOAT_EQ(undone.raster.at(75, 75), before);
     EXPECT_TRUE(undone.edited.empty());
 
     // Erase writes nodata inside the polygon; undo restores the value.
     tools().set_tool(DemTool::Erase);
     ASSERT_TRUE(tools().apply_polygon(square));
-    const Elevation& erased = *find_asset(chunk.elevations(), dem_id)->data;
+    const Elevation& erased = *find_asset(ortho_chunk.elevations(), dem_id)->data;
     EXPECT_FLOAT_EQ(erased.raster.at(75, 75), kNodata);
     app().undo();
-    const Elevation& restored = *find_asset(chunk.elevations(), dem_id)->data;
+    const Elevation& restored = *find_asset(ortho_chunk.elevations(), dem_id)->data;
     EXPECT_FLOAT_EQ(restored.raster.at(75, 75), before);
     EXPECT_TRUE(warnings().empty()) << warnings().text();
 }
@@ -224,8 +224,8 @@ TEST_F(Gui, DemEditNeedsAPolygon) {
 TEST_F(Gui, DemEditWithoutADemReports) {
     show_window();
     Document& document = app().document();
-    Chunk& chunk = document.workspace().add_chunk("NoDem");
-    document.set_active_chunk_id(chunk.id());
+    Chunk& no_dem = document.workspace().add_chunk("NoDem");
+    document.set_active_chunk_id(no_dem.id());
     view().set_orthomosaic(make_ortho());
     tools().set_tool(DemTool::FillConstant);
     QString reported;

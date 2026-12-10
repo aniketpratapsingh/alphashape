@@ -50,6 +50,20 @@ QRgb ramp_colour(float value, float nodata, float lo, float hi) {
     return qRgba(grey, grey, grey, 255);
 }
 
+/// The row-major index of tile (tx, ty) in a level's tile vector. The operands are widened
+/// before the multiply so the arithmetic stays unsigned.
+std::size_t tile_index(int tx, int ty, int tiles_x) {
+    return static_cast<std::size_t>(ty) * static_cast<std::size_t>(tiles_x) +
+           static_cast<std::size_t>(tx);
+}
+
+/// The row-major index of cell (col, row) in a channel-interleaved raster.
+std::size_t cell_index(int col, int row, int width, int channels) {
+    return (static_cast<std::size_t>(row) * static_cast<std::size_t>(width) +
+            static_cast<std::size_t>(col)) *
+           static_cast<std::size_t>(channels);
+}
+
 }  // namespace
 
 // --- Pool -----------------------------------------------------------------------------------
@@ -236,29 +250,29 @@ QSize OrthoView::tile_grid(int level) const {
     if (level < 0 || level >= static_cast<int>(levels_.size())) {
         return QSize(0, 0);
     }
-    return QSize(levels_[level].tiles_x, levels_[level].tiles_y);
+    return QSize(levels_[static_cast<std::size_t>(level)].tiles_x, levels_[static_cast<std::size_t>(level)].tiles_y);
 }
 
 TileState OrthoView::tile_state(int level, int tx, int ty) const {
     if (level < 0 || level >= static_cast<int>(levels_.size())) {
         return TileState::Empty;
     }
-    const Level& lvl = levels_[level];
+    const Level& lvl = levels_[static_cast<std::size_t>(level)];
     if (tx < 0 || ty < 0 || tx >= lvl.tiles_x || ty >= lvl.tiles_y) {
         return TileState::Empty;
     }
-    return lvl.tiles[static_cast<std::size_t>(ty) * lvl.tiles_x + tx].state;
+    return lvl.tiles[tile_index(tx, ty, lvl.tiles_x)].state;
 }
 
 QImage OrthoView::tile_pixmap(int level, int tx, int ty) const {
     if (level < 0 || level >= static_cast<int>(levels_.size())) {
         return QImage();
     }
-    const Level& lvl = levels_[level];
+    const Level& lvl = levels_[static_cast<std::size_t>(level)];
     if (tx < 0 || ty < 0 || tx >= lvl.tiles_x || ty >= lvl.tiles_y) {
         return QImage();
     }
-    return lvl.tiles[static_cast<std::size_t>(ty) * lvl.tiles_x + tx].image;
+    return lvl.tiles[tile_index(tx, ty, lvl.tiles_x)].image;
 }
 
 QRgb OrthoView::displayed_cell(int col, int row) const {
@@ -266,13 +280,13 @@ QRgb OrthoView::displayed_cell(int col, int row) const {
         row >= ortho_.raster.grid.height) {
         return qRgba(0, 0, 0, 0);
     }
-    const Level& lvl = levels_[shown_level_];
+    const Level& lvl = levels_[static_cast<std::size_t>(shown_level_)];
     const int tx = col / (kTileSize * lvl.factor);
     const int ty = row / (kTileSize * lvl.factor);
     if (tx < 0 || ty < 0 || tx >= lvl.tiles_x || ty >= lvl.tiles_y) {
         return qRgba(0, 0, 0, 0);
     }
-    const Tile& tile = lvl.tiles[static_cast<std::size_t>(ty) * lvl.tiles_x + tx];
+    const Tile& tile = lvl.tiles[tile_index(tx, ty, lvl.tiles_x)];
     if (tile.state != TileState::Ready || tile.image.isNull()) {
         return tile.placeholder;
     }
@@ -309,10 +323,10 @@ void OrthoView::request_all_tiles() {
         return;
     }
     const int level = std::clamp(shown_level_, 0, static_cast<int>(levels_.size()) - 1);
-    Level& lvl = levels_[level];
+    Level& lvl = levels_[static_cast<std::size_t>(level)];
     for (int ty = 0; ty < lvl.tiles_y; ++ty) {
         for (int tx = 0; tx < lvl.tiles_x; ++tx) {
-            Tile& tile = lvl.tiles[static_cast<std::size_t>(ty) * lvl.tiles_x + tx];
+            Tile& tile = lvl.tiles[tile_index(tx, ty, lvl.tiles_x)];
             if (tile.state != TileState::Empty) {
                 continue;
             }
@@ -342,10 +356,11 @@ void OrthoView::rebuild_levels() {
     level0.height = ortho_.raster.grid.height;
     level0.tiles_x = (level0.width + kTileSize - 1) / kTileSize;
     level0.tiles_y = (level0.height + kTileSize - 1) / kTileSize;
-    level0.tiles.resize(static_cast<std::size_t>(level0.tiles_x) * level0.tiles_y);
+    level0.tiles.resize(static_cast<std::size_t>(level0.tiles_x) *
+                        static_cast<std::size_t>(level0.tiles_y));
     for (int ty = 0; ty < level0.tiles_y; ++ty) {
         for (int tx = 0; tx < level0.tiles_x; ++tx) {
-            Tile& tile = level0.tiles[static_cast<std::size_t>(ty) * level0.tiles_x + tx];
+            Tile& tile = level0.tiles[tile_index(tx, ty, level0.tiles_x)];
             tile.placeholder = tile_placeholder(ortho_.raster, 1, tx, ty);
         }
     }
@@ -380,10 +395,11 @@ void OrthoView::ensure_level(int level) {
         next.height = std::max(1, prev.height / 2);
         next.tiles_x = (next.width + kTileSize - 1) / kTileSize;
         next.tiles_y = (next.height + kTileSize - 1) / kTileSize;
-        next.tiles.resize(static_cast<std::size_t>(next.tiles_x) * next.tiles_y);
+        next.tiles.resize(static_cast<std::size_t>(next.tiles_x) *
+                          static_cast<std::size_t>(next.tiles_y));
         for (int ty = 0; ty < next.tiles_y; ++ty) {
             for (int tx = 0; tx < next.tiles_x; ++tx) {
-                Tile& tile = next.tiles[static_cast<std::size_t>(ty) * next.tiles_x + tx];
+                Tile& tile = next.tiles[tile_index(tx, ty, next.tiles_x)];
                 tile.placeholder = tile_placeholder(ortho_.raster, next.factor, tx, ty);
             }
         }
@@ -396,7 +412,7 @@ void OrthoView::request_visible_tiles() {
         return;
     }
     const int level = std::clamp(shown_level_, 0, static_cast<int>(levels_.size()) - 1);
-    Level& lvl = levels_[level];
+    Level& lvl = levels_[static_cast<std::size_t>(level)];
     // The visible cell rectangle, in level cells, padded by one tile so a small pan does not
     // immediately need a new decode.
     const QRectF visible = mapToScene(viewport()->rect()).boundingRect();
@@ -411,7 +427,7 @@ void OrthoView::request_visible_tiles() {
     const int ty1 = std::min(lvl.tiles_y - 1, y1 / kTileSize);
     for (int ty = ty0; ty <= ty1; ++ty) {
         for (int tx = tx0; tx <= tx1; ++tx) {
-            Tile& tile = lvl.tiles[static_cast<std::size_t>(ty) * lvl.tiles_x + tx];
+            Tile& tile = lvl.tiles[tile_index(tx, ty, lvl.tiles_x)];
             if (tile.state != TileState::Empty) {
                 continue;
             }
@@ -433,11 +449,11 @@ void OrthoView::apply_result(const DecodeResult& result) {
     if (result.level < 0 || result.level >= static_cast<int>(levels_.size())) {
         return;
     }
-    Level& lvl = levels_[result.level];
+    Level& lvl = levels_[static_cast<std::size_t>(result.level)];
     if (result.tx < 0 || result.ty < 0 || result.tx >= lvl.tiles_x || result.ty >= lvl.tiles_y) {
         return;
     }
-    Tile& tile = lvl.tiles[static_cast<std::size_t>(result.ty) * lvl.tiles_x + result.tx];
+    Tile& tile = lvl.tiles[tile_index(result.tx, result.ty, lvl.tiles_x)];
     if (!result.ok) {
         tile.state = TileState::Empty;
         return;
@@ -489,11 +505,11 @@ OrthoView::DecodeResult OrthoView::decode_tile(
                         break;
                     }
                     const std::size_t index =
-                        (static_cast<std::size_t>(cy) * raster->grid.width + cx) * channels;
-                    r += raster->data[index + 0];
-                    g += channels > 1 ? raster->data[index + 1] : raster->data[index + 0];
-                    b += channels > 2 ? raster->data[index + 2] : raster->data[index + 0];
-                    a += channels > 3 ? raster->data[index + 3] : 255;
+                        cell_index(cx, cy, raster->grid.width, channels);
+                    r += raster->data[index];
+                    g += channels > 1 ? raster->data[index + 1U] : raster->data[index];
+                    b += channels > 2 ? raster->data[index + 2U] : raster->data[index];
+                    a += channels > 3 ? raster->data[index + 3U] : std::uint64_t{255};
                     ++count;
                 }
             }
@@ -501,8 +517,9 @@ OrthoView::DecodeResult OrthoView::decode_tile(
                 line[px] = qRgba(0, 0, 0, 0);
                 continue;
             }
-            line[px] = qRgba(static_cast<int>(r / count), static_cast<int>(g / count),
-                             static_cast<int>(b / count), static_cast<int>(a / count));
+            const std::uint64_t n = static_cast<std::uint64_t>(count);
+            line[px] = qRgba(static_cast<int>(r / n), static_cast<int>(g / n),
+                             static_cast<int>(b / n), static_cast<int>(a / n));
         }
     }
     result.image = image;
@@ -535,19 +552,20 @@ QRgb OrthoView::tile_placeholder(const GeoRaster<std::uint8_t>& raster, int fact
                 continue;
             }
             const std::size_t index =
-                (static_cast<std::size_t>(cy) * raster.grid.width + cx) * channels;
-            r += raster.data[index + 0];
-            g += channels > 1 ? raster.data[index + 1] : raster.data[index + 0];
-            b += channels > 2 ? raster.data[index + 2] : raster.data[index + 0];
-            a += channels > 3 ? raster.data[index + 3] : 255;
+                cell_index(cx, cy, raster.grid.width, channels);
+            r += raster.data[index];
+            g += channels > 1 ? raster.data[index + 1U] : raster.data[index];
+            b += channels > 2 ? raster.data[index + 2U] : raster.data[index];
+            a += channels > 3 ? raster.data[index + 3U] : std::uint64_t{255};
             ++count;
         }
     }
     if (count == 0) {
         return qRgba(0, 0, 0, 0);
     }
-    return qRgba(static_cast<int>(r / count), static_cast<int>(g / count),
-                 static_cast<int>(b / count), static_cast<int>(a / count));
+    const std::uint64_t n = static_cast<std::uint64_t>(count);
+    return qRgba(static_cast<int>(r / n), static_cast<int>(g / n),
+                 static_cast<int>(b / n), static_cast<int>(a / n));
 }
 
 QRectF OrthoView::raster_rect() const {
@@ -567,10 +585,11 @@ std::optional<std::pair<float, float>> OrthoView::dem_range() const {
     const float nodata = dem_->nodata;
     float lo = std::numeric_limits<float>::infinity();
     float hi = -std::numeric_limits<float>::infinity();
-    const std::size_t cells = static_cast<std::size_t>(raster.grid.width) * raster.grid.height;
-    const std::size_t step = std::max<std::size_t>(1, cells / 1000000);
+    const std::size_t cells = static_cast<std::size_t>(raster.grid.width) *
+                              static_cast<std::size_t>(raster.grid.height);
+    const std::size_t step = std::max<std::size_t>(std::size_t{1}, cells / std::size_t{1000000});
     for (std::size_t i = 0; i < cells; i += step) {
-        const float value = raster.data[i * raster.channels];
+        const float value = raster.data[i * static_cast<std::size_t>(raster.channels)];
         if (!std::isfinite(value) || value == nodata) {
             continue;
         }
@@ -633,7 +652,7 @@ void OrthoView::drawBackground(QPainter* painter, const QRectF& rect) {
         return;
     }
     const int level = std::clamp(shown_level_, 0, static_cast<int>(levels_.size()) - 1);
-    const Level& lvl = levels_[level];
+    const Level& lvl = levels_[static_cast<std::size_t>(level)];
     const double cell_per_level = static_cast<double>(lvl.factor);
     // The tiles the exposed rectangle touches.
     const int tx0 = std::max(0, static_cast<int>(std::floor(rect.left() / cell_per_level)) /
@@ -649,7 +668,7 @@ void OrthoView::drawBackground(QPainter* painter, const QRectF& rect) {
     painter->setRenderHint(QPainter::SmoothPixmapTransform, false);
     for (int ty = ty0; ty <= ty1; ++ty) {
         for (int tx = tx0; tx <= tx1; ++tx) {
-            const Tile& tile = lvl.tiles[static_cast<std::size_t>(ty) * lvl.tiles_x + tx];
+            const Tile& tile = lvl.tiles[tile_index(tx, ty, lvl.tiles_x)];
             const QRectF target(tx * kTileSize * cell_per_level,
                                 ty * kTileSize * cell_per_level,
                                 kTileSize * cell_per_level, kTileSize * cell_per_level);
