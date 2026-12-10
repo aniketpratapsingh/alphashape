@@ -492,12 +492,12 @@ bool is_tile_format(const std::string& format) {
            format == "tms";
 }
 
-void export_elevation(const GeoRaster<float>& elevation, const CRS& crs,
+void export_elevation(const GeoRaster<float>& dem, const CRS& crs,
                       const RasterExportOptions& options) {
-    if (elevation.empty() || elevation.grid.width <= 0 || elevation.grid.height <= 0) {
+    if (dem.empty() || dem.grid.width <= 0 || dem.grid.height <= 0) {
         throw ValueError("ExportRaster: the elevation raster is empty");
     }
-    if (elevation.channels != 1) {
+    if (dem.channels != 1) {
         throw ValueError("ExportRaster: the elevation raster must be single-band");
     }
     if (options.path.empty()) {
@@ -510,12 +510,12 @@ void export_elevation(const GeoRaster<float>& elevation, const CRS& crs,
     }
 
     // Apply the CRS / region / boundary request through the transform layer.
-    GeoRaster<float> raster = elevation;
+    GeoRaster<float> raster = dem;
     CRS out_crs = crs;
     if (needs_transform(options)) {
         const elevation::TransformRequest request =
             transform_request(options, options.source_nodata, options.nodata);
-        raster = elevation::transform_raster(elevation, crs, request);
+        raster = elevation::transform_raster(dem, crs, request);
         out_crs = elevation::transform_output_crs(crs, request);
     } else {
         remap_nodata(raster, options.source_nodata, options.nodata);
