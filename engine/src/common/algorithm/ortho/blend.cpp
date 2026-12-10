@@ -3,12 +3,15 @@
 #include "common/algorithm/ortho/blend.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <string>
 #include <vector>
 
 #include "base/utils/error.hpp"
+#include "common/algorithm/ortho/blend_gpu.hpp"
+#include "gpu/gpu.hpp"
 
 namespace alphashape::ortho {
 namespace {
@@ -466,7 +469,7 @@ void fill_invalid_frontier(std::vector<float>& v, int w, int h,
 OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                   const std::vector<std::int32_t>& labels, Blending mode,
                   int pyramid_levels,
-                  const std::vector<std::vector<std::uint8_t>>* avoid) {
+                  const std::vector<std::vector<std::uint8_t>>* avoid, bool use_gpu) {
     OrthoMosaic out;
     out.width = width;
     out.height = height;
@@ -680,106 +683,156 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
     const std::vector<Plane> coverage_pyr =
         weight_pyramid(pad_plane(std::move(coverage)), levels);
 
-    // Reused across tiles, so the blend never holds one validity copy per camera.
-    std::vector<std::uint8_t> scratch_mask(cells, 0);
+    // Accumulates every used tile into `num`: on the device when `device` is set,
+    // otherwise on the host. Either way `num` holds the fused levels afterwards.
+    const auto accumulate_tiles = [&](GpuMosaicAccumulator* device) {
+        // Reused across tiles, so the blend never holds one validity copy per camera.
+        std::vector<std::uint8_t> scratch_mask(cells, 0);
 
-    for (std::size_t t = 0; t < tiles.size(); ++t) {
-        if (used[t] == 0) {
-            continue;
-        }
-        const OrthoTile& tile = tiles[t];
-
-        // Per-channel plane (the tile's colour over its valid area, zero
-        // elsewhere) and the binary label mask, built at the REAL window size and
-        // padded afterwards. The pyramid's blur reads across the tile's validity
-        // edge, so the plane cannot be cropped to the tile box without changing
-        // the result.
-        std::vector<Plane> gauss_ch(3);
-        for (int c = 0; c < 3; ++c) {
-            gauss_ch[static_cast<std::size_t>(c)] = make_plane(width, height);
-        }
-        Plane mask = make_plane(width, height);
-        // One reusable validity mask for fill_invalid(): rewritten over the
-        // tile's crop each iteration and cleared afterwards, so the blend holds
-        // no per-tile full-grid copy at all.
-        std::vector<std::uint8_t>& tile_mask = scratch_mask;
-        for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
-            for (int col = tile.x0; col < tile.x0 + tile.width; ++col) {
-                const std::size_t buf = tile.index(col, row);
-                if (tile.valid[buf] == 0) {
-                    continue;
-                }
-                const std::size_t cell = static_cast<std::size_t>(row) *
-                                             static_cast<std::size_t>(width) +
-                                         static_cast<std::size_t>(col);
-                for (int c = 0; c < 3; ++c) {
-                    gauss_ch[static_cast<std::size_t>(c)].v[cell] = static_cast<float>(
-                        tile.rgb[buf * 3 + static_cast<std::size_t>(c)]);
-                }
-                tile_mask[cell] = 1;
-                if (out.labels[cell] == static_cast<std::int32_t>(t)) {
-                    mask.v[cell] = 1.0F;
-                }
+        for (std::size_t t = 0; t < tiles.size(); ++t) {
+            if (used[t] == 0) {
+                continue;
             }
-        }
+            const OrthoTile& tile = tiles[t];
 
-        const std::vector<Plane> mask_pyr = weight_pyramid(pad_plane(std::move(mask)), levels);
-        // The colour extension is the same flood for all three channels: resolve
-        // the source cell and fill order once, then copy each channel's values in
-        // that order. Sources are always known before the cell that reads them,
-        // so out[c] = out[src[c]] in fill order is the per-channel flood exactly.
-        std::vector<std::int32_t> fill_order;
-        const std::vector<std::int32_t> fill_src =
-            detail::fill_invalid_sources(tile_mask, width, height, fill_passes, &fill_order);
-        // The three channels are independent: each reads its own gauss_ch[c] and
-        // writes its own num[c], and mask_pyr / fill_order / fill_src are shared
-        // read-only. Running them in parallel changes no arithmetic order, so the
-        // result is byte-identical.
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-        for (int c = 0; c < 3; ++c) {
-            // Extend the tile's colour into its invalid region before the
-            // pyramid, so the coarse levels see no artificial zero step at the
-            // validity edge (see fill_invalid).
-            Plane filled = gauss_ch[static_cast<std::size_t>(c)];
-            for (const std::int32_t cell : fill_order) {
-                filled.v[static_cast<std::size_t>(cell)] =
-                    filled.v[static_cast<std::size_t>(fill_src[static_cast<std::size_t>(cell)])];
+            // Per-channel plane (the tile's colour over its valid area, zero
+            // elsewhere) and the binary label mask, built at the REAL window size and
+            // padded afterwards. The pyramid's blur reads across the tile's validity
+            // edge, so the plane cannot be cropped to the tile box without changing
+            // the result.
+            std::vector<Plane> gauss_ch(3);
+            for (int c = 0; c < 3; ++c) {
+                gauss_ch[static_cast<std::size_t>(c)] = make_plane(width, height);
             }
-            const std::vector<Plane> g_ch =
-                gaussian_pyramid(pad_plane(std::move(filled)), levels);
-            const std::vector<Plane> lap = laplacian_pyramid(g_ch);
-            for (int k = 0; k <= levels; ++k) {
-                Plane& acc = num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)];
-                const Plane& l = lap[static_cast<std::size_t>(k)];
-                const Plane& w = mask_pyr[static_cast<std::size_t>(k)];
-                // Rows are independent; each cell's sum is unchanged.
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static)
-#endif
-                for (int y = 0; y < acc.h; ++y) {
-                    const std::size_t row = static_cast<std::size_t>(y) *
-                                            static_cast<std::size_t>(acc.w);
-                    for (int x = 0; x < acc.w; ++x) {
-                        const std::size_t i = row + static_cast<std::size_t>(x);
-                        acc.v[i] += l.v[i] * w.v[i];
+            Plane mask = make_plane(width, height);
+            // One reusable validity mask for fill_invalid(): rewritten over the
+            // tile's crop each iteration and cleared afterwards, so the blend holds
+            // no per-tile full-grid copy at all.
+            std::vector<std::uint8_t>& tile_mask = scratch_mask;
+            for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
+                for (int col = tile.x0; col < tile.x0 + tile.width; ++col) {
+                    const std::size_t buf = tile.index(col, row);
+                    if (tile.valid[buf] == 0) {
+                        continue;
+                    }
+                    const std::size_t cell = static_cast<std::size_t>(row) *
+                                                 static_cast<std::size_t>(width) +
+                                             static_cast<std::size_t>(col);
+                    for (int c = 0; c < 3; ++c) {
+                        gauss_ch[static_cast<std::size_t>(c)].v[cell] = static_cast<float>(
+                            tile.rgb[buf * 3 + static_cast<std::size_t>(c)]);
+                    }
+                    tile_mask[cell] = 1;
+                    if (out.labels[cell] == static_cast<std::int32_t>(t)) {
+                        mask.v[cell] = 1.0F;
                     }
                 }
             }
+
+            std::vector<Plane> mask_pyr;
+            if (device == nullptr) {
+                mask_pyr = weight_pyramid(pad_plane(std::move(mask)), levels);
+            }
+            // The colour extension is the same flood for all three channels: resolve
+            // the source cell and fill order once, then copy each channel's values in
+            // that order. Sources are always known before the cell that reads them,
+            // so out[c] = out[src[c]] in fill order is the per-channel flood exactly.
+            std::vector<std::int32_t> fill_order;
+            const std::vector<std::int32_t> fill_src =
+                detail::fill_invalid_sources(tile_mask, width, height, fill_passes, &fill_order);
+            if (device != nullptr) {
+                // Device path: extend each channel's colour in place, hand the three
+                // planes and the label mask to the accumulator, which builds both
+                // pyramids and fuses them on the device.
+                for (int c = 0; c < 3; ++c) {
+                    std::vector<float>& plane = gauss_ch[static_cast<std::size_t>(c)].v;
+                    for (const std::int32_t cell : fill_order) {
+                        plane[static_cast<std::size_t>(cell)] =
+                            plane[static_cast<std::size_t>(fill_src[static_cast<std::size_t>(cell)])];
+                    }
+                }
+                device->add_tile({gauss_ch[0].v.data(), gauss_ch[1].v.data(), gauss_ch[2].v.data()},
+                                 mask.v.data(), width, height);
+            } else {
+                // The three channels are independent: each reads its own gauss_ch[c] and
+                // writes its own num[c], and mask_pyr / fill_order / fill_src are shared
+                // read-only. Running them in parallel changes no arithmetic order, so the
+                // result is byte-identical.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                for (int c = 0; c < 3; ++c) {
+                    // Extend the tile's colour into its invalid region before the
+                    // pyramid, so the coarse levels see no artificial zero step at the
+                    // validity edge (see fill_invalid).
+                    Plane filled = gauss_ch[static_cast<std::size_t>(c)];
+                    for (const std::int32_t cell : fill_order) {
+                        filled.v[static_cast<std::size_t>(cell)] =
+                            filled.v[static_cast<std::size_t>(fill_src[static_cast<std::size_t>(cell)])];
+                    }
+                    const std::vector<Plane> g_ch =
+                        gaussian_pyramid(pad_plane(std::move(filled)), levels);
+                    const std::vector<Plane> lap = laplacian_pyramid(g_ch);
+                    for (int k = 0; k <= levels; ++k) {
+                        Plane& acc = num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)];
+                        const Plane& l = lap[static_cast<std::size_t>(k)];
+                        const Plane& w = mask_pyr[static_cast<std::size_t>(k)];
+                        // Rows are independent; each cell's sum is unchanged.
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
+                        for (int y = 0; y < acc.h; ++y) {
+                            const std::size_t row = static_cast<std::size_t>(y) *
+                                                    static_cast<std::size_t>(acc.w);
+                            for (int x = 0; x < acc.w; ++x) {
+                                const std::size_t i = row + static_cast<std::size_t>(x);
+                                acc.v[i] += l.v[i] * w.v[i];
+                            }
+                        }
+                    }
+                }
+            }
+            // Clear the reused mask over the same crop it was written across: a
+            // stale 1 from this tile would look like real colour to the next tile's
+            // fill_invalid().
+            for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
+                const std::ptrdiff_t start =
+                    static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
+                                                static_cast<std::size_t>(width) +
+                                                static_cast<std::size_t>(tile.x0));
+                std::fill_n(tile_mask.begin() + start, static_cast<std::ptrdiff_t>(tile.width),
+                            std::uint8_t{0});
+            }
         }
-        // Clear the reused mask over the same crop it was written across: a
-        // stale 1 from this tile would look like real colour to the next tile's
-        // fill_invalid().
-        for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
-            const std::ptrdiff_t start =
-                static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
-                                            static_cast<std::size_t>(width) +
-                                            static_cast<std::size_t>(tile.x0));
-            std::fill_n(tile_mask.begin() + start, static_cast<std::ptrdiff_t>(tile.width),
-                        std::uint8_t{0});
-        }
+    };
+
+    const bool device_wanted = use_gpu && blend_gpu_supported(width, height, mode);
+    if (device_wanted) {
+        // The device accumulates every tile and the levels come back once at the end,
+        // so a failure part-way leaves `num` untouched and the host redoes the lot.
+        const bool ok = gpu::with_fallback<bool>(
+            "BuildOrthomosaic mosaic blend",
+            [&]() {
+                GpuMosaicAccumulator device(pad_w, pad_h, levels);
+                accumulate_tiles(&device);
+                std::vector<std::array<std::vector<float>, 3>> fused = device.download();
+                for (int c = 0; c < 3; ++c) {
+                    for (int k = 0; k <= levels; ++k) {
+                        num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)].v =
+                            std::move(fused[static_cast<std::size_t>(k)][static_cast<std::size_t>(c)]);
+                    }
+                }
+                return true;
+            },
+            [&]() {
+                accumulate_tiles(nullptr);
+                return false;
+            });
+        (void)ok;
+    } else {
+        accumulate_tiles(nullptr);
     }
+
 
     // Normalise each fused level by the coverage pyramid. The masks partition
     // only the covered cells, so the fused level is coverage_k * L_k(C) rather

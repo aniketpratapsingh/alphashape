@@ -1,0 +1,54 @@
+#version 450
+// One pyramid level of a tile's contribution to the mosaic:
+//   acc.rgb += (G_k.rgb - expand(G_{k+1}).rgb) * G_k.a
+// where G_k.a is the tile's label-weight pyramid at level k. The expand is the
+// bilinear "insertion" resize the host uses (output x reads input x * in / out,
+// edges clamp), evaluated with integer arithmetic so the weights are exact.
+// With pc.has_coarse == 0 (the top level) the Laplacian is G_k itself.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0) buffer Fine { vec4 fine[]; };
+layout(binding = 1) buffer Coarse { vec4 coarse[]; };
+layout(binding = 2) buffer Acc { vec4 acc[]; };
+
+layout(push_constant) uniform Params {
+    uint w;
+    uint h;
+    uint cw;
+    uint ch;
+    uint has_coarse;
+} pc;
+
+void main() {
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
+    int w = int(pc.w);
+    int h = int(pc.h);
+    if (w <= 0 || h <= 0 || x >= w || y >= h) {
+        return;
+    }
+    int i = y * w + x;
+    vec4 g = fine[i];
+    vec3 lap = g.rgb;
+    if (pc.has_coarse != 0u) {
+        int cw = int(pc.cw);
+        int ch = int(pc.ch);
+        if (cw > 0 && ch > 0) {
+            uint nx = uint(x) * uint(cw);
+            uint ny = uint(y) * uint(ch);
+            int x0 = int(nx / uint(w));
+            int y0 = int(ny / uint(h));
+            float ax = float(nx % uint(w)) / float(w);
+            float ay = float(ny % uint(h)) / float(h);
+            int cx0 = clamp(x0, 0, cw - 1);
+            int cx1 = clamp(x0 + 1, 0, cw - 1);
+            int cy0 = clamp(y0, 0, ch - 1);
+            int cy1 = clamp(y0 + 1, 0, ch - 1);
+            vec3 top = (1.0 - ax) * coarse[cy0 * cw + cx0].rgb + ax * coarse[cy0 * cw + cx1].rgb;
+            vec3 bot = (1.0 - ax) * coarse[cy1 * cw + cx0].rgb + ax * coarse[cy1 * cw + cx1].rgb;
+            lap = g.rgb - ((1.0 - ay) * top + ay * bot);
+        }
+    }
+    precise vec3 sum = acc[i].rgb + lap * g.a;
+    acc[i] = vec4(sum, 0.0);
+}

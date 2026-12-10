@@ -70,10 +70,15 @@ struct OrthoMosaic {
 /// blending needs no change, because a tile's blend weight is its label mask
 /// and a non-winning tile already contributes nothing. Nullptr (the default)
 /// preserves the previous behaviour exactly.
+/// `use_gpu` (default false) runs the mosaic blend's per-tile pyramids on the
+/// gpu:: layer (blend_gpu.hpp). It changes nothing unless set, only affects
+/// Mosaic mode, agrees with the host result to a few grey levels, and falls
+/// back to the host (counted in gpu::failure_count()) on any device failure.
 OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                   const std::vector<std::int32_t>& labels, Blending mode,
                   int pyramid_levels = -1,
-                  const std::vector<std::vector<std::uint8_t>>* avoid = nullptr);
+                  const std::vector<std::vector<std::uint8_t>>* avoid = nullptr,
+                  bool use_gpu = false);
 
 /// The pyramid depth blend() would pick for a `width` x `height` grid. A block
 /// plan uses this to pin the depth at the whole grid's value.
