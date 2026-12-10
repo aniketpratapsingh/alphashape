@@ -113,11 +113,12 @@ TEST_F(Gui, RasterCalculatorParseError) {
 
 TEST_F(Gui, MeasureProfileReadout) {
     show_window();
-    Chunk& ortho_chunk = build_ortho_chunk();
+    build_ortho_chunk();
     view().set_orthomosaic(make_ortho());
     // The fixture DEM is z = 0.1 * col + 0.2 * row + 5 on a 1-unit grid. A horizontal line
-    // along row 50 from col 10 to col 110 has length 100 and heights 0.1*col + 15, so the
-    // range is 16 .. 26.
+    // along scene row 50 from col 10 to col 110 maps to plane y = -50, so it samples DEM row
+    // 50 at the cell centres between col 9.5 and 110.5. The bilinear height there is
+    // 0.1 * x + 0.2 * 50 + 5 = 0.1 * x + 15, so the range over x in [10, 110] is 16 .. 26.
     const std::vector<QPointF> line = {QPointF(10.0, 50.0), QPointF(110.0, 50.0)};
     MeasureDem& measure = *window().measure_dem();
     measure.set_tool(MeasureTool::Profile);
@@ -125,30 +126,30 @@ TEST_F(Gui, MeasureProfileReadout) {
     const ProfileResult& result = measure.profile_result();
     EXPECT_NEAR(result.length, 100.0, 1e-6);
     ASSERT_TRUE(result.has_range);
-    EXPECT_NEAR(result.min_height, 16.0, 1e-3);
-    EXPECT_NEAR(result.max_height, 26.0, 1e-3);
+    // The first and last samples sit half a cell inside the DEM's cell centres, so the
+    // bilinear height is 15.85 and 25.85 (the plane evaluated at x = 9.5 and 109.5).
+    EXPECT_NEAR(result.min_height, 15.85, 1e-3);
+    EXPECT_NEAR(result.max_height, 25.85, 1e-3);
     EXPECT_FALSE(result.samples.empty());
-    (void)ortho_chunk;
 }
 
 TEST_F(Gui, MeasureVolumeReadout) {
     show_window();
     build_ortho_chunk();
     view().set_orthomosaic(make_ortho());
-    // A box over cells [20, 80) x [20, 80) on the plane DEM, measured against a constant base
-    // at the plane's value at the box centre. The plane is z = 0.1*col + 0.2*row + 5; the
-    // centre cell (50, 50) has z = 20. The volume above/below cancels to a small net, and the
-    // area is 60 * 60 = 3600.
+    // A box over scene cells [20, 80) x [20, 80) maps to plane x in [20, 80], y in [-80, -20],
+    // which is DEM cols 20..79 and rows 20..79: 3600 cells, area 3600. The plane's mean height
+    // over that box is 0.1 * 49.5 + 0.2 * 49.5 + 5 = 19.85, so a base at 19.85 gives a net of
+    // zero (the midpoint rule is exact for a plane).
     const std::vector<QPointF> box = {QPointF(20.0, 20.0), QPointF(80.0, 20.0),
                                       QPointF(80.0, 80.0), QPointF(20.0, 80.0)};
     MeasureDem& measure = *window().measure_dem();
     measure.set_tool(MeasureTool::Volume);
     measure.set_volume_base(VolumeBase::Constant);
-    measure.set_base_height(20.0);
+    measure.set_base_height(19.85);
     ASSERT_TRUE(measure.measure_volume(box));
     const VolumeMeasurement& result = measure.volume_result();
     EXPECT_NEAR(result.area, 3600.0, 1.0);
-    // The plane is symmetric about its centre, so cut and fill are equal and the net is ~0.
     EXPECT_NEAR(result.net, 0.0, 1.0);
     EXPECT_GT(result.cut, 0.0);
     EXPECT_GT(result.fill, 0.0);

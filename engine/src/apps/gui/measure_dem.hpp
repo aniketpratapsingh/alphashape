@@ -157,6 +157,8 @@ private:
     VolumeMeasurement volume_;
     /// The plane-frame vertices of the last measured gesture, for save_as_shape().
     std::vector<Eigen::Vector2d> last_plane_;
+    /// True when the last measurement was a volume (so save_as_shape() writes a polygon).
+    bool last_was_volume_ = false;
     ErrorHandler error_handler_;
 };
 

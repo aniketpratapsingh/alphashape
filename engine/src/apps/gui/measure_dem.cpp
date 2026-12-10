@@ -261,6 +261,7 @@ bool MeasureDem::measure_profile(const std::vector<QPointF>& polyline) {
     }
     profile_ = std::move(result);
     last_plane_ = std::move(plane);
+    last_was_volume_ = false;
     Q_EMIT measured();
     return true;
 }
@@ -315,6 +316,7 @@ bool MeasureDem::measure_volume(const std::vector<QPointF>& polygon) {
     result.cells = volume.cells;
     volume_ = result;
     last_plane_ = std::move(ring);
+    last_was_volume_ = true;
     Q_EMIT measured();
     return true;
 }
@@ -335,7 +337,7 @@ bool MeasureDem::save_as_shape() {
     }
     Shape shape;
     shape.layer = "Measurements";
-    if (tool_ == MeasureTool::Volume || last_plane_.size() >= 3) {
+    if (last_was_volume_) {
         shape.type = ShapeType::Polygon;
         shape.label = "Volume";
         shape.attributes["area"] = std::to_string(volume_.area);

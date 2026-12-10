@@ -213,11 +213,13 @@ struct RasterCalculatorDialog::PreviewState {
 
 namespace {
 
-/// One preview computation. Runs on the pool; reads only its own copies.
+/// One preview computation. Runs on the pool; reads only its own copies (the
+/// bands are shared, immutable, so a job does not copy them).
 class PreviewJob : public QRunnable {
 public:
-    PreviewJob(std::shared_ptr<RasterCalculatorDialog::PreviewState> state, BandImage bands,
-               std::vector<int> band_map, std::string expression, std::string palette)
+    PreviewJob(std::shared_ptr<RasterCalculatorDialog::PreviewState> state,
+               std::shared_ptr<const BandImage> bands, std::vector<int> band_map,
+               std::string expression, std::string palette)
         : state_(std::move(state)), bands_(std::move(bands)), band_map_(std::move(band_map)),
           expression_(std::move(expression)), palette_(std::move(palette)) {}
 
@@ -228,22 +230,22 @@ public:
             // identity (B1 = band 1).
             std::vector<const GeoRaster<float>*> planes;
             if (band_map_.empty()) {
-                planes.reserve(bands_.planes.size());
-                for (const GeoRaster<float>& plane : bands_.planes) {
+                planes.reserve(bands_->planes.size());
+                for (const GeoRaster<float>& plane : bands_->planes) {
                     planes.push_back(&plane);
                 }
             } else {
                 planes.reserve(band_map_.size());
                 for (const int band : band_map_) {
-                    if (band >= 1 && band <= static_cast<int>(bands_.planes.size())) {
-                        planes.push_back(&bands_.planes[static_cast<std::size_t>(band - 1)]);
+                    if (band >= 1 && band <= static_cast<int>(bands_->planes.size())) {
+                        planes.push_back(&bands_->planes[static_cast<std::size_t>(band - 1)]);
                     } else {
                         planes.push_back(nullptr);
                     }
                 }
             }
             const GeoRaster<float> values =
-                evaluate_raster_expression(expression_, planes, bands_.grid());
+                evaluate_raster_expression(expression_, planes, bands_->grid());
             state_->values = values;
             state_->image = colourise(values, palette_);
             state_->has_range = valid_range(values, &state_->min, &state_->max);
@@ -256,7 +258,7 @@ public:
 
 private:
     std::shared_ptr<RasterCalculatorDialog::PreviewState> state_;
-    BandImage bands_;
+    std::shared_ptr<const BandImage> bands_;
     std::vector<int> band_map_;
     std::string expression_;
     std::string palette_;
@@ -361,13 +363,13 @@ void RasterCalculatorDialog::build_ui() {
 }
 
 void RasterCalculatorDialog::set_bands(BandImage bands) {
-    bands_ = downsample(bands, kPreviewMax);
+    bands_ = std::make_shared<const BandImage>(downsample(bands, kPreviewMax));
     // A band selector past the new band count is clamped to the last band.
     for (QComboBox* combo : band_combos_) {
         if (combo == nullptr) {
             continue;
         }
-        const int count = std::max(1, bands_.bands);
+        const int count = std::max(1, bands_->bands);
         while (combo->count() > count) {
             combo->removeItem(combo->count() - 1);
         }
@@ -378,9 +380,15 @@ void RasterCalculatorDialog::set_bands(BandImage bands) {
     refresh_preview();
 }
 
+const BandImage& RasterCalculatorDialog::bands() const {
+    static const BandImage kEmpty;
+    return bands_ != nullptr ? *bands_ : kEmpty;
+}
+
 bool RasterCalculatorDialog::load_bands_from_document() {
-    // Read the ortho's RGBA channels as four float planes, downsampled inside the
-    // lock so no full-resolution copy leaves read_document().
+    // Read the ortho's RGBA channels as four float planes, downsampled to
+    // kPreviewMax on the long side INSIDE the lock, so no full-resolution copy
+    // leaves read_document() and the GUI thread never holds a second ortho.
     BandImage loaded = app_.read_document([](const Document& document) {
         BandImage image;
         const Chunk* chunk = document.active_chunk();
@@ -391,18 +399,43 @@ bool RasterCalculatorDialog::load_bands_from_document() {
         if (ortho.raster.empty()) {
             return image;
         }
+        const RasterGrid& grid = ortho.raster.grid;
         const int channels = ortho.raster.channels > 0 ? ortho.raster.channels : 1;
+        const int long_side = std::max(grid.width, grid.height);
+        const int factor = long_side > kPreviewMax ? (long_side + kPreviewMax - 1) / kPreviewMax : 1;
+        const int out_w = std::max(1, grid.width / factor);
+        const int out_h = std::max(1, grid.height / factor);
         image.bands = channels;
         image.bits = 8;
         image.planes.reserve(static_cast<std::size_t>(channels));
         for (int ch = 0; ch < channels; ++ch) {
             GeoRaster<float> plane;
-            plane.grid = ortho.raster.grid;
+            plane.grid = grid;
+            plane.grid.width = out_w;
+            plane.grid.height = out_h;
+            plane.grid.pixel_size_x = grid.pixel_size_x * static_cast<double>(factor);
+            plane.grid.pixel_size_y = grid.pixel_size_y * static_cast<double>(factor);
             plane.channels = 1;
-            plane.data.resize(ortho.raster.data.size() / static_cast<std::size_t>(channels));
-            for (int row = 0; row < ortho.raster.grid.height; ++row) {
-                for (int col = 0; col < ortho.raster.grid.width; ++col) {
-                    plane.at(col, row) = static_cast<float>(ortho.raster.at(col, row, ch));
+            plane.data.assign(static_cast<std::size_t>(out_w) * static_cast<std::size_t>(out_h),
+                              std::numeric_limits<float>::quiet_NaN());
+            for (int row = 0; row < out_h; ++row) {
+                for (int col = 0; col < out_w; ++col) {
+                    double sum = 0.0;
+                    int count = 0;
+                    for (int dr = 0; dr < factor; ++dr) {
+                        for (int dc = 0; dc < factor; ++dc) {
+                            const int sc = col * factor + dc;
+                            const int sr = row * factor + dr;
+                            if (sc >= grid.width || sr >= grid.height) {
+                                continue;
+                            }
+                            sum += static_cast<double>(ortho.raster.at(sc, sr, ch));
+                            ++count;
+                        }
+                    }
+                    if (count > 0) {
+                        plane.at(col, row) = static_cast<float>(sum / static_cast<double>(count));
+                    }
                 }
             }
             image.planes.push_back(std::move(plane));
@@ -550,7 +583,7 @@ void RasterCalculatorDialog::on_expression_edited() {
 }
 
 void RasterCalculatorDialog::refresh_preview() {
-    if (bands_.empty()) {
+    if (bands_ == nullptr || bands_->empty()) {
         preview_ = RasterPreview{};
         if (preview_label_ != nullptr) {
             preview_label_->setText(tr("No bands to preview."));
@@ -692,7 +725,7 @@ int RasterCalculatorDialog::error_position() const {
 }
 
 bool RasterCalculatorDialog::can_apply() const {
-    if (chunk_id_ < 0 || bands_.empty()) {
+    if (chunk_id_ < 0 || bands_ == nullptr || bands_->empty()) {
         return false;
     }
     if (!error_text().isEmpty()) {

@@ -75,7 +75,7 @@ public:
     /// kPreviewMax on the long side. The application loads them from the active
     /// orthomosaic; a test supplies a synthetic raster.
     void set_bands(BandImage bands);
-    const BandImage& bands() const { return bands_; }
+    const BandImage& bands() const;
 
     /// Read the active orthomosaic's RGBA channels as a 4-band image, downsampled
     /// inside the document read lock. Returns false when the chunk has no ortho.
@@ -157,7 +157,8 @@ private:
 
     GuiApp& app_;
     std::int32_t chunk_id_ = -1;
-    BandImage bands_;
+    /// The downsampled bands, shared with the preview jobs so a job does not copy them.
+    std::shared_ptr<const BandImage> bands_;
     RasterPreview preview_;
     std::shared_ptr<PreviewState> state_;
     QTimer* poll_timer_ = nullptr;
