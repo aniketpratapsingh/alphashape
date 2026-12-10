@@ -201,8 +201,6 @@ private:
     /// Install the cache source for the active chunk's ortho, read through the document.
     void install_document_source(std::int32_t chunk_id, const TileCache::Spec& spec,
                                  QImage overview);
-    /// Cut one tile from the active chunk's ortho inside read_document (worker thread).
-    QImage cut_document_tile(std::int32_t chunk_id, int level, int tx, int ty) const;
     /// The level whose cell is at least one screen pixel, clamped to the cache's levels.
     int level_for_zoom() const;
     /// Queue decodes for the tiles the viewport shows at the current level.
