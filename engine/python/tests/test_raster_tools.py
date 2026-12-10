@@ -147,16 +147,19 @@ class TestElevationRasterTools(unittest.TestCase):
         self.assertIn("terrain", dem.palettes)
 
     def test_edited_mask_grows_after_a_fill(self):
-        # A patch fill marks its cells in the edited mask.
-        dem = self.dem
+        # A patch fill marks its cells in the edited mask. This builds its own
+        # document so the "empty before any edit" assertion above is order
+        # independent.
+        doc, chunk = built_document()
+        dem = chunk.elevation
         x, y = centre_of(dem)
         rx, ry = dem.resolution
         half = 2.0 * rx
         polygon = "{},{};{},{};{},{};{},{}".format(
             x - half, y - half, x + half, y - half,
             x + half, y + half, x - half, y + half)
-        self.chunk.dem_fill(polygon=polygon, fill="constant", value=300.0)
-        edited = self.chunk.elevation
+        chunk.dem_fill(polygon=polygon, fill="constant", value=300.0)
+        edited = chunk.elevation
         self.assertGreater(edited.edited_cells, 0)
         self.assertEqual(len(edited.edited), edited.width * edited.height)
 
@@ -246,14 +249,21 @@ class TestRasterExports(unittest.TestCase):
         seams = [s for s in chunk.shapes if s["layer"] == "seamlines"]
         self.assertGreater(len(seams), 0)
 
-        # Move one seam vertex by a cell and rebuild the orthomosaic around it.
+        # Turn one generated seam into a hand-drawn constraint (a non-generated
+        # polyline carrying the same left/right camera attributes), then move
+        # one of its vertices. Only a non-generated shape is a constraint, so
+        # this is what makes the edit reach the rebuild.
         seam = seams[0]
+        attributes = dict(seam["attributes"])
+        attributes.pop("generated", None)
         vertices = [tuple(v) for v in seam["vertices"]]
+        shape_id = chunk.add_shape("polyline", vertices, layer="seamlines",
+                                   attributes=attributes)
         moved = list(vertices)
         x, y, z = moved[0]
         moved[0] = (x + 0.5, y + 0.5, z)
-        chunk.set_shape_vertices(seam["id"], moved)
-        updated = [s for s in chunk.shapes if s["id"] == seam["id"]][0]
+        chunk.set_shape_vertices(shape_id, moved)
+        updated = [s for s in chunk.shapes if s["id"] == shape_id][0]
         self.assertAlmostEqual(updated["vertices"][0][0], x + 0.5, places=6)
 
         before = len(chunk.orthomosaics)
