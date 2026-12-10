@@ -47,6 +47,7 @@
 #include "common/algorithm/point_cloud/smooth_cloud_task.hpp"
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
 #include "common/algorithm/ortho/export_orthophotos_task.hpp"
+#include "common/algorithm/raster/export_raster_task.hpp"
 #include "common/algorithm/photos/add_photos_task.hpp"
 #include "common/algorithm/photos/analyze_images_task.hpp"
 #include "common/algorithm/photos/calibrate_reflectance_task.hpp"
@@ -145,6 +146,9 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<BuildOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportOrthophotosTask>());
+    // Unified raster export/import: one task each for every format.
+    registry.register_task(std::make_shared<ExportRasterTask>());
+    registry.register_task(std::make_shared<ImportRasterTask>());
     registry.register_task(std::make_shared<BuildSeamlinesTask>());
     registry.register_task(std::make_shared<UpdateOrthomosaicTask>());
     registry.register_task(std::make_shared<ResetOrthomosaicTask>());

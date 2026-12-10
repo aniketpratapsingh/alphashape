@@ -188,6 +188,8 @@ add_library(alphashape_algorithms STATIC
     raster/indices.cpp
     raster/raster_transform.cpp
     raster/panel_calibration.cpp
+    raster/export_raster.cpp
+    raster/export_raster_task.cpp
     ortho/orthorectify.cpp
     ortho/photo_tile_store.cpp
     ortho/seamlines.cpp
