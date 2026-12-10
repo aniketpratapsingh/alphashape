@@ -167,7 +167,10 @@ add_library(alphashape_algorithms STATIC
     elevation/cell_fusion.cpp
     elevation/sibson.cpp
     elevation/tgv_denoise.cpp
+    elevation/tgv_tiled.cpp
     elevation/tgv_gpu.cpp
+    elevation/dem_queries.cpp
+    elevation/palette.cpp
     elevation/step_edges.cpp
     elevation/dem_sources.cpp
     elevation/surface_frame.cpp

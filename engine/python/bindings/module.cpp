@@ -45,6 +45,8 @@
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/calibration/calibration_io.hpp"
+#include "common/algorithm/elevation/dem_queries.hpp"
+#include "common/algorithm/elevation/palette.hpp"
 #include "common/algorithm/ml/model_manager.hpp"
 #include "common/algorithm/point_cloud/point_classification.hpp"
 #include "common/algorithm/point_cloud/statistics.hpp"
@@ -1749,7 +1751,170 @@ void alphashape_python_bind_module(py::module_& m) {
                 }
                 return py::float_(h);
             },
-            py::arg("x"), py::arg("y"));
+            py::arg("x"), py::arg("y"))
+        // (height, slope in degrees, aspect in degrees clockwise from north) of
+        // the cell containing (x, y) from the Horn 3x3 gradient, or None. The
+        // aspect is -1.0 on a perfectly flat cell.
+        .def(
+            "slope_aspect",
+            [](const ElevationView& v, double x, double y) -> py::object {
+                const auto result = alphashape::elevation::altitude_slope_aspect(*v.elevation, x, y);
+                if (!result) {
+                    return py::none();
+                }
+                return py::make_tuple(result->height, result->slope_deg, result->aspect_deg);
+            },
+            py::arg("x"), py::arg("y"))
+        // (x, y, height) of the valid cell centre nearest to (x, y), or None.
+        // max_radius limits the search in cells (negative = whole grid).
+        .def(
+            "pick_point",
+            [](const ElevationView& v, double x, double y, int max_radius) -> py::object {
+                const auto hit = alphashape::elevation::pick_point(*v.elevation, x, y, max_radius);
+                if (!hit) {
+                    return py::none();
+                }
+                return py::make_tuple(hit->x, hit->y, hit->height);
+            },
+            py::arg("x"), py::arg("y"), py::arg("max_radius") = -1)
+        // [(x, y, distance, height or None), ...] every `step` along a polyline
+        // given as [(x, y), ...].
+        .def(
+            "profile",
+            [](const ElevationView& v, const std::vector<std::pair<double, double>>& polyline,
+               double step) {
+                std::vector<Eigen::Vector2d> line;
+                line.reserve(polyline.size());
+                for (const auto& p : polyline) {
+                    line.emplace_back(p.first, p.second);
+                }
+                py::list out;
+                for (const auto& s : alphashape::elevation::profile(*v.elevation, line, step)) {
+                    out.append(py::make_tuple(
+                        s.x, s.y, s.distance, s.valid ? py::object(py::float_(s.height)) : py::none()));
+                }
+                return out;
+            },
+            py::arg("polyline"), py::arg("step"))
+        // Volume between the DEM and a base inside a polygon [(x, y), ...].
+        // `base` is a height (float) or a plane (a, b, c) for z = a*x + b*y + c.
+        // Returns {"above", "below", "net", "area", "cells", "skipped"}.
+        .def(
+            "volume",
+            [](const ElevationView& v, const std::vector<std::pair<double, double>>& polygon,
+               const std::vector<double>& base) {
+                alphashape::elevation::DemPolygon ring;
+                ring.reserve(polygon.size());
+                for (const auto& p : polygon) {
+                    ring.emplace_back(p.first, p.second);
+                }
+                alphashape::elevation::BasePlane plane;
+                if (base.size() == 1U) {
+                    plane.c = base[0];
+                } else if (base.size() == 3U) {
+                    plane.a = base[0];
+                    plane.b = base[1];
+                    plane.c = base[2];
+                } else {
+                    throw alphashape::ValueError(
+                        "volume base must be a height or a plane (a, b, c)");
+                }
+                const auto result = alphashape::elevation::volume(
+                    *v.elevation, ring, alphashape::elevation::base_from_plane(plane));
+                py::dict out;
+                out["above"] = result.above;
+                out["below"] = result.below;
+                out["net"] = result.net;
+                out["area"] = result.area;
+                out["cells"] = result.cells;
+                out["skipped"] = result.skipped_cells;
+                return out;
+            },
+            py::arg("polygon"), py::arg("base") = std::vector<double>{0.0})
+        // The same, with a flat base given as one height.
+        .def(
+            "volume",
+            [](const ElevationView& v, const std::vector<std::pair<double, double>>& polygon,
+               double base) {
+                alphashape::elevation::DemPolygon ring;
+                ring.reserve(polygon.size());
+                for (const auto& p : polygon) {
+                    ring.emplace_back(p.first, p.second);
+                }
+                alphashape::elevation::BasePlane plane;
+                plane.c = base;
+                const auto result = alphashape::elevation::volume(
+                    *v.elevation, ring, alphashape::elevation::base_from_plane(plane));
+                py::dict out;
+                out["above"] = result.above;
+                out["below"] = result.below;
+                out["net"] = result.net;
+                out["area"] = result.area;
+                out["cells"] = result.cells;
+                out["skipped"] = result.skipped_cells;
+                return out;
+            },
+            py::arg("polygon"), py::arg("base"))
+        // Statistics of the valid cells, optionally inside a polygon:
+        // {"cells", "nodata_cells", "area", "min", "max", "mean", "median", "stddev"}.
+        .def(
+            "statistics",
+            [](const ElevationView& v,
+               const std::optional<std::vector<std::pair<double, double>>>& polygon) {
+                alphashape::elevation::DemPolygon ring;
+                if (polygon) {
+                    for (const auto& p : *polygon) {
+                        ring.emplace_back(p.first, p.second);
+                    }
+                }
+                const auto stats = alphashape::elevation::statistics(
+                    *v.elevation, polygon ? &ring : nullptr);
+                py::dict out;
+                out["cells"] = stats.cells;
+                out["nodata_cells"] = stats.nodata_cells;
+                out["area"] = stats.area;
+                out["min"] = stats.min;
+                out["max"] = stats.max;
+                out["mean"] = stats.mean;
+                out["median"] = stats.median;
+                out["stddev"] = stats.stddev;
+                return out;
+            },
+            py::arg("polygon") = py::none())
+        // The DEM rendered through a palette: width*height*4 RGBA bytes,
+        // row-major, alpha 0 at nodata. `palette` is a built-in name (see
+        // alphashape.dem_palettes()); `lut_file` replaces it with a user LUT
+        // text file. min_height == max_height selects the DEM's own range.
+        .def(
+            "render_rgba",
+            [](const ElevationView& v, const std::string& palette, const std::string& lut_file,
+               double min_height, double max_height, bool reverse, bool hillshade,
+               double azimuth, double altitude, double z_factor, double hillshade_strength) {
+                alphashape::elevation::PaletteOptions options;
+                options.name = palette;
+                if (!lut_file.empty()) {
+                    options.lut = alphashape::elevation::read_lut_file(lut_file);
+                }
+                options.min_height = min_height;
+                options.max_height = max_height;
+                options.reverse = reverse;
+                options.hillshade = hillshade;
+                options.azimuth_deg = azimuth;
+                options.altitude_deg = altitude;
+                options.z_factor = z_factor;
+                options.hillshade_strength = hillshade_strength;
+                const auto raster = alphashape::elevation::render_dem_rgba(*v.elevation, options);
+                return py::bytes(reinterpret_cast<const char*>(raster.data.data()),
+                                 raster.data.size());
+            },
+            py::arg("palette") = "terrain", py::arg("lut_file") = "",
+            py::arg("min_height") = 0.0, py::arg("max_height") = 0.0,
+            py::arg("reverse") = false, py::arg("hillshade") = false,
+            py::arg("azimuth") = 315.0, py::arg("altitude") = 45.0, py::arg("z_factor") = 1.0,
+            py::arg("hillshade_strength") = 0.7);
+
+    // The names of the built-in DEM palettes.
+    m.def("dem_palettes", []() { return alphashape::elevation::palette_names(); });
 
     py::class_<OrthomosaicView>(m, "Orthomosaic")
         .def_property_readonly("width", [](const OrthomosaicView& v) {

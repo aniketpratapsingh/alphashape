@@ -92,6 +92,19 @@ DemOptions resolve_options(const Params& params) {
         throw ValueError("BuildDem: smoothing must be \"tgv\" or \"none\" (got \"" + smoothing +
                          "\")");
     }
+    options.tgv_tiled = params.get_bool("tgv_tiled");
+    const std::int64_t tgv_tile = params.get_int("tgv_tile");
+    const std::int64_t tgv_overlap = params.get_int("tgv_overlap");
+    if (options.tgv_tiled) {
+        if (tgv_tile < 16 || tgv_tile > 65536) {
+            throw ValueError("BuildDem: tgv_tile must be within [16, 65536] cells");
+        }
+        if (tgv_overlap < 0 || tgv_overlap > tgv_tile / 2) {
+            throw ValueError("BuildDem: tgv_overlap must be within [0, tgv_tile / 2] cells");
+        }
+        options.tgv_tile = static_cast<int>(tgv_tile);
+        options.tgv_overlap = static_cast<int>(tgv_overlap);
+    }
     options.tgv_gpu = params.get_bool("tgv_gpu");
     options.refine_edges = params.get_bool("refine_edges");
     options.step_min_height = params.get_float("step_min_height");
@@ -206,6 +219,17 @@ void BuildDemTask::declare_params(Params& params) const {
                         "never smoothed."};
     smoothing.choices = {"tgv", "none"};
     params.declare(smoothing);
+    params.declare({"tgv_tiled", ParamType::Bool, false,
+                    "Solve the TGV smoothing in overlapping tiles (with a coarse warm start) "
+                    "so memory stays bounded on very large DEMs. A grid that fits one tile "
+                    "gives the same bytes as the untiled solve; a larger grid a close "
+                    "approximation. Off by default."});
+    params.declare({"tgv_tile", ParamType::Int, std::int64_t{512},
+                    "tgv_tiled: tile core edge in cells (16 to 65536)."});
+    params.declare({"tgv_overlap", ParamType::Int, std::int64_t{64},
+                    "tgv_tiled: overlap in cells on each interior tile side (0 to tgv_tile/2); "
+                    "the blend ramp spans twice this. The default (64) spreads the seam over "
+                    "the whole 128-cell core, so the blend leaves no visible step."});
 
     params.declare({"tgv_gpu", ParamType::Bool, false,
                     "Run the TGV smoothing on the GPU when one is usable (float32, so the "
