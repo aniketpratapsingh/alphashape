@@ -212,12 +212,37 @@ TEST(Pansharpen, QnrSynthetic) {
     EXPECT_GE(gs.qnr, 0.90);
 }
 
+/// A deterministic textured field for the co-alignment test: value noise on a
+/// coarse lattice, bilinearly interpolated, so it has detail at every scale
+/// phase correlation needs. A smooth sinusoid field has too little high-
+/// frequency content and the correlation peak collapses to the origin.
+double texture_field(int col, int row) {
+    const auto hash = [](int x, int y) {
+        std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393U +
+                          static_cast<std::uint32_t>(y) * 668265263U;
+        h = (h ^ (h >> 13U)) * 1274126177U;
+        return static_cast<double>((h ^ (h >> 16U)) & 0xFFFFU) / 65535.0;
+    };
+    constexpr int kCell = 6;
+    const int gx = col / kCell;
+    const int gy = row / kCell;
+    const double fx = static_cast<double>(col % kCell) / static_cast<double>(kCell);
+    const double fy = static_cast<double>(row % kCell) / static_cast<double>(kCell);
+    const double v00 = hash(gx, gy);
+    const double v10 = hash(gx + 1, gy);
+    const double v01 = hash(gx, gy + 1);
+    const double v11 = hash(gx + 1, gy + 1);
+    const double top = v00 * (1.0 - fx) + v10 * fx;
+    const double bottom = v01 * (1.0 - fx) + v11 * fx;
+    return top * (1.0 - fy) + bottom * fy;
+}
+
 TEST(Pansharpen, CoalignShift) {
     constexpr int kSize = 128;
     GeoRaster<float> reference = make_plane(kSize, kSize);
     for (int row = 0; row < kSize; ++row) {
         for (int col = 0; col < kSize; ++col) {
-            reference.at(col, row) = static_cast<float>(detail_field(col, row));
+            reference.at(col, row) = static_cast<float>(texture_field(col, row));
         }
     }
     // Shift the moving plane by (3, -2) pixels: moving(x, y) = ref(x - 3, y + 2).
@@ -290,10 +315,10 @@ TEST(PrescriptionMap, ZonesByQuantile) {
     const PrescriptionResult result = build_prescription(index, options);
 
     ASSERT_EQ(result.zones.size(), 3U);
-    // Each zone holds roughly a third of the 90 columns.
+    // Each zone holds roughly a third of the 90x20 = 1800 cells.
     for (const PrescriptionZone& zone : result.zones) {
-        EXPECT_GE(zone.cells, 20U);
-        EXPECT_LE(zone.cells, 40U);
+        EXPECT_GE(zone.cells, 400U);
+        EXPECT_LE(zone.cells, 800U);
     }
     // The zone labels are 1..3 and every cell is labelled.
     for (const float v : result.zone_raster.data) {
