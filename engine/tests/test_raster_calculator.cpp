@@ -39,8 +39,6 @@
 namespace alphashape {
 namespace {
 
-constexpr float kNaN = std::numeric_limits<float>::quiet_NaN();
-
 /// A single-band plane on a width x height grid, filled from a callable.
 template <typename F>
 GeoRaster<float> make_plane(int width, int height, F value) {
