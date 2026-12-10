@@ -203,14 +203,15 @@ class TestTaskShortcuts(unittest.TestCase):
 
 class TestRasterExports(unittest.TestCase):
     """The DEM -> contours -> TransformRaster -> GPKG and ortho -> seam edit ->
-    UpdateOrthomosaic -> KMZ round trips."""
+    UpdateOrthomosaic -> KMZ round trips.
 
-    @classmethod
-    def setUpClass(cls):
-        cls.doc, cls.chunk = built_document()
+    Each test builds its own document: TransformRaster appends a new elevation
+    asset and makes it active, so a shared document would leave the seam test
+    rebuilding the ortho on the transformed DEM's grid.
+    """
 
     def test_dem_contours_transform_and_gpkg(self):
-        chunk = self.chunk
+        doc, chunk = built_document()
         with tempfile.TemporaryDirectory() as tmp:
             # Contours straight from the DEM as GeoJSON.
             contours = os.path.join(tmp, "contours.geojson")
@@ -244,7 +245,7 @@ class TestRasterExports(unittest.TestCase):
             self.assertIn("gpkg_contents", tables)
 
     def test_ortho_seam_edit_and_kmz(self):
-        chunk = self.chunk
+        doc, chunk = built_document()
         chunk.build_seamlines()
         seams = [s for s in chunk.shapes if s["layer"] == "seamlines"]
         self.assertGreater(len(seams), 0)
@@ -267,7 +268,10 @@ class TestRasterExports(unittest.TestCase):
         self.assertAlmostEqual(updated["vertices"][0][0], x + 0.5, places=6)
 
         before = len(chunk.orthomosaics)
-        chunk.update_orthomosaic()
+        # The update rebuilds on the base's grid, so it must use the same
+        # hole-fill and colour settings the base was built with; otherwise the
+        # grid changes and the task refuses the base.
+        chunk.update_orthomosaic(fill_holes=False, color_correction="none")
         self.assertEqual(len(chunk.orthomosaics), before + 1)
 
         with tempfile.TemporaryDirectory() as tmp:
