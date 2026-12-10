@@ -370,11 +370,12 @@ void RasterCalculatorDialog::set_bands(BandImage bands) {
             continue;
         }
         const int count = std::max(1, bands_->bands);
-        while (combo->count() > count) {
-            combo->removeItem(combo->count() - 1);
+        while (static_cast<int>(combo->count()) > count) {
+            combo->removeItem(static_cast<int>(combo->count()) - 1);
         }
-        while (combo->count() < count) {
-            combo->addItem(QString::number(combo->count() + 1), combo->count() + 1);
+        while (static_cast<int>(combo->count()) < count) {
+            const int next = static_cast<int>(combo->count()) + 1;
+            combo->addItem(QString::number(next), next);
         }
     }
     refresh_preview();
@@ -467,7 +468,7 @@ bool RasterCalculatorDialog::set_preset(const QString& name) {
         preset_combo_->setCurrentIndex(0);
         return true;
     }
-    const int index = preset_combo_->findText(name, Qt::MatchFixedString);
+    const int index = static_cast<int>(preset_combo_->findText(name, Qt::MatchFixedString));
     if (index < 0) {
         return false;
     }
@@ -476,7 +477,7 @@ bool RasterCalculatorDialog::set_preset(const QString& name) {
 }
 
 QString RasterCalculatorDialog::preset() const {
-    if (preset_combo_ == nullptr || preset_combo_->currentIndex() <= 0) {
+    if (preset_combo_ == nullptr || static_cast<int>(preset_combo_->currentIndex()) <= 0) {
         return QString();
     }
     return preset_combo_->currentText();
@@ -487,7 +488,7 @@ bool RasterCalculatorDialog::set_band_selection(const QString& physical, int ban
         if (band_combos_[i] == nullptr || physical != QString::fromLatin1(kPhysicalBands[i])) {
             continue;
         }
-        const int index = band_combos_[i]->findData(band);
+        const int index = static_cast<int>(band_combos_[i]->findData(band));
         if (index < 0) {
             return false;
         }
@@ -526,11 +527,11 @@ RasterTransformType RasterCalculatorDialog::transform() const {
     if (transform_combo_ == nullptr) {
         return RasterTransformType::Index;
     }
-    const QString data = transform_combo_->currentData().toString();
-    if (data == QStringLiteral("pseudocolour")) {
+    const QString kind = transform_combo_->currentData().toString();
+    if (kind == QStringLiteral("pseudocolour")) {
         return RasterTransformType::Pseudocolour;
     }
-    if (data == QStringLiteral("falsecolour")) {
+    if (kind == QStringLiteral("falsecolour")) {
         return RasterTransformType::FalseColour;
     }
     return RasterTransformType::Index;
@@ -541,7 +542,7 @@ void RasterCalculatorDialog::set_transform(RasterTransformType type) {
         return;
     }
     const char* name = raster_transform_name(type);
-    const int index = transform_combo_->findData(QString::fromLatin1(name));
+    const int index = static_cast<int>(transform_combo_->findData(QString::fromLatin1(name)));
     if (index >= 0) {
         transform_combo_->setCurrentIndex(index);
     }
@@ -555,7 +556,7 @@ void RasterCalculatorDialog::set_palette(const QString& name) {
     if (palette_combo_ == nullptr) {
         return;
     }
-    const int index = palette_combo_->findText(name, Qt::MatchFixedString);
+    const int index = static_cast<int>(palette_combo_->findText(name, Qt::MatchFixedString));
     if (index >= 0) {
         palette_combo_->setCurrentIndex(index);
     }
@@ -715,7 +716,7 @@ int RasterCalculatorDialog::error_position() const {
         return -1;
     }
     // The engine reports "... at position N"; pull N out for the caller.
-    const int marker = text.lastIndexOf(QStringLiteral("position "));
+    const qsizetype marker = text.lastIndexOf(QStringLiteral("position "));
     if (marker < 0) {
         return -1;
     }

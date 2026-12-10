@@ -98,7 +98,7 @@ bool TransformRasterDialog::select_source(int index) {
     const RasterSource& source = sources_[static_cast<std::size_t>(index)];
     set_value("raster_type", ParamValue{source.raster_type});
     set_value("asset_id", ParamValue{static_cast<std::int64_t>(source.asset_id)});
-    if (source_combo_ != nullptr && source_combo_->currentIndex() != index) {
+    if (source_combo_ != nullptr && static_cast<int>(source_combo_->currentIndex()) != index) {
         source_combo_->setCurrentIndex(index);
     }
     if (extent_label_ != nullptr) {
@@ -110,7 +110,7 @@ bool TransformRasterDialog::select_source(int index) {
 }
 
 int TransformRasterDialog::selected_source() const {
-    return source_combo_ != nullptr ? source_combo_->currentIndex() : -1;
+    return source_combo_ != nullptr ? static_cast<int>(source_combo_->currentIndex()) : -1;
 }
 
 bool TransformRasterDialog::apply() {
