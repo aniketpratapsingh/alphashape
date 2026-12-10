@@ -2,6 +2,8 @@
 
 #include "common/algorithm/ortho/orthorectify.hpp"
 
+#include "common/algorithm/ortho/render_model.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1128,6 +1130,12 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             const double v = pixel[1];
             if (
                 !(u >= 0.0 && u <= iw && v >= 0.0 && v <= ih)) {  // inside the image
+                continue;
+            }
+            // Mesh visibility (opt-in): the chunk's mesh may hide the point where
+            // the DEM does not (a wall or overhang the height field lacks).
+            if (camera.mesh_depth != nullptr &&
+                camera.mesh_depth->occludes(u, v, p_cam.z(), camera.mesh_depth_tolerance)) {
                 continue;
             }
 

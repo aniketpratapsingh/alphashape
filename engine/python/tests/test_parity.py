@@ -35,6 +35,12 @@ CAM_A2 = os.path.join(DATA_DIR, "cam_a2.jpg")
 CAM_B1 = os.path.join(DATA_DIR, "cam_b1.jpg")
 # The rendered three-view scene used by the C++ matching tests.
 SCENE = [os.path.join(DATA_DIR, name) for name in ("scene_0.jpg", "scene_1.jpg", "scene_2.jpg")]
+# The synthetic 4x3 nadir block (EXIF GPS) used by the DEM/ortho tests. Its
+# cameras look straight down, so the ortho products actually cover the surface;
+# the three-view scene is a near-horizontal rig whose grazing views leave the
+# orthomosaic empty.
+AERIAL = [os.path.join(DATA_DIR, "aerial_r{}c{}.jpg".format(row, col))
+          for row in range(3) for col in range(4)]
 # Five renders of a 9x6 chessboard for CalibrateCamera: the generic two-image
 # fixtures contain no calibration board, and the task refuses a sensor without
 # three usable views.
@@ -287,9 +293,8 @@ def _prepared_document(task):
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate", "DemMerge",
-                "TransformRaster",
-                "BuildSeamlines",
+                "ExportOrthophotos", "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate",
+                "DemMerge", "TransformRaster", "BuildSeamlines",
                 "UpdateOrthomosaic", "ResetOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "ImportModel",
@@ -300,7 +305,12 @@ def _prepared_document(task):
                 "ClassifyOverlapPoints", "MergeAssets", "SplitPointCloud", "DuplicateAsset",
                 "BuildTiePoints", "BuildPointCloudFromCameras", "CleanModel", "CloseHoles",
                 "FixTopology", "RemoveComponents", "ColorizePointCloud"):
-        doc, chunk = make_document_with_images(*SCENE)
+        # ExportOrthophotos writes one image per camera and refuses a run where
+        # no camera sees the surface. The three-view scene is a near-horizontal
+        # rig whose grazing views leave the orthomosaic empty, so this task runs
+        # on the nadir block, whose cameras look straight down at the ground.
+        doc, chunk = make_document_with_images(*(AERIAL if task == "ExportOrthophotos"
+                                                 else SCENE))
         doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
         doc.run_task("AlignCameras")
         if task == "OptimizeCameras":
@@ -317,9 +327,8 @@ def _prepared_document(task):
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate", "DemMerge",
-                      "TransformRaster",
-                      "BuildSeamlines",
+                      "ExportOrthophotos", "DemFill", "DemErase", "DemClipToPolygon",
+                      "DemUpdate", "DemMerge", "TransformRaster", "BuildSeamlines",
                       "UpdateOrthomosaic", "ResetOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                       "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
@@ -447,10 +456,9 @@ def _prepared_document(task):
             # Milestone 9: all four product tasks need a DEM (the ortho
             # tasks use it as their surface too).
             if task in ("BuildDem", "BuildOrthomosaic", "ExportDem",
-                        "ExportOrthomosaic", "DemFill", "DemErase",
+                        "ExportOrthomosaic", "ExportOrthophotos", "DemFill", "DemErase",
                         "DemClipToPolygon", "DemUpdate", "DemMerge", "TransformRaster",
-                        "BuildSeamlines",
-                        "UpdateOrthomosaic", "ResetOrthomosaic"):
+                        "BuildSeamlines", "UpdateOrthomosaic", "ResetOrthomosaic"):
                 doc.run_task("BuildDem")
             if task in ("DemFill", "DemErase", "DemClipToPolygon", "DemMerge"):
                 # The defaults select no polygon (and, for DemMerge, no second
@@ -464,8 +472,8 @@ def _prepared_document(task):
                 doc.run_task(task)
             if task == "TransformRaster":
                 doc.run_task(task)
-            if task in ("BuildOrthomosaic", "ExportOrthomosaic", "BuildSeamlines",
-                        "UpdateOrthomosaic", "ResetOrthomosaic"):
+            if task in ("BuildOrthomosaic", "ExportOrthomosaic", "ExportOrthophotos",
+                        "BuildSeamlines", "UpdateOrthomosaic", "ResetOrthomosaic"):
                 doc.run_task("BuildOrthomosaic", refine_seamlines=False,
                              color_correction="none")
             if task in ("ExportModel", "ExportPointCloud"):
@@ -486,6 +494,9 @@ def _prepared_document(task):
             if task in ("ExportDem", "ExportOrthomosaic"):
                 with tempfile.TemporaryDirectory() as tmp:
                     doc.run_task(task, path=os.path.join(tmp, "export.tif"))
+            if task == "ExportOrthophotos":
+                with tempfile.TemporaryDirectory() as tmp:
+                    doc.run_task(task, path=os.path.join(tmp, "photos"))
             if task == "BuildSeamlines":
                 # Exports the seams of the orthomosaic built just above.
                 doc.run_task(task)
