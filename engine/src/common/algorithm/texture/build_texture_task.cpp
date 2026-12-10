@@ -449,6 +449,11 @@ void apply_multispectral(Document& document, Chunk& chunk, const Mesh& mesh,
     bake_options.out_of_focus_filter = resolved.out_of_focus_filter;
 
     // -- bake, one band group at a time --------------------------------------
+    // `base_views` borrows the base band's images; the move below transfers the
+    // vector's buffer, so those addresses stay valid for band 0. The expected
+    // view count is captured first so the loop never reads a dangling pointer.
+    const std::size_t expected_views = base_views.size();
+    base_views.clear();
     progress.update("bake", 0.0);
     std::vector<Image> pages;
     pages.reserve(static_cast<std::size_t>(band_count) * static_cast<std::size_t>(page_count));
@@ -459,10 +464,10 @@ void apply_multispectral(Document& document, Chunk& chunk, const Mesh& mesh,
         // Band 0's views are already decoded for view selection; reuse them.
         std::vector<texturing::BandView> band_views =
             band == 0 ? std::move(base_band) : collect_band_views(document, chunk, band);
-        if (band_views.size() != base_views.size()) {
+        if (band_views.size() != expected_views) {
             throw ValueError("BuildTexture: band " + std::to_string(band) + " has " +
                              std::to_string(band_views.size()) + " views, expected " +
-                             std::to_string(base_views.size()));
+                             std::to_string(expected_views));
         }
         std::vector<Image> band_pages = texturing::bake_band_group(
             mesh, band_views, face_views, page_count, static_cast<int>(resolved.texture_size),
