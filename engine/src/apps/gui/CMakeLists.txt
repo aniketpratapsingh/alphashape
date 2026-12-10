@@ -36,6 +36,7 @@ add_library(alphashape_gui_lib STATIC
     measure_dem.cpp
     marker_tools_dialogs.cpp
     match_graph_dialog.cpp
+    match_graph_layout.cpp
     components_dialog.cpp
     camera_group_dialog.cpp
     workflow.cpp
@@ -52,6 +53,7 @@ add_library(alphashape_gui_lib STATIC
     photos_pane.cpp
     photo_view.cpp
     views2d/tile_cache.cpp
+    viewport/basemap.cpp
     views2d/ortho_view.cpp
     views2d/seam_editor.cpp
     views2d/dem_edit_tools.cpp

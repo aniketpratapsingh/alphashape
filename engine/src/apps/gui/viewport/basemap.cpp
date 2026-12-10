@@ -1,0 +1,518 @@
+#include "apps/gui/viewport/basemap.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <utility>
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonValue>
+#include <QNetworkAccessManager>
+#include <QNetworkDiskCache>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPainter>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUrl>
+
+#include "model/crs/coordinate_system.hpp"
+#include "model/crs/transform.hpp"
+
+namespace alphashape::gui {
+
+namespace {
+
+/// Pi, spelled out so the file does not depend on a platform's M_PI macro.
+constexpr double kPi = 3.14159265358979323846;
+
+/// The bundled providers document. OpenStreetMap is the only entry: it is the one provider whose
+/// tile policy allows a desktop application to fetch a handful of tiles with a polite
+/// User-Agent and attribution.
+constexpr const char* kBundledProviders = R"json(
+{
+  "providers": [
+    {
+      "id": "osm",
+      "name": "OpenStreetMap",
+      "url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      "attribution": "\u00a9 OpenStreetMap contributors",
+      "min_zoom": 0,
+      "max_zoom": 19,
+      "bundled": true
+    }
+  ]
+}
+)json";
+
+/// The User-Agent every request carries: the application and its version, so a provider can
+/// identify (and, if it wishes, block) the client.
+QString user_agent() {
+    return QStringLiteral("AlphaShape/%1 (basemap; +https://github.com/aniketpratapsingh/alphashape)")
+        .arg(QStringLiteral(ALPHASHAPE_GUI_VERSION));
+}
+
+/// The world coordinate of a tile's north-west corner at `zoom`.
+QPointF tile_origin(int zoom, int x, int y) {
+    const double n = static_cast<double>(1 << zoom);
+    return QPointF(static_cast<double>(x) / n, static_cast<double>(y) / n);
+}
+
+}  // namespace
+
+// --- BasemapProvider ------------------------------------------------------------------------
+
+QString BasemapProvider::tile_url(int z, int x, int y) const {
+    QString out = url;
+    out.replace(QStringLiteral("{z}"), QString::number(z));
+    out.replace(QStringLiteral("{x}"), QString::number(x));
+    out.replace(QStringLiteral("{y}"), QString::number(y));
+    return out;
+}
+
+// --- BasemapProviders -----------------------------------------------------------------------
+
+std::vector<BasemapProvider> BasemapProviders::bundled() {
+    return parse(QByteArray(kBundledProviders));
+}
+
+std::vector<BasemapProvider> BasemapProviders::parse(const QByteArray& json, QString* error) {
+    std::vector<BasemapProvider> providers;
+    QJsonParseError parse_error{};
+    const QJsonDocument document = QJsonDocument::fromJson(json, &parse_error);
+    if (parse_error.error != QJsonParseError::NoError || !document.isObject()) {
+        if (error != nullptr) {
+            *error = parse_error.errorString();
+        }
+        return providers;
+    }
+    const QJsonValue list = document.object().value(QStringLiteral("providers"));
+    if (!list.isArray()) {
+        if (error != nullptr) {
+            *error = QStringLiteral("no providers array");
+        }
+        return providers;
+    }
+    for (const QJsonValue& entry : list.toArray()) {
+        if (!entry.isObject()) {
+            continue;
+        }
+        const QJsonObject object = entry.toObject();
+        BasemapProvider provider;
+        provider.id = object.value(QStringLiteral("id")).toString();
+        provider.name = object.value(QStringLiteral("name")).toString();
+        provider.url = object.value(QStringLiteral("url")).toString();
+        provider.attribution = object.value(QStringLiteral("attribution")).toString();
+        provider.min_zoom = object.value(QStringLiteral("min_zoom")).toInt(0);
+        provider.max_zoom = object.value(QStringLiteral("max_zoom")).toInt(19);
+        provider.bundled = object.value(QStringLiteral("bundled")).toBool(false);
+        // A provider without an id or a URL template cannot be used.
+        if (provider.id.isEmpty() || provider.url.isEmpty()) {
+            continue;
+        }
+        providers.push_back(provider);
+    }
+    return providers;
+}
+
+const BasemapProvider* BasemapProviders::find(const std::vector<BasemapProvider>& providers,
+                                              const QString& id) {
+    for (const BasemapProvider& provider : providers) {
+        if (provider.id == id) {
+            return &provider;
+        }
+    }
+    return nullptr;
+}
+
+// --- WebMercator ----------------------------------------------------------------------------
+
+QPointF WebMercator::lonlat_to_world(double lon_deg, double lat_deg) {
+    const double lat = std::clamp(lat_deg, -kMaxLatitude, kMaxLatitude);
+    const double x = (lon_deg + 180.0) / 360.0;
+    const double sin_lat = std::sin(lat * kPi / 180.0);
+    const double y = 0.5 - std::log((1.0 + sin_lat) / (1.0 - sin_lat)) / (4.0 * kPi);
+    return QPointF(x, y);
+}
+
+QPointF WebMercator::world_to_lonlat(const QPointF& world) {
+    const double lon = world.x() * 360.0 - 180.0;
+    const double n = kPi - 2.0 * kPi * world.y();
+    const double lat = 180.0 / kPi * std::atan(std::sinh(n));
+    return QPointF(lon, lat);
+}
+
+// --- MemoryBasemapSource --------------------------------------------------------------------
+
+MemoryBasemapSource::MemoryBasemapSource(TileFn fn) : fn_(std::move(fn)) {}
+
+MemoryBasemapSource::~MemoryBasemapSource() = default;
+
+void MemoryBasemapSource::fetch(const BasemapProvider& provider, int z, int x, int y,
+                                Callback done) {
+    static_cast<void>(provider);
+    ++requests_;
+    if (offline_) {
+        done(false, QImage(), QStringLiteral("offline"));
+        return;
+    }
+    done(true, fn_(z, x, y), QString());
+}
+
+void MemoryBasemapSource::cancel() {}
+
+// --- BasemapNetworkSource -------------------------------------------------------------------
+
+struct BasemapNetworkSource::Pending {
+    BasemapProvider provider;
+    int z = 0;
+    int x = 0;
+    int y = 0;
+    Callback done;
+    QNetworkReply* reply = nullptr;
+    QTimer* timer = nullptr;
+    bool finished = false;
+};
+
+BasemapNetworkSource::BasemapNetworkSource(const QString& cache_dir, QObject* parent)
+    : QObject(parent), network_(new QNetworkAccessManager(this)) {
+    network_->setRedirectPolicy(QNetworkRequest::NoLessSafeRedirectPolicy);
+    if (!cache_dir.isEmpty()) {
+        auto* cache = new QNetworkDiskCache(this);
+        cache->setCacheDirectory(cache_dir);
+        cache->setMaximumCacheSize(kCacheBytes);
+        network_->setCache(cache);
+    }
+}
+
+BasemapNetworkSource::~BasemapNetworkSource() = default;
+
+void BasemapNetworkSource::fetch(const BasemapProvider& provider, int z, int x, int y,
+                                 Callback done) {
+    auto pending = std::make_shared<Pending>();
+    pending->provider = provider;
+    pending->z = z;
+    pending->x = x;
+    pending->y = y;
+    pending->done = std::move(done);
+    queue_.push_back(pending);
+    start_next();
+}
+
+void BasemapNetworkSource::start_next() {
+    while (active_ < kMaxConcurrent && !queue_.empty()) {
+        const std::shared_ptr<Pending> pending = queue_.front();
+        queue_.erase(queue_.begin());
+        ++active_;
+
+        QNetworkRequest request(QUrl(pending->provider.tile_url(pending->z, pending->x,
+                                                                pending->y)));
+        request.setHeader(QNetworkRequest::UserAgentHeader, user_agent());
+        request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
+                             QNetworkRequest::PreferCache);
+        request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, true);
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                             QNetworkRequest::NoLessSafeRedirectPolicy);
+
+        QNetworkReply* reply = network_->get(request);
+        pending->reply = reply;
+        // A per-request timeout: a provider that does not answer marks the layer unavailable
+        // rather than leaving the view waiting forever.
+        pending->timer = new QTimer(reply);
+        pending->timer->setSingleShot(true);
+        connect(pending->timer, &QTimer::timeout, reply, &QNetworkReply::abort);
+        pending->timer->start(timeout_ms_);
+
+        connect(reply, &QNetworkReply::finished, this, [this, pending]() {
+            if (pending->finished) {
+                return;
+            }
+            pending->finished = true;
+            if (pending->timer != nullptr) {
+                pending->timer->stop();
+            }
+            const bool ok = pending->reply->error() == QNetworkReply::NoError;
+            QImage tile;
+            if (ok) {
+                tile.loadFromData(pending->reply->readAll());
+            }
+            const QString error = ok ? QString() : pending->reply->errorString();
+            pending->reply->deleteLater();
+            finish(pending, ok && !tile.isNull(), tile, error);
+        });
+    }
+}
+
+void BasemapNetworkSource::finish(const std::shared_ptr<Pending>& pending, bool ok,
+                                  const QImage& tile, const QString& error) {
+    --active_;
+    if (pending->done) {
+        pending->done(ok, tile, error);
+    }
+    start_next();
+}
+
+void BasemapNetworkSource::cancel() {
+    for (const std::shared_ptr<Pending>& pending : queue_) {
+        if (pending->done) {
+            pending->done(false, QImage(), QStringLiteral("cancelled"));
+        }
+    }
+    queue_.clear();
+    // In-flight replies are aborted; their finished handler runs the callback.
+    for (QObject* child : network_->findChildren<QNetworkReply*>()) {
+        child->abort();
+    }
+}
+
+// --- BasemapProjection ----------------------------------------------------------------------
+
+BasemapProjection BasemapProjection::make(const RasterGrid& grid, const CRS& crs, int zoom) {
+    BasemapProjection projection;
+    if (grid.width <= 0 || grid.height <= 0 || !crs.is_set()) {
+        return projection;
+    }
+    projection.zoom_ = std::clamp(zoom, 0, 22);
+
+    // The grid's four corners in the chunk CRS, then in Web Mercator world coordinates. The
+    // transform is built once; a local frame or a build without PROJ leaves the projection
+    // invalid, and the view simply draws no basemap.
+    std::array<QPointF, 4> world;
+    try {
+        const crs::CoordinateSystem source = static_cast<crs::CoordinateSystem>(crs);
+        const crs::CoordinateSystem target = crs::CoordinateSystem::from_epsg(3857);
+        const crs::CrsTransform transform = crs::CrsTransform::create(source, target);
+        const std::array<QPointF, 4> corners = {
+            QPointF(grid.origin_x, grid.origin_y),
+            QPointF(grid.origin_x + static_cast<double>(grid.width) * grid.pixel_size_x,
+                    grid.origin_y),
+            QPointF(grid.origin_x + static_cast<double>(grid.width) * grid.pixel_size_x,
+                    grid.origin_y - static_cast<double>(grid.height) * grid.pixel_size_y),
+            QPointF(grid.origin_x,
+                    grid.origin_y - static_cast<double>(grid.height) * grid.pixel_size_y)};
+        for (std::size_t i = 0; i < corners.size(); ++i) {
+            const std::optional<crs::CrsPoint> point =
+                transform.forward(crs::CrsPoint{corners[i].x(), corners[i].y(), 0.0});
+            if (!point) {
+                return projection;
+            }
+            // Web Mercator metres to the unit square: the projection's world extent is
+            // +/- 20037508.342789244 m on both axes.
+            constexpr double kHalfExtent = 20037508.342789244;
+            world[i] = QPointF((point->x + kHalfExtent) / (2.0 * kHalfExtent),
+                               0.5 - point->y / (2.0 * kHalfExtent));
+        }
+    } catch (...) {
+        return projection;
+    }
+
+    // Fit the affine world -> cell map from the north-west and north-east corners (the x axis)
+    // and the north-west and south-west corners (the y axis). A north-up grid makes this exact;
+    // a rotated grid is approximated, which is acceptable for a display layer.
+    const QPointF nw = world[0];
+    const QPointF ne = world[1];
+    const QPointF sw = world[3];
+    const double dx_world = ne.x() - nw.x();
+    const double dy_world = sw.y() - nw.y();
+    if (std::abs(dx_world) < 1e-12 || std::abs(dy_world) < 1e-12) {
+        return projection;
+    }
+    // cell_x = (world.x - nw.x) / dx_world * width; cell_y = (world.y - nw.y) / dy_world * height.
+    projection.m00_ = static_cast<double>(grid.width) / dx_world;
+    projection.m11_ = static_cast<double>(grid.height) / dy_world;
+    projection.bx_ = -nw.x() * projection.m00_;
+    projection.by_ = -nw.y() * projection.m11_;
+    // The inverse of a diagonal map.
+    projection.i00_ = 1.0 / projection.m00_;
+    projection.i11_ = 1.0 / projection.m11_;
+    projection.ibx_ = -projection.bx_ * projection.i00_;
+    projection.iby_ = -projection.by_ * projection.i11_;
+    projection.valid_ = true;
+    return projection;
+}
+
+QPointF BasemapProjection::world_to_cell(const QPointF& world) const {
+    return QPointF(m00_ * world.x() + bx_, m11_ * world.y() + by_);
+}
+
+QPointF BasemapProjection::cell_to_world(const QPointF& cell) const {
+    return QPointF(i00_ * cell.x() + ibx_, i11_ * cell.y() + iby_);
+}
+
+std::array<QPointF, 4> BasemapProjection::tile_quad(int x, int y) const {
+    const QPointF nw = tile_origin(zoom_, x, y);
+    const QPointF se = tile_origin(zoom_, x + 1, y + 1);
+    return {world_to_cell(nw), world_to_cell(QPointF(se.x(), nw.y())),
+            world_to_cell(se), world_to_cell(QPointF(nw.x(), se.y()))};
+}
+
+void BasemapProjection::tile_range(const QRectF& cell_rect, int* x0, int* y0, int* x1,
+                                   int* y1) const {
+    const int n = tiles_per_side();
+    const QPointF top_left = cell_to_world(cell_rect.topLeft());
+    const QPointF bottom_right = cell_to_world(cell_rect.bottomRight());
+    const auto clamp_tile = [n](double value) {
+        return std::clamp(static_cast<int>(std::floor(value * static_cast<double>(n))), 0, n - 1);
+    };
+    *x0 = clamp_tile(std::min(top_left.x(), bottom_right.x()));
+    *y0 = clamp_tile(std::min(top_left.y(), bottom_right.y()));
+    *x1 = clamp_tile(std::max(top_left.x(), bottom_right.x()));
+    *y1 = clamp_tile(std::max(top_left.y(), bottom_right.y()));
+}
+
+// --- BasemapLayer ---------------------------------------------------------------------------
+
+BasemapLayer::BasemapLayer(QObject* parent) : QObject(parent) {
+    const std::vector<BasemapProvider> providers = BasemapProviders::bundled();
+    if (!providers.empty()) {
+        provider_ = providers.front();
+    }
+}
+
+BasemapLayer::~BasemapLayer() = default;
+
+void BasemapLayer::set_provider(const BasemapProvider& provider) {
+    provider_ = provider;
+    clear();
+}
+
+void BasemapLayer::set_source(std::unique_ptr<BasemapTileSource> source) {
+    if (source_ != nullptr) {
+        source_->cancel();
+    }
+    source_ = std::move(source);
+    clear();
+}
+
+void BasemapLayer::set_enabled(bool enabled) {
+    if (enabled_ == enabled) {
+        return;
+    }
+    enabled_ = enabled;
+    if (!enabled_) {
+        // A disabled layer holds no tiles and makes no request.
+        if (source_ != nullptr) {
+            source_->cancel();
+        }
+        clear();
+    }
+}
+
+void BasemapLayer::set_timeout_ms(int ms) { timeout_ms_ = std::max(1, ms); }
+
+void BasemapLayer::clear() {
+    tiles_.clear();
+    pending_.clear();
+    set_unavailable(false);
+}
+
+std::size_t BasemapLayer::KeyHash::operator()(const Key& key) const {
+    // A small mix of the three coordinates; the tile counts are small enough that a shift and
+    // xor is plenty.
+    std::size_t h = static_cast<std::size_t>(key.z) * 73856093U;
+    h ^= static_cast<std::size_t>(key.x) * 19349663U;
+    h ^= static_cast<std::size_t>(key.y) * 83492791U;
+    return h;
+}
+
+QImage BasemapLayer::tile(int z, int x, int y) {
+    if (!enabled_) {
+        return QImage();
+    }
+    const Key key{z, x, y};
+    const auto found = tiles_.find(key);
+    if (found != tiles_.end()) {
+        return found->second;
+    }
+    request(z, x, y);
+    return QImage();
+}
+
+void BasemapLayer::request(int z, int x, int y) {
+    if (!enabled_ || source_ == nullptr) {
+        return;
+    }
+    const Key key{z, x, y};
+    if (pending_.count(key) != 0) {
+        return;
+    }
+    pending_[key] = true;
+    // The source calls back on the GUI thread; the layer stores the tile and repaints.
+    source_->fetch(provider_, z, x, y, [this, key](bool ok, const QImage& tile,
+                                                   const QString& error) {
+        on_fetched(key, ok, tile, error);
+    });
+}
+
+void BasemapLayer::on_fetched(const Key& key, bool ok, const QImage& tile, const QString& error) {
+    static_cast<void>(error);
+    pending_.erase(key);
+    if (!enabled_) {
+        return;
+    }
+    if (ok && !tile.isNull()) {
+        tiles_[key] = tile;
+        set_unavailable(false);
+        Q_EMIT tile_ready();
+    } else {
+        set_unavailable(true);
+    }
+}
+
+void BasemapLayer::set_unavailable(bool unavailable) {
+    if (unavailable_ == unavailable) {
+        return;
+    }
+    unavailable_ = unavailable;
+    Q_EMIT availability_changed(unavailable_);
+}
+
+bool BasemapLayer::is_idle() const { return pending_.empty(); }
+
+bool BasemapLayer::wait_until_idle(int timeout_ms) {
+    static_cast<void>(timeout_ms);
+    // The memory source answers synchronously, so a queued fetch has already been applied by the
+    // time request() returns. The network source is asynchronous; the view repaints on
+    // tile_ready() instead of blocking.
+    return pending_.empty();
+}
+
+void BasemapLayer::draw(QPainter* painter, const BasemapProjection& projection,
+                        const QRectF& rect) {
+    if (!enabled_ || !projection.valid()) {
+        return;
+    }
+    int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    projection.tile_range(rect, &x0, &y0, &x1, &y1);
+    painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+    for (int ty = y0; ty <= y1; ++ty) {
+        for (int tx = x0; tx <= x1; ++tx) {
+            const QImage image = tile(projection.zoom(), tx, ty);
+            if (image.isNull()) {
+                continue;
+            }
+            const std::array<QPointF, 4> quad = projection.tile_quad(tx, ty);
+            // A tile is a square in world space; draw it into its cell-space quad. A north-up
+            // grid makes the quad axis-aligned, so drawImage is exact and cheap.
+            const QRectF target(quad[0], quad[2]);
+            painter->drawImage(target, image);
+        }
+    }
+}
+
+QImage BasemapLayer::render(const BasemapProjection& projection, const QSize& size) {
+    QImage image(size, QImage::Format_ARGB32);
+    image.fill(Qt::transparent);
+    if (!projection.valid() || size.isEmpty()) {
+        return image;
+    }
+    QPainter painter(&image);
+    draw(&painter, projection, QRectF(0, 0, size.width(), size.height()));
+    return image;
+}
+
+}  // namespace alphashape::gui
