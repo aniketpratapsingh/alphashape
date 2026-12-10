@@ -122,6 +122,17 @@ class TestTexturePython(unittest.TestCase):
         with self.assertRaises(alphashape.InvalidArgumentError):
             self.chunk.build_uv(no_such_parameter=1)
 
+    def test_multispectral_band_count(self):
+        # An ordinary texture records no bands, so the band count is 0.
+        self.assertEqual(self.chunk.texture_band_count, 0)
+        # The multispectral type needs texture_bands; without it the task
+        # refuses before touching the chunk.
+        with self.assertRaises(alphashape.ValueError):
+            self.chunk.build_texture(texture_type="multispectral", texture_size=PAGE_SIZE)
+        # texture_bands is rejected for every other texture_type.
+        with self.assertRaises(alphashape.ValueError):
+            self.chunk.build_texture(texture_type="diffuse", texture_bands=["b0", "b1"])
+
 
 if __name__ == "__main__":
     unittest.main()
