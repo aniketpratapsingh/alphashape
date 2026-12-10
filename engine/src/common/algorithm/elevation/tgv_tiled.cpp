@@ -232,21 +232,27 @@ TgvResult tgv2_denoise_tiled(int width, int height, const std::vector<float>& f,
                         tf[dst] = f[src];
                         tile_observed = true;
                     }
+                }
+            }
+            // Initial guess. A tile with observations starts exactly as the
+            // untiled solver does (data where observed, the mean elsewhere), so
+            // its convex solve reaches the untiled minimum; seeding it from the
+            // coarse field instead makes the per-iteration change small at once
+            // and the relative stopping rule fires before the fine detail is
+            // recovered (measured 3.9e-3 of the range, versus 8e-8 from the
+            // data). A tile with no observation at all has no data to start
+            // from, so it takes the coarse global solution -- the low-frequency
+            // shape a tile cannot see on its own, and the reason the coarse
+            // solve exists.
+            for (int y = 0; y < th; ++y) {
+                for (int x = 0; x < tw; ++x) {
+                    const std::size_t src = index_of(width, x0 + x, y0 + y);
+                    const std::size_t dst = index_of(tw, x, y);
                     if (warm_from_caller) {
                         tu[dst] = u[src];
-                    } else if (confidence[src] > 0.0F) {
-                        // Observed cells start from their own data. The solve is
-                        // convex, so from the data it reaches the same minimum as
-                        // the untiled problem; starting it from the coarse field
-                        // instead makes the per-iteration change small at once and
-                        // the stopping rule fires before the fine detail is
-                        // recovered (measured 3.9e-3 of the range, versus 8e-8
-                        // from the data).
-                        tu[dst] = f[src];
+                    } else if (tile_observed) {
+                        tu[dst] = confidence[src] > 0.0F ? f[src] : mean_f;
                     } else if (have_coarse) {
-                        // Unobserved cells start from the coarse global solution:
-                        // that is the low-frequency shape a tile cannot see on its
-                        // own, and the reason the coarse solve exists.
                         tu[dst] = coarse_sample(coarse, x0 + x, y0 + y);
                     } else {
                         tu[dst] = mean_f;

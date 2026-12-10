@@ -148,10 +148,11 @@ TEST(DemTgvTiled, MatchesUntiled) {
     const double relative = max_difference(tiled, untiled) / range_of(untiled);
     EXPECT_LE(relative, 1e-3) << "tiled and untiled differ by " << relative << " of the range";
 
-    // Without the coarse solve the unobserved cells start from the mean height
-    // instead of the coarse field. The observed cells are unaffected, so the
-    // result stays close; the bound is looser because a large hole converges
-    // more slowly from the mean. Measured on CI: see the printed value.
+    // Without the coarse solve, a tile with no observation at all starts from
+    // the mean height instead of the coarse field. This fixture's hole lies
+    // inside an observed tile, so both paths agree here; the bound is a guard
+    // for the fully-unobserved-tile path (see UnobservedTileAndValidation).
+    // Measured on CI: see the printed value.
     tiles.coarse_solve = false;
     std::vector<float> cold;
     elevation::tgv2_denoise_tiled(field.width, field.height, field.f, field.confidence, cold,
