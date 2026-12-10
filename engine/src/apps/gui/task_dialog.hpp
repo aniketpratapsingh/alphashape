@@ -159,6 +159,7 @@ private:
         QWidget* editor = nullptr;
         QLabel* error_label = nullptr;
         bool dirty = false;      ///< the user changed the editor since the last load
+        bool touched = false;    ///< set_value() was called (a preset or a test)
         bool required = false;
         bool advanced = false;
         ParamValue loaded;       ///< what the editor was last loaded with

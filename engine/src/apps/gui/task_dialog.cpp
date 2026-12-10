@@ -761,10 +761,11 @@ Params TaskDialog::params() const {
         result.declare(field.spec);
     }
     for (const Field& field : fields_) {
-        // A parameter with no default that the user never touched stays unset,
-        // so the task sees "not provided" rather than an empty value it would
-        // have to reject. A touched one is read as usual.
-        if (!field.dirty && std::holds_alternative<std::monostate>(field.spec.default_value)) {
+        // A parameter with no default that was never set stays unset, so the
+        // task sees "not provided" rather than an empty value it would have to
+        // reject. A set or edited one is read as usual.
+        if (!field.dirty && !field.touched &&
+            std::holds_alternative<std::monostate>(field.spec.default_value)) {
             continue;
         }
         result.set(field.spec.name, read(field));
@@ -784,6 +785,7 @@ void TaskDialog::reset_to_defaults() {
 void TaskDialog::set_value(const std::string& param, const ParamValue& value) {
     if (Field* field = find(param)) {
         load(*field, value);
+        field->touched = true;
         sync_preset();
         refresh_estimate();
     }
