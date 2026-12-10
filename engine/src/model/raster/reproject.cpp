@@ -331,6 +331,170 @@ bool sample_bilinear(const GeoRaster<float>& src, double px, double py, float no
     return weight >= kMinValidWeight;
 }
 
+/// Catmull-Rom weights for the four taps at offsets -1, 0, +1, +2 around the
+/// lower tap, for a fractional position `t` in [0, 1).
+void catmull_rom_weights(double t, double w[4]) {
+    const double t2 = t * t;
+    const double t3 = t2 * t;
+    w[0] = -0.5 * t3 + t2 - 0.5 * t;
+    w[1] = 1.5 * t3 - 2.5 * t2 + 1.0;
+    w[2] = -1.5 * t3 + 2.0 * t2 + 0.5 * t;
+    w[3] = 0.5 * t3 - 0.5 * t2;
+}
+
+/// Float sample of ONE channel with the requested kernel. Returns false when the
+/// cell has no usable value (the caller writes `nodata_out`). Bilinear is the
+/// exact historical sampler; cubic needs all 16 taps present and valid and
+/// otherwise defers to it.
+bool sample_float(const GeoRaster<float>& src, Resampling kernel, double px, double py,
+                  float nodata_in, int channel, double* out_value) {
+    if (kernel == Resampling::Cubic) {
+        const double cx = px - 0.5;
+        const double cy = py - 0.5;
+        const int c0 = static_cast<int>(std::floor(cx));
+        const int r0 = static_cast<int>(std::floor(cy));
+        if (src.grid.contains_pixel(c0 - 1, r0 - 1) && src.grid.contains_pixel(c0 + 2, r0 + 2)) {
+            double wx[4];
+            double wy[4];
+            catmull_rom_weights(cx - static_cast<double>(c0), wx);
+            catmull_rom_weights(cy - static_cast<double>(r0), wy);
+            double sum = 0.0;
+            double lo = std::numeric_limits<double>::infinity();
+            double hi = -lo;
+            bool all_valid = true;
+            for (int dr = 0; dr < 4 && all_valid; ++dr) {
+                for (int dc = 0; dc < 4; ++dc) {
+                    const double v = static_cast<double>(
+                        src.at(c0 - 1 + dc, r0 - 1 + dr, channel));
+                    if (!std::isfinite(v) || v == static_cast<double>(nodata_in)) {
+                        all_valid = false;
+                        break;
+                    }
+                    sum += wy[dr] * wx[dc] * v;
+                    lo = std::min(lo, v);
+                    hi = std::max(hi, v);
+                }
+            }
+            if (all_valid) {
+                *out_value = std::clamp(sum, lo, hi);
+                return true;
+            }
+        }
+    }
+    double sum = 0.0;
+    double weight = 0.0;
+    if (!sample_bilinear(src, px, py, nodata_in, channel, &sum, &weight)) {
+        return false;
+    }
+    *out_value = sum / weight;
+    return true;
+}
+
+/// 8-bit sample of every channel at (px, py) with bilinear or cubic blending.
+/// A 4-channel raster is RGBA: colour is blended on premultiplied alpha. The
+/// cell is missing (false) when less than `kMinValidWeight` of the bilinear
+/// footprint lies inside the raster.
+bool sample_u8_blend(const GeoRaster<std::uint8_t>& src, Resampling kernel, double px,
+                     double py, std::uint8_t* out) {
+    // The caller only blends rasters of at most four channels.
+    const int channels = std::min(src.channels, 4);
+    const bool rgba = channels == 4;
+    const double cx = px - 0.5;
+    const double cy = py - 0.5;
+    const int c0 = static_cast<int>(std::floor(cx));
+    const int r0 = static_cast<int>(std::floor(cy));
+    const double fx = cx - static_cast<double>(c0);
+    const double fy = cy - static_cast<double>(r0);
+    const auto to_u8 = [](double v) {
+        return static_cast<std::uint8_t>(std::lround(std::clamp(v, 0.0, 255.0)));
+    };
+
+    if (kernel == Resampling::Cubic && src.grid.contains_pixel(c0 - 1, r0 - 1) &&
+        src.grid.contains_pixel(c0 + 2, r0 + 2)) {
+        bool opaque = true;
+        if (rgba) {
+            for (int dr = 0; dr < 4 && opaque; ++dr) {
+                for (int dc = 0; dc < 4; ++dc) {
+                    if (src.at(c0 - 1 + dc, r0 - 1 + dr, 3) != 255) {
+                        opaque = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (opaque) {
+            double wx[4];
+            double wy[4];
+            catmull_rom_weights(fx, wx);
+            catmull_rom_weights(fy, wy);
+            const int colour_channels = rgba ? 3 : channels;
+            for (int ch = 0; ch < colour_channels; ++ch) {
+                double sum = 0.0;
+                double lo = 255.0;
+                double hi = 0.0;
+                for (int dr = 0; dr < 4; ++dr) {
+                    for (int dc = 0; dc < 4; ++dc) {
+                        const double v = static_cast<double>(
+                            src.at(c0 - 1 + dc, r0 - 1 + dr, ch));
+                        sum += wy[dr] * wx[dc] * v;
+                        lo = std::min(lo, v);
+                        hi = std::max(hi, v);
+                    }
+                }
+                out[ch] = to_u8(std::clamp(sum, lo, hi));
+            }
+            if (rgba) {
+                out[3] = 255;
+            }
+            return true;
+        }
+    }
+
+    double weight = 0.0;
+    double alpha_weight = 0.0;
+    double sums[4] = {0.0, 0.0, 0.0, 0.0};
+    for (int dr = 0; dr <= 1; ++dr) {
+        for (int dc = 0; dc <= 1; ++dc) {
+            const double w = (dc == 0 ? 1.0 - fx : fx) * (dr == 0 ? 1.0 - fy : fy);
+            if (w <= 0.0) {
+                continue;
+            }
+            const int col = c0 + dc;
+            const int row = r0 + dr;
+            if (!src.grid.contains_pixel(col, row)) {
+                continue;
+            }
+            weight += w;
+            if (rgba) {
+                const double a = static_cast<double>(src.at(col, row, 3)) / 255.0;
+                alpha_weight += w * a;
+                for (int ch = 0; ch < 3; ++ch) {
+                    sums[ch] += w * a * static_cast<double>(src.at(col, row, ch));
+                }
+                sums[3] += w * a;
+            } else {
+                for (int ch = 0; ch < channels; ++ch) {
+                    sums[ch] += w * static_cast<double>(src.at(col, row, ch));
+                }
+            }
+        }
+    }
+    if (weight < kMinValidWeight) {
+        return false;
+    }
+    if (rgba) {
+        for (int ch = 0; ch < 3; ++ch) {
+            out[ch] = alpha_weight > 0.0 ? to_u8(sums[ch] / alpha_weight) : 0;
+        }
+        out[3] = to_u8(255.0 * alpha_weight / weight);
+        return true;
+    }
+    for (int ch = 0; ch < channels; ++ch) {
+        out[ch] = to_u8(sums[ch] / weight);
+    }
+    return true;
+}
+
 /// The lattice cell containing target pixel column `col` (resp. row `row`) and
 /// the fraction into it. Binary search because the node list carries an extra
 /// tail node; a scan would be O(nodes) per pixel.
@@ -409,7 +573,7 @@ Eigen::Vector2d lattice_lookup(const Lattice& l, int i, double fx, int j, double
 /// at `missing`.
 template <typename T>
 void fill_band(const GeoRaster<T>& src, const Projection& projection, const Lattice& lattice,
-               bool bilinear, float nodata_in, T missing, int row0, int band_rows,
+               Resampling kernel, float nodata_in, T missing, int row0, int band_rows,
                GeoRaster<T>& out) {
     const int channels = out.channels;
     const AxisCells cols = AxisCells::for_range(lattice.tx, 0, out.grid.width);
@@ -441,22 +605,25 @@ void fill_band(const GeoRaster<T>& src, const Projection& projection, const Latt
                 continue;
             }
             if constexpr (std::is_floating_point_v<T>) {
-                if (bilinear) {
-                    double sum = 0.0;
-                    double weight = 0.0;
-                    const bool ok =
-                        sample_bilinear(src, p.x(), p.y(), nodata_in, 0, &sum, &weight);
-                    out.data[base] = ok ? static_cast<T>(sum / weight) : missing;
-                    // Channel 0 fixes the validity; every other channel is
-                    // resampled at the same coordinate so a multi-channel float
-                    // raster is not reduced to a copy of band 0.
-                    for (int ch = 1; ch < channels; ++ch) {
-                        double csum = 0.0;
-                        double cweight = 0.0;
-                        const bool cok = sample_bilinear(src, p.x(), p.y(), nodata_in, ch,
-                                                         &csum, &cweight);
+                if (kernel != Resampling::Nearest) {
+                    // Every channel is resampled at the same coordinate so a
+                    // multi-channel float raster is not reduced to band 0.
+                    for (int ch = 0; ch < channels; ++ch) {
+                        double value = 0.0;
+                        const bool ok = sample_float(src, kernel, p.x(), p.y(), nodata_in, ch,
+                                                     &value);
                         out.data[base + static_cast<std::size_t>(ch)] =
-                            cok ? static_cast<T>(csum / cweight) : missing;
+                            ok ? static_cast<T>(value) : missing;
+                    }
+                    continue;
+                }
+            } else {
+                if (kernel != Resampling::Nearest && channels <= 4) {
+                    std::uint8_t blended[4] = {0, 0, 0, 0};
+                    const bool ok = sample_u8_blend(src, kernel, p.x(), p.y(), blended);
+                    for (int ch = 0; ch < channels; ++ch) {
+                        out.data[base + static_cast<std::size_t>(ch)] =
+                            ok ? blended[ch] : missing;
                     }
                     continue;
                 }
@@ -672,7 +839,7 @@ template <typename T>
 GeoRaster<T> reproject_raster(const GeoRaster<T>& src, const crsc::CoordinateSystem& src_crs,
                               const crsc::CoordinateSystem& dst_crs,
                               const RasterGrid& target, const ReprojectOptions& options,
-                              bool bilinear, T missing) {
+                              Resampling kernel, T missing) {
     require_consistent(src.grid, src.channels, src.data.size());
     require_transformable_pair(src_crs, dst_crs);
     if (target.width <= 0 || target.height <= 0) {
@@ -705,7 +872,7 @@ GeoRaster<T> reproject_raster(const GeoRaster<T>& src, const crsc::CoordinateSys
         const int band_rows = std::min(kBandRows, target.height - row0);
         const Lattice lattice =
             build_lattice(projection, src.grid, target, row0, band_rows, step);
-        fill_band(src, projection, lattice, bilinear, options.nodata_in, missing, row0,
+        fill_band(src, projection, lattice, kernel, options.nodata_in, missing, row0,
                   band_rows, out);
     }
     return out;
@@ -716,8 +883,7 @@ GeoRaster<T> reproject_raster(const GeoRaster<T>& src, const crsc::CoordinateSys
 GeoRaster<float> reproject(const GeoRaster<float>& src, const crsc::CoordinateSystem& src_crs,
                            const crsc::CoordinateSystem& dst_crs, const RasterGrid& target,
                            const ReprojectOptions& options) {
-    const bool bilinear = options.resampling != Resampling::Nearest;
-    return reproject_raster(src, src_crs, dst_crs, target, options, bilinear,
+    return reproject_raster(src, src_crs, dst_crs, target, options, options.resampling,
                             options.nodata_out);
 }
 
@@ -729,7 +895,9 @@ GeoRaster<std::uint8_t> reproject(const GeoRaster<std::uint8_t>& src,
     // 8-bit is always nearest: a blended colour was never photographed, and the
     // orthomosaic's own seam blend is the only place colours are mixed on
     // purpose. Uncovered cells are zeros, which is alpha 0 for RGBA.
-    return reproject_raster(src, src_crs, dst_crs, target, options, /*bilinear=*/false,
+    // Opt-in (`blend_u8`) bilinear / cubic blends on premultiplied alpha.
+    const Resampling kernel = options.blend_u8 ? options.resampling : Resampling::Nearest;
+    return reproject_raster(src, src_crs, dst_crs, target, options, kernel,
                             static_cast<std::uint8_t>(0));
 }
 

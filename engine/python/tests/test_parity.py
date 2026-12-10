@@ -288,6 +288,7 @@ def _prepared_document(task):
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                 "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate", "DemMerge",
+                "TransformRaster",
                 "BuildSeamlines",
                 "UpdateOrthomosaic", "ResetOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
@@ -317,6 +318,7 @@ def _prepared_document(task):
                       "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
                 "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate", "DemMerge",
+                      "TransformRaster",
                       "BuildSeamlines",
                       "UpdateOrthomosaic", "ResetOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
@@ -446,9 +448,12 @@ def _prepared_document(task):
             # tasks use it as their surface too).
             if task in ("BuildDem", "BuildOrthomosaic", "ExportDem",
                         "ExportOrthomosaic", "DemFill", "DemErase",
-                        "DemClipToPolygon", "DemUpdate", "DemMerge", "BuildSeamlines",
+                        "DemClipToPolygon", "DemUpdate", "DemMerge", "TransformRaster",
+                        "BuildSeamlines",
                         "UpdateOrthomosaic", "ResetOrthomosaic"):
                 doc.run_task("BuildDem")
+            if task == "TransformRaster":
+                doc.run_task(task)
             if task in ("BuildOrthomosaic", "ExportOrthomosaic", "BuildSeamlines",
                         "UpdateOrthomosaic", "ResetOrthomosaic"):
                 doc.run_task("BuildOrthomosaic", refine_seamlines=False,
