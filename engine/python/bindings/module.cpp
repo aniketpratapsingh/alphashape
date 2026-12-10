@@ -2053,6 +2053,10 @@ void alphashape_python_bind_module(py::module_& m) {
                                [](const OrthomosaicView& v) { return v.orthomosaic->epsg(); })
         .def_property_readonly("surface",
                                [](const OrthomosaicView& v) { return v.orthomosaic->surface; })
+        // The number of stored 16-bit spectral bands (0 for an ordinary
+        // orthomosaic). See BuildOrthomosaic's `multiband` parameter.
+        .def_property_readonly("band_count",
+                               [](const OrthomosaicView& v) { return v.orthomosaic->band_count(); })
         // The raw RGBA bytes, row-major: width*height*4.
         .def_property_readonly("data", [](const OrthomosaicView& v) {
             return py::bytes(reinterpret_cast<const char*>(v.orthomosaic->raster.data.data()),

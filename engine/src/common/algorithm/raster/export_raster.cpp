@@ -20,6 +20,7 @@
 #include "base/utils/log.hpp"
 #include "common/algorithm/elevation/contours.hpp"
 #include "common/algorithm/elevation/palette.hpp"
+#include "common/algorithm/raster/raster_transform.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/chunk.hpp"
 #include "image/io/codec.hpp"
@@ -593,6 +594,144 @@ void export_orthomosaic(const GeoRaster<std::uint8_t>& orthomosaic, const CRS& c
         return;
     }
     write_orthomosaic_file(options.path, format, raster, out_crs, options);
+}
+
+namespace {
+
+/// The per-band file path: "<stem>_b<band><ext>".
+std::string band_path(const std::string& path, int band) {
+    const fs::path file(path);
+    const std::string stem = file.stem().string() + "_b" + std::to_string(band);
+    return (file.parent_path() / (stem + file.extension().string())).string();
+}
+
+/// The RasterTransformOptions an export's transform fields describe.
+RasterTransformOptions transform_options(const RasterExportOptions& options) {
+    RasterTransformOptions out;
+    out.type = parse_raster_transform(options.transform);
+    out.expression = options.transform_expression;
+    out.index_name = options.transform_index;
+    out.band_map = options.transform_band_map;
+    out.min_value = options.transform_min;
+    out.max_value = options.transform_max;
+    out.palette = options.transform_palette;
+    out.reverse_palette = options.transform_reverse_palette;
+    out.nir_band = options.transform_nir_band;
+    out.red_band = options.transform_red_band;
+    out.green_band = options.transform_green_band;
+    return out;
+}
+
+/// A BandImage view of an orthomosaic's 16-bit bands, for the transform layer.
+BandImage bands_as_image(const Orthomosaic& ortho) {
+    BandImage image;
+    image.bands = ortho.band_count();
+    image.bits = 16;
+    image.planes.reserve(ortho.bands.size());
+    for (const GeoRaster<std::uint16_t>& band : ortho.bands) {
+        GeoRaster<float> plane;
+        plane.grid = band.grid;
+        plane.channels = 1;
+        plane.data.resize(band.data.size());
+        for (std::size_t i = 0; i < band.data.size(); ++i) {
+            plane.data[i] = static_cast<float>(band.data[i]);
+        }
+        image.planes.push_back(std::move(plane));
+    }
+    return image;
+}
+
+/// Writes the 16-bit bands as a stacked multi-band GeoTIFF (or one file per
+/// band when `split_bands` is set). No 16->8 conversion happens here.
+void write_bands_geotiff(const std::string& path, const std::string& format,
+                         const Orthomosaic& ortho, const CRS& crs,
+                         const RasterExportOptions& options) {
+    if (format != "tif" && format != "cog") {
+        throw ValueError("ExportRaster: bands=all writes a GeoTIFF; use format tif or cog "
+                         "(got \"" +
+                         format + "\")");
+    }
+    GeoTiffOptions gt = geotiff_options(crs, options);
+    if (format == "cog") {
+        gt.cog = true;
+        gt.tiled = true;
+    }
+    const int bands = ortho.band_count();
+    if (options.split_bands) {
+        for (int b = 0; b < bands; ++b) {
+            GeoRaster<std::uint16_t> plane = ortho.bands[static_cast<std::size_t>(b)];
+            plane.channels = 1;
+            write_geotiff(band_path(path, b + 1), plane, gt);
+        }
+        return;
+    }
+    // Stacked: one interleaved 16-bit raster, band b of a cell is channel b.
+    GeoRaster<std::uint16_t> stacked;
+    stacked.grid = ortho.raster.grid;
+    stacked.channels = bands;
+    const std::size_t cells = static_cast<std::size_t>(stacked.grid.width) *
+                              static_cast<std::size_t>(stacked.grid.height);
+    stacked.data.assign(cells * static_cast<std::size_t>(bands), 0);
+    for (int b = 0; b < bands; ++b) {
+        const std::vector<std::uint16_t>& src = ortho.bands[static_cast<std::size_t>(b)].data;
+        for (std::size_t i = 0; i < cells; ++i) {
+            stacked.data[i * static_cast<std::size_t>(bands) + static_cast<std::size_t>(b)] =
+                src[i];
+        }
+    }
+    write_geotiff(path, stacked, gt);
+}
+
+}  // namespace
+
+void export_orthomosaic_asset(const Orthomosaic& ortho, const CRS& crs,
+                              const RasterExportOptions& options) {
+    const std::string bands_choice = lower(options.bands);
+    if (bands_choice != "display" && bands_choice != "all") {
+        throw ValueError("ExportRaster: bands must be \"display\" or \"all\" (got \"" +
+                         options.bands + "\")");
+    }
+    const bool has_bands = ortho.band_count() > 0;
+    const bool wants_transform = !options.transform.empty() &&
+                                 lower(options.transform) != "none";
+
+    // A transform reads the 16-bit bands when present; without bands it falls
+    // back to the display raster (the historical behaviour).
+    if (wants_transform && has_bands) {
+        const std::string format = resolve_export_format(options.path, options.format);
+        if (format != "tif" && format != "cog") {
+            throw ValueError("ExportRaster: a band transform writes a GeoTIFF; use format tif "
+                             "or cog (got \"" +
+                             format + "\")");
+        }
+        const BandImage source = bands_as_image(ortho);
+        const RasterTransformOptions transform = transform_options(options);
+        GeoTiffOptions gt = geotiff_options(crs, options);
+        if (format == "cog") {
+            gt.cog = true;
+            gt.tiled = true;
+        }
+        if (transform.type == RasterTransformType::Index) {
+            // A single-band float index raster.
+            const GeoRaster<float> index = transform_to_index(source, transform);
+            write_geotiff(options.path, index, gt);
+        } else {
+            // pseudocolour / falsecolour: an 8-bit RGBA raster.
+            const GeoRaster<std::uint8_t> rgba = transform_to_rgba(source, transform);
+            write_geotiff(options.path, rgba, gt);
+        }
+        return;
+    }
+
+    if (bands_choice == "all" && has_bands) {
+        const std::string format = resolve_export_format(options.path, options.format);
+        write_bands_geotiff(options.path, format, ortho, crs, options);
+        return;
+    }
+
+    // "display" (the default), or "all" on an orthomosaic with no bands: the
+    // historical 8-bit RGBA export, byte-identical.
+    export_orthomosaic(ortho.raster, crs, options);
 }
 
 // ---------------------------------------------------------------------------
