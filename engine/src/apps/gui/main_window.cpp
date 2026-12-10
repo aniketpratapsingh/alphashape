@@ -38,6 +38,8 @@
 #include "apps/gui/model_tools.hpp"
 #include "apps/gui/camera_group_dialog.hpp"
 #include "apps/gui/components_dialog.hpp"
+#include "apps/gui/dialogs/raster_calculator_dialog.hpp"
+#include "apps/gui/dialogs/transform_raster_dialog.hpp"
 #include "apps/gui/drop_paths.hpp"
 #include "apps/gui/export_controller.hpp"
 #include "apps/gui/help_browser.hpp"
@@ -45,6 +47,7 @@
 #include "apps/gui/log_pane.hpp"
 #include "apps/gui/marker_tools_dialogs.hpp"
 #include "apps/gui/match_graph_dialog.hpp"
+#include "apps/gui/measure_dem.hpp"
 #include "apps/gui/modal_hooks.hpp"
 #include "apps/gui/photo_view.hpp"
 #include "apps/gui/photos_pane.hpp"
@@ -170,6 +173,7 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
     ortho_view_ = new OrthoView(app_, this);
     seam_editor_ = new SeamEditor(app_, *ortho_view_, this);
     dem_edit_tools_ = new DemEditTools(app_, *ortho_view_, this);
+    measure_dem_ = new MeasureDem(app_, *ortho_view_, this);
     start_screen_ = new StartScreen(app_, this);
 
     // Two central pages: the model/photo tabs, and the start screen that shows while no project
@@ -632,6 +636,29 @@ void MainWindow::create_actions() {
         make_action(QStringLiteral("action.tools.reset_transform"), tr("&Reset Transform"));
     connect(reset_transform_action_, &QAction::triggered, this, &MainWindow::reset_transform);
 
+    // Raster tools: the calculator and the transform dialog, plus the two DEM
+    // measurement tools over the ortho view.
+    raster_calculator_action_ =
+        make_action(QStringLiteral("action.tools.raster_calculator"), tr("Raster &Calculator..."));
+    connect(raster_calculator_action_, &QAction::triggered, this,
+            &MainWindow::show_raster_calculator);
+    transform_raster_action_ =
+        make_action(QStringLiteral("action.tools.transform_raster"), tr("&Transform Raster..."));
+    connect(transform_raster_action_, &QAction::triggered, this,
+            &MainWindow::show_transform_raster);
+    measure_profile_action_ =
+        make_action(QStringLiteral("action.tools.measure_profile"), tr("&Profile"));
+    measure_profile_action_->setCheckable(true);
+    connect(measure_profile_action_, &QAction::triggered, this, [this](bool on) {
+        set_measure_tool(on ? 1 : 0);
+    });
+    measure_volume_action_ =
+        make_action(QStringLiteral("action.tools.measure_volume"), tr("&Volume"));
+    measure_volume_action_->setCheckable(true);
+    connect(measure_volume_action_, &QAction::triggered, this, [this](bool on) {
+        set_measure_tool(on ? 2 : 0);
+    });
+
     // Tools > Run Script, Help > Contents.
     connect(make_action(QStringLiteral("action.tools.run_script"), tr("Run &Script...")),
             &QAction::triggered, this, &MainWindow::show_run_script);
@@ -755,6 +782,12 @@ void MainWindow::create_menus() {
     tools_menu->addAction(transform_object_action_);
     tools_menu->addAction(update_transform_action_);
     tools_menu->addAction(reset_transform_action_);
+    tools_menu->addSeparator();
+    tools_menu->addAction(raster_calculator_action_);
+    tools_menu->addAction(transform_raster_action_);
+    tools_menu->addSeparator();
+    tools_menu->addAction(measure_profile_action_);
+    tools_menu->addAction(measure_volume_action_);
     tools_menu->addSeparator();
     tools_menu->addAction(act("action.tools.run_script"));
     // Photo tasks that are not Workflow steps run through the same dialog and job path.
@@ -985,6 +1018,35 @@ void MainWindow::update_marker_actions() {
     if (!can_edit) {
         set_region_mode(RegionGizmoMode::None);
     }
+    // Raster tools need the asset they work on: the calculator an orthomosaic, the
+    // transform dialog either, the measurement tools a DEM.
+    bool has_ortho = false;
+    bool has_dem = false;
+    if (!busy) {
+        app_.read_document([&has_ortho, &has_dem](const Document& document) {
+            const std::int32_t active = document.active_chunk_id();
+            for (const std::shared_ptr<Chunk>& chunk : document.workspace().chunks()) {
+                if (chunk != nullptr && chunk->id() == active) {
+                    has_ortho = !chunk->orthomosaics().empty();
+                    has_dem = !chunk->elevations().empty();
+                }
+            }
+        });
+    }
+    if (raster_calculator_action_ != nullptr) {
+        raster_calculator_action_->setEnabled(can_edit && has_ortho);
+    }
+    if (transform_raster_action_ != nullptr) {
+        transform_raster_action_->setEnabled(can_edit && (has_ortho || has_dem));
+    }
+    for (QAction* action : {measure_profile_action_, measure_volume_action_}) {
+        if (action != nullptr) {
+            action->setEnabled(can_edit && has_dem);
+        }
+    }
+    if (!can_edit || !has_dem) {
+        set_measure_tool(0);
+    }
     if (match_graph_action_ != nullptr) {
         bool has_matches = false;
         if (!busy) {
@@ -1107,6 +1169,58 @@ void MainWindow::show_transform_dialog() {
     }
     TransformDialog dialog(app_, chunk_id, this);
     dialog.exec();
+}
+
+void MainWindow::show_raster_calculator() {
+    if (busy_refusal()) {
+        return;
+    }
+    const std::int32_t chunk_id = usable_chunk_id();
+    if (chunk_id < 0) {
+        statusBar()->showMessage(tr("There is no active chunk."), 4000);
+        return;
+    }
+    RasterCalculatorDialog dialog(app_, chunk_id, this);
+    if (!dialog.load_bands_from_document()) {
+        statusBar()->showMessage(tr("This chunk has no orthomosaic to calculate on."), 4000);
+        return;
+    }
+    dialog.exec();
+}
+
+void MainWindow::show_transform_raster() {
+    if (busy_refusal()) {
+        return;
+    }
+    const std::int32_t chunk_id = usable_chunk_id();
+    if (chunk_id < 0) {
+        statusBar()->showMessage(tr("There is no active chunk."), 4000);
+        return;
+    }
+    TransformRasterDialog dialog(app_, chunk_id, this);
+    dialog.exec();
+}
+
+void MainWindow::set_measure_tool(int tool) {
+    if (measure_dem_ == nullptr) {
+        return;
+    }
+    MeasureTool selected = MeasureTool::None;
+    if (tool == 1) {
+        selected = MeasureTool::Profile;
+    } else if (tool == 2) {
+        selected = MeasureTool::Volume;
+    }
+    measure_dem_->set_tool(selected);
+    if (measure_profile_action_ != nullptr) {
+        measure_profile_action_->setChecked(selected == MeasureTool::Profile);
+    }
+    if (measure_volume_action_ != nullptr) {
+        measure_volume_action_->setChecked(selected == MeasureTool::Volume);
+    }
+    if (selected != MeasureTool::None) {
+        open_ortho_view();
+    }
 }
 
 void MainWindow::run_update_transform() {
