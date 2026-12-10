@@ -38,6 +38,7 @@
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
+#include "common/io/camera_image.hpp"
 #include "common/io/project_io.hpp"
 #include "common/tasks/registry.hpp"
 #include "image/image.hpp"
@@ -289,13 +290,22 @@ TEST(Multispectral, ValuesMatchSourceBand) {
     const BandImage source = read_band_image((scene.dir / "cam0.tif").string());
     ASSERT_EQ(source.bands, kBands);
 
-    const double ground_per_px = 50.0 / kFocal;  // metres per source pixel
-    const auto source_at = [&](int band, double x, double y) {
-        // Bilinear sample of the source band plane at a ground position.
-        const double px = x / ground_per_px + kWidth / 2.0 - 0.5;
-        const double py = y / ground_per_px + kHeight / 2.0 - 0.5;
-        const double cx = std::clamp(px, 0.0, static_cast<double>(kWidth - 1));
-        const double cy = std::clamp(py, 0.0, static_cast<double>(kHeight - 1));
+    // The camera is nadir at 50 m; project a ground point through the same
+    // calibration the baker uses to reach the source pixel.
+    const Camera& camera = scene.chunk->cameras().front();
+    const Calibration calibration =
+        sensor_pipeline_calibration(effective_sensor(*scene.chunk, camera));
+    const Eigen::Matrix3d R = camera.pose.block<3, 3>(0, 0);
+    const Eigen::Vector3d t = camera.pose.block<3, 1>(0, 3);
+    const auto source_at = [&](int band, const Eigen::Vector3d& X) {
+        const Eigen::Vector3d p_cam = R * X + t;
+        Eigen::Vector2d pixel;
+        if (!calibration.try_project(p_cam, &pixel)) {
+            return -1.0;  // not visible
+        }
+        // Bilinear sample of the source band plane at the projected pixel.
+        const double cx = std::clamp(pixel.x() - 0.5, 0.0, static_cast<double>(kWidth - 1));
+        const double cy = std::clamp(pixel.y() - 0.5, 0.0, static_cast<double>(kHeight - 1));
         const int x0 = std::min(static_cast<int>(std::floor(cx)), kWidth - 1);
         const int y0 = std::min(static_cast<int>(std::floor(cy)), kHeight - 1);
         const int x1 = std::min(x0 + 1, kWidth - 1);
@@ -349,7 +359,8 @@ TEST(Multispectral, ValuesMatchSourceBand) {
                     b0 * mesh.vertices[static_cast<std::size_t>(mesh.faces[f][0])] +
                     b1 * mesh.vertices[static_cast<std::size_t>(mesh.faces[f][1])] +
                     b2 * mesh.vertices[static_cast<std::size_t>(mesh.faces[f][2])];
-                const double expected = source_at(band, X.x(), X.y());
+                const double expected = source_at(band, X);
+                if (expected < 0.0) continue;  // not visible
                 const double got = static_cast<double>(image.at(tx, ty, 0));
                 sum_abs += std::abs(got - expected);
                 ++compared;
