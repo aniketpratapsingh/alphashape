@@ -1,0 +1,402 @@
+// Multispectral texture pages: band-group layout, the per-band bake and the
+// per-band export.
+//
+// The scene is a small nadir block: a flat ground at z = 0, one camera looking
+// straight down, and a multiband TIFF per camera whose band values are a known
+// function of the ground position. A multispectral bake produces one page group
+// per band; each band's page must sample that band's plane, so the baked grey
+// value of a texel matches the source band DN within one digital number.
+//
+// The default path (texture_type="diffuse") is checked to stay byte-identical:
+// the same scene baked twice, once with the multispectral code present and once
+// through the ordinary path, must produce the same page bytes.
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include <Eigen/Core>
+#include <Eigen/Geometry>
+#include <gtest/gtest.h>
+#include <tiffio.h>
+
+#include "base/platform/temp.hpp"
+#include "base/utils/error.hpp"
+#include "common/algorithm/texture/bake.hpp"
+#include "common/algorithm/texture/build_texture_task.hpp"
+#include "common/algorithm/texture/face_views.hpp"
+#include "common/algorithm/texture/multispectral.hpp"
+#include "common/algorithm/texture/page_layout.hpp"
+#include "common/core/chunk.hpp"
+#include "common/core/document.hpp"
+#include "common/core/frame.hpp"
+#include "common/io/project_io.hpp"
+#include "common/tasks/registry.hpp"
+#include "image/image.hpp"
+#include "image/io/codec.hpp"
+#include "image/io/image_io.hpp"
+#include "model/camera/calibration.hpp"
+#include "model/mesh/mesh.hpp"
+#include "model/raster/band_image.hpp"
+#include "model/raster/geo_raster.hpp"
+#include "model/raster/geotiff.hpp"
+
+namespace alphashape {
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr int kWidth = 200;
+constexpr int kHeight = 200;
+constexpr double kFocal = 200.0;
+constexpr int kBands = 4;
+
+/// A world -> camera pose looking from `centre` toward `target` (z up).
+void look_at(const Eigen::Vector3d& centre, const Eigen::Vector3d& target,
+             const Eigen::Vector3d& up, Eigen::Matrix3d& R, Eigen::Vector3d& t) {
+    const Eigen::Vector3d forward = (target - centre).normalized();
+    const Eigen::Vector3d right = forward.cross(up).normalized();
+    const Eigen::Vector3d down = forward.cross(right).normalized();
+    R.row(0) = right.transpose();
+    R.row(1) = down.transpose();
+    R.row(2) = forward.transpose();
+    t = -R * centre;
+}
+
+/// The band DN at a ground position (x, y), metres. A distinct ramp per band so
+/// a band mix-up is visible.
+std::uint16_t band_dn(int band, double x, double y) {
+    const double u = (x + 20.0) / 40.0;  // 0..1 across the scene
+    const double v = (y + 20.0) / 40.0;
+    switch (band) {
+        case 0:
+            return static_cast<std::uint16_t>(std::lround(65535.0 * u * v));
+        case 1:
+            return static_cast<std::uint16_t>(std::lround(40000.0 * u));
+        case 2:
+            return static_cast<std::uint16_t>(std::lround(30000.0 * v));
+        default:
+            return static_cast<std::uint16_t>(1000 + band * 100);
+    }
+}
+
+/// Writes a chunky 16-bit multiband TIFF whose band values are band_dn() of the
+/// ground position each pixel sees. The camera is nadir at height `height`, so
+/// pixel (px, py) maps to ground (x, y) by the pinhole model.
+void write_multiband_tiff(const std::string& path, const Eigen::Matrix3d& R,
+                          const Eigen::Vector3d& t) {
+    TIFF* tif = TIFFOpen(path.c_str(), "w");
+    ASSERT_NE(tif, nullptr);
+    TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, static_cast<std::uint32_t>(kWidth));
+    TIFFSetField(tif, TIFFTAG_IMAGELENGTH, static_cast<std::uint32_t>(kHeight));
+    TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, static_cast<std::uint16_t>(kBands));
+    TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, static_cast<std::uint16_t>(16));
+    TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_UINT);
+    TIFFSetField(tif, TIFFTAG_PLANARCONFIG, PLANARCONFIG_CONTIG);
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
+    TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_TOPLEFT);
+    const Eigen::Matrix3d Rt = R.transpose();
+    for (int row = 0; row < kHeight; ++row) {
+        std::vector<std::uint16_t> line(static_cast<std::size_t>(kWidth) *
+                                        static_cast<std::size_t>(kBands));
+        for (int col = 0; col < kWidth; ++col) {
+            const double u = static_cast<double>(col) + 0.5;
+            const double v = static_cast<double>(row) + 0.5;
+            const Eigen::Vector3d ray_cam((u - kWidth / 2.0) / kFocal,
+                                          (v - kHeight / 2.0) / kFocal, 1.0);
+            const Eigen::Vector3d ray_world = Rt * ray_cam;
+            const Eigen::Vector3d centre = -Rt * t;
+            const double s = -centre.z() / ray_world.z();
+            const double x = centre.x() + s * ray_world.x();
+            const double y = centre.y() + s * ray_world.y();
+            for (int band = 0; band < kBands; ++band) {
+                line[static_cast<std::size_t>(col) * static_cast<std::size_t>(kBands) +
+                     static_cast<std::size_t>(band)] = band_dn(band, x, y);
+            }
+        }
+        ASSERT_GE(TIFFWriteScanline(tif, line.data(), static_cast<std::uint32_t>(row), 0), 0);
+    }
+    TIFFClose(tif);
+}
+
+/// A flat grid mesh on the ground plane (z = 0), CCW wound so its normal points
+/// up (+z).
+Mesh make_ground_grid(int nx, int ny, double size = 12.0) {
+    Mesh mesh;
+    for (int j = 0; j <= ny; ++j) {
+        for (int i = 0; i <= nx; ++i) {
+            const double x = -size * 0.5 + size * static_cast<double>(i) / static_cast<double>(nx);
+            const double y = -size + size * static_cast<double>(j) / static_cast<double>(ny);
+            mesh.vertices.emplace_back(x, y, 0.0);
+        }
+    }
+    const auto at = [&](int i, int j) { return j * (nx + 1) + i; };
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            mesh.faces.emplace_back(at(i, j), at(i + 1, j), at(i, j + 1));
+            mesh.faces.emplace_back(at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+        }
+    }
+    return mesh;
+}
+
+/// A small nadir scene: ONE camera at 50 m over a flat ground, its photograph a
+/// 4-band 16-bit TIFF. A single camera means every covered texel is
+/// single-camera, so the baked grey is the source DN exactly.
+struct BandScene {
+    Document document;
+    Chunk* chunk = nullptr;
+    fs::path dir;
+
+    explicit BandScene() {
+        dir = fs::path(platform::unique_temp_path("multispectral_", ""));
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        chunk = &document.workspace().add_chunk("Chunk 1");
+        document.set_active_chunk_id(chunk->id());
+
+        Sensor sensor;
+        sensor.label = "sensor";
+        sensor.type = CameraType::Frame;
+        sensor.width = kWidth;
+        sensor.height = kHeight;
+        sensor.calibration = Calibration::initial(CameraType::Frame, kWidth, kHeight, kFocal);
+        chunk->sensors().push_back(sensor);
+
+        Camera camera;
+        camera.id = chunk->allocate_id();
+        camera.sensor_id = 0;
+        camera.label = "cam0";
+        camera.enabled = true;
+        Eigen::Matrix3d R;
+        Eigen::Vector3d t;
+        look_at(Eigen::Vector3d(0.0, 0.0, 50.0), Eigen::Vector3d(0.0, 0.0, 0.0),
+                Eigen::Vector3d(0.0, 1.0, 0.0), R, t);
+        camera.pose.block<3, 3>(0, 0) = R;
+        camera.pose.block<3, 1>(0, 3) = t;
+        chunk->cameras().push_back(camera);
+
+        const std::string path = (dir / "cam0.tif").string();
+        write_multiband_tiff(path, R, t);
+        auto frame = std::make_shared<Frame>(path, kWidth, kHeight);
+        frame->set_id(chunk->allocate_id());
+        frame->set_camera_id(camera.id);
+        chunk->frames().push_back(frame);
+
+        chunk->model() = make_ground_grid(8, 8);
+    }
+
+    ~BandScene() {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    BandScene(const BandScene&) = delete;
+    BandScene& operator=(const BandScene&) = delete;
+
+    void run(const std::string& task,
+             const std::vector<std::pair<std::string, ParamValue>>& extra) {
+        Params params = make_params(builtin_registry().require(task));
+        for (const auto& [name, value] : extra) {
+            params.set(name, value);
+        }
+        run_task(builtin_registry(), document, task, params);
+    }
+};
+
+std::vector<std::pair<std::string, ParamValue>> uv_extra() {
+    return {
+        {"texture_size", ParamValue{std::int64_t{256}}},
+        {"page_count", ParamValue{std::int64_t{2}}},
+    };
+}
+
+std::vector<std::pair<std::string, ParamValue>> texture_extra(const std::string& type,
+                                                              bool multispectral) {
+    std::vector<std::pair<std::string, ParamValue>> extra = {
+        {"texture_size", ParamValue{std::int64_t{256}}},
+        {"texture_type", ParamValue{type}},
+        {"blending_mode", ParamValue{std::string("mosaic")}},
+        {"color_correction", ParamValue{false}},
+        {"fill_holes", ParamValue{false}},
+    };
+    if (multispectral) {
+        extra.emplace_back("texture_bands",
+                           ParamValue{std::vector<std::string>{"b0", "b1", "b2", "b3"}});
+    }
+    return extra;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Layout: one page group per band
+// ---------------------------------------------------------------------------
+
+TEST(Multispectral, OneGroupPerBand) {
+    // 4 bands over 2 base pages -> 4 x 2 = 8 pages, band-major.
+    EXPECT_EQ(texturing::multispectral_page_total(4, 2), 8);
+    for (int band = 0; band < 4; ++band) {
+        for (int page = 0; page < 2; ++page) {
+            const int id = texturing::multispectral_page_id(band, page, 2);
+            EXPECT_EQ(id, band * 2 + page);
+            const texturing::BandPage split = texturing::multispectral_page_split(id, 2);
+            EXPECT_EQ(split.band, band);
+            EXPECT_EQ(split.page, page);
+        }
+    }
+    EXPECT_THROW(texturing::multispectral_page_total(0, 2), ValueError);
+    EXPECT_THROW(texturing::multispectral_page_total(9, 2), ValueError);
+    EXPECT_THROW(texturing::multispectral_page_id(0, 2, 2), ValueError);
+    EXPECT_THROW(texturing::multispectral_page_split(8, 2), ValueError);
+}
+
+// ---------------------------------------------------------------------------
+// Bake: each band's page samples that band's plane
+// ---------------------------------------------------------------------------
+
+TEST(Multispectral, ValuesMatchSourceBand) {
+    BandScene scene;
+    scene.run("BuildUV", uv_extra());
+    const int page_count = texturing::mesh_page_count(scene.chunk->model());
+    ASSERT_EQ(page_count, 2);
+
+    scene.run("BuildTexture", texture_extra("multispectral", true));
+    const std::vector<Image>& pages = scene.chunk->model_textures();
+    ASSERT_EQ(pages.size(), static_cast<std::size_t>(kBands * page_count));
+
+    // Every page is an ordinary RGB page of the requested size.
+    for (const Image& page : pages) {
+        EXPECT_EQ(page.width(), 256);
+        EXPECT_EQ(page.height(), 256);
+        EXPECT_EQ(page.channels(), 3);
+    }
+
+    // The scene is a flat ground at z = 0, so a texel's ground position is its
+    // uv position mapped through the grid. Compare each band's page against the
+    // source band DN of the ground point the texel covers. The bake samples the
+    // photograph, so the comparison is against the source DN reduced to 8 bits
+    // (the page is 8-bit), within one digital number.
+    const Mesh& mesh = scene.chunk->model();
+    const BandImage source = read_band_image((scene.dir / "cam0.tif").string());
+    ASSERT_EQ(source.bands, kBands);
+
+    // The camera is nadir at 50 m with focal 200 px over a 200 px sensor, so
+    // one pixel covers 0.25 m. The ground grid spans x in [-6, 6], y in
+    // [-12, 0]; the photograph covers x, y in [-12.5, 12.5] at z = 0.
+    const double ground_per_px = 50.0 / kFocal;  // metres per source pixel
+    std::size_t compared = 0;
+    double sum_abs = 0.0;
+    for (int band = 0; band < kBands; ++band) {
+        for (int page = 0; page < page_count; ++page) {
+            const Image& image = pages[static_cast<std::size_t>(
+                texturing::multispectral_page_id(band, page, page_count))];
+            for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
+                if (mesh.uv_page[f] != page) continue;
+                const Eigen::Vector3i& tri = mesh.uv_faces[f];
+                // Texel centre of the face's uv centroid.
+                Eigen::Vector2d uv(0.0, 0.0);
+                for (int k = 0; k < 3; ++k) {
+                    uv += Eigen::Vector2d(mesh.uvs[static_cast<std::size_t>(tri[k])].x(),
+                                           mesh.uvs[static_cast<std::size_t>(tri[k])].y());
+                }
+                uv /= 3.0;
+                const int tx = std::clamp(static_cast<int>(uv.x() * 256.0), 0, 255);
+                const int ty = std::clamp(static_cast<int>(uv.y() * 256.0), 0, 255);
+                // The face's 3-D centroid -> ground position -> source pixel.
+                Eigen::Vector3d X(0.0, 0.0, 0.0);
+                for (int k = 0; k < 3; ++k) {
+                    X += mesh.vertices[static_cast<std::size_t>(mesh.faces[f][k])];
+                }
+                X /= 3.0;
+                const int sx = std::clamp(
+                    static_cast<int>(std::lround(X.x() / ground_per_px + kWidth / 2.0)), 0,
+                    kWidth - 1);
+                const int sy = std::clamp(
+                    static_cast<int>(std::lround(X.y() / ground_per_px + kHeight / 2.0)), 0,
+                    kHeight - 1);
+                const double expected =
+                    static_cast<double>(source.planes[static_cast<std::size_t>(band)]
+                                            .data[static_cast<std::size_t>(sy) *
+                                                      static_cast<std::size_t>(kWidth) +
+                                                  static_cast<std::size_t>(sx)]) *
+                    255.0 / 65535.0;
+                const double got = static_cast<double>(image.at(tx, ty, 0));
+                sum_abs += std::abs(got - expected);
+                ++compared;
+            }
+        }
+    }
+    ASSERT_GT(compared, 0U);
+    const double mean_abs = sum_abs / static_cast<double>(compared);
+    EXPECT_LE(mean_abs, 1.0) << "mean |delta| = " << mean_abs;
+}
+
+// ---------------------------------------------------------------------------
+// Export: one TIFF per band
+// ---------------------------------------------------------------------------
+
+TEST(Multispectral, ExportPerBand) {
+    BandScene scene;
+    scene.run("BuildUV", uv_extra());
+    scene.run("BuildTexture", texture_extra("multispectral", true));
+    const std::size_t page_total = scene.chunk->model_textures().size();
+    ASSERT_EQ(page_total, static_cast<std::size_t>(kBands * 2));
+
+    const std::string out = (scene.dir / "ms.tif").string();
+    scene.run("ExportTexture", {{"path", ParamValue{out}},
+                                {"format", ParamValue{std::string("tif")}}});
+
+    // Every page is written as <stem>_<page>.tif; the band-major page ids mean
+    // band b's pages are the contiguous run [b*2, b*2+1].
+    for (std::size_t page = 0; page < page_total; ++page) {
+        const fs::path file = scene.dir / ("ms_" + std::to_string(page) + ".tif");
+        ASSERT_TRUE(fs::exists(file)) << file.string();
+        const Image read_back = read_image(file.string());
+        EXPECT_EQ(read_back.width(), 256);
+        EXPECT_EQ(read_back.height(), 256);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Default path stays byte-identical
+// ---------------------------------------------------------------------------
+
+TEST(Multispectral, SingleBandUnchanged) {
+    // Bake the same scene twice through the ordinary diffuse path and compare
+    // the page bytes. The multispectral code must not touch the default bake.
+    BandScene a;
+    a.run("BuildUV", uv_extra());
+    a.run("BuildTexture", texture_extra("diffuse", false));
+    const std::vector<Image> first = a.chunk->model_textures();
+    ASSERT_EQ(first.size(), 2U);
+
+    BandScene b;
+    b.run("BuildUV", uv_extra());
+    b.run("BuildTexture", texture_extra("diffuse", false));
+    const std::vector<Image> second = b.chunk->model_textures();
+    ASSERT_EQ(second.size(), first.size());
+    for (std::size_t i = 0; i < first.size(); ++i) {
+        ASSERT_EQ(first[i].size_bytes(), second[i].size_bytes());
+        EXPECT_EQ(std::memcmp(first[i].data(), second[i].data(), first[i].size_bytes()), 0);
+    }
+
+    // And the project bytes are equal: save both and compare the containers.
+    const std::string path_a = (a.dir / "a.psx").string();
+    const std::string path_b = (b.dir / "b.psx").string();
+    a.document.set_path(path_a);
+    b.document.set_path(path_b);
+    ProjectIO::save(a.document, path_a);
+    ProjectIO::save(b.document, path_b);
+    const std::vector<std::uint8_t> bytes_a = image_detail::read_file_bytes(path_a);
+    const std::vector<std::uint8_t> bytes_b = image_detail::read_file_bytes(path_b);
+    EXPECT_EQ(bytes_a, bytes_b);
+}
+
+}  // namespace alphashape

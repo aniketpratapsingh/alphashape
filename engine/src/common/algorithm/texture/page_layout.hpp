@@ -55,6 +55,30 @@ PackResult pack_atlas_pages(Mesh& mesh, const std::vector<Chart>& charts,
 /// empty.
 int mesh_page_count(const Mesh& mesh);
 
+// -- multispectral band groups ----------------------------------------------
+//
+// A multispectral model carries one page group per band. The groups are laid
+// out band-major: page id = band * page_count + page, so band 0 owns the first
+// `page_count` ids, band 1 the next, and so on. Every band reuses the same UV
+// layout and the same per-face view selection, so a band's page p covers
+// exactly the faces page p covers in every other band.
+
+/// Largest band count a multispectral texture accepts.
+constexpr int kMaxTextureBands = 8;
+
+/// Total pages of a multispectral layout: band_count * page_count.
+int multispectral_page_total(int band_count, int page_count);
+
+/// Page id of (band, page) in a multispectral layout.
+int multispectral_page_id(int band, int page, int page_count);
+
+/// The (band, page) a multispectral page id addresses.
+struct BandPage {
+    int band = 0;
+    int page = 0;
+};
+BandPage multispectral_page_split(int page_id, int page_count);
+
 /// UDIM tile number of a page (1001 for page 0).
 int udim_tile(int page);
 

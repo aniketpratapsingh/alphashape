@@ -122,6 +122,7 @@ add_executable(alphashape_tests
     test_radiometry.cpp
     test_texture_transfer.cpp
     test_build_texture.cpp
+    test_multispectral_pages.cpp
     test_geotiff.cpp
     test_geotiff_cog.cpp
     test_raster_calculator.cpp
