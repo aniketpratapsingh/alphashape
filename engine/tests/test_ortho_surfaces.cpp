@@ -329,6 +329,10 @@ struct TaskScene {
         camera.pose.block<3, 1>(0, 3) = t;
         chunk->cameras().push_back(camera);
         const std::string path = (dir / (label + ".png")).string();
+        // A label may carry a path separator (the export sanitises it); the
+        // source photograph still needs its parent directory to exist.
+        std::error_code ec;
+        fs::create_directories(fs::path(path).parent_path(), ec);
         write_png(path, image);
         auto frame = std::make_shared<Frame>(path, image.width(), image.height());
         frame->set_id(chunk->allocate_id());
