@@ -9,16 +9,24 @@
 //   * blue   - the marker has an estimated position but no projection here, so the flag sits
 //              where project_marker() predicts it (a hint, not a measurement).
 //
-// Scene coordinates ARE full-resolution image pixels: the pixmap is downscaled for display but
-// the item is scaled back up, so a click at scene (x, y) is pixel (x, y) of the original frame.
-// That keeps every marker coordinate in the same space the engine and the project file use.
+// Scene coordinates ARE full-resolution image pixels, so a click at scene (x, y) is pixel
+// (x, y) of the original frame. That keeps every marker coordinate in the same space the
+// engine and the project file use.
 //
-// Decoding a frame is expensive, so the display pixmap of the last few cameras is kept in a
-// small cache keyed by everything that decides what the picture looks like (camera, chunk,
-// frame path, file modification time, recorded size, and the film transform a scanned frame is
-// resampled through). Re-opening a photo, or refreshing its markers after an edit, therefore
-// does not decode again; a job that changed the frame (a calibration, a film transform) does,
-// because its key no longer matches.
+// Memory. A frame can be larger than the GPU's maximum texture size, so the view never holds
+// one. It keeps a TileCache (views2d/tile_cache.hpp) that decodes only the tiles the viewport
+// shows, at the pyramid level the zoom asks for, and a bounded overview image of the whole
+// frame (at most TileCache::kOverviewMax on its long side) for the zoomed-out state. The tiles
+// are cut from the frame inside read_document() on a worker thread, so no full-resolution copy
+// ever lives in the GUI. The mask overlay is likewise built into a bounded image.
+//
+// Display rotation (PH-09) turns the picture by 0/90/180/270 degrees; the scene stays in
+// unrotated full-resolution pixels, so a marker's stored pixel is unaffected by the rotation.
+//
+// Picking (PH-20). pickPoint() returns the full-resolution pixel under a viewport position and
+// the 3-D point it reprojects to: the marker's estimated position when the click is on a flag,
+// else the ray through the pixel intersected with the chunk's surface (the DEM height, or the
+// marker plane). The result is what a caller needs to place a point in the model.
 //
 // Editing goes through the command layer, so every placement, move and removal is one undo
 // entry. While a job owns the document the view refuses edits and rebuilds when the manager
@@ -50,8 +58,11 @@
 #include <utility>
 #include <vector>
 
+#include <Eigen/Core>
+
 #include <QGraphicsView>
 #include <QImage>
+#include <QTransform>
 #include <QPoint>
 #include <QPointF>
 #include <QPixmap>
@@ -59,6 +70,7 @@
 #include <QString>
 
 #include "apps/gui/mask_tools.hpp"
+#include "apps/gui/views2d/tile_cache.hpp"
 #include "image/image.hpp"
 
 class QCheckBox;
@@ -119,6 +131,42 @@ public:
     /// How many times a frame has been decoded from disk (a cache miss). Diagnostic, used by
     /// the tests to prove a re-open or a marker refresh does not decode again.
     int image_loads() const { return image_loads_; }
+    /// The full-resolution frame size, or an empty size when no frame is shown.
+    QSizeF image_size() const { return image_size_; }
+    /// The bounded overview image of the whole frame (may be null).
+    const QImage& overview() const { return overview_; }
+    /// The tile cache the picture is drawn from.
+    TileCache* tile_cache() const { return tile_cache_; }
+    /// The pyramid level the current zoom selects (0 = full resolution).
+    int current_level() const;
+    /// The state of tile (tx, ty) at `level`.
+    TileState tile_state(int level, int tx, int ty) const;
+    /// The decoded tile, or a null image. A miss queues a decode.
+    QImage tile_pixmap(int level, int tx, int ty);
+    /// Block until every queued decode has been applied. Test hook.
+    bool wait_until_idle(int timeout_ms = 5000);
+    /// Queue a decode for every tile at the current level. Test hook.
+    void request_all_tiles();
+
+    /// Display rotation in degrees: 0, 90, 180 or 270 (other values snap to the nearest).
+    int display_rotation() const { return rotation_; }
+    void set_display_rotation(int degrees);
+    /// Zoom shortcuts: fit, 1:1, one step in, one step out.
+    void fit_image();
+    void set_zoom_one_to_one();
+    void zoom_in();
+    void zoom_out();
+
+    /// The result of a pick: the full-resolution pixel and the 3-D point it reprojects to.
+    struct PickResult {
+        QPointF pixel;
+        /// The chunk-local point, when the pick could be reprojected.
+        std::optional<Eigen::Vector3d> point;
+        /// The marker the pick landed on, or -1.
+        std::int32_t marker_id = -1;
+    };
+    /// Pick at a viewport position: the pixel under it and the 3-D point it reprojects to.
+    PickResult pick_point(const QPoint& view_pos) const;
 
     /// Scene coordinates are full-resolution pixels; these exist so a caller never has to know
     /// that, and so a future display transform stays inside this class.
@@ -138,8 +186,6 @@ public:
     /// Rebuild the flags from the document. A no-op while a job runs (the view rebuilds when
     /// the job finishes).
     void refresh();
-    /// Frame the whole image in the viewport.
-    void fit_image();
 
     /// Told about a command that failed (title, message). Default: a warning box.
     using ErrorHandler = std::function<void(const QString& title, const QString& message)>;
@@ -211,6 +257,8 @@ protected:
     void leaveEvent(QEvent* event) override;
     void contextMenuEvent(QContextMenuEvent* event) override;
     void resizeEvent(QResizeEvent* event) override;
+    void drawBackground(QPainter* painter, const QRectF& rect) override;
+    void scrollContentsBy(int dx, int dy) override;
 
 private:
     /// Everything that decides what a camera's display pixmap looks like. Two frames with the
@@ -245,6 +293,21 @@ private:
     /// Decode the camera's frame into the scene. Returns false when the camera does not exist.
     /// Serves the display pixmap from the cache when the key matches.
     bool load_image();
+    /// Install the tile cache source for the current camera, read through the document.
+    void install_tile_source();
+    /// Cut one tile from a camera's frame inside read_document (worker thread). Every input is
+    /// passed in, so the worker never reads a GUI member.
+    static QImage cut_frame_tile(const GuiApp& app, std::int32_t chunk_id,
+                                 std::int32_t camera_id, double brightness, double contrast,
+                                 int level, int tx, int ty);
+    /// The level whose cell is at least one screen pixel.
+    int level_for_zoom() const;
+    /// Queue decodes for the tiles the viewport shows at the current level.
+    void request_visible_tiles();
+    /// The scene rectangle of the whole frame.
+    QRectF frame_rect() const;
+    /// The display rotation as a transform about the frame centre.
+    QTransform rotation_transform() const;
     /// The key for `camera` in `chunk`, or nullopt when the camera has no linked frame.
     static std::optional<ImageKey> image_key(const Document& document, const Chunk& chunk,
                                              const Camera& camera);
@@ -291,15 +354,18 @@ private:
     void update_brush_cursor(const QPointF& scene_pos);
     void build_tools_panel();
     void sync_tools_panel();
-    /// Recolour a pixmap through the brightness/contrast curve.
-    QPixmap adjusted_pixmap(const QPixmap& source) const;
 
     GuiApp& app_;
     QGraphicsScene* scene_ = nullptr;
-    QGraphicsPixmapItem* image_item_ = nullptr;
+    /// The picture is drawn by the view (drawBackground) from the tile cache, so there is no
+    /// full-resolution pixmap item; this is the scene rectangle the picture occupies.
+    QGraphicsRectItem* image_item_ = nullptr;
     QGraphicsSimpleTextItem* message_item_ = nullptr;
+    TileCache* tile_cache_ = nullptr;
+    QImage overview_;
     std::int32_t camera_id_ = -1;
     QSizeF image_size_;
+    int rotation_ = 0;
     bool fit_mode_ = true;
     ErrorHandler error_handler_;
 

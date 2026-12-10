@@ -182,11 +182,10 @@ std::int32_t MeasureDem::active_dem_id() const {
 }
 
 std::optional<Eigen::Vector2d> MeasureDem::cell_to_plane(const QPointF& cell) const {
-    const Orthomosaic& ortho = view_.orthomosaic();
-    if (ortho.raster.empty()) {
+    const RasterGrid& grid = view_.grid();
+    if (grid.width <= 0 || grid.height <= 0) {
         return std::nullopt;
     }
-    const RasterGrid& grid = ortho.raster.grid;
     const double x = grid.origin_x + cell.x() * grid.pixel_size_x;
     const double y = grid.origin_y - cell.y() * grid.pixel_size_y;
     return Eigen::Vector2d(x, y);

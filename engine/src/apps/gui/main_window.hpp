@@ -330,6 +330,7 @@ private:
     QAction* reveal_action_ = nullptr;
     QToolButton* reveal_button_ = nullptr;
     QToolButton* update_button_ = nullptr;  ///< "status.update", shown when a release is waiting
+    QLabel* readout_label_ = nullptr;       ///< "status.readout", the raster view's pointer readout
     std::unique_ptr<UpdateChecker> update_checker_;
     UpdateResultHandler update_result_handler_;
     std::optional<update::Release> pending_update_;

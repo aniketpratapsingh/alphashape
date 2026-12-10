@@ -27,6 +27,7 @@
 #include <QGraphicsItem>
 #include <QGraphicsPathItem>
 #include <QGraphicsPixmapItem>
+#include <QGraphicsRectItem>
 #include <QGraphicsScene>
 #include <QGraphicsSimpleTextItem>
 #include <QImage>
@@ -39,6 +40,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPalette>
+#include <QBrush>
 #include <QPen>
 #include <QPoint>
 #include <QPolygonF>
@@ -58,6 +60,7 @@
 #include "apps/gui/app.hpp"
 #include "apps/gui/job_manager.hpp"
 #include "apps/gui/theme/theme.hpp"
+#include "apps/gui/views2d/tile_cache.hpp"
 #include "base/platform/env.hpp"
 #include "common/algorithm/markers/project_markers.hpp"
 #include "common/commands/mask_commands.hpp"
@@ -73,9 +76,9 @@ namespace alphashape::gui {
 
 namespace {
 
-/// Longest side of the pixmap kept in memory. A 24 MP frame is downscaled for display; the
-/// scene is scaled back up so every coordinate stays a full-resolution pixel.
-constexpr int kMaxDisplaySide = 2048;
+/// Longest side of the overview image kept in memory. A 24 MP frame is drawn from the tile
+/// cache at full resolution; the overview serves only the zoomed-out state.
+constexpr int kMaxDisplaySide = TileCache::kOverviewMax;
 
 /// Display pixmaps kept for recently opened cameras. Four covers the usual back-and-forth
 /// between a handful of photos without holding a large frame for every camera in the chunk.
@@ -90,22 +93,6 @@ constexpr double kMinZoomFactorOfFit = 1.0 / 8.0;
 /// estimated position) is a muted blue, so a hint never reads as a measurement.
 QColor placed_colour() { return QColor(64, 200, 96); }
 QColor predicted_colour() { return QColor(110, 150, 230); }
-
-/// The chunk with `chunk_id` in a document held under the shared read lock. Document has no
-/// const find_chunk(), so the workspaces are walked.
-const Chunk* find_chunk(const Document& document, std::int32_t chunk_id) {
-    for (const std::shared_ptr<Workspace>& workspace : document.workspaces()) {
-        if (workspace == nullptr) {
-            continue;
-        }
-        for (const std::shared_ptr<Chunk>& chunk : workspace->chunks()) {
-            if (chunk != nullptr && chunk->id() == chunk_id) {
-                return chunk.get();
-            }
-        }
-    }
-    return nullptr;
-}
 
 /// A camera meta value as a number, or `fallback` when it is absent or not a number.
 double meta_number(const Camera& camera, const char* key, double fallback) {
@@ -200,6 +187,8 @@ PhotoView::PhotoView(GuiApp& app, QWidget* parent) : QGraphicsView(parent), app_
 
     scene_ = new QGraphicsScene(this);
     setScene(scene_);
+    tile_cache_ = new TileCache(this);
+    connect(tile_cache_, &TileCache::tile_ready, this, [this]() { viewport()->update(); });
     setRenderHint(QPainter::Antialiasing, true);
     setRenderHint(QPainter::SmoothPixmapTransform, true);
     setDragMode(QGraphicsView::NoDrag);
@@ -419,13 +408,14 @@ bool PhotoView::load_image() {
         message_item_ = nullptr;
     }
     image_size_ = QSizeF();
+    overview_ = QImage();
+    tile_cache_->clear();
 
     if (camera_id_ < 0) {
         show_message(tr("No photo selected"));
         sync_tools_panel();
         return false;
     }
-    QPixmap display;
     QSizeF full_size;
     QString failure;
     const bool loaded = app_.read_document([&](const Document& document) {
@@ -448,11 +438,12 @@ bool PhotoView::load_image() {
         brightness_ = std::clamp(meta_number(*camera, kMetaBrightness, 0.0), -255.0, 255.0);
         contrast_ = std::clamp(meta_number(*camera, kMetaContrast, 1.0), 0.0, 4.0);
         // A cache hit skips the decode entirely: re-opening a photo, or refreshing its markers,
-        // does not touch the disk.
+        // does not touch the disk. The hit is the bounded overview; the tiles are cut from the
+        // frame on demand.
         const std::optional<ImageKey> key = image_key(document, *chunk, *camera);
         if (key.has_value()) {
             if (const CachedImage* hit = cached_image(*key)) {
-                display = hit->pixmap;
+                overview_ = hit->pixmap.toImage();
                 full_size = hit->full_size;
                 return true;
             }
@@ -481,10 +472,10 @@ bool PhotoView::load_image() {
                                     Qt::SmoothTransformation)
                           .copy()
                     : framed.copy();
-            display = QPixmap::fromImage(scaled);
+            overview_ = scaled;
             ++image_loads_;
             if (key.has_value()) {
-                store_image(*key, display, full_size);
+                store_image(*key, QPixmap::fromImage(scaled), full_size);
             }
             return true;
         } catch (const std::exception& error) {
@@ -493,27 +484,273 @@ bool PhotoView::load_image() {
         }
     });
 
-    if (!loaded || display.isNull()) {
+    if (!loaded || overview_.isNull()) {
         show_message(failure.isEmpty() ? tr("The photo could not be loaded") : failure);
         sync_tools_panel();
         return false;
     }
 
-    // The cache keeps the photo as decoded; the display curve is applied on the way to the scene.
-    display = adjusted_pixmap(display);
     image_size_ = full_size;
-    image_item_ = scene_->addPixmap(display);
-    image_item_->setTransformationMode(Qt::SmoothTransformation);
-    // Scene coordinates are full-resolution pixels: the downscaled pixmap is scaled back up.
-    // The two axes are scaled separately so a portrait or odd-sized frame maps exactly.
-    const double scale_x = image_size_.width() / static_cast<double>(display.width());
-    const double scale_y = image_size_.height() / static_cast<double>(display.height());
-    image_item_->setTransform(QTransform::fromScale(scale_x, scale_y));
-    image_item_->setPos(0.0, 0.0);
+    // The overview is drawn as-is, so the display curve is applied to it here (the tiles apply
+    // it as they are cut). The cache keeps the frame as decoded.
+    if (std::abs(brightness_) > 1e-9 || std::abs(contrast_ - 1.0) > 1e-9) {
+        overview_ = overview_.convertToFormat(QImage::Format_RGB32);
+        for (int y = 0; y < overview_.height(); ++y) {
+            auto* row = reinterpret_cast<QRgb*>(overview_.scanLine(y));
+            for (int x = 0; x < overview_.width(); ++x) {
+                const QRgb pixel = row[x];
+                row[x] = qRgb(adjust_sample(qRed(pixel), brightness_, contrast_),
+                              adjust_sample(qGreen(pixel), brightness_, contrast_),
+                              adjust_sample(qBlue(pixel), brightness_, contrast_));
+            }
+        }
+    }
+    // The picture is drawn by drawBackground() from the tile cache; the scene holds a
+    // transparent rectangle so fitInView() and the marker flags have a frame to sit in.
+    image_item_ = scene_->addRect(QRectF(0.0, 0.0, image_size_.width(), image_size_.height()),
+                                  QPen(Qt::NoPen), QBrush(Qt::NoBrush));
     image_item_->setZValue(0.0);
+    image_item_->setAcceptedMouseButtons(Qt::NoButton);
     scene_->setSceneRect(0.0, 0.0, image_size_.width(), image_size_.height());
+    install_tile_source();
+    request_visible_tiles();
     sync_tools_panel();
     return true;
+}
+
+void PhotoView::install_tile_source() {
+    const std::int32_t chunk_id = active_chunk_id();
+    if (chunk_id < 0 || camera_id_ < 0 || image_size_.isEmpty()) {
+        tile_cache_->clear();
+        return;
+    }
+    TileCache::Spec spec;
+    spec.grid.width = static_cast<int>(std::lround(image_size_.width()));
+    spec.grid.height = static_cast<int>(std::lround(image_size_.height()));
+    spec.grid.pixel_size_x = 1.0;
+    spec.grid.pixel_size_y = 1.0;
+    spec.channels = 3;
+    // Everything the worker needs is captured by value: it must not read a GUI member.
+    const std::int32_t camera_id = camera_id_;
+    const double brightness = brightness_;
+    const double contrast = contrast_;
+    GuiApp* app = &app_;
+    tile_cache_->set_source(
+        spec,
+        [app, chunk_id, camera_id, brightness, contrast](int level, int tx, int ty) {
+            return cut_frame_tile(*app, chunk_id, camera_id, brightness, contrast, level, tx,
+                                   ty);
+        },
+        overview_);
+}
+
+QImage PhotoView::cut_frame_tile(const GuiApp& app, std::int32_t chunk_id,
+                                  std::int32_t camera_id, double brightness, double contrast,
+                                  int level, int tx, int ty) {
+    return app.read_document(
+        [chunk_id, camera_id, level, tx, ty, brightness, contrast](const Document& document) {
+            const Chunk* chunk = document.workspace().find_chunk(chunk_id);
+            if (chunk == nullptr) {
+                return QImage();
+            }
+            const Camera* camera = nullptr;
+            for (const Camera& candidate : chunk->cameras()) {
+                if (candidate.id == camera_id) {
+                    camera = &candidate;
+                    break;
+                }
+            }
+            if (camera == nullptr) {
+                return QImage();
+            }
+            Image decoded;
+            try {
+                decoded = load_camera_image(document, *chunk, *camera);
+            } catch (const std::exception&) {
+                return QImage();
+            }
+            if (decoded.empty()) {
+                return QImage();
+            }
+            const int width = decoded.width();
+            const int height = decoded.height();
+            const int channels = decoded.channels();
+            if (width <= 0 || height <= 0 || (channels != 1 && channels != 3)) {
+                return QImage();
+            }
+            const int factor = 1 << std::min(level, 30);
+            const int level_width = std::max(1, width / factor);
+            const int level_height = std::max(1, height / factor);
+            const int x0 = tx * TileCache::kTileSize;
+            const int y0 = ty * TileCache::kTileSize;
+            const int w = std::min(TileCache::kTileSize, level_width - x0);
+            const int h = std::min(TileCache::kTileSize, level_height - y0);
+            if (w <= 0 || h <= 0) {
+                return QImage();
+            }
+            QImage image(w, h, QImage::Format_RGB32);
+            for (int py = 0; py < h; ++py) {
+                QRgb* line = reinterpret_cast<QRgb*>(image.scanLine(py));
+                for (int px = 0; px < w; ++px) {
+                    const int cx = std::min(width - 1, (x0 + px) * factor);
+                    const int cy = std::min(height - 1, (y0 + py) * factor);
+                    const int r = decoded.at(cx, cy, 0);
+                    const int g = channels > 1 ? decoded.at(cx, cy, 1) : r;
+                    const int b = channels > 2 ? decoded.at(cx, cy, 2) : r;
+                    line[px] = qRgb(adjust_sample(r, brightness, contrast),
+                                    adjust_sample(g, brightness, contrast),
+                                    adjust_sample(b, brightness, contrast));
+                }
+            }
+            return image;
+        });
+}
+
+int PhotoView::level_for_zoom() const {
+    const int levels = tile_cache_->level_count();
+    if (levels <= 0) {
+        return 0;
+    }
+    const double zoom = transform().m11();
+    int level = 0;
+    double factor = 1.0;
+    while (level + 1 < levels && factor * 2.0 <= 1.0 / std::max(zoom, 1e-9)) {
+        factor *= 2.0;
+        ++level;
+    }
+    return level;
+}
+
+int PhotoView::current_level() const { return level_for_zoom(); }
+
+TileState PhotoView::tile_state(int level, int tx, int ty) const {
+    return tile_cache_->state(level, tx, ty);
+}
+
+QImage PhotoView::tile_pixmap(int level, int tx, int ty) {
+    return tile_cache_->tile(level, tx, ty);
+}
+
+bool PhotoView::wait_until_idle(int timeout_ms) {
+    return tile_cache_->wait_until_idle(timeout_ms);
+}
+
+void PhotoView::request_all_tiles() { tile_cache_->request_all(level_for_zoom()); }
+
+void PhotoView::request_visible_tiles() {
+    if (image_size_.isEmpty()) {
+        return;
+    }
+    const int level = level_for_zoom();
+    const QSize grid = tile_cache_->tile_grid(level);
+    if (grid.isEmpty()) {
+        return;
+    }
+    const int factor = tile_cache_->factor(level);
+    const QRectF visible = mapToScene(viewport()->rect()).boundingRect();
+    const double cell_per_level = static_cast<double>(factor);
+    const int x0 = static_cast<int>(std::floor(visible.left() / cell_per_level)) -
+                   TileCache::kTileSize;
+    const int y0 = static_cast<int>(std::floor(visible.top() / cell_per_level)) -
+                   TileCache::kTileSize;
+    const int x1 = static_cast<int>(std::ceil(visible.right() / cell_per_level)) +
+                   TileCache::kTileSize;
+    const int y1 = static_cast<int>(std::ceil(visible.bottom() / cell_per_level)) +
+                   TileCache::kTileSize;
+    const int tx0 = std::max(0, x0 / TileCache::kTileSize);
+    const int ty0 = std::max(0, y0 / TileCache::kTileSize);
+    const int tx1 = std::min(grid.width() - 1, x1 / TileCache::kTileSize);
+    const int ty1 = std::min(grid.height() - 1, y1 / TileCache::kTileSize);
+    for (int ty = ty0; ty <= ty1; ++ty) {
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            tile_cache_->request(level, tx, ty);
+        }
+    }
+}
+
+QRectF PhotoView::frame_rect() const {
+    if (image_size_.isEmpty()) {
+        return QRectF(0, 0, 1, 1);
+    }
+    return QRectF(0.0, 0.0, image_size_.width(), image_size_.height());
+}
+
+QTransform PhotoView::rotation_transform() const {
+    if (rotation_ == 0 || image_size_.isEmpty()) {
+        return QTransform();
+    }
+    const QPointF centre(image_size_.width() / 2.0, image_size_.height() / 2.0);
+    QTransform transform;
+    transform.translate(centre.x(), centre.y());
+    transform.rotate(static_cast<double>(rotation_));
+    transform.translate(-centre.x(), -centre.y());
+    return transform;
+}
+
+void PhotoView::set_display_rotation(int degrees) {
+    // Snap to the nearest quarter turn.
+    int snapped = ((degrees % 360) + 360) % 360;
+    snapped = ((snapped + 45) / 90) * 90 % 360;
+    if (snapped == rotation_) {
+        return;
+    }
+    rotation_ = snapped;
+    // The overlay and the flags are drawn in the rotated frame, so both are rebuilt.
+    refresh();
+    viewport()->update();
+    if (fit_mode_) {
+        fit_image();
+    }
+}
+
+void PhotoView::drawBackground(QPainter* painter, const QRectF& rect) {
+    painter->fillRect(rect, backgroundBrush());
+    if (image_size_.isEmpty() || tile_cache_->empty()) {
+        return;
+    }
+    painter->save();
+    painter->setTransform(rotation_transform(), true);
+    const int level = level_for_zoom();
+    const QSize level_size = tile_cache_->level_size(level);
+    // The zoomed-out state is served from the bounded overview; a closer zoom from the tiles.
+    if (!overview_.isNull() && level_size.width() <= overview_.width() &&
+        level_size.height() <= overview_.height()) {
+        painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter->drawImage(frame_rect(), overview_);
+        painter->restore();
+        return;
+    }
+    const QSize grid = tile_cache_->tile_grid(level);
+    if (grid.isEmpty()) {
+        painter->restore();
+        return;
+    }
+    const double cell_per_level = static_cast<double>(tile_cache_->factor(level));
+    const int tx0 = std::max(0, static_cast<int>(std::floor(rect.left() / cell_per_level)) /
+                                    TileCache::kTileSize);
+    const int ty0 = std::max(0, static_cast<int>(std::floor(rect.top() / cell_per_level)) /
+                                    TileCache::kTileSize);
+    const int tx1 = std::min(grid.width() - 1,
+                             static_cast<int>(std::ceil(rect.right() / cell_per_level)) /
+                                 TileCache::kTileSize);
+    const int ty1 = std::min(grid.height() - 1,
+                             static_cast<int>(std::ceil(rect.bottom() / cell_per_level)) /
+                                 TileCache::kTileSize);
+    painter->setRenderHint(QPainter::SmoothPixmapTransform, transform().m11() < 1.0);
+    for (int ty = ty0; ty <= ty1; ++ty) {
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            const QImage tile = tile_cache_->tile(level, tx, ty);
+            if (tile.isNull()) {
+                continue;
+            }
+            const QRectF target(tx * TileCache::kTileSize * cell_per_level,
+                                ty * TileCache::kTileSize * cell_per_level,
+                                TileCache::kTileSize * cell_per_level,
+                                TileCache::kTileSize * cell_per_level);
+            painter->drawImage(target, tile);
+        }
+    }
+    painter->restore();
 }
 
 bool PhotoView::set_camera(std::int32_t camera_id) {
@@ -556,6 +793,7 @@ bool PhotoView::set_camera(std::int32_t camera_id) {
 void PhotoView::reset_view() {
     camera_id_ = -1;
     fit_mode_ = true;
+    rotation_ = 0;
     // A replaced document may reuse a chunk id and a frame path for different pixels, so the
     // cache is dropped rather than trusted across the swap.
     image_cache_.clear();
@@ -576,6 +814,49 @@ void PhotoView::fit_image() {
     }
     fitInView(image_item_, Qt::KeepAspectRatio);
     fit_mode_ = true;
+    // A quarter turn swaps the frame's width and height, so the fit is recomputed for the
+    // rotated rectangle.
+    if (rotation_ == 90 || rotation_ == 270) {
+        const double current = transform().m11();
+        if (current > 0.0) {
+            const double sx = static_cast<double>(viewport()->width()) / image_size_.height();
+            const double sy = static_cast<double>(viewport()->height()) / image_size_.width();
+            const double target = std::min(sx, sy);
+            scale(target / current, target / current);
+        }
+    }
+    request_visible_tiles();
+}
+
+void PhotoView::set_zoom_one_to_one() {
+    if (image_item_ == nullptr) {
+        return;
+    }
+    const double current = transform().m11();
+    if (current <= 0.0) {
+        return;
+    }
+    scale(1.0 / current, 1.0 / current);
+    fit_mode_ = false;
+    request_visible_tiles();
+}
+
+void PhotoView::zoom_in() {
+    if (image_item_ == nullptr) {
+        return;
+    }
+    scale(1.25, 1.25);
+    fit_mode_ = false;
+    request_visible_tiles();
+}
+
+void PhotoView::zoom_out() {
+    if (image_item_ == nullptr) {
+        return;
+    }
+    scale(0.8, 0.8);
+    fit_mode_ = false;
+    request_visible_tiles();
 }
 
 void PhotoView::refresh() {
@@ -682,7 +963,8 @@ void PhotoView::refresh() {
 
     for (const Flag& flag : flags) {
         auto* item = new MarkerFlagItem(flag.marker_id, flag.label, flag.placed);
-        item->setPos(flag.pixel);
+        // The stored pixel is unrotated; the display rotation carries the flag onto the screen.
+        item->setPos(rotation_transform().map(flag.pixel));
         scene_->addItem(item);
     }
 }
@@ -697,7 +979,7 @@ QPointF PhotoView::clamp_to_image(const QPointF& pixel) const {
 
 std::string PhotoView::free_marker_label(std::int32_t chunk_id) const {
     return app_.read_document([chunk_id](const Document& document) {
-        const Chunk* chunk = find_chunk(document, chunk_id);
+        const Chunk* chunk = document.workspace().find_chunk(chunk_id);
         if (chunk == nullptr) {
             return std::string("point 1");
         }
@@ -719,7 +1001,7 @@ std::string PhotoView::free_marker_label(std::int32_t chunk_id) const {
 
 bool PhotoView::is_last_projection(std::int32_t chunk_id, std::int32_t marker_id) const {
     return app_.read_document([chunk_id, marker_id](const Document& document) {
-        const Chunk* chunk = find_chunk(document, chunk_id);
+        const Chunk* chunk = document.workspace().find_chunk(chunk_id);
         if (chunk == nullptr) {
             return false;
         }
@@ -904,6 +1186,7 @@ void PhotoView::wheelEvent(QWheelEvent* event) {
     }
     scale(target / current, target / current);
     fit_mode_ = false;
+    request_visible_tiles();
     event->accept();
 }
 
@@ -924,7 +1207,8 @@ void PhotoView::mousePressEvent(QMouseEvent* event) {
         if (image_item_ == nullptr || app_.jobs().busy()) {
             return;
         }
-        const QPointF pixel = clamp_to_image(scene_to_pixel(mapToScene(pos)));
+        const QPointF pixel =
+            clamp_to_image(scene_to_pixel(rotation_transform().inverted().map(mapToScene(pos))));
         gesture_mode_ = mode_for(event->modifiers());
         switch (mask_tool_) {
             case MaskTool::Rectangle:
@@ -972,7 +1256,8 @@ void PhotoView::mousePressEvent(QMouseEvent* event) {
 void PhotoView::mouseMoveEvent(QMouseEvent* event) {
     const QPoint pos = event->position().toPoint();
     if (mask_tool_ != MaskTool::None && !panning_ && image_item_ != nullptr) {
-        const QPointF pixel = clamp_to_image(scene_to_pixel(mapToScene(pos)));
+        const QPointF pixel =
+            clamp_to_image(scene_to_pixel(rotation_transform().inverted().map(mapToScene(pos))));
         if (mask_tool_ == MaskTool::Brush) {
             update_brush_cursor(pixel);
         }
@@ -1008,7 +1293,8 @@ void PhotoView::mouseMoveEvent(QMouseEvent* event) {
         return;
     }
     if (drag_item_ != nullptr) {
-        const QPointF target = clamp_to_image(mapToScene(pos));
+        const QPointF target = clamp_to_image(
+            scene_to_pixel(rotation_transform().inverted().map(mapToScene(pos))));
         drag_item_->setPos(target);
         drag_moved_ = drag_moved_ || (target - drag_origin_).manhattanLength() > 0.5;
         event->accept();
@@ -1019,6 +1305,7 @@ void PhotoView::mouseMoveEvent(QMouseEvent* event) {
         pan_last_ = pos;
         horizontalScrollBar()->setValue(horizontalScrollBar()->value() - delta.x());
         verticalScrollBar()->setValue(verticalScrollBar()->value() - delta.y());
+        request_visible_tiles();
         event->accept();
         return;
     }
@@ -1027,8 +1314,8 @@ void PhotoView::mouseMoveEvent(QMouseEvent* event) {
 
 void PhotoView::mouseReleaseEvent(QMouseEvent* event) {
     if (gesture_active_ && event->button() == Qt::LeftButton) {
-        const QPointF pixel =
-            clamp_to_image(scene_to_pixel(mapToScene(event->position().toPoint())));
+        const QPointF pixel = clamp_to_image(scene_to_pixel(
+            rotation_transform().inverted().map(mapToScene(event->position().toPoint()))));
         const bool rectangle = mask_tool_ == MaskTool::Rectangle;
         const QPointF origin = gesture_origin_;
         std::vector<QPointF> points = std::move(brush_points_);
@@ -1051,7 +1338,8 @@ void PhotoView::mouseReleaseEvent(QMouseEvent* event) {
         MarkerFlagItem* flag = drag_item_;
         drag_item_ = nullptr;
         if (drag_moved_) {
-            const QPointF target = clamp_to_image(mapToScene(event->position().toPoint()));
+            const QPointF target = clamp_to_image(scene_to_pixel(
+                rotation_transform().inverted().map(mapToScene(event->position().toPoint()))));
             // The command rebuilds the flags through undo_changed; a failure leaves the flag
             // where the drag put it, so refresh() restores the document's position.
             if (!move_projection(flag->marker_id(), target)) {
@@ -1076,7 +1364,8 @@ void PhotoView::contextMenuEvent(QContextMenuEvent* event) {
         event->ignore();
         return;
     }
-    const QPointF pixel = clamp_to_image(mapToScene(event->pos()));
+    const QPointF pixel = clamp_to_image(
+        scene_to_pixel(rotation_transform().inverted().map(mapToScene(event->pos()))));
     MarkerFlagItem* flag = flag_at(event->pos());
 
     QMenu menu(this);
@@ -1118,7 +1407,14 @@ void PhotoView::resizeEvent(QResizeEvent* event) {
     }
     if (fit_mode_) {
         fit_image();
+    } else {
+        request_visible_tiles();
     }
+}
+
+void PhotoView::scrollContentsBy(int dx, int dy) {
+    QGraphicsView::scrollContentsBy(dx, dy);
+    request_visible_tiles();
 }
 
 // --- Mask tools ----------------------------------------------------------------------------
@@ -1434,6 +1730,8 @@ void PhotoView::update_shape_preview(const std::vector<MaskPoint>& points, bool 
         shape_item_->setBrush(fill);
     }
     shape_item_->setPen(pen);
+    // The preview is built in unrotated pixels; the display rotation carries it onto the screen.
+    shape_item_->setTransform(rotation_transform());
 }
 
 void PhotoView::update_brush_cursor(const QPointF& scene_pos) {
@@ -1450,7 +1748,7 @@ void PhotoView::update_brush_cursor(const QPointF& scene_pos) {
         brush_cursor_->setZValue(30.0);
         brush_cursor_->setAcceptedMouseButtons(Qt::NoButton);
     }
-    brush_cursor_->setPos(scene_pos);
+    brush_cursor_->setPos(rotation_transform().map(scene_pos));
 }
 
 void PhotoView::leaveEvent(QEvent* event) {
@@ -1498,6 +1796,23 @@ void PhotoView::keyPressEvent(QKeyEvent* event) {
                 return;
             }
             break;
+        case Qt::Key_F:
+            fit_image();
+            event->accept();
+            return;
+        case Qt::Key_1:
+            set_zoom_one_to_one();
+            event->accept();
+            return;
+        case Qt::Key_Plus:
+        case Qt::Key_Equal:
+            zoom_in();
+            event->accept();
+            return;
+        case Qt::Key_Minus:
+            zoom_out();
+            event->accept();
+            return;
         default:
             break;
     }
@@ -1528,7 +1843,11 @@ void PhotoView::update_mask_overlay() {
             return;
         }
         present = true;
-        key = {camera_id_, static_cast<std::int64_t>(mask->revision), mask->width, mask->height};
+        // The rotation is part of what the overlay looks like, so it is folded into the key.
+        key = {camera_id_,
+               static_cast<std::int64_t>(mask->revision) * 4 +
+                   static_cast<std::int64_t>(rotation_ / 90),
+               mask->width, mask->height};
         if (key == overlay_key_ && mask_item_ != nullptr) {
             unchanged = true;
             return;
@@ -1562,7 +1881,9 @@ void PhotoView::update_mask_overlay() {
     }
     drop();
     mask_item_ = scene_->addPixmap(QPixmap::fromImage(overlay));
-    mask_item_->setTransform(QTransform::fromScale(
+    // The overlay is a bounded image of the whole frame; the display rotation applies to it
+    // exactly as it does to the picture.
+    mask_item_->setTransform(rotation_transform() * QTransform::fromScale(
         image_size_.width() / static_cast<double>(overlay.width()),
         image_size_.height() / static_cast<double>(overlay.height())));
     mask_item_->setZValue(5.0);
@@ -1571,27 +1892,6 @@ void PhotoView::update_mask_overlay() {
 }
 
 // --- Display adjustment --------------------------------------------------------------------
-
-QPixmap PhotoView::adjusted_pixmap(const QPixmap& source) const {
-    if (source.isNull() || (std::abs(brightness_) < 1e-9 && std::abs(contrast_ - 1.0) < 1e-9)) {
-        return source;
-    }
-    std::array<int, 256> curve{};
-    for (int value = 0; value < 256; ++value) {
-        curve[static_cast<std::size_t>(value)] = adjust_sample(value, brightness_, contrast_);
-    }
-    QImage image = source.toImage().convertToFormat(QImage::Format_RGB32);
-    for (int y = 0; y < image.height(); ++y) {
-        auto* row = reinterpret_cast<QRgb*>(image.scanLine(y));
-        for (int x = 0; x < image.width(); ++x) {
-            const QRgb pixel = row[x];
-            row[x] = qRgb(curve[static_cast<std::size_t>(qRed(pixel))],
-                          curve[static_cast<std::size_t>(qGreen(pixel))],
-                          curve[static_cast<std::size_t>(qBlue(pixel))]);
-        }
-    }
-    return QPixmap::fromImage(image);
-}
 
 bool PhotoView::set_display_adjust(double brightness, double contrast) {
     if (camera_id_ < 0 || app_.jobs().busy()) {
@@ -1630,14 +1930,114 @@ QRgb PhotoView::displayed_pixel(int x, int y) const {
     if (image_item_ == nullptr || image_size_.isEmpty()) {
         return 0;
     }
-    const QImage image = image_item_->pixmap().toImage();
-    const double scale_x = static_cast<double>(image.width()) / image_size_.width();
-    const double scale_y = static_cast<double>(image.height()) / image_size_.height();
+    // The overview is the bounded image of the whole frame; the display curve is already
+    // applied to it, so a sample maps through the overview's scale.
+    if (overview_.isNull()) {
+        return 0;
+    }
+    const double scale_x = static_cast<double>(overview_.width()) / image_size_.width();
+    const double scale_y = static_cast<double>(overview_.height()) / image_size_.height();
     const int px = std::clamp(static_cast<int>(static_cast<double>(x) * scale_x), 0,
-                              image.width() - 1);
+                              overview_.width() - 1);
     const int py = std::clamp(static_cast<int>(static_cast<double>(y) * scale_y), 0,
-                              image.height() - 1);
-    return image.pixel(px, py);
+                              overview_.height() - 1);
+    return overview_.pixel(px, py);
+}
+
+PhotoView::PickResult PhotoView::pick_point(const QPoint& view_pos) const {
+    PickResult result;
+    if (image_item_ == nullptr || image_size_.isEmpty()) {
+        return result;
+    }
+    // The scene position is a full-resolution pixel; the display rotation is undone so the
+    // pixel is the one the document stores.
+    const QPointF scene = mapToScene(view_pos);
+    const QPointF pixel = clamp_to_image(scene_to_pixel(rotation_transform().inverted().map(scene)));
+    result.pixel = pixel;
+    // A click on a flag picks that marker's estimated position.
+    if (MarkerFlagItem* flag = flag_at(view_pos)) {
+        result.marker_id = flag->marker_id();
+        const std::int32_t marker_id = result.marker_id;
+        result.point = app_.read_document([marker_id](const Document& document) {
+            const Chunk* chunk = document.active_chunk();
+            if (chunk == nullptr) {
+                return std::optional<Eigen::Vector3d>();
+            }
+            for (const Marker& marker : chunk->markers()) {
+                if (marker.id == marker_id) {
+                    return marker.position;
+                }
+            }
+            return std::optional<Eigen::Vector3d>();
+        });
+        if (result.point.has_value()) {
+            return result;
+        }
+    }
+    // Otherwise the ray through the pixel, intersected with the chunk's surface: the DEM
+    // height at the pixel's ground position, or the marker plane (z = 0) when there is none.
+    const Eigen::Vector2d pixel_xy(pixel.x(), pixel.y());
+    result.point = app_.read_document([this, pixel_xy](const Document& document) {
+        const Chunk* chunk = document.active_chunk();
+        if (chunk == nullptr) {
+            return std::optional<Eigen::Vector3d>();
+        }
+        const Camera* camera = nullptr;
+        for (const Camera& candidate : chunk->cameras()) {
+            if (candidate.id == camera_id_) {
+                camera = &candidate;
+                break;
+            }
+        }
+        if (camera == nullptr) {
+            return std::optional<Eigen::Vector3d>();
+        }
+        std::optional<Calibration> calibration;
+        try {
+            if (const Sensor* sensor = find_effective_sensor(*chunk, *camera)) {
+                calibration = sensor_pipeline_calibration(*sensor);
+            }
+        } catch (const std::exception&) {
+            calibration.reset();
+        }
+        if (!calibration.has_value()) {
+            return std::optional<Eigen::Vector3d>();
+        }
+        // The ray in the camera frame, carried into the chunk frame by the pose.
+        const Eigen::Vector3d ray = calibration->unproject(pixel_xy);
+        // The pose maps a chunk-local point into the camera frame, so its inverse carries the
+        // camera-frame ray back into the chunk frame.
+        const Eigen::Matrix4d inverse = camera->pose.inverse();
+        const Eigen::Vector3d origin = inverse.block<3, 1>(0, 3);
+        const Eigen::Vector3d direction = inverse.block<3, 3>(0, 0) * ray;
+        if (std::abs(direction.z()) < 1e-12) {
+            return std::optional<Eigen::Vector3d>();
+        }
+        // The ground height under the ray's footprint, from the DEM when the chunk has one.
+        double ground = 0.0;
+        if (!chunk->elevations().empty()) {
+            const Elevation& dem = chunk->elevation();
+            if (!dem.raster.empty()) {
+                const double t = -origin.z() / direction.z();
+                const Eigen::Vector3d hit = origin + t * direction;
+                const Eigen::Vector2d cell = dem.raster.grid.to_pixel(hit.x(), hit.y());
+                const int col = static_cast<int>(std::floor(cell.x()));
+                const int row = static_cast<int>(std::floor(cell.y()));
+                if (dem.raster.grid.contains_pixel(col, row)) {
+                    const float value = dem.raster.at(col, row);
+                    if (std::isfinite(value) && value != dem.nodata) {
+                        ground = static_cast<double>(value);
+                    }
+                }
+            }
+        }
+        const double t = (ground - origin.z()) / direction.z();
+        if (t <= 0.0) {
+            return std::optional<Eigen::Vector3d>();
+        }
+        return std::optional<Eigen::Vector3d>(origin + t * direction);
+    });
+    return result;
 }
 
 // --- Tools panel ---------------------------------------------------------------------------

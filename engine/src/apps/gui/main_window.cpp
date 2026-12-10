@@ -917,6 +917,16 @@ void MainWindow::create_status_strip() {
         }
     });
     statusBar()->addPermanentWidget(update_button_);
+    // The raster view's pointer readout (world coordinate and pixel value). It sits on the
+    // left of the permanent widgets and stays empty until the pointer is over the Ortho tab.
+    readout_label_ = new QLabel(this);
+    readout_label_->setObjectName(QStringLiteral("status.readout"));
+    readout_label_->setMinimumWidth(220);
+    statusBar()->addPermanentWidget(readout_label_);
+    if (ortho_view_ != nullptr) {
+        connect(ortho_view_, &OrthoView::readout_changed, readout_label_,
+                &QLabel::setText);
+    }
     statusBar()->addPermanentWidget(jobs_label_);
     statusBar()->addPermanentWidget(jobs_progress_);
     statusBar()->addPermanentWidget(jobs_cancel_);
