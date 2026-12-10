@@ -49,6 +49,7 @@ class WorkflowController;
 class OrthoView;
 class SeamEditor;
 class DemEditTools;
+class MeasureDem;
 enum class RegionGizmoMode;
 class WorkspacePane;
 class WorkspaceSelection;
@@ -167,6 +168,8 @@ public:
     SeamEditor* seam_editor() const { return seam_editor_; }
     /// The DEM edit tools over the ortho view.
     DemEditTools* dem_edit_tools() const { return dem_edit_tools_; }
+    /// The Profile and Volume measurement tools over the ortho view.
+    MeasureDem* measure_dem() const { return measure_dem_; }
     /// Show the Ortho tab and reload it from the active chunk.
     void open_ortho_view();
     /// The central tabs ("centralTabs"): tab 0 "Model" holds the viewport, tab 1 "Photo" the
@@ -203,6 +206,12 @@ private:
     void show_transform_dialog();
     void run_update_transform();
     void reset_transform();
+    /// Tools > Raster Calculator...: the expression dialog, then a TransformRaster job.
+    void show_raster_calculator();
+    /// Tools > Transform Raster...: the TransformRaster parameter dialog.
+    void show_transform_raster();
+    /// The ortho view's Profile / Volume measurement tools.
+    void set_measure_tool(int tool);
     void set_region_mode(RegionGizmoMode mode);
     /// Ask for params through the task's dialog and submit it for the active
     /// chunk. The dialog is the marker-specific one for DetectMarkers.
@@ -298,6 +307,7 @@ private:
     OrthoView* ortho_view_ = nullptr;
     SeamEditor* seam_editor_ = nullptr;
     DemEditTools* dem_edit_tools_ = nullptr;
+    MeasureDem* measure_dem_ = nullptr;
     StartScreen* start_screen_ = nullptr;
     WorkspaceSelection* selection_ = nullptr;  ///< tree -> Properties, Photos panes and viewport
     WorkspacePane* workspace_pane_ = nullptr;
@@ -356,6 +366,11 @@ private:
     QAction* transform_object_action_ = nullptr;
     QAction* update_transform_action_ = nullptr;
     QAction* reset_transform_action_ = nullptr;
+    /// Tools menu: the raster calculator and transform dialogs, and the two measurement tools.
+    QAction* raster_calculator_action_ = nullptr;
+    QAction* transform_raster_action_ = nullptr;
+    QAction* measure_profile_action_ = nullptr;
+    QAction* measure_volume_action_ = nullptr;
     /// Tools menu: the photo tasks that are not Workflow steps (Convert Images, the reflectance
     /// panels), keyed by task name.
     std::vector<std::pair<std::string, QAction*>> photo_task_actions_;

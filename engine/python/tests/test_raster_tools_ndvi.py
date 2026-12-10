@@ -16,7 +16,9 @@ What this file pins:
     `transform` parameter is left empty.
   * An index + pseudocolour transform through `ExportRaster` and
     `TransformRaster` on an imported elevation (no DEM build), checking the
-    output file exists and has the expected dimensions.
+    output file exists and has the expected dimensions. Both tasks use the same
+    band-transform parameter names (`expression`, `index_name`, `min_value`,
+    `max_value`, ...).
 
 The synthetic TIFFs are written with stdlib `struct` (a minimal stripped
 TIFF), so the file needs no NumPy and no engine writer. Run with plain
@@ -334,13 +336,13 @@ class TestExportRasterTransform(unittest.TestCase):
     def test_transform_raster_writes_an_image(self):
         with tempfile.TemporaryDirectory() as tmp:
             _, chunk = self._imported_elevation(tmp)
-            # TransformRaster always writes a GeoTIFF; an index transform makes
-            # it an 8-bit RGBA file rather than the float grid.
+            # TransformRaster applies the band transform to the source, then
+            # writes the result GeoTIFF.
             out = os.path.join(tmp, "transformed.tif")
             chunk.transform_raster(
                 raster_type="elevation", path=out,
-                transform="index", transform_expression="B1",
-                transform_min=0.0, transform_max=19.0)
+                transform="index", expression="B1",
+                min_value=0.0, max_value=19.0)
             self.assertTrue(os.path.exists(out))
             with open(out, "rb") as handle:
                 header = handle.read(4)

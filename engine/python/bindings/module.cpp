@@ -2193,6 +2193,10 @@ void alphashape_python_bind_module(py::module_& m) {
         .def_readwrite("expression", &alphashape::RasterTransformOptions::expression)
         .def_readwrite("index_name", &alphashape::RasterTransformOptions::index_name)
         .def_readwrite("band_map", &alphashape::RasterTransformOptions::band_map)
+        // The normalisation range, under the same names the task parameters
+        // use (min_value/max_value); `range` is a tuple convenience over them.
+        .def_readwrite("min_value", &alphashape::RasterTransformOptions::min_value)
+        .def_readwrite("max_value", &alphashape::RasterTransformOptions::max_value)
         .def_property(
             "range",
             [](const alphashape::RasterTransformOptions& o) {
