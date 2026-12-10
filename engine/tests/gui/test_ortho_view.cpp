@@ -177,6 +177,7 @@ TEST_F(Gui, DemEditUndo) {
     const std::vector<QPointF> square = {QPointF(50.0, 50.0), QPointF(100.0, 50.0),
                                          QPointF(100.0, 100.0), QPointF(50.0, 100.0)};
     const float before = dem.raster.at(75, 75);
+    const float before_outside = dem.raster.at(10, 10);
 
     // Fill with a constant: the cells inside take the value, the edited flag is set.
     tools().set_tool(DemTool::FillConstant);
@@ -184,7 +185,9 @@ TEST_F(Gui, DemEditUndo) {
     ASSERT_TRUE(tools().apply_polygon(square));
     const Elevation& filled = *find_asset(ortho_chunk.elevations(), dem_id)->data;
     EXPECT_FLOAT_EQ(filled.raster.at(75, 75), 42.0F);
-    EXPECT_FLOAT_EQ(filled.raster.at(10, 10), before);  // outside the polygon
+    // Outside the polygon the plane DEM keeps its own value (8.0 at (10, 10)), not the
+    // inside cell's value.
+    EXPECT_FLOAT_EQ(filled.raster.at(10, 10), before_outside);
     EXPECT_FALSE(filled.edited.empty());
 
     // Undo restores the exact previous raster.
