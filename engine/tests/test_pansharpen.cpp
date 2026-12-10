@@ -234,13 +234,33 @@ TEST(Pansharpen, CoalignShift) {
 
 TEST(Pansharpen, Perf4096) {
     constexpr int kSize = 4096;
-    const SyntheticScene scene = make_scene(kSize, kSize, 4);
-    const std::vector<GeoRaster<float>> ms_up = upsample_stack(scene.ms_low, kSize, kSize);
+    constexpr int kFactor = 4;
+    constexpr int kLow = kSize / kFactor;
+    // Build only what the fusion reads: a full-resolution pan and a
+    // low-resolution 4-band stack, avoiding the full-resolution stack the QNR
+    // test needs.
+    GeoRaster<float> pan = make_plane(kSize, kSize);
+    for (int row = 0; row < kSize; ++row) {
+        for (int col = 0; col < kSize; ++col) {
+            pan.at(col, row) = static_cast<float>(detail_field(col, row));
+        }
+    }
+    std::vector<GeoRaster<float>> ms_low;
+    for (int band = 0; band < 4; ++band) {
+        GeoRaster<float> low = make_plane(kLow, kLow);
+        for (int row = 0; row < kLow; ++row) {
+            for (int col = 0; col < kLow; ++col) {
+                low.at(col, row) = static_cast<float>(detail_field(col * kFactor, row * kFactor));
+            }
+        }
+        ms_low.push_back(std::move(low));
+    }
+    const std::vector<GeoRaster<float>> ms_up = upsample_stack(ms_low, kSize, kSize);
     PansharpenOptions options;
     options.method = PansharpenMethod::GramSchmidt;
     options.coalign = false;
     const auto start = std::chrono::steady_clock::now();
-    const std::vector<GeoRaster<float>> fused = ortho::pansharpen(ms_up, scene.pan, options);
+    const std::vector<GeoRaster<float>> fused = ortho::pansharpen(ms_up, pan, options);
     const auto stop = std::chrono::steady_clock::now();
     const double seconds = std::chrono::duration<double>(stop - start).count();
     std::printf("Pansharpen 4096^2 4-band gram_schmidt: %.2f s\n", seconds);
