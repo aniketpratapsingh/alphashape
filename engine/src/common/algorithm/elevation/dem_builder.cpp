@@ -20,6 +20,7 @@
 #include "common/algorithm/elevation/dem_sources.hpp"
 #include "common/algorithm/elevation/tgv_tiled.hpp"
 #include "common/algorithm/elevation/step_edges.hpp"
+#include "common/algorithm/elevation/tgv_gpu.hpp"
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/io/camera_image.hpp"
 #include "model/camera/calibration.hpp"
@@ -1426,10 +1427,14 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         if (any_weight) {
             TgvOptions tgv_options = options.tgv_options;
             if (options.tgv_tiled) {
+                // Tiled smoothing is a CPU path: it bounds the solver's memory
+                // by one tile and is independent of the GPU option.
                 TgvTileOptions tiles;
                 tiles.tile = options.tgv_tile;
                 tiles.overlap = options.tgv_overlap;
                 tgv2_denoise_tiled(grid.width, grid.height, f, weights, u, tgv_options, tiles);
+            } else if (options.tgv_gpu) {
+                tgv2_denoise_device(grid.width, grid.height, f, weights, u, tgv_options);
             } else {
                 tgv2_denoise(grid.width, grid.height, f, weights, u, tgv_options);
             }

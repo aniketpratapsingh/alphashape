@@ -1,5 +1,7 @@
 #include "common/algorithm/elevation/tgv_denoise.hpp"
 
+#include "common/algorithm/elevation/tgv_gpu.hpp"
+
 // Discretisation. The grid is W x H, row-major, index i = y*W + x.
 //
 //   grad u   = (Dx u, Dy u)        Dx forward difference, zero on the last
@@ -531,5 +533,28 @@ TgvResult tv_denoise(int width, int height, const std::vector<float>& f,
                      const TgvOptions& options) {
     return run_primal_dual(width, height, f, confidence, u, options, false);
 }
+
+namespace detail {
+
+// Hooks for the device solver (tgv_gpu.cpp): the anonymous helpers above, exposed
+// so the GPU path validates, initialises and scores exactly as the CPU does.
+void tgv_validate(int width, int height, const std::vector<float>& f,
+                  const std::vector<float>& confidence, const TgvOptions& options) {
+    validate(width, height, f, confidence, options);
+}
+
+void tgv_initial_iterate(int width, int height, const std::vector<float>& f,
+                         const std::vector<float>& confidence, std::vector<double>& u) {
+    init_from_data(width, height, f, confidence, u);
+}
+
+double tgv2_energy(const TgvOptions& options, int width, int height,
+                   const std::vector<float>& f, const std::vector<float>& confidence,
+                   const std::vector<double>& u, const std::vector<double>& w1,
+                   const std::vector<double>& w2) {
+    return primal_energy(options, width, height, f, confidence, false, u, w1, w2);
+}
+
+}  // namespace detail
 
 }  // namespace alphashape::elevation
