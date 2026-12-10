@@ -341,17 +341,13 @@ py::list raster_calculator_impl(const std::string& expression, const py::list& b
 // transform set on a chunk and one built in Python are the same object.
 
 /// The text form of a transform, or "" for None (which the chunk meta treats as
-/// "no transform").
+/// "no transform"). serialize_raster_transform already returns "" for None.
 std::string raster_transform_text_of(const py::object& value) {
     if (value.is_none()) {
         return std::string{};
     }
-    const alphashape::RasterTransformOptions options =
-        value.cast<alphashape::RasterTransformOptions>();
-    if (options.type == alphashape::RasterTransformType::None) {
-        return std::string{};
-    }
-    return alphashape::serialize_raster_transform(options);
+    return alphashape::serialize_raster_transform(
+        value.cast<alphashape::RasterTransformOptions>());
 }
 
 /// `height` rows of `width` (x, y, z) tuples from a row-major vector of size

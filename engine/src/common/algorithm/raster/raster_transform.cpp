@@ -339,6 +339,13 @@ std::vector<std::pair<std::string, std::string>> split_fields(const std::string&
 }  // namespace
 
 std::string serialize_raster_transform(const RasterTransformOptions& options) {
+    // A `none` transform is the absence of a transform: the chunk meta stores
+    // an empty value for it, and parse_raster_transform_text("") reads it back
+    // as the default. Keeping the two in step means a round trip through the
+    // meta is lossless and a chunk with no transform writes no key.
+    if (options.type == RasterTransformType::None) {
+        return std::string{};
+    }
     std::ostringstream out;
     out << "type=" << raster_transform_name(options.type);
     if (!options.expression.empty()) {
