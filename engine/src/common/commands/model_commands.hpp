@@ -374,11 +374,6 @@ std::unique_ptr<AbstractCommand> make_move_shape_vertex_command(std::int32_t chu
                                                                 int vertex_index,
                                                                 Eigen::Vector3d vertex);
 
-/// Append `shape` to the chunk's shapes container, allocating its id from the chunk's
-/// counter when it is -1. Undo removes it (and any group membership it gained). Throws
-/// ValueError for an unknown chunk or a shape whose vertex count does not match its type.
-std::unique_ptr<AbstractCommand> make_add_shape_command(std::int32_t chunk_id, Shape shape);
-
 // --- Cross-document (WP-11.5b) ---------------------------------------------
 
 std::unique_ptr<AbstractCommand> make_append_document_command(
