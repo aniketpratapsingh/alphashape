@@ -14,6 +14,7 @@
 #include "common/algorithm/chunk/duplicate_chunk_task.hpp"
 #include "common/algorithm/chunk/merge_chunks_task.hpp"
 #include "common/algorithm/elevation/build_dem_task.hpp"
+#include "common/algorithm/elevation/dem_edit_task.hpp"
 #include "common/algorithm/elevation/export_dem_task.hpp"
 #include "common/algorithm/elevation/transform_raster_task.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"
@@ -135,6 +136,11 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<ImportTextureTask>());
     registry.register_task(std::make_shared<BuildDemTask>());
     registry.register_task(std::make_shared<ExportDemTask>());
+    registry.register_task(std::make_shared<DemFillTask>());
+    registry.register_task(std::make_shared<DemEraseTask>());
+    registry.register_task(std::make_shared<DemClipToPolygonTask>());
+    registry.register_task(std::make_shared<DemUpdateTask>());
+    registry.register_task(std::make_shared<DemMergeTask>());
     registry.register_task(std::make_shared<TransformRasterTask>());
     registry.register_task(std::make_shared<BuildOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportOrthomosaicTask>());

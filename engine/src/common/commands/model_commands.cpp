@@ -2945,7 +2945,8 @@ struct PayloadCodec<Mesh> {
 template <>
 struct PayloadCodec<Elevation> {
     static std::size_t bytes(const Elevation& elevation) {
-        return elevation.raster.data.size() * sizeof(float) + elevation.support.size();
+        return elevation.raster.data.size() * sizeof(float) + elevation.support.size() +
+               elevation.edited.size();
     }
     static std::vector<std::uint8_t> encode(const Elevation& elevation) {
         std::vector<std::uint8_t> out;
@@ -2955,6 +2956,8 @@ struct PayloadCodec<Elevation> {
         // the DEM exactly, mask included.
         docxml::sidecar::put_u32(out, static_cast<std::uint32_t>(elevation.support.size()));
         out.insert(out.end(), elevation.support.begin(), elevation.support.end());
+        docxml::sidecar::put_u32(out, static_cast<std::uint32_t>(elevation.edited.size()));
+        out.insert(out.end(), elevation.edited.begin(), elevation.edited.end());
         put_blob(out, docxml::sidecar::encode_elevation(elevation));
         return out;
     }
@@ -2968,10 +2971,17 @@ struct PayloadCodec<Elevation> {
         for (std::uint32_t i = 0; i < support_count; ++i) {
             support.push_back(reader.u8());
         }
+        const std::uint32_t edited_count = reader.u32();
+        std::vector<std::uint8_t> edited;
+        edited.reserve(edited_count);
+        for (std::uint32_t i = 0; i < edited_count; ++i) {
+            edited.push_back(reader.u8());
+        }
         Elevation elevation = docxml::sidecar::decode_elevation(get_blob(reader));
         elevation.source = source;
         elevation.interpolation = interpolation;
         elevation.support = std::move(support);
+        elevation.edited = std::move(edited);
         return elevation;
     }
 };

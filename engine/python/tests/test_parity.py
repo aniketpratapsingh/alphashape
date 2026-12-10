@@ -293,7 +293,8 @@ def _prepared_document(task):
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                "ExportOrthophotos", "TransformRaster", "BuildSeamlines",
+                "ExportOrthophotos", "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate",
+                "DemMerge", "TransformRaster", "BuildSeamlines",
                 "UpdateOrthomosaic", "ResetOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "ImportModel",
@@ -326,7 +327,8 @@ def _prepared_document(task):
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                      "ExportOrthophotos", "TransformRaster", "BuildSeamlines",
+                      "ExportOrthophotos", "DemFill", "DemErase", "DemClipToPolygon",
+                      "DemUpdate", "DemMerge", "TransformRaster", "BuildSeamlines",
                       "UpdateOrthomosaic", "ResetOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                       "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
@@ -454,9 +456,20 @@ def _prepared_document(task):
             # Milestone 9: all four product tasks need a DEM (the ortho
             # tasks use it as their surface too).
             if task in ("BuildDem", "BuildOrthomosaic", "ExportDem",
-                        "ExportOrthomosaic", "ExportOrthophotos", "TransformRaster",
+                        "ExportOrthomosaic", "ExportOrthophotos", "DemFill", "DemErase",
+                        "DemClipToPolygon", "DemUpdate", "DemMerge", "TransformRaster",
                         "BuildSeamlines", "UpdateOrthomosaic", "ResetOrthomosaic"):
                 doc.run_task("BuildDem")
+            if task in ("DemFill", "DemErase", "DemClipToPolygon", "DemMerge"):
+                # The defaults select no polygon (and, for DemMerge, no second
+                # asset), so the task logs and returns without touching the
+                # DEM; run_task still records every declared parameter, which
+                # is what the drift checks below assert.
+                doc.run_task(task)
+            if task == "DemUpdate":
+                # Rebuilds the surface from the DEM's own source over its
+                # extent; the defaults keep the measured cells.
+                doc.run_task(task)
             if task == "TransformRaster":
                 doc.run_task(task)
             if task in ("BuildOrthomosaic", "ExportOrthomosaic", "ExportOrthophotos",

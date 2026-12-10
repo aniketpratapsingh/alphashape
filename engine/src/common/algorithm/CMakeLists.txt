@@ -172,6 +172,8 @@ add_library(alphashape_algorithms STATIC
     elevation/dem_sources.cpp
     elevation/surface_frame.cpp
     elevation/dem_builder.cpp
+    elevation/dem_edit.cpp
+    elevation/dem_edit_task.cpp
     elevation/build_dem_task.cpp
     elevation/export_crs.cpp
     elevation/export_dem_task.cpp
