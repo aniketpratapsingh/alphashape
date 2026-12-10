@@ -135,6 +135,14 @@ alphashape_add_python_test(python_raster_tools
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_raster_tools.py
     TIMEOUT 600)
 
+# Raster transforms, the primary channel and the NDVI pipeline: NDVI through
+# the calculator and the built-in index, Camera.primary_channel, the
+# RasterTransform value type, Chunk.raster_transform and an index/pseudocolour
+# transform through ExportRaster / TransformRaster on an imported elevation.
+alphashape_add_python_test(python_raster_tools_ndvi
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_raster_tools_ndvi.py
+    TIMEOUT 300)
+
 # Model groups (addModelGroup, Asset.group, undo) and mergeModels.
 alphashape_add_python_test(python_model_groups ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_groups.py
     TIMEOUT 300)
