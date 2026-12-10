@@ -198,6 +198,8 @@ add_library(alphashape_algorithms STATIC
     ortho/texture_fill.cpp
     ortho/build_orthomosaic_task.cpp
     ortho/export_orthomosaic_task.cpp
+    ortho/export_orthophotos_task.cpp
+    ortho/render_model.cpp
     ortho/build_seamlines_task.cpp
     ortho/ortho_update_tasks.cpp
     mask/guided_filter.cpp
