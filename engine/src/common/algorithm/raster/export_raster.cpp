@@ -538,6 +538,10 @@ void export_elevation(const GeoRaster<float>& dem, const CRS& crs,
                 throw ValueError("ExportRaster: falsecolour needs a multiband source; an "
                                  "elevation raster is single-band");
             }
+            if (format == "asc" || format == "bil" || format == "contours") {
+                throw ValueError("ExportRaster: a raster transform produces an image; it "
+                                 "cannot be written as " + format);
+            }
             BandImage source;
             source.bands = 1;
             source.bits = 32;

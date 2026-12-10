@@ -306,7 +306,8 @@ int parse_int_field(const std::string& text, const char* what) {
         throw ValueError(std::string("RasterTransform: ") + what + " has a bad integer '" +
                          text + "'");
     }
-    if (value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max()) {
+    if (value < static_cast<long>(std::numeric_limits<int>::min()) ||
+        value > static_cast<long>(std::numeric_limits<int>::max())) {
         throw ValueError(std::string("RasterTransform: ") + what + " is out of range");
     }
     return static_cast<int>(value);

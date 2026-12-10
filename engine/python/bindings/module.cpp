@@ -340,15 +340,6 @@ py::list raster_calculator_impl(const std::string& expression, const py::list& b
 // and round-trips through the same text form the chunk meta stores, so a
 // transform set on a chunk and one built in Python are the same object.
 
-/// The engine options behind a Python RasterTransform, or the default when the
-/// object is None. Used by the chunk property and the task shortcuts.
-alphashape::RasterTransformOptions raster_transform_options_of(const py::object& value) {
-    if (value.is_none()) {
-        return alphashape::RasterTransformOptions{};
-    }
-    return value.cast<alphashape::RasterTransformOptions>();
-}
-
 /// The text form of a transform, or "" for None (which the chunk meta treats as
 /// "no transform").
 std::string raster_transform_text_of(const py::object& value) {
@@ -2224,8 +2215,11 @@ void alphashape_python_bind_module(py::module_& m) {
         .def_readwrite("red_band", &alphashape::RasterTransformOptions::red_band)
         .def_readwrite("green_band", &alphashape::RasterTransformOptions::green_band)
         .def("__eq__",
-             [](const alphashape::RasterTransformOptions& a,
-                const alphashape::RasterTransformOptions& b) {
+             [](const alphashape::RasterTransformOptions& a, const py::object& other) {
+                 if (!py::isinstance<alphashape::RasterTransformOptions>(other)) {
+                     return false;
+                 }
+                 const auto& b = other.cast<const alphashape::RasterTransformOptions&>();
                  return a.type == b.type && a.expression == b.expression &&
                         a.index_name == b.index_name && a.band_map == b.band_map &&
                         a.min_value == b.min_value && a.max_value == b.max_value &&
