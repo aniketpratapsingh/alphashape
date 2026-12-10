@@ -9,6 +9,7 @@
 #include <limits>
 #include <utility>
 
+#include <QColor>
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QEventLoop>
@@ -22,6 +23,7 @@
 #include <QRunnable>
 #include <QScrollBar>
 #include <QThreadPool>
+#include <QTransform>
 #include <QWheelEvent>
 
 #include "apps/gui/app.hpp"
@@ -70,8 +72,8 @@ struct OrthoView::Pool {
 /// pointer is always live.
 class OrthoDecodeJob : public QRunnable {
 public:
-    OrthoDecodeJob(OrthoView* owner, GeoRaster<std::uint8_t> raster, int level, int factor,
-                   int tx, int ty, int generation)
+    OrthoDecodeJob(OrthoView* owner, std::shared_ptr<const GeoRaster<std::uint8_t>> raster,
+                   int level, int factor, int tx, int ty, int generation)
         : owner_(owner),
           raster_(std::move(raster)),
           level_(level),
@@ -84,7 +86,7 @@ public:
 
 private:
     QPointer<OrthoView> owner_;
-    GeoRaster<std::uint8_t> raster_;
+    std::shared_ptr<const GeoRaster<std::uint8_t>> raster_;
     int level_;
     int factor_;
     int tx_;
@@ -128,6 +130,8 @@ void OrthoView::set_orthomosaic(const Orthomosaic& ortho) {
     ortho_ = ortho;
     ++generation_;
     decoded_tiles_ = 0;
+    // The decodes read this shared copy, so a tile never copies the whole raster.
+    raster_ = std::make_shared<const GeoRaster<std::uint8_t>>(ortho_.raster);
     rebuild_levels();
     if (ortho_.raster.empty()) {
         message_item_->setText(tr("No orthomosaic in this chunk"));
@@ -300,6 +304,26 @@ bool OrthoView::is_idle() const {
     return pool_->outstanding == 0;
 }
 
+void OrthoView::request_all_tiles() {
+    if (ortho_.raster.empty() || levels_.empty()) {
+        return;
+    }
+    const int level = std::clamp(shown_level_, 0, static_cast<int>(levels_.size()) - 1);
+    Level& lvl = levels_[level];
+    for (int ty = 0; ty < lvl.tiles_y; ++ty) {
+        for (int tx = 0; tx < lvl.tiles_x; ++tx) {
+            Tile& tile = lvl.tiles[static_cast<std::size_t>(ty) * lvl.tiles_x + tx];
+            if (tile.state != TileState::Empty) {
+                continue;
+            }
+            tile.state = TileState::Pending;
+            ++pool_->outstanding;
+            pool_->pool.start(new OrthoDecodeJob(this, raster_, level, lvl.factor, tx, ty,
+                                                 generation_));
+        }
+    }
+}
+
 void OrthoView::set_error_handler(ErrorHandler handler) {
     error_handler_ = std::move(handler);
 }
@@ -393,7 +417,7 @@ void OrthoView::request_visible_tiles() {
             }
             tile.state = TileState::Pending;
             ++pool_->outstanding;
-            pool_->pool.start(new OrthoDecodeJob(this, ortho_.raster, level, lvl.factor, tx, ty,
+            pool_->pool.start(new OrthoDecodeJob(this, raster_, level, lvl.factor, tx, ty,
                                                  generation_));
         }
     }
@@ -426,15 +450,16 @@ void OrthoView::apply_result(const DecodeResult& result) {
     Q_EMIT tile_ready();
 }
 
-OrthoView::DecodeResult OrthoView::decode_tile(const GeoRaster<std::uint8_t>& raster, int level,
-                                               int factor, int tx, int ty, int generation) {
+OrthoView::DecodeResult OrthoView::decode_tile(
+    const std::shared_ptr<const GeoRaster<std::uint8_t>>& raster, int level, int factor, int tx,
+    int ty, int generation) {
     DecodeResult result;
     result.level = level;
     result.tx = tx;
     result.ty = ty;
     result.generation = generation;
-    const int level_width = std::max(1, raster.grid.width / factor);
-    const int level_height = std::max(1, raster.grid.height / factor);
+    const int level_width = std::max(1, raster->grid.width / factor);
+    const int level_height = std::max(1, raster->grid.height / factor);
     const int x0 = tx * kTileSize;
     const int y0 = ty * kTileSize;
     const int w = std::min(kTileSize, level_width - x0);
@@ -444,7 +469,7 @@ OrthoView::DecodeResult OrthoView::decode_tile(const GeoRaster<std::uint8_t>& ra
     }
     QImage image(w, h, QImage::Format_ARGB32);
     image.fill(Qt::transparent);
-    const int channels = raster.channels;
+    const int channels = raster->channels;
     for (int py = 0; py < h; ++py) {
         QRgb* line = reinterpret_cast<QRgb*>(image.scanLine(py));
         for (int px = 0; px < w; ++px) {
@@ -455,20 +480,20 @@ OrthoView::DecodeResult OrthoView::decode_tile(const GeoRaster<std::uint8_t>& ra
             int count = 0;
             for (int dy = 0; dy < factor; ++dy) {
                 const int cy = base_y + dy;
-                if (cy >= raster.grid.height) {
+                if (cy >= raster->grid.height) {
                     break;
                 }
                 for (int dx = 0; dx < factor; ++dx) {
                     const int cx = base_x + dx;
-                    if (cx >= raster.grid.width) {
+                    if (cx >= raster->grid.width) {
                         break;
                     }
                     const std::size_t index =
-                        (static_cast<std::size_t>(cy) * raster.grid.width + cx) * channels;
-                    r += raster.data[index + 0];
-                    g += channels > 1 ? raster.data[index + 1] : raster.data[index + 0];
-                    b += channels > 2 ? raster.data[index + 2] : raster.data[index + 0];
-                    a += channels > 3 ? raster.data[index + 3] : 255;
+                        (static_cast<std::size_t>(cy) * raster->grid.width + cx) * channels;
+                    r += raster->data[index + 0];
+                    g += channels > 1 ? raster->data[index + 1] : raster->data[index + 0];
+                    b += channels > 2 ? raster->data[index + 2] : raster->data[index + 0];
+                    a += channels > 3 ? raster->data[index + 3] : 255;
                     ++count;
                 }
             }
@@ -481,7 +506,7 @@ OrthoView::DecodeResult OrthoView::decode_tile(const GeoRaster<std::uint8_t>& ra
         }
     }
     result.image = image;
-    result.placeholder = tile_placeholder(raster, factor, tx, ty);
+    result.placeholder = tile_placeholder(*raster, factor, tx, ty);
     result.ok = true;
     return result;
 }

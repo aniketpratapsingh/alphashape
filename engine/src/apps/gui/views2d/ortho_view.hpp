@@ -120,6 +120,9 @@ public:
     bool wait_until_idle(int timeout_ms = 5000);
     /// True when no decode is queued or running.
     bool is_idle() const;
+    /// Queue a decode for every tile at the current level (a test hook; the application only
+    /// decodes the tiles the viewport shows).
+    void request_all_tiles();
 
     /// How many tiles have been decoded since the raster was set. Diagnostic.
     int decoded_tiles() const { return decoded_tiles_; }
@@ -189,8 +192,8 @@ private:
     /// Apply a decode result (GUI thread).
     void apply_result(const DecodeResult& result);
     /// Decode one tile from the raster (worker thread; reads only the immutable copy).
-    static DecodeResult decode_tile(const GeoRaster<std::uint8_t>& raster, int level, int factor,
-                                    int tx, int ty, int generation);
+    static DecodeResult decode_tile(const std::shared_ptr<const GeoRaster<std::uint8_t>>& raster,
+                                    int level, int factor, int tx, int ty, int generation);
     /// The placeholder colour of a tile (the mean of its cells).
     static QRgb tile_placeholder(const GeoRaster<std::uint8_t>& raster, int factor, int tx,
                                  int ty);
@@ -209,6 +212,8 @@ private:
     QGraphicsScene* scene_ = nullptr;
     QGraphicsSimpleTextItem* message_item_ = nullptr;
     Orthomosaic ortho_;
+    /// The raster the decodes read, shared with the worker jobs so a tile does not copy it.
+    std::shared_ptr<const GeoRaster<std::uint8_t>> raster_;
     std::optional<Elevation> dem_;
     /// The DEM drawn as a grey ramp, at most kDemImageMax on its long side.
     QImage dem_image_;

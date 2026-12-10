@@ -124,8 +124,9 @@ TEST_F(OrthoViewFixture, LoadsTiles) {
     EXPECT_EQ(grid.width(), 2);
     EXPECT_EQ(grid.height(), 1);
     // The viewport is small, so the fit zoom is below 1 and the view may pick a coarser level;
-    // force full resolution so the tile assertions are about level 0.
+    // force full resolution and decode every tile so the assertions are about level 0.
     view().set_zoom(1.0);
+    view().request_all_tiles();
     ASSERT_TRUE(view().wait_until_idle());
     EXPECT_GT(view().decoded_tiles(), 0);
     // The first tile is decoded and holds the left half's colour at its top-left cell.

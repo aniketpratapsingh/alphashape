@@ -22,6 +22,7 @@
 #include "apps/gui/app.hpp"
 #include "apps/gui/views2d/ortho_view.hpp"
 #include "common/commands/command.hpp"
+#include "common/commands/model_commands.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/tasks/params.hpp"
