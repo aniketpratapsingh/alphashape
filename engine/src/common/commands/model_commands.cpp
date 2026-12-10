@@ -2076,6 +2076,142 @@ private:
     std::optional<Eigen::Vector3d> position_;
 };
 
+// --- Shape commands --------------------------------------------------------
+
+/// Add one shape to the chunk. The id is allocated at apply time; undo removes
+/// it. A shape with fewer than two vertices, a non-finite vertex, or a polygon
+/// with fewer than three is a ValueError.
+class AddShapeCommand : public StagedMutation {
+public:
+    AddShapeCommand(std::int32_t chunk_id, Shape shape)
+        : chunk_id_(chunk_id), shape_(std::move(shape)) {}
+
+    std::string name() const override { return "Add Shape"; }
+
+protected:
+    void validate(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        (void)chunk;
+        if (shape_.vertices.size() < 2U) {
+            throw ValueError("add shape: a shape needs at least two vertices");
+        }
+        if (shape_.type == ShapeType::Polygon && shape_.vertices.size() < 3U) {
+            throw ValueError("add shape: a polygon needs at least three vertices");
+        }
+        for (const Eigen::Vector3d& vertex : shape_.vertices) {
+            if (!vertex.allFinite()) {
+                throw ValueError("add shape: a vertex is not finite");
+            }
+        }
+    }
+
+    void stage(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        previous_next_id_ = chunk.next_id();
+    }
+
+    void commit(Document& document) override {
+        Chunk& chunk = require_chunk(document, chunk_id_);
+        Shape shape = shape_;
+        shape.id = chunk.allocate_id();
+        created_id_ = shape.id;
+        chunk.shapes().features.push_back(std::move(shape));
+    }
+
+    void restore(Document& document) override {
+        Chunk& chunk = require_chunk(document, chunk_id_);
+        std::vector<Shape>& features = chunk.shapes().features;
+        features.erase(std::remove_if(features.begin(), features.end(),
+                                      [this](const Shape& shape) {
+                                          return shape.id == created_id_;
+                                      }),
+                       features.end());
+        chunk.set_next_id(previous_next_id_);
+    }
+
+private:
+    std::int32_t chunk_id_;
+    Shape shape_;
+    std::int32_t created_id_ = -1;
+    std::int32_t previous_next_id_ = 0;
+};
+
+/// Replace one shape's vertex list. Undo restores the previous vertices
+/// verbatim. The shape's type, layer and attributes are untouched, so a seam
+/// constraint can be nudged without losing the camera attributes that make it
+/// one.
+class SetShapeVerticesCommand : public StagedMutation {
+public:
+    SetShapeVerticesCommand(std::int32_t chunk_id, std::int32_t shape_id,
+                            std::vector<Eigen::Vector3d> vertices)
+        : chunk_id_(chunk_id), shape_id_(shape_id), vertices_(std::move(vertices)) {}
+
+    std::string name() const override { return "Set Shape Vertices"; }
+
+protected:
+    void validate(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        const Shape* shape = find_shape(chunk, shape_id_);
+        if (shape == nullptr) {
+            throw ValueError("no shape with id " + std::to_string(shape_id_));
+        }
+        if (vertices_.size() < 2U) {
+            throw ValueError("set shape vertices: a shape needs at least two vertices");
+        }
+        for (const Eigen::Vector3d& vertex : vertices_) {
+            if (!vertex.allFinite()) {
+                throw ValueError("set shape vertices: a vertex is not finite");
+            }
+        }
+    }
+
+    void stage(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        const Shape* shape = find_shape(chunk, shape_id_);
+        previous_ = shape != nullptr ? shape->vertices : std::vector<Eigen::Vector3d>{};
+    }
+
+    void commit(Document& document) override {
+        Chunk& chunk = require_chunk(document, chunk_id_);
+        Shape* shape = find_shape(chunk, shape_id_);
+        if (shape == nullptr) {
+            throw ValueError("no shape with id " + std::to_string(shape_id_));
+        }
+        shape->vertices = vertices_;
+    }
+
+    void restore(Document& document) override {
+        Chunk& chunk = require_chunk(document, chunk_id_);
+        Shape* shape = find_shape(chunk, shape_id_);
+        if (shape != nullptr) {
+            shape->vertices = previous_;
+        }
+    }
+
+private:
+    static Shape* find_shape(Chunk& chunk, std::int32_t id) {
+        for (Shape& shape : chunk.shapes().features) {
+            if (shape.id == id) {
+                return &shape;
+            }
+        }
+        return nullptr;
+    }
+    static const Shape* find_shape(const Chunk& chunk, std::int32_t id) {
+        for (const Shape& shape : chunk.shapes().features) {
+            if (shape.id == id) {
+                return &shape;
+            }
+        }
+        return nullptr;
+    }
+
+    std::int32_t chunk_id_;
+    std::int32_t shape_id_;
+    std::vector<Eigen::Vector3d> vertices_;
+    std::vector<Eigen::Vector3d> previous_;
+};
+
 // --- Scale-bar commands ----------------------------------------------------
 
 class AddScalebarCommand : public ChunkContainersCommand {
@@ -3925,6 +4061,18 @@ std::unique_ptr<AbstractCommand> make_set_marker_position_command(
     std::int32_t chunk_id, std::int32_t marker_id,
     std::optional<Eigen::Vector3d> position) {
     return std::make_unique<SetMarkerPositionCommand>(chunk_id, marker_id, position);
+}
+
+std::unique_ptr<AbstractCommand> make_set_shape_vertices_command(
+    std::int32_t chunk_id, std::int32_t shape_id,
+    std::vector<Eigen::Vector3d> vertices) {
+    return std::make_unique<SetShapeVerticesCommand>(chunk_id, shape_id,
+                                                     std::move(vertices));
+}
+
+std::unique_ptr<AbstractCommand> make_add_shape_command(std::int32_t chunk_id,
+                                                        Shape shape) {
+    return std::make_unique<AddShapeCommand>(chunk_id, std::move(shape));
 }
 
 std::unique_ptr<AbstractCommand> make_add_scalebar_command(std::int32_t chunk_id,
