@@ -32,12 +32,13 @@
 #include <QPointF>
 #include <QString>
 
+#include "common/core/chunk.hpp"
+
 class QGraphicsPathItem;
 
 namespace alphashape {
 class Chunk;
 class Document;
-struct Elevation;
 }  // namespace alphashape
 
 namespace alphashape::gui {
