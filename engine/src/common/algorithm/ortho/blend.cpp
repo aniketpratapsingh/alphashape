@@ -919,6 +919,270 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
     return out;
 }
 
+std::vector<GeoRaster<std::uint16_t>> blend_bands(
+    int width, int height, const std::vector<OrthoTile>& tiles,
+    const std::vector<std::int32_t>& labels, Blending mode, int band_count,
+    int pyramid_levels) {
+    std::vector<GeoRaster<std::uint16_t>> out;
+    if (band_count <= 0 || width <= 0 || height <= 0 || tiles.empty()) {
+        return out;
+    }
+    const std::size_t cells =
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    // The label field, padded to the grid exactly as blend() does, so a band
+    // cell is decided by the same label the display cell was.
+    std::vector<std::int32_t> cell_labels = labels;
+    cell_labels.resize(cells, -1);
+
+    out.resize(static_cast<std::size_t>(band_count));
+    for (GeoRaster<std::uint16_t>& plane : out) {
+        plane.grid.width = width;
+        plane.grid.height = height;
+        plane.channels = 1;
+        plane.data.assign(cells, 0);
+    }
+
+    // A tile's band value at (col,row), 0 when the tile has no such band.
+    const auto tile_band = [](const OrthoTile& tile, int col, int row, int band) -> double {
+        if (band < 0 || static_cast<std::size_t>(band) >= tile.bands.size()) {
+            return 0.0;
+        }
+        return static_cast<double>(tile.bands[static_cast<std::size_t>(band)][tile.index(col, row)]);
+    };
+
+    if (mode == Blending::Disabled) {
+        for (std::size_t cell = 0; cell < cells; ++cell) {
+            const std::int32_t label = cell_labels[cell];
+            if (label < 0 || label >= static_cast<std::int32_t>(tiles.size())) {
+                continue;
+            }
+            const OrthoTile& tile = tiles[static_cast<std::size_t>(label)];
+            const int col = static_cast<int>(cell % static_cast<std::size_t>(width));
+            const int row = static_cast<int>(cell / static_cast<std::size_t>(width));
+            if (!tile_valid(tile, col, row)) {
+                continue;
+            }
+            for (int b = 0; b < band_count; ++b) {
+                out[static_cast<std::size_t>(b)].data[cell] = static_cast<std::uint16_t>(
+                    std::lround(std::clamp(tile_band(tile, col, row, b), 0.0, 65535.0)));
+            }
+        }
+        return out;
+    }
+
+    if (mode == Blending::Average) {
+        for (std::size_t cell = 0; cell < cells; ++cell) {
+            const int col = static_cast<int>(cell % static_cast<std::size_t>(width));
+            const int row = static_cast<int>(cell / static_cast<std::size_t>(width));
+            double weight_sum = 0.0;
+            std::vector<double> acc(static_cast<std::size_t>(band_count), 0.0);
+            for (const OrthoTile& tile : tiles) {
+                if (!tile_valid(tile, col, row)) {
+                    continue;
+                }
+                const double w = std::max(static_cast<double>(tile_score(tile, col, row)), 1e-6);
+                weight_sum += w;
+                for (int b = 0; b < band_count; ++b) {
+                    acc[static_cast<std::size_t>(b)] += w * tile_band(tile, col, row, b);
+                }
+            }
+            if (weight_sum <= 0.0) {
+                continue;
+            }
+            for (int b = 0; b < band_count; ++b) {
+                const double value = acc[static_cast<std::size_t>(b)] / weight_sum;
+                out[static_cast<std::size_t>(b)].data[cell] = static_cast<std::uint16_t>(
+                    std::lround(std::clamp(value, 0.0, 65535.0)));
+            }
+        }
+        return out;
+    }
+
+    // -- Mosaic: the same multiresolution spline blend() applies to colour, run
+    // once per band. The label masks, the coverage normalisation and the
+    // pyramid depth are identical to the display pass, so a band cell is
+    // blended from the same cameras with the same weights.
+    std::vector<char> used(tiles.size(), 0);
+    for (std::size_t cell = 0; cell < cells; ++cell) {
+        const std::int32_t label = cell_labels[cell];
+        if (label >= 0 && label < static_cast<std::int32_t>(tiles.size())) {
+            const int col = static_cast<int>(cell % static_cast<std::size_t>(width));
+            const int row = static_cast<int>(cell / static_cast<std::size_t>(width));
+            if (tile_valid(tiles[static_cast<std::size_t>(label)], col, row)) {
+                used[static_cast<std::size_t>(label)] = 1;
+            }
+        }
+    }
+
+    int levels = level_count(width, height);
+    if (pyramid_levels >= 0) {
+        levels = std::min(pyramid_levels, kMaxPinnedLevels);
+    }
+    const int pad_w = std::max(width, kLevelMinCells << levels);
+    const int pad_h = std::max(height, kLevelMinCells << levels);
+
+    const auto pad_plane = [pad_w, pad_h](Plane real) {
+        if (real.w == pad_w && real.h == pad_h) {
+            return real;
+        }
+        Plane padded = make_plane(pad_w, pad_h);
+        for (int row = 0; row < real.h; ++row) {
+            std::copy_n(real.v.begin() +
+                            static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
+                                                       static_cast<std::size_t>(real.w)),
+                        real.w,
+                        padded.v.begin() +
+                            static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
+                                                       static_cast<std::size_t>(pad_w)));
+        }
+        replicate_edges(padded, real.w, real.h);
+        return padded;
+    };
+
+    // The coverage pyramid, identical to blend()'s: the exact per-level
+    // denominator the collapse needs.
+    Plane coverage = make_plane(width, height);
+    for (std::size_t cell = 0; cell < cells; ++cell) {
+        const std::int32_t label = cell_labels[cell];
+        if (label < 0 || label >= static_cast<std::int32_t>(tiles.size())) {
+            continue;
+        }
+        const int col = static_cast<int>(cell % static_cast<std::size_t>(width));
+        const int row = static_cast<int>(cell / static_cast<std::size_t>(width));
+        if (tile_valid(tiles[static_cast<std::size_t>(label)], col, row)) {
+            coverage.v[cell] = 1.0F;
+        }
+    }
+    const std::vector<Plane> coverage_pyr =
+        weight_pyramid(pad_plane(std::move(coverage)), levels);
+    const int fill_passes = pyramid_support_cells(levels);
+
+    // Per-band fused Laplacian accumulators.
+    std::vector<std::vector<Plane>> num(static_cast<std::size_t>(band_count));
+    for (int b = 0; b < band_count; ++b) {
+        std::vector<Plane>& acc = num[static_cast<std::size_t>(b)];
+        acc.reserve(static_cast<std::size_t>(levels) + 1);
+        for (int k = 0; k <= levels; ++k) {
+            const int lw = std::max(1, (pad_w + (1 << k) - 1) >> k);
+            const int lh = std::max(1, (pad_h + (1 << k) - 1) >> k);
+            acc.push_back(make_plane(lw, lh));
+        }
+    }
+
+    std::vector<std::uint8_t> scratch_mask(cells, 0);
+    for (std::size_t t = 0; t < tiles.size(); ++t) {
+        if (used[t] == 0) {
+            continue;
+        }
+        const OrthoTile& tile = tiles[t];
+        // The tile's label mask (shared by every band) and its per-band value
+        // planes, built at the real window size and padded afterwards.
+        Plane mask = make_plane(width, height);
+        std::vector<Plane> band_planes(static_cast<std::size_t>(band_count));
+        for (int b = 0; b < band_count; ++b) {
+            band_planes[static_cast<std::size_t>(b)] = make_plane(width, height);
+        }
+        std::vector<std::uint8_t>& tile_mask = scratch_mask;
+        for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
+            for (int col = tile.x0; col < tile.x0 + tile.width; ++col) {
+                const std::size_t buf = tile.index(col, row);
+                if (tile.valid[buf] == 0) {
+                    continue;
+                }
+                const std::size_t cell = static_cast<std::size_t>(row) *
+                                             static_cast<std::size_t>(width) +
+                                         static_cast<std::size_t>(col);
+                for (int b = 0; b < band_count; ++b) {
+                    band_planes[static_cast<std::size_t>(b)].v[cell] =
+                        static_cast<float>(tile_band(tile, col, row, b));
+                }
+                tile_mask[cell] = 1;
+                if (cell_labels[cell] == static_cast<std::int32_t>(t)) {
+                    mask.v[cell] = 1.0F;
+                }
+            }
+        }
+        const std::vector<Plane> mask_pyr = weight_pyramid(pad_plane(std::move(mask)), levels);
+        std::vector<std::int32_t> fill_order;
+        const std::vector<std::int32_t> fill_src =
+            detail::fill_invalid_sources(tile_mask, width, height, fill_passes, &fill_order);
+        for (int b = 0; b < band_count; ++b) {
+            Plane filled = band_planes[static_cast<std::size_t>(b)];
+            // Fill in pass order, so a cell's source is already filled.
+            for (const std::int32_t cell : fill_order) {
+                filled.v[static_cast<std::size_t>(cell)] =
+                    filled.v[static_cast<std::size_t>(fill_src[static_cast<std::size_t>(cell)])];
+            }
+            const std::vector<Plane> g_ch = gaussian_pyramid(pad_plane(std::move(filled)), levels);
+            const std::vector<Plane> lap = laplacian_pyramid(g_ch);
+            for (int k = 0; k <= levels; ++k) {
+                Plane& acc = num[static_cast<std::size_t>(b)][static_cast<std::size_t>(k)];
+                const Plane& l = lap[static_cast<std::size_t>(k)];
+                const Plane& w = mask_pyr[static_cast<std::size_t>(k)];
+                for (std::size_t i = 0; i < acc.v.size(); ++i) {
+                    acc.v[i] += l.v[i] * w.v[i];
+                }
+            }
+        }
+        for (int row = tile.y0; row < tile.y0 + tile.height; ++row) {
+            const std::ptrdiff_t start =
+                static_cast<std::ptrdiff_t>(static_cast<std::size_t>(row) *
+                                            static_cast<std::size_t>(width) +
+                                            static_cast<std::size_t>(tile.x0));
+            std::fill_n(tile_mask.begin() + start, static_cast<std::ptrdiff_t>(tile.width),
+                        std::uint8_t{0});
+        }
+    }
+
+    constexpr float kMinCoverage = 0.1F;
+    for (int b = 0; b < band_count; ++b) {
+        for (int k = 0; k <= levels; ++k) {
+            Plane& acc = num[static_cast<std::size_t>(b)][static_cast<std::size_t>(k)];
+            const Plane& cov = coverage_pyr[static_cast<std::size_t>(k)];
+            for (std::size_t i = 0; i < acc.v.size(); ++i) {
+                acc.v[i] /= std::max(cov.v[i], kMinCoverage);
+            }
+        }
+    }
+
+    // Collapse each band pyramid and copy the base level out.
+    for (int b = 0; b < band_count; ++b) {
+        const std::vector<Plane>& n = num[static_cast<std::size_t>(b)];
+        Plane cur = n[static_cast<std::size_t>(levels)];
+        for (int k = levels - 1; k >= 0; --k) {
+            const Plane& nk = n[static_cast<std::size_t>(k)];
+            const Plane up = resize(cur, nk.w, nk.h);
+            Plane sum = make_plane(nk.w, nk.h);
+            for (std::size_t i = 0; i < sum.v.size(); ++i) {
+                sum.v[i] = nk.v[i] + up.v[i];
+            }
+            cur = std::move(sum);
+        }
+        GeoRaster<std::uint16_t>& plane = out[static_cast<std::size_t>(b)];
+        for (std::size_t cell = 0; cell < cells; ++cell) {
+            const int col = static_cast<int>(cell % static_cast<std::size_t>(width));
+            const int row = static_cast<int>(cell / static_cast<std::size_t>(width));
+            bool valid = false;
+            for (const OrthoTile& tile : tiles) {
+                if (tile_valid(tile, col, row)) {
+                    valid = true;
+                    break;
+                }
+            }
+            if (!valid) {
+                continue;
+            }
+            const std::size_t plane_cell = static_cast<std::size_t>(row) *
+                                               static_cast<std::size_t>(pad_w) +
+                                           static_cast<std::size_t>(col);
+            const double value = static_cast<double>(cur.v[plane_cell]);
+            plane.data[cell] = static_cast<std::uint16_t>(
+                std::lround(std::clamp(value, 0.0, 65535.0)));
+        }
+    }
+    return out;
+}
+
 int pyramid_level_count(int width, int height) { return level_count(width, height); }
 
 int pyramid_support_cells(int levels) {

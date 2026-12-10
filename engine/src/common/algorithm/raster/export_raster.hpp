@@ -40,6 +40,7 @@
 namespace alphashape {
 
 class Chunk;
+struct Orthomosaic;
 
 namespace raster {
 
@@ -77,16 +78,34 @@ struct RasterExportOptions {
     bool alpha = true;            ///< orthomosaic: RGBA (false = RGB, nodata black)
     bool white_background = false;  ///< transparent cells become opaque white
 
+    // -- Multiband orthomosaic ----------------------------------------------
+    /// Which bands to write when the orthomosaic carries 16-bit spectral bands:
+    /// "display" (the default, the current 8-bit RGBA output) or "all" (a
+    /// multi-band 16-bit GeoTIFF). Ignored when the orthomosaic has no bands.
+    std::string bands = "display";
+    /// Write one file per band ("<stem>_b1.tif"...) instead of a stacked file.
+    /// Only meaningful with `bands` = "all".
+    bool split_bands = false;
+    /// Optional raster transform applied to the 16-bit bands on export
+    /// ("none", "index", "pseudocolour", "falsecolour"). Empty = none.
+    std::string transform;
+    /// The calculator expression / index name / palette / band map the
+    /// transform reads (see RasterTransformOptions).
+    std::string transform_expression;
+    std::string transform_index;
+    std::vector<int> transform_band_map;
+    double transform_min = 0.0;
+    double transform_max = 0.0;
+    std::string transform_palette = "viridis";
+    bool transform_reverse_palette = false;
+    int transform_nir_band = 1;
+    int transform_red_band = 2;
+    int transform_green_band = 3;
+
     // -- Elevation ----------------------------------------------------------
     float nodata = -32767.0F;       ///< sentinel written for unmeasured cells
     float source_nodata = -32767.0F;  ///< the source raster's own sentinel
     std::string palette;  ///< empty = none; a built-in name or "file:<path>"
-    /// A raster transform in the text form Chunk.raster_transform stores (see
-    /// raster_transform.hpp). Empty = none, which keeps the historical output.
-    /// An `index`/`pseudocolour` transform turns an elevation export into an
-    /// 8-bit image; `falsecolour` needs a multiband source and is rejected on
-    /// the single-band elevation and RGBA orthomosaic rasters.
-    std::string transform;
 
     // -- Split in blocks ----------------------------------------------------
     int block_width = 0;   ///< 0 = no split
@@ -123,6 +142,15 @@ void export_elevation(const GeoRaster<float>& elevation, const CRS& crs,
 /// Writes `orthomosaic` (RGBA) in `options.format`.
 void export_orthomosaic(const GeoRaster<std::uint8_t>& orthomosaic, const CRS& crs,
                         const RasterExportOptions& options);
+
+/// Writes an orthomosaic asset in `options.format`, honouring its optional
+/// 16-bit spectral bands. With `options.bands` = "display" (the default) this
+/// is exactly export_orthomosaic() on the display raster. With "all" it writes
+/// the bands as a multi-band 16-bit GeoTIFF (or one file per band when
+/// `split_bands` is set), and a `transform` reads the bands. A transform with
+/// no bands falls back to the display raster.
+void export_orthomosaic_asset(const Orthomosaic& orthomosaic, const CRS& crs,
+                              const RasterExportOptions& options);
 
 // ---------------------------------------------------------------------------
 // Import

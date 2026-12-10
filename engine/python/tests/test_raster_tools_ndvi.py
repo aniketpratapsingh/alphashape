@@ -315,7 +315,8 @@ class TestExportRasterTransform(unittest.TestCase):
             out = os.path.join(tmp, "index.png")
             chunk.export_raster(
                 path=out, raster_type="elevation", format="png",
-                transform="type=index;expression=B1;min=0;max=19")
+                transform="index", transform_expression="B1",
+                transform_min=0.0, transform_max=19.0)
             self.assertTrue(os.path.exists(out))
             self.assertEqual(png_size(out), (5, 4))
 
@@ -325,7 +326,8 @@ class TestExportRasterTransform(unittest.TestCase):
             out = os.path.join(tmp, "colour.png")
             chunk.export_raster(
                 path=out, raster_type="elevation", format="png",
-                transform="type=pseudocolour;expression=B1;palette=viridis;min=0;max=19")
+                transform="pseudocolour", transform_expression="B1",
+                transform_palette="viridis", transform_min=0.0, transform_max=19.0)
             self.assertTrue(os.path.exists(out))
             self.assertEqual(png_size(out), (5, 4))
 
@@ -337,7 +339,8 @@ class TestExportRasterTransform(unittest.TestCase):
             out = os.path.join(tmp, "transformed.tif")
             chunk.transform_raster(
                 raster_type="elevation", path=out,
-                transform="type=index;expression=B1;min=0;max=19")
+                transform="index", transform_expression="B1",
+                transform_min=0.0, transform_max=19.0)
             self.assertTrue(os.path.exists(out))
             with open(out, "rb") as handle:
                 header = handle.read(4)
@@ -351,7 +354,7 @@ class TestExportRasterTransform(unittest.TestCase):
             with self.assertRaises(alphashape.ValueError):
                 chunk.export_raster(
                     path=out, raster_type="elevation", format="png",
-                    transform="type=falsecolour")
+                    transform="falsecolour")
 
 
 if __name__ == "__main__":

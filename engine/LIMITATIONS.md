@@ -176,6 +176,15 @@ sections below give the engineering detail behind each item.
 - **Colour runs at 8 bits per channel end to end.** A 16-bit TIFF input is read and
   reduced to 8 bits, and GeoTIFF export writes 32-bit float elevations and 8-bit RGBA
   colour. There is no 16-bit colour pipeline and no 8-bit DEM export.
+- **Multiband orthomosaic is opt-in and integer-only.** `BuildOrthomosaic` with
+  `multiband` set keeps the 16-bit bands of a multiband TIFF source through the
+  build and `ExportRaster` (`bands=all`, `split_bands`), but only for 8- and
+  16-bit integer sources: a float-band source is refused for now. The band
+  planes are decoded at full resolution (the scaled decode and the disk spill
+  apply only to the 8-bit display image), so a large multiband flight holds one
+  full-resolution band set per camera in the band cache. Planar-separate
+  multiband TIFFs are rejected by the reader. Colour correction and the ghosting
+  filter apply only to the display mosaic, not to the bands.
 
 ## M6 — Dense stereo
 

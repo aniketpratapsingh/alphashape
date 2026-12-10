@@ -42,6 +42,52 @@ std::vector<std::string> split(const std::string& text, char separator) {
     return parts;
 }
 
+/// "1,2,3" -> {1, 2, 3}; empty text = an empty map (identity).
+std::vector<int> parse_band_map(const std::string& text) {
+    std::vector<int> bands;
+    if (text.find_first_not_of(" \t") == std::string::npos) {
+        return bands;
+    }
+    for (const std::string& part : split(text, ',')) {
+        if (part.empty()) {
+            continue;
+        }
+        const double value = parse_number(part, "transform_band_map");
+        if (value < 1.0 || value > 8.0 || value != std::floor(value)) {
+            throw ValueError("ExportRaster: transform_band_map entries must be integers in "
+                             "1..8");
+        }
+        bands.push_back(static_cast<int>(value));
+    }
+    return bands;
+}
+
+/// Applies a chunk's stored default transform (the text form
+/// Chunk.raster_transform writes) to the export options, when the caller left
+/// `transform` empty. With nothing stored the options are untouched, so the
+/// output stays byte-identical to the historical export.
+void apply_stored_transform(const Chunk& chunk, raster::RasterExportOptions& options) {
+    if (!options.transform.empty()) {
+        return;
+    }
+    const std::string* stored = chunk.meta().find(kMetaRasterTransform);
+    if (stored == nullptr || stored->empty()) {
+        return;
+    }
+    const RasterTransformOptions transform = parse_raster_transform_text(*stored);
+    options.transform = raster_transform_name(transform.type);
+    options.transform_expression = transform.expression;
+    options.transform_index = transform.index_name;
+    options.transform_band_map = transform.band_map;
+    options.transform_min = transform.min_value;
+    options.transform_max = transform.max_value;
+    options.transform_palette = transform.palette;
+    options.transform_reverse_palette = transform.reverse_palette;
+    options.transform_nir_band = transform.nir_band;
+    options.transform_red_band = transform.red_band;
+    options.transform_green_band = transform.green_band;
+}
+
 std::optional<std::array<double, 4>> parse_region(const std::string& text) {
     if (text.find_first_not_of(" \t") == std::string::npos) {
         return std::nullopt;
@@ -167,15 +213,47 @@ void ExportRasterTask::declare_params(Params& params) const {
                     "with nodata cells black."});
     params.declare({"white_background", ParamType::Bool, false,
                     "Image exports: paint transparent cells opaque white instead of black."});
+    ParamSpec bands{"bands", ParamType::String, std::string{"display"},
+                    "Orthomosaic with 16-bit spectral bands: \"display\" (the default, the "
+                    "current 8-bit RGBA output) or \"all\" (a multi-band 16-bit GeoTIFF). "
+                    "Ignored when the orthomosaic has no bands."};
+    bands.choices = {"display", "all"};
+    params.declare(bands);
+    params.declare({"split_bands", ParamType::Bool, false,
+                    "With bands=all, write one file per band (\"<stem>_b1.tif\"...) instead "
+                    "of a stacked multi-band file."});
+    ParamSpec transform{"transform", ParamType::String, std::string{},
+                        "Raster transform over the 16-bit bands: none, index, pseudocolour or "
+                        "falsecolour. Empty = none. Needs an orthomosaic with bands."};
+    transform.choices = {"", "none", "index", "pseudocolour", "falsecolour"};
+    params.declare(transform);
+    params.declare({"transform_expression", ParamType::String, std::string{},
+                    "Calculator expression for the index/pseudocolour transform (B1..B8)."});
+    params.declare({"transform_index", ParamType::String, std::string{},
+                    "Built-in index name (NDVI, GNDVI, NDRE, EVI, SAVI) when "
+                    "transform_expression is empty."});
+    params.declare({"transform_band_map", ParamType::String, std::string{},
+                    "Comma-separated 1-based band indices the expression's B1..Bn map to. "
+                    "Empty = identity."});
+    params.declare({"transform_min", ParamType::Float, 0.0,
+                    "Index value mapped to 0; 0 with transform_max 0 uses the valid range."});
+    params.declare({"transform_max", ParamType::Float, 0.0,
+                    "Index value mapped to 1; see transform_min."});
+    params.declare({"transform_palette", ParamType::String, std::string{"viridis"},
+                    "Palette for the pseudocolour transform."});
+    params.declare({"transform_reverse_palette", ParamType::Bool, false,
+                    "Reverse the pseudocolour palette."});
+    params.declare({"transform_nir_band", ParamType::Int, std::int64_t{1},
+                    "falsecolour: 1-based NIR band."});
+    params.declare({"transform_red_band", ParamType::Int, std::int64_t{2},
+                    "falsecolour: 1-based Red band."});
+    params.declare({"transform_green_band", ParamType::Int, std::int64_t{3},
+                    "falsecolour: 1-based Green band."});
     params.declare({"nodata", ParamType::Float, -32767.0,
                     "Sentinel written for unmeasured elevation cells (GDAL_NODATA)."});
     params.declare({"palette", ParamType::String, std::string{},
                     "Colour palette for an elevation image export: terrain, grey, viridis, "
                     "spectral or elevation. Empty = none."});
-    params.declare({"transform", ParamType::String, std::string{},
-                    "Raster transform applied before writing: none, index, pseudocolour or "
-                    "falsecolour, in the text form Chunk.raster_transform stores. Empty uses "
-                    "the chunk's stored transform, or none when the chunk has none."});
     ParamSpec block_width{"block_width", ParamType::Int, std::int64_t{0},
                           "Split the export into blocks this many cells wide. 0 = no split."};
     block_width.minimum = std::int64_t{0};
@@ -274,9 +352,21 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
     options.kml = params.get_bool("kml");
     options.alpha = params.get_bool("alpha");
     options.white_background = params.get_bool("white_background");
+    options.bands = params.get_string("bands");
+    options.split_bands = params.get_bool("split_bands");
+    options.transform = params.get_string("transform");
+    options.transform_expression = params.get_string("transform_expression");
+    options.transform_index = params.get_string("transform_index");
+    options.transform_band_map = parse_band_map(params.get_string("transform_band_map"));
+    options.transform_min = params.get_float("transform_min");
+    options.transform_max = params.get_float("transform_max");
+    options.transform_palette = params.get_string("transform_palette");
+    options.transform_reverse_palette = params.get_bool("transform_reverse_palette");
+    options.transform_nir_band = static_cast<int>(params.get_int("transform_nir_band"));
+    options.transform_red_band = static_cast<int>(params.get_int("transform_red_band"));
+    options.transform_green_band = static_cast<int>(params.get_int("transform_green_band"));
     options.nodata = static_cast<float>(params.get_float("nodata"));
     options.palette = params.get_string("palette");
-    options.transform = params.get_string("transform");
     options.block_width = static_cast<int>(params.get_int("block_width"));
     options.block_height = static_cast<int>(params.get_int("block_height"));
     options.global_profile = params.get_string("global_profile");
@@ -321,14 +411,7 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
         options.source_nodata = asset->data->nodata;
         // An empty `transform` falls back to the chunk's stored default, so a
         // caller that set Chunk.raster_transform once gets it on every export.
-        // With nothing stored the transform is `none` and the output is
-        // byte-identical to the historical export.
-        if (options.transform.empty()) {
-            const std::string* stored = chunk->meta().find(kMetaRasterTransform);
-            if (stored != nullptr) {
-                options.transform = *stored;
-            }
-        }
+        apply_stored_transform(*chunk, options);
         raster::export_elevation(asset->data->raster, asset->data->crs, options);
     } else {
         const std::int32_t wanted = asset_id < 0 ? chunk->active_orthomosaic_id()
@@ -341,13 +424,8 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
         if (asset == nullptr || !asset->data || asset->data->empty()) {
             throw Error("No orthomosaic");
         }
-        if (options.transform.empty()) {
-            const std::string* stored = chunk->meta().find(kMetaRasterTransform);
-            if (stored != nullptr) {
-                options.transform = *stored;
-            }
-        }
-        raster::export_orthomosaic(asset->data->raster, asset->data->crs, options);
+        apply_stored_transform(*chunk, options);
+        raster::export_orthomosaic_asset(*asset->data, asset->data->crs, options);
     }
     progress.update("write", 1.0);
 

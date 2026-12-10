@@ -251,6 +251,38 @@ void sample_rgb(const Image& image, double u, double v, double scale, std::uint8
     }
 }
 
+/// Bilinear read of one band plane at full-resolution sensor coords (u, v),
+/// with the same clamp rule sample_rgb uses. `scale` is the decode denominator
+/// (the band planes are decoded at the same scale as the display image), and
+/// `origin_x`/`origin_y` are the crop origin in decoded pixels. The result is
+/// the source DN widened to 16 bits: an 8-bit source is scaled 1:1 (DN 0..255
+/// stays 0..255), a 16-bit source is kept exact.
+std::uint16_t sample_band(const GeoRaster<float>& plane, double u, double v, double scale,
+                          int origin_x, int origin_y) {
+    const int w = plane.grid.width;
+    const int h = plane.grid.height;
+    if (w <= 0 || h <= 0) {
+        return 0;
+    }
+    const double xc = u / scale - 0.5 - static_cast<double>(origin_x);
+    const double yc = v / scale - 0.5 - static_cast<double>(origin_y);
+    const int x0 = static_cast<int>(std::floor(xc));
+    const int y0 = static_cast<int>(std::floor(yc));
+    const double fx = xc - static_cast<double>(x0);
+    const double fy = yc - static_cast<double>(y0);
+    double acc = 0.0;
+    for (int dy = 0; dy <= 1; ++dy) {
+        for (int dx = 0; dx <= 1; ++dx) {
+            const int sx = std::clamp(x0 + dx, 0, w - 1);
+            const int sy = std::clamp(y0 + dy, 0, h - 1);
+            const double wgt = (dx == 0 ? 1.0 - fx : fx) * (dy == 0 ? 1.0 - fy : fy);
+            acc += wgt * static_cast<double>(plane.at(sx, sy));
+        }
+    }
+    const double clamped = std::clamp(acc, 0.0, 65535.0);
+    return static_cast<std::uint16_t>(std::lround(clamped));
+}
+
 /// Fill `params` from a Calibration in the kCalibrationParamCount order.
 void calibration_params(const Calibration& calibration, double params[kCalibrationParamCount]) {
     params[0] = calibration.f;
@@ -979,6 +1011,13 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
     tile.rgb.assign(cells * 3, 0);
     tile.valid.assign(cells, 0);
     tile.score.assign(cells, 0.0F);
+    // Opt-in multiband: one plane per band, same cell order as the display
+    // tile. Empty (and never allocated) for the historical single-image path.
+    const int band_count = camera.bands != nullptr ? camera.bands->bands : 0;
+    if (band_count > 0) {
+        tile.bands.assign(static_cast<std::size_t>(band_count),
+                          std::vector<std::uint16_t>(cells, 0));
+    }
 
     double params[kCalibrationParamCount];
     calibration_params(camera.calibration, params);
@@ -1176,6 +1215,18 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             tile.rgb[cell * 3 + 2] = rgb[2];
             tile.valid[cell] = 1;
             tile.score[cell] = static_cast<float>(score);
+            // Opt-in multiband: sample every band at the SAME (u, v) the
+            // display colour was read at, so the band planes share this cell's
+            // geometry and validity exactly. The band planes are the
+            // FULL-resolution source (a multiband TIFF is never decoded scaled
+            // or cropped), so they are read at scale 1 with no crop origin; the
+            // (u, v) are already in full-resolution sensor coordinates.
+            if (band_count > 0) {
+                for (int b = 0; b < band_count; ++b) {
+                    tile.bands[static_cast<std::size_t>(b)][cell] = sample_band(
+                        camera.bands->planes[static_cast<std::size_t>(b)], u, v, 1.0, 0, 0);
+                }
+            }
         }
     }
     // One atomic per tile, not per cell: the counter is test-only, but the

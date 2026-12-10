@@ -310,6 +310,15 @@ struct Orthomosaic {
     /// grid costs a fraction of the 4 B/cell a dense vector would.
     RunLengthLabels labels;
     std::string surface;              ///< "elevation" | "model"
+    /// Optional 16-bit spectral bands, one single-channel plane per band on the
+    /// same grid as `raster`. Empty for an ordinary RGB/grey orthomosaic, which
+    /// is the default and keeps every existing product byte-identical. Filled
+    /// only by a BuildOrthomosaic run with `multiband` set on multiband TIFF
+    /// cameras; persisted only when non-empty.
+    std::vector<GeoRaster<std::uint16_t>> bands;
+
+    /// Number of stored spectral bands (0 for an ordinary orthomosaic).
+    int band_count() const { return static_cast<int>(bands.size()); }
 
     /// EPSG code of `crs` (0 for the local frame or a custom CRS).
     int epsg() const { return crs.epsg; }

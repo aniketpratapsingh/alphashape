@@ -44,6 +44,26 @@ std::vector<std::string> split(const std::string& text, char separator) {
     return parts;
 }
 
+/// "1,2,3" -> {1, 2, 3}; empty text = an empty map (identity).
+std::vector<int> parse_band_map(const std::string& text) {
+    std::vector<int> bands;
+    if (text.find_first_not_of(" \t") == std::string::npos) {
+        return bands;
+    }
+    for (const std::string& part : split(text, ',')) {
+        if (part.empty()) {
+            continue;
+        }
+        const double value = parse_number(part, "transform_band_map");
+        if (value < 1.0 || value > 8.0 || value != std::floor(value)) {
+            throw ValueError("TransformRaster: transform_band_map entries must be integers in "
+                             "1..8");
+        }
+        bands.push_back(static_cast<int>(value));
+    }
+    return bands;
+}
+
 /// "min_x,min_y,max_x,max_y" -> the window; empty text = no window.
 std::optional<std::array<double, 4>> parse_region(const std::string& text) {
     if (text.find_first_not_of(" \t") == std::string::npos) {
@@ -179,12 +199,36 @@ void TransformRasterTask::declare_params(Params& params) const {
                     "Label of the new asset. Empty derives it from the source."});
     params.declare({"path", ParamType::String, std::string{},
                     "Also write the result to this GeoTIFF path. Empty writes none."});
-    params.declare({"transform", ParamType::String, std::string{},
-                    "Raster transform applied to the result before it is stored: none, index, "
-                    "pseudocolour or falsecolour, in the text form Chunk.raster_transform "
-                    "stores. Empty uses the chunk's stored transform, or none when the chunk "
-                    "has none. An index/pseudocolour transform turns an elevation result into "
-                    "an 8-bit image written to `path`; the stored asset keeps the float grid."});
+    ParamSpec transform{"transform", ParamType::String, std::string{},
+                        "Raster transform applied to the result before it is stored: none, "
+                        "index, pseudocolour or falsecolour. Empty uses the chunk's stored "
+                        "transform, or none when the chunk has none. An index/pseudocolour "
+                        "transform turns an elevation result into an 8-bit image written to "
+                        "`path`; the stored asset keeps the float grid."};
+    transform.choices = {"", "none", "index", "pseudocolour", "falsecolour"};
+    params.declare(transform);
+    params.declare({"transform_expression", ParamType::String, std::string{},
+                    "Calculator expression for the index/pseudocolour transform (B1..B8)."});
+    params.declare({"transform_index", ParamType::String, std::string{},
+                    "Built-in index name (NDVI, GNDVI, NDRE, EVI, SAVI) when "
+                    "transform_expression is empty."});
+    params.declare({"transform_band_map", ParamType::String, std::string{},
+                    "Comma-separated 1-based band indices the expression's B1..Bn map to. "
+                    "Empty = identity."});
+    params.declare({"transform_min", ParamType::Float, 0.0,
+                    "Index value mapped to 0; 0 with transform_max 0 uses the valid range."});
+    params.declare({"transform_max", ParamType::Float, 0.0,
+                    "Index value mapped to 1; see transform_min."});
+    params.declare({"transform_palette", ParamType::String, std::string{"viridis"},
+                    "Palette for the pseudocolour transform."});
+    params.declare({"transform_reverse_palette", ParamType::Bool, false,
+                    "Reverse the pseudocolour palette."});
+    params.declare({"transform_nir_band", ParamType::Int, std::int64_t{1},
+                    "falsecolour: 1-based NIR band."});
+    params.declare({"transform_red_band", ParamType::Int, std::int64_t{2},
+                    "falsecolour: 1-based Red band."});
+    params.declare({"transform_green_band", ParamType::Int, std::int64_t{3},
+                    "falsecolour: 1-based Green band."});
 }
 
 std::vector<Stage> TransformRasterTask::stages() const {
@@ -222,11 +266,27 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
     const std::string boundary_text = params.get_string("boundary");
     const std::string path = params.get_string("path");
     const std::string label_param = params.get_string("label");
-    std::string transform_text = params.get_string("transform");
-    if (transform_text.empty()) {
+    // The transform: the task's own fields, or the chunk's stored default when
+    // the caller left `transform` empty. With nothing stored it is `none`, so
+    // the written file is the historical float GeoTIFF.
+    RasterTransformOptions transform;
+    const std::string transform_type = params.get_string("transform");
+    if (!transform_type.empty()) {
+        transform.type = parse_raster_transform(transform_type);
+        transform.expression = params.get_string("transform_expression");
+        transform.index_name = params.get_string("transform_index");
+        transform.band_map = parse_band_map(params.get_string("transform_band_map"));
+        transform.min_value = params.get_float("transform_min");
+        transform.max_value = params.get_float("transform_max");
+        transform.palette = params.get_string("transform_palette");
+        transform.reverse_palette = params.get_bool("transform_reverse_palette");
+        transform.nir_band = static_cast<int>(params.get_int("transform_nir_band"));
+        transform.red_band = static_cast<int>(params.get_int("transform_red_band"));
+        transform.green_band = static_cast<int>(params.get_int("transform_green_band"));
+    } else {
         const std::string* stored = chunk->meta().find(kMetaRasterTransform);
-        if (stored != nullptr) {
-            transform_text = *stored;
+        if (stored != nullptr && !stored->empty()) {
+            transform = parse_raster_transform_text(*stored);
         }
     }
     progress.update("validate", 1.0);
@@ -302,8 +362,6 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
             options.nodata = static_cast<double>(request.nodata_out);
             // An index/pseudocolour transform writes an 8-bit image instead of
             // the float grid. `none` (or nothing stored) keeps the float file.
-            const RasterTransformOptions transform =
-                parse_raster_transform_text(transform_text);
             if (transform.type != RasterTransformType::None) {
                 if (transform.type == RasterTransformType::FalseColour) {
                     throw ValueError("TransformRaster: falsecolour needs a multiband source; "

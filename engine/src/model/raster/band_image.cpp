@@ -292,6 +292,21 @@ float load_sample(const std::uint8_t* p, const Layout& layout) {
 
 }  // namespace
 
+BandImageInfo read_band_image_info(const std::string& path) {
+    TiffOpener opener;
+    TiffCloser close;
+    close.tif = opener.open(path);
+    TIFF* tif = close.tif;
+    const Layout layout = read_layout(tif, path);
+    BandImageInfo info;
+    info.bands = layout.bands;
+    info.bits = layout.bits;
+    info.width = layout.width;
+    info.height = layout.height;
+    info.is_float = layout.is_float;
+    return info;
+}
+
 BandImage read_band_image(const std::string& path) {
     TiffOpener opener;
     TiffCloser close;
