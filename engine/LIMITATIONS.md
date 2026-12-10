@@ -1856,3 +1856,27 @@ close-out (WP-12.12). The engine guide is
 - **RemoveLighting limits.** The shading model is nine spherical-harmonic terms of the world normal, so it cannot explain cast shadows; those are found as candidate regions darker than the lit level, kept only if their boundary does not follow a normal edge and every channel darkens by a similar factor, then matted with a Poisson solve. A dark patch of neutral colour on a smooth surface is indistinguishable from a shadow and is lifted too (lower `strength` to keep part of it). Specular highlights are not modelled. The task derives world normals from the mesh and does not read a stored normal map (stored maps are tangent-space).
 - **`texture_pages` and `texture_maps` copy the pixels.** Each access builds Python `bytes` for every page, like `model_texture` always has, so reading a large atlas repeatedly costs memory and time; keep the list in a variable.
 - **`uv_stats(texture_size)` is computed on demand** from the active model's UVs (it rasterises every face), not cached.
+
+## Python raster tools
+
+- **`Orthomosaic.coverage_area` counts cells, not a vector outline.** It is the
+  number of cells with alpha > 0 times the cell area, so a partly covered edge
+  cell counts whole. It is never larger than the grid's bounding box.
+- **`Orthomosaic.camera(x, y)` reads the seam label of the cell under the
+  point.** A point on a nodata cell, or off the grid, returns None; a point
+  whose label names a camera the chunk no longer has also returns None.
+- **`Orthomosaic.render_preview` box-averages in integer steps.** The scale
+  factor is `ceil(long_side / max_side)`, so the preview can be smaller than
+  `max_side`; RGB is alpha-weighted and alpha is the plain average. It returns
+  raw bytes, not an image object, and does not depend on NumPy.
+- **`Elevation.palette` is always empty.** The elevation asset does not store a
+  palette (the render and export calls take one per call), so the property
+  reports `""`; `Elevation.palettes` lists the built-in names.
+- **`Elevation.edited` is the per-cell edit mask, not the patches.** The asset
+  keeps a 1-byte flag per cell written by a DEM edit, not the individual patch
+  polygons, so the view exposes the mask (`edited`, `edited_cells`) and not a
+  list of patches.
+- **`Chunk.addShape` / `setShapeVertices` are the only shape edits.** There is
+  no shape removal, attribute edit or group edit on the Python surface yet; the
+  seam-constraint workflow (add a polyline, nudge its vertices, update the
+  orthomosaic) is what these cover.
