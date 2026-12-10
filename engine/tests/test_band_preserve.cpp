@@ -139,8 +139,10 @@ GeoRaster<float> flat_dem(double x0, double y1, int w, int h, double cell) {
     return dem;
 }
 
-/// A small nadir block: a 2x2 grid of cameras at 50 m over a flat ground, each
-/// with a multiband TIFF. The chunk is unreferenced (local frame).
+/// A small nadir scene: ONE camera at 50 m over a flat ground, with a multiband
+/// TIFF. A single camera means every covered cell is single-camera, so the
+/// band DN is the source DN exactly (the mosaic blend has nothing to mix). The
+/// chunk is unreferenced (local frame).
 struct BandScene {
     Document document;
     Chunk* chunk = nullptr;
@@ -161,34 +163,27 @@ struct BandScene {
         sensor.calibration = Calibration::initial(CameraType::Frame, kWidth, kHeight, kFocal);
         chunk->sensors().push_back(sensor);
 
-        // A 2x2 grid of nadir cameras at 50 m, 20 m apart, over a 40x40 m area.
-        const double centres[2] = {-10.0, 10.0};
-        int index = 0;
-        for (const double cx : centres) {
-            for (const double cy : centres) {
-                Camera camera;
-                camera.id = chunk->allocate_id();
-                camera.sensor_id = 0;
-                camera.label = "cam" + std::to_string(index);
-                camera.enabled = true;
-                Eigen::Matrix3d R;
-                Eigen::Vector3d t;
-                look_at(Eigen::Vector3d(cx, cy, 50.0), Eigen::Vector3d(cx, cy, 0.0),
-                        Eigen::Vector3d(0.0, 1.0, 0.0), R, t);
-                camera.pose.block<3, 3>(0, 0) = R;
-                camera.pose.block<3, 1>(0, 3) = t;
-                chunk->cameras().push_back(camera);
+        // One nadir camera at 50 m over the origin. Its 50 m footprint covers
+        // the whole 40x40 m ground area.
+        Camera camera;
+        camera.id = chunk->allocate_id();
+        camera.sensor_id = 0;
+        camera.label = "cam0";
+        camera.enabled = true;
+        Eigen::Matrix3d R;
+        Eigen::Vector3d t;
+        look_at(Eigen::Vector3d(0.0, 0.0, 50.0), Eigen::Vector3d(0.0, 0.0, 0.0),
+                Eigen::Vector3d(0.0, 1.0, 0.0), R, t);
+        camera.pose.block<3, 3>(0, 0) = R;
+        camera.pose.block<3, 1>(0, 3) = t;
+        chunk->cameras().push_back(camera);
 
-                const std::string path =
-                    (dir / ("cam" + std::to_string(index) + ".tif")).string();
-                write_multiband_tiff(path, R, t);
-                auto frame = std::make_shared<Frame>(path, kWidth, kHeight);
-                frame->set_id(chunk->allocate_id());
-                frame->set_camera_id(camera.id);
-                chunk->frames().push_back(frame);
-                ++index;
-            }
-        }
+        const std::string path = (dir / "cam0.tif").string();
+        write_multiband_tiff(path, R, t);
+        auto frame = std::make_shared<Frame>(path, kWidth, kHeight);
+        frame->set_id(chunk->allocate_id());
+        frame->set_camera_id(camera.id);
+        chunk->frames().push_back(frame);
 
         chunk->elevation().raster = flat_dem(-20.0, 20.0, 40, 40, 1.0);
         chunk->elevation().nodata = -32767.0F;
@@ -221,6 +216,8 @@ std::vector<std::pair<std::string, ParamValue>> ortho_extra(bool multiband) {
         {"color_correction", ParamValue{std::string("none")}},
         {"fill_holes", ParamValue{false}},
         {"refine_seamlines", ParamValue{false}},
+        // Pin the cell to the DEM's own 1 m so the grid is deterministic.
+        {"resolution", ParamValue{1.0}},
         {"multiband", ParamValue{multiband}},
     };
 }
