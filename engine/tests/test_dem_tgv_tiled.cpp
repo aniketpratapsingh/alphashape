@@ -270,7 +270,16 @@ TEST(DemTgvTiled, MemoryBounded) {
     EXPECT_TRUE(std::isfinite(u[n / 2 + 1000]));
     const double peak = peak_rss_megabytes();
     ASSERT_GT(peak, 0.0);
+    std::cout << "[ measured ] tiled TGV 4096x4096, 512/64: peak RSS " << peak << " MB\n";
+#if defined(ALPHASHAPE_SANITIZED_BUILD)
+    // ASan's redzones and quarantine inflate process RSS by several times, so an
+    // absolute bound here would measure the instrumentation, not the solver.
+    // The functional assertions above still run; the memory bound is checked in
+    // the ordinary build.
+    (void)peak;
+#else
     EXPECT_LT(peak, 512.0) << "peak resident set " << peak << " MB";
+#endif
 #endif
 }
 
