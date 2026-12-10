@@ -227,6 +227,12 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
     start_page_ = !app_.project_requested();
     update_central_page();
 
+    // The basemap starts from the persisted setting. Enabling it here (rather than only on the
+    // menu toggle) means a user who left it on gets it back on the next launch.
+    if (ortho_view_ != nullptr) {
+        ortho_view_->set_basemap_enabled(app_.preferences().basemap_enabled);
+    }
+
     resize(1280, 800);
     apply_default_layout();
     restoreGeometry(app_.settings().value(kGeometryKey).toByteArray());
@@ -543,6 +549,21 @@ void MainWindow::create_actions() {
     // The ortho view is a central tab; this entry opens it and reloads it from the chunk.
     connect(make_action(QStringLiteral("action.view.ortho_view"), tr("&Orthomosaic View")),
             &QAction::triggered, this, [this]() { open_ortho_view(); });
+    // The basemap is opt-in: the action is checkable, starts from the persisted setting, and
+    // stores the new value when toggled. Nothing is fetched until it is checked.
+    basemap_action_ = make_action(QStringLiteral("action.view.basemap"), tr("&Basemap"));
+    basemap_action_->setCheckable(true);
+    basemap_action_->setChecked(app_.preferences().basemap_enabled);
+    basemap_action_->setToolTip(
+        tr("Draw a map under the georeferenced 2-D views (fetches tiles from OpenStreetMap)"));
+    connect(basemap_action_, &QAction::toggled, this, [this](bool enabled) {
+        if (ortho_view_ != nullptr) {
+            ortho_view_->set_basemap_enabled(enabled);
+        }
+        Preferences prefs = app_.preferences();
+        prefs.basemap_enabled = enabled;
+        app_.apply_preferences(prefs);
+    });
 
     // Viewport: frame the scene, switch projection, show or hide the grid and axes. The viewport
     // itself handles F (fit) and 5 (projection) while it has focus; these menu entries carry no
@@ -756,6 +777,7 @@ void MainWindow::create_menus() {
     view->addAction(act("action.view.uv_overlay"));
     view->addSeparator();
     view->addAction(act("action.view.ortho_view"));
+    view->addAction(act("action.view.basemap"));
     view->addSeparator();
     view->addAction(act("action.view.reset_layout"));
 

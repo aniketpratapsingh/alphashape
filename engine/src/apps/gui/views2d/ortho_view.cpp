@@ -21,6 +21,7 @@
 #include <QPainter>
 #include <QScrollBar>
 #include <QShowEvent>
+#include <QStandardPaths>
 #include <QTransform>
 #include <QWheelEvent>
 
@@ -257,6 +258,13 @@ OrthoView::OrthoView(GuiApp& app, QWidget* parent) : QGraphicsView(parent), app_
         Q_EMIT tile_ready();
     });
 
+    // The basemap is off by default and holds no source until it is enabled, so a disabled view
+    // opens no socket.
+    basemap_ = new BasemapLayer(this);
+    connect(basemap_, &BasemapLayer::tile_ready, this, [this]() { viewport()->update(); });
+    connect(basemap_, &BasemapLayer::availability_changed, this,
+            [this](bool) { viewport()->update(); });
+
     error_handler_ = [this](const QString& title, const QString& message) {
         report(title, message);
     };
@@ -424,6 +432,8 @@ void OrthoView::reload_from_document() {
     });
     grid_ = loaded.spec.grid;
     overview_ = loaded.overview;
+    // The grid changed, so the basemap projection (if enabled) is rebuilt from the new grid.
+    rebuild_basemap_projection();
     dem_grid_ = loaded.dem_grid;
     dem_image_ = loaded.dem_ramp;
     dem_hillshade_ = loaded.dem_hillshade;
@@ -658,6 +668,56 @@ void OrthoView::request_visible_tiles() {
     }
 }
 
+void OrthoView::rebuild_basemap_projection() {
+    if (basemap_ == nullptr || !basemap_->enabled()) {
+        basemap_projection_ = BasemapProjection();
+        return;
+    }
+    // The chunk CRS is read under the document lock; a local frame leaves the projection invalid
+    // and the view draws no basemap.
+    const CRS crs = app_.read_document([](const Document& document) {
+        const Chunk* chunk = document.active_chunk();
+        return chunk == nullptr ? CRS{} : chunk->crs;
+    });
+    basemap_crs_ = crs;
+    // Pick a zoom whose tiles are roughly one screen pixel per cell at the current zoom, clamped
+    // to the provider's range.
+    const int zoom = std::clamp(static_cast<int>(std::lround(std::log2(std::max(zoom_, 1e-6)))) +
+                                    16,
+                                basemap_->provider().min_zoom, basemap_->provider().max_zoom);
+    basemap_projection_ = BasemapProjection::make(grid_, crs, zoom);
+}
+
+void OrthoView::set_basemap_enabled(bool enabled) {
+    if (basemap_ == nullptr) {
+        return;
+    }
+    if (enabled && basemap_->source() == nullptr) {
+        // The first enable installs the network source, so a disabled view never opened a socket.
+        QString cache_dir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        if (!cache_dir.isEmpty()) {
+            cache_dir += QStringLiteral("/basemap");
+        }
+        basemap_->set_source(std::make_unique<BasemapNetworkSource>(cache_dir));
+    }
+    basemap_->set_enabled(enabled);
+    rebuild_basemap_projection();
+    viewport()->update();
+}
+
+bool OrthoView::basemap_enabled() const { return basemap_ != nullptr && basemap_->enabled(); }
+
+bool OrthoView::basemap_unavailable() const {
+    return basemap_ != nullptr && basemap_->enabled() && basemap_->unavailable();
+}
+
+QString OrthoView::basemap_chip_text() const {
+    if (!basemap_unavailable()) {
+        return QString();
+    }
+    return tr("Basemap unavailable");
+}
+
 QRectF OrthoView::raster_rect() const {
     if (grid_.width <= 0 || grid_.height <= 0) {
         return QRectF(0, 0, 1, 1);
@@ -672,7 +732,26 @@ void OrthoView::drawBackground(QPainter* painter, const QRectF& rect) {
     if (grid_.width <= 0 || grid_.height <= 0) {
         return;
     }
-    // The DEM is drawn first, so the ortho's transparent (nodata) cells show the height under
+    // The basemap is the bottom layer: it shows through wherever the ortho is transparent.
+    if (basemap_ != nullptr && basemap_->enabled()) {
+        basemap_->draw(painter, basemap_projection_, rect);
+        // The attribution and the "unavailable" chip sit in the viewport's top-left corner, in
+        // viewport coordinates, so they stay put while the map pans.
+        painter->save();
+        painter->resetTransform();
+        painter->setPen(QColor(230, 230, 230));
+        const QString attribution = basemap_->provider().attribution;
+        if (!attribution.isEmpty()) {
+            painter->drawText(QPointF(8.0, 18.0), attribution);
+        }
+        const QString chip = basemap_chip_text();
+        if (!chip.isEmpty()) {
+            painter->setPen(QColor(255, 180, 120));
+            painter->drawText(QPointF(8.0, 36.0), chip);
+        }
+        painter->restore();
+    }
+    // The DEM is drawn next, so the ortho's transparent (nodata) cells show the height under
     // them.
     const QImage& dem = hillshade_ ? dem_hillshade_ : dem_image_;
     if (!dem.isNull()) {

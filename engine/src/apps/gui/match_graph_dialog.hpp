@@ -13,6 +13,7 @@
 #include <QDialog>
 #include <QString>
 
+#include "apps/gui/match_graph_layout.hpp"
 #include "common/algorithm/match/match_graph.hpp"
 
 class QLabel;
@@ -42,11 +43,23 @@ public:
     /// The label a camera is shown under.
     QString camera_text(std::int32_t camera_id) const;
 
+    /// The force-directed layout the graph is drawn with.
+    const MatchGraphLayout& layout() const { return layout_; }
+    /// The camera under a point in the layout widget, or -1. `point` is in the widget's
+    /// coordinates; the layout fills the widget's square.
+    std::int32_t camera_at(const QPointF& point) const;
+    /// The camera the user last clicked in the layout, or -1.
+    std::int32_t selected_camera() const;
+    /// The layout widget (a test hook: it draws the graph and handles the click-through).
+    QWidget* layout_widget() const { return layout_widget_; }
+
 private:
     std::map<std::int32_t, QString> labels_;
+    MatchGraphLayout layout_;
     QLabel* summary_label_ = nullptr;
     QTableWidget* edge_table_ = nullptr;
     QListWidget* component_list_ = nullptr;
+    QWidget* layout_widget_ = nullptr;
 };
 
 }  // namespace alphashape::gui

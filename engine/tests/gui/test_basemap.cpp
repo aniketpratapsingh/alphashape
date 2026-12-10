@@ -13,17 +13,21 @@
 
 #include <gtest/gtest.h>
 
+#include <QAction>
 #include <QImage>
 #include <QPointF>
 #include <QRectF>
 #include <QSize>
 
 #include "apps/gui/viewport/basemap.hpp"
+#include "apps/gui/views2d/ortho_view.hpp"
 #include "common/core/types.hpp"
+#include "harness.hpp"
 #include "model/raster/geo_raster.hpp"
 
 using namespace alphashape;
 using namespace alphashape::gui;
+using alphashape::gui::testing::GuiTest;
 
 namespace {
 
@@ -145,6 +149,24 @@ TEST(Basemap, ProvidersParseAndBundledIsOsm) {
     QString error;
     EXPECT_TRUE(BasemapProviders::parse(QByteArray("{ not json"), &error).empty());
     EXPECT_FALSE(error.isEmpty());
+}
+
+TEST_F(GuiTest, BasemapOffByDefaultAndPersists) {
+    // The View > Basemap action exists, starts unchecked (the default), and stores its state.
+    QAction* basemap_action = this->action(QStringLiteral("action.view.basemap"));
+    ASSERT_NE(basemap_action, nullptr);
+    EXPECT_TRUE(basemap_action->isCheckable());
+    EXPECT_FALSE(basemap_action->isChecked());
+    EXPECT_FALSE(app().preferences().basemap_enabled);
+
+    // Toggling it on stores the setting; a rebuilt window reads it back.
+    basemap_action->setChecked(true);
+    EXPECT_TRUE(app().preferences().basemap_enabled);
+    rebuild();
+    QAction* again = this->action(QStringLiteral("action.view.basemap"));
+    ASSERT_NE(again, nullptr);
+    EXPECT_TRUE(again->isChecked());
+    EXPECT_TRUE(app().preferences().basemap_enabled);
 }
 
 TEST(Basemap, LocalFrameHasNoProjection) {

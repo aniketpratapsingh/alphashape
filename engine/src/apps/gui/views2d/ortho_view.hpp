@@ -46,6 +46,7 @@
 #include <QSize>
 #include <QString>
 
+#include "apps/gui/viewport/basemap.hpp"
 #include "apps/gui/views2d/tile_cache.hpp"
 #include "common/core/chunk.hpp"
 #include "model/raster/geo_raster.hpp"
@@ -163,6 +164,20 @@ public:
     /// The scene the seam editor and the DEM tools draw into (above the tiles).
     QGraphicsScene* scene() const { return scene_; }
 
+    /// The basemap layer drawn under the ortho. Off by default; the view only fetches tiles when
+    /// the layer is enabled and the chunk is georeferenced.
+    BasemapLayer* basemap() const { return basemap_; }
+    /// Turn the basemap on or off. Enabling it builds the projection from the chunk CRS and the
+    /// ortho grid; a local frame leaves it unavailable.
+    void set_basemap_enabled(bool enabled);
+    bool basemap_enabled() const;
+    /// The projection the basemap draws through (invalid when the chunk is not georeferenced).
+    const BasemapProjection& basemap_projection() const { return basemap_projection_; }
+    /// True when the basemap is enabled but its last fetch failed: the view shows the chip.
+    bool basemap_unavailable() const;
+    /// The "unavailable" chip text, empty when the basemap is fine.
+    QString basemap_chip_text() const;
+
 Q_SIGNALS:
     /// The zoom or the visible cell rectangle changed (the seam editor redraws its overlay).
     void view_changed();
@@ -207,6 +222,8 @@ private:
     void request_visible_tiles();
     /// The scene rectangle of the whole raster.
     QRectF raster_rect() const;
+    /// Rebuild the basemap projection from the current grid and the active chunk's CRS.
+    void rebuild_basemap_projection();
     void report(const QString& title, const QString& message);
     void emit_readout(const QPoint& view_pos);
 
@@ -229,6 +246,12 @@ private:
     int shown_level_ = 0;
     double zoom_ = 1.0;
     ErrorHandler error_handler_;
+
+    /// The basemap layer and the projection it draws through.
+    BasemapLayer* basemap_ = nullptr;
+    BasemapProjection basemap_projection_;
+    /// The chunk CRS the projection was built from (rebuilt when the chunk changes).
+    CRS basemap_crs_;
 
     /// Pan state.
     bool panning_ = false;

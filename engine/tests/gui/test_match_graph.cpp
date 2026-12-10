@@ -11,7 +11,9 @@
 #include <gtest/gtest.h>
 
 #include <QPointF>
+#include <QWidget>
 
+#include "apps/gui/match_graph_dialog.hpp"
 #include "apps/gui/match_graph_layout.hpp"
 #include "common/algorithm/match/match_graph.hpp"
 #include "common/core/types.hpp"
@@ -91,6 +93,25 @@ TEST(MatchGraph, EdgeWeightsMatchPairCounts) {
     EXPECT_EQ(weights[{0, 1}], 5U);
     EXPECT_EQ(weights[{1, 2}], 3U);
     EXPECT_EQ(weights[{2, 3}], 9U);
+}
+
+TEST(MatchGraph, DialogDrawsLayoutAndSelectsOnClick) {
+    // The dialog hosts the layout: a click near a node selects that camera (click-through).
+    const std::vector<PairMatches> pairs = {pair(0, 1, 5), pair(1, 2, 3)};
+    const match::MatchGraph graph = match::MatchGraph::build(pairs, {0, 1, 2});
+    MatchGraphDialog dialog(graph, {});
+    ASSERT_NE(dialog.layout_widget(), nullptr);
+    ASSERT_EQ(dialog.layout().nodes().size(), 3U);
+
+    // The layout fills the widget's square; a node's position maps to a pixel. Click the first
+    // node's pixel and expect it selected.
+    QWidget* canvas = dialog.layout_widget();
+    canvas->resize(300, 300);
+    const MatchGraphNode& node = dialog.layout().nodes().front();
+    const QPointF pixel(node.position.x() * 300.0, node.position.y() * 300.0);
+    EXPECT_EQ(dialog.camera_at(pixel), node.camera_id);
+    // A point far from every node selects nothing.
+    EXPECT_EQ(dialog.camera_at(QPointF(-100.0, -100.0)), -1);
 }
 
 TEST(MatchGraph, ThousandCamerasLayOutQuickly) {

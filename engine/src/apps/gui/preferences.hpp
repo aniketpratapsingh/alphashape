@@ -63,6 +63,11 @@ struct Preferences {
     /// Extra folders (separated by the platform path separator) put on sys.path for the console.
     QString python_path;
 
+    // --- 2-D views ---
+    /// Draw the basemap under the georeferenced 2-D views. Off by default: nothing is fetched
+    /// until the user turns it on.
+    bool basemap_enabled = false;
+
     /// Read every field, falling back to its default (and clamping) when the stored value is
     /// absent or unreadable.
     static Preferences load(const QSettings& settings);
@@ -92,6 +97,7 @@ constexpr const char* kLogLevel = "prefs/log_level";
 constexpr const char* kCacheDir = "prefs/cache_dir";
 constexpr const char* kVulkanValidation = "prefs/vulkan_validation";
 constexpr const char* kPythonPath = "prefs/python_path";
+constexpr const char* kBasemapEnabled = "prefs/basemap_enabled";
 }  // namespace pref_keys
 
 }  // namespace alphashape::gui
