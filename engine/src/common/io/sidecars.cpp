@@ -1027,6 +1027,72 @@ Orthomosaic decode_orthomosaic_file(const std::string& path) {
     return ortho;
 }
 
+void write_ortho_bands_geotiff(const Orthomosaic& ortho, const std::string& path) {
+    if (ortho.bands.empty()) {
+        return;
+    }
+    // One interleaved 16-bit raster: band b of cell (col,row) is channel b.
+    GeoRaster<std::uint16_t> stacked;
+    stacked.grid = ortho.raster.grid;
+    stacked.channels = static_cast<int>(ortho.bands.size());
+    const std::size_t cells = static_cast<std::size_t>(stacked.grid.width) *
+                              static_cast<std::size_t>(stacked.grid.height);
+    stacked.data.assign(cells * ortho.bands.size(), 0);
+    for (std::size_t b = 0; b < ortho.bands.size(); ++b) {
+        const GeoRaster<std::uint16_t>& plane = ortho.bands[b];
+        if (plane.grid.width != stacked.grid.width || plane.grid.height != stacked.grid.height ||
+            plane.data.size() != cells) {
+            throw ProjectIOError("orthomosaic bands: a band's grid does not match the display "
+                                 "raster");
+        }
+        for (std::size_t i = 0; i < cells; ++i) {
+            stacked.data[i * ortho.bands.size() + b] = plane.data[i];
+        }
+    }
+    GeoTiffOptions options;
+    options.epsg = ortho.epsg();
+#if defined(ALPHASHAPE_USE_PROJ)
+    try {
+        options.crs.emplace(static_cast<crs::CoordinateSystem>(ortho.crs));
+    } catch (const ValueError& error) {
+        throw ValueError("orthomosaic bands sidecar: the stored CRS could not be read (" +
+                         std::string(error.what()) + ")");
+    }
+#endif
+    options.tiled = true;
+    options.tile_size = 256;
+    options.deflate = true;
+    write_geotiff(path, stacked, options);
+}
+
+void decode_ortho_bands_file(const std::string& path, Orthomosaic& ortho) {
+    const GeoTiffInfo info = read_geotiff_info(path);
+    if (info.is_float || info.bits_per_sample != 16) {
+        throw ProjectIOError("orthomosaic bands GeoTIFF is not a 16-bit raster");
+    }
+    GeoRaster<std::uint16_t> stacked = read_geotiff_u16(path);
+    const RasterGrid& g = ortho.raster.grid;
+    if (stacked.grid.width != g.width || stacked.grid.height != g.height) {
+        throw ProjectIOError("orthomosaic bands GeoTIFF dimensions do not match the display "
+                             "raster");
+    }
+    const std::size_t cells =
+        static_cast<std::size_t>(g.width) * static_cast<std::size_t>(g.height);
+    const int bands = stacked.channels;
+    ortho.bands.clear();
+    ortho.bands.resize(static_cast<std::size_t>(bands));
+    for (int b = 0; b < bands; ++b) {
+        GeoRaster<std::uint16_t>& plane = ortho.bands[static_cast<std::size_t>(b)];
+        plane.grid = g;
+        plane.channels = 1;
+        plane.data.resize(cells);
+        for (std::size_t i = 0; i < cells; ++i) {
+            plane.data[i] = stacked.data[i * static_cast<std::size_t>(bands) +
+                                         static_cast<std::size_t>(b)];
+        }
+    }
+}
+
 std::vector<std::uint8_t> encode_ortho_labels(const Orthomosaic& ortho) {
     std::vector<std::uint8_t> out = with_magic(kOrthoLabelsMagic);
     put_u32(out, static_cast<std::uint32_t>(ortho.labels.size()));
@@ -1796,6 +1862,17 @@ void validate_products(const Chunk& chunk) {
         }
         if (ortho.crs.epsg < 0) {
             throw ProjectIOError("orthomosaic: epsg must be >= 0");
+        }
+        for (const GeoRaster<std::uint16_t>& band : ortho.bands) {
+            if (band.grid.width != ortho.raster.grid.width ||
+                band.grid.height != ortho.raster.grid.height) {
+                throw ProjectIOError("orthomosaic: a band's grid does not match the display "
+                                     "raster");
+            }
+            if (band.channels != 1 || band.data.size() != pixels) {
+                throw ProjectIOError("orthomosaic: a band must be single-channel and match "
+                                     "width*height");
+            }
         }
     }
 }
