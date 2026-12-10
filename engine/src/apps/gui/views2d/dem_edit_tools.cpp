@@ -8,6 +8,7 @@
 #include <exception>
 #include <utility>
 
+#include <QColor>
 #include <QEvent>
 #include <QGraphicsPathItem>
 #include <QGraphicsScene>

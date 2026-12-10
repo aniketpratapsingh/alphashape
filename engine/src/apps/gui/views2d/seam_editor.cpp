@@ -11,6 +11,7 @@
 
 #include <Eigen/Core>
 
+#include <QColor>
 #include <QEvent>
 #include <QGraphicsPathItem>
 #include <QGraphicsScene>

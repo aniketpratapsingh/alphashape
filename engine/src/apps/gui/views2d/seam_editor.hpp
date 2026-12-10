@@ -32,6 +32,8 @@
 #include <QPointF>
 #include <QString>
 
+#include <Eigen/Core>
+
 #include "common/core/shapes.hpp"
 
 class QGraphicsPathItem;
