@@ -295,9 +295,11 @@ private:
     bool load_image();
     /// Install the tile cache source for the current camera, read through the document.
     void install_tile_source();
-    /// Cut one tile from the current camera's frame inside read_document (worker thread).
-    QImage cut_frame_tile(std::int32_t chunk_id, std::int32_t camera_id, int level, int tx,
-                          int ty) const;
+    /// Cut one tile from a camera's frame inside read_document (worker thread). Every input is
+    /// passed in, so the worker never reads a GUI member.
+    static QImage cut_frame_tile(const GuiApp& app, std::int32_t chunk_id,
+                                 std::int32_t camera_id, double brightness, double contrast,
+                                 int level, int tx, int ty);
     /// The level whose cell is at least one screen pixel.
     int level_for_zoom() const;
     /// Queue decodes for the tiles the viewport shows at the current level.

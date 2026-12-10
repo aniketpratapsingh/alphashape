@@ -530,20 +530,24 @@ void PhotoView::install_tile_source() {
     spec.grid.pixel_size_x = 1.0;
     spec.grid.pixel_size_y = 1.0;
     spec.channels = 3;
+    // Everything the worker needs is captured by value: it must not read a GUI member.
+    const std::int32_t camera_id = camera_id_;
+    const double brightness = brightness_;
+    const double contrast = contrast_;
+    GuiApp* app = &app_;
     tile_cache_->set_source(
         spec,
-        [this, chunk_id](int level, int tx, int ty) {
-            return cut_frame_tile(chunk_id, camera_id_, level, tx, ty);
+        [app, chunk_id, camera_id, brightness, contrast](int level, int tx, int ty) {
+            return cut_frame_tile(*app, chunk_id, camera_id, brightness, contrast, level, tx,
+                                   ty);
         },
         overview_);
 }
 
-QImage PhotoView::cut_frame_tile(std::int32_t chunk_id, std::int32_t camera_id, int level, int tx,
-                                  int ty) const {
-    // The display curve is copied in, so the worker never reads a GUI member.
-    const double brightness = brightness_;
-    const double contrast = contrast_;
-    return app_.read_document(
+QImage PhotoView::cut_frame_tile(const GuiApp& app, std::int32_t chunk_id,
+                                  std::int32_t camera_id, double brightness, double contrast,
+                                  int level, int tx, int ty) {
+    return app.read_document(
         [chunk_id, camera_id, level, tx, ty, brightness, contrast](const Document& document) {
             const Chunk* chunk = document.workspace().find_chunk(chunk_id);
             if (chunk == nullptr) {

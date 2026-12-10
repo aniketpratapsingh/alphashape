@@ -375,10 +375,12 @@ void OrthoView::release_raster() {
 
 void OrthoView::install_document_source(std::int32_t chunk_id, const TileCache::Spec& spec,
                                         QImage overview) {
+    // The worker reads the document through the app only; it never touches a GUI member.
+    const GuiApp* app = &app_;
     tile_cache_->set_source(
         spec,
-        [this, chunk_id](int level, int tx, int ty) {
-            return cut_document_tile(app_, chunk_id, level, tx, ty);
+        [app, chunk_id](int level, int tx, int ty) {
+            return cut_document_tile(*app, chunk_id, level, tx, ty);
         },
         std::move(overview));
 }
