@@ -1880,3 +1880,19 @@ close-out (WP-12.12). The engine guide is
   no shape removal, attribute edit or group edit on the Python surface yet; the
   seam-constraint workflow (add a polyline, nudge its vertices, update the
   orthomosaic) is what these cover.
+- **`Chunk.raster_transform` is a chunk-wide default, not a per-asset one.** It
+  is stored in chunk meta under `raster/transform` and consulted by
+  `ExportRaster` and `TransformRaster` only when their own `transform`
+  parameter is empty; a task that passes `transform` overrides it. The value is
+  the compact text form `RasterTransform.to_text()` writes, so a hand-edited
+  project can carry one without the Python class.
+- **A transform on an elevation export produces an 8-bit image.** An
+  `index`/`pseudocolour` transform normalises the single-band elevation to
+  0..255 and writes RGBA, so the output is an image (PNG/JPEG/GeoTIFF), not the
+  float grid; `falsecolour` needs a multiband source and is rejected on the
+  single-band elevation and the RGBA orthomosaic. `TransformRaster` still stores
+  the float asset and only the file it writes to `path` is transformed.
+- **`Camera.primary_channel` is read-only.** It reports the stored sample
+  `AddPhotos(primary_channel=...)` recorded (0 when unset); changing it after
+  import means re-importing the photos.
+
