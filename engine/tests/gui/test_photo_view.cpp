@@ -181,6 +181,10 @@ TEST_F(PhotoView, PickPoint) {
     app().execute(make_add_marker_command(chunk_id, std::string("Pick"),
                                           Eigen::Vector3d(0.0, 0.0, 1.0)));
     ASSERT_EQ(view().marker_items_count(), 1);
+    // A click lands on a whole view pixel. At 1:1 one view pixel is one image pixel, so the
+    // click itself adds at most half a pixel; in the fitted view (about 0.875 here) it adds up
+    // to 1.14 px and would hide the reprojection error this test bounds.
+    view().set_zoom_one_to_one();
     const std::vector<std::pair<std::int32_t, QPointF>> flags = view().marker_flag_positions();
     ASSERT_EQ(flags.size(), 1U);
     const QPoint view_pos = view().mapFromScene(flags.front().second);
