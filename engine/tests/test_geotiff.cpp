@@ -373,6 +373,46 @@ TEST(GeoTiff, U8RejectsDataSizeMismatch) {
 }
 
 // ---------------------------------------------------------------------------
+// Multiband float32 writer and the header-only info reader
+// ---------------------------------------------------------------------------
+
+TEST(GeoTiff, MultibandFloatInfoKeepsCrs) {
+    // A 2-band multispectral source: the pixel readers keep their historical
+    // 1/3/4 rule, but the header-only info reader must still report the grid,
+    // the band count and the CRS so a pansharpen/prescription output can
+    // record the source frame.
+    const GeoRaster<float> band0 = make_float_raster(20, 16);
+    GeoRaster<float> band1 = make_float_raster(20, 16);
+    for (float& v : band1.data) {
+        v += 3.0F;
+    }
+    const std::string path = temp_path("multiband2.tif");
+    GeoTiffOptions options;
+    options.epsg = 32633;
+    write_geotiff_multiband(path, {band0, band1}, options);
+
+    const GeoTiffInfo info = read_geotiff_info(path);
+    EXPECT_EQ(info.grid, band0.grid);
+    EXPECT_EQ(info.channels, 2);
+    EXPECT_EQ(info.bits_per_sample, 32);
+    EXPECT_TRUE(info.is_float);
+    EXPECT_EQ(info.epsg, 32633);
+    std::remove(path.c_str());
+}
+
+TEST(GeoTiff, MultibandFloatRejectsMismatchedGrids) {
+    const GeoRaster<float> a = make_float_raster(8, 8);
+    const GeoRaster<float> b = make_float_raster(8, 9);
+    EXPECT_THROW(write_geotiff_multiband(temp_path("multiband_bad.tif"), {a, b}, GeoTiffOptions{}),
+                 ValueError);
+}
+
+TEST(GeoTiff, MultibandFloatRejectsEmptyStack) {
+    EXPECT_THROW(write_geotiff_multiband(temp_path("multiband_empty.tif"), {}, GeoTiffOptions{}),
+                 ValueError);
+}
+
+// ---------------------------------------------------------------------------
 // Corrupt file with a TIFF signature but truncated content
 // ---------------------------------------------------------------------------
 
