@@ -500,13 +500,13 @@ void export_elevation(const GeoRaster<float>& elevation, const CRS& crs,
     if (elevation.channels != 1) {
         throw ValueError("ExportRaster: the elevation raster must be single-band");
     }
+    if (options.path.empty()) {
+        throw ValueError("ExportRaster: path is required");
+    }
     const std::string format = resolve_export_format(options.path, options.format);
     if (format == "kmz") {
         throw ValueError("ExportRaster: KMZ holds imagery; an elevation raster cannot be "
                          "written as a super-overlay");
-    }
-    if (options.path.empty()) {
-        throw ValueError("ExportRaster: path is required");
     }
 
     // Apply the CRS / region / boundary request through the transform layer.
@@ -554,10 +554,10 @@ void export_orthomosaic(const GeoRaster<std::uint8_t>& orthomosaic, const CRS& c
     if (orthomosaic.channels != 4) {
         throw ValueError("ExportRaster: the orthomosaic raster is not RGBA");
     }
-    const std::string format = resolve_export_format(options.path, options.format);
     if (options.path.empty()) {
         throw ValueError("ExportRaster: path is required");
     }
+    const std::string format = resolve_export_format(options.path, options.format);
 
     GeoRaster<std::uint8_t> raster = orthomosaic;
     CRS out_crs = crs;
