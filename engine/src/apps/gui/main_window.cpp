@@ -57,6 +57,9 @@
 #include "apps/gui/update_checker.hpp"
 #include "apps/gui/update_dialog.hpp"
 #include "apps/gui/update_source.hpp"
+#include "apps/gui/views2d/dem_edit_tools.hpp"
+#include "apps/gui/views2d/ortho_view.hpp"
+#include "apps/gui/views2d/seam_editor.hpp"
 #include "apps/gui/viewer/viewport_widget.hpp"
 #include "apps/gui/workspace_model.hpp"
 #include "apps/gui/workspace_pane.hpp"
@@ -164,6 +167,9 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
 
     viewport_ = new ViewportWidget(app_, app_.theme(), this);
     photo_view_ = new PhotoView(app_, this);
+    ortho_view_ = new OrthoView(app_, this);
+    seam_editor_ = new SeamEditor(app_, *ortho_view_, this);
+    dem_edit_tools_ = new DemEditTools(app_, *ortho_view_, this);
     start_screen_ = new StartScreen(app_, this);
 
     // Two central pages: the model/photo tabs, and the start screen that shows while no project
@@ -173,6 +179,7 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
     central_tabs_->setObjectName(QStringLiteral("centralTabs"));
     central_tabs_->addTab(viewport_, tr("Model"));
     central_tabs_->addTab(photo_view_, tr("Photo"));
+    central_tabs_->addTab(ortho_view_, tr("Ortho"));
     stack_ = new QStackedWidget(this);
     stack_->setObjectName(QStringLiteral("centralStack"));
     stack_->addWidget(central_tabs_);
@@ -270,6 +277,30 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
             [this]() { update_marker_actions(); });
     connect(&app_, &GuiApp::undo_changed, this,
             [this]() { update_marker_actions(); });
+    // The ortho view and its seam editor follow the document: a job that changed the ortho or
+    // the seamlines layer reloads them when it ends, and an undo/redo of a seam edit redraws
+    // the polylines.
+    connect(&jobs, &JobManager::busy_changed, this, [this](bool busy) {
+        if (!busy && ortho_view_ != nullptr) {
+            ortho_view_->reload_from_document();
+            if (seam_editor_ != nullptr) {
+                seam_editor_->refresh();
+            }
+        }
+    });
+    connect(&app_, &GuiApp::undo_changed, this, [this]() {
+        if (seam_editor_ != nullptr) {
+            seam_editor_->refresh();
+        }
+    });
+    connect(&app_, &GuiApp::document_replaced, this, [this]() {
+        if (ortho_view_ != nullptr) {
+            ortho_view_->reload_from_document();
+        }
+        if (seam_editor_ != nullptr) {
+            seam_editor_->refresh();
+        }
+    });
     update_job_ui();
     update_marker_actions();
 
@@ -505,6 +536,9 @@ void MainWindow::create_actions() {
     connect(theme_dark_, &QAction::triggered, this, [this]() { app_.set_theme(ThemeMode::Dark); });
     connect(make_action(QStringLiteral("action.view.reset_layout"), tr("Reset Layout")),
             &QAction::triggered, this, [this]() { reset_layout(); });
+    // The ortho view is a central tab; this entry opens it and reloads it from the chunk.
+    connect(make_action(QStringLiteral("action.view.ortho_view"), tr("&Orthomosaic View")),
+            &QAction::triggered, this, [this]() { open_ortho_view(); });
 
     // Viewport: frame the scene, switch projection, show or hide the grid and axes. The viewport
     // itself handles F (fit) and 5 (projection) while it has focus; these menu entries carry no
@@ -693,6 +727,8 @@ void MainWindow::create_menus() {
     view->addAction(act("action.view.show_grid"));
     view->addAction(act("action.view.show_axes"));
     view->addAction(act("action.view.uv_overlay"));
+    view->addSeparator();
+    view->addAction(act("action.view.ortho_view"));
     view->addSeparator();
     view->addAction(act("action.view.reset_layout"));
 
@@ -1620,6 +1656,19 @@ void MainWindow::open_photo(std::int32_t camera_id) {
         return;
     }
     central_tabs_->setCurrentWidget(photo_view_);
+}
+
+void MainWindow::open_ortho_view() {
+    if (ortho_view_ == nullptr || central_tabs_ == nullptr) {
+        return;
+    }
+    start_page_ = false;
+    update_central_page();
+    ortho_view_->reload_from_document();
+    if (seam_editor_ != nullptr) {
+        seam_editor_->refresh();
+    }
+    central_tabs_->setCurrentWidget(ortho_view_);
 }
 
 void MainWindow::update_central_page() {

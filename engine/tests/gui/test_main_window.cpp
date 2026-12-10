@@ -868,11 +868,13 @@ TEST_F(MainWindowTest, CentralTabsHoldTheModelAndPhotoViews) {
     QTabWidget* tabs = window().central_tabs();
     ASSERT_NE(tabs, nullptr);
     EXPECT_EQ(tabs->objectName(), QStringLiteral("centralTabs"));
-    ASSERT_EQ(tabs->count(), 2);
+    ASSERT_EQ(tabs->count(), 3);
     EXPECT_EQ(tabs->tabText(0), QStringLiteral("Model"));
     EXPECT_EQ(tabs->tabText(1), QStringLiteral("Photo"));
+    EXPECT_EQ(tabs->tabText(2), QStringLiteral("Ortho"));
     EXPECT_EQ(tabs->widget(0), window().viewport());
     EXPECT_EQ(tabs->widget(1), window().photo_view());
+    EXPECT_EQ(tabs->widget(2), window().ortho_view());
     // The stack keeps its 0 = viewport / 1 = start screen meaning, with the tabs as page 0.
     EXPECT_EQ(window().central_page(), 0);
     EXPECT_EQ(window().central_stack()->widget(0), tabs);

@@ -46,6 +46,9 @@ class UpdateSource;
 class ViewportWidget;
 class CloudModelTools;
 class WorkflowController;
+class OrthoView;
+class SeamEditor;
+class DemEditTools;
 enum class RegionGizmoMode;
 class WorkspacePane;
 class WorkspaceSelection;
@@ -157,8 +160,17 @@ public:
     ViewportWidget* viewport() const { return viewport_; }
     /// The Photo tab's view ("photo.view"): one camera's image with its markers.
     PhotoView* photo_view() const { return photo_view_; }
+    /// The Ortho tab's view ("ortho.view"): the chunk's orthomosaic with the seam editor and
+    /// the DEM edit tools over it.
+    OrthoView* ortho_view() const { return ortho_view_; }
+    /// The seamline editor over the ortho view.
+    SeamEditor* seam_editor() const { return seam_editor_; }
+    /// The DEM edit tools over the ortho view.
+    DemEditTools* dem_edit_tools() const { return dem_edit_tools_; }
+    /// Show the Ortho tab and reload it from the active chunk.
+    void open_ortho_view();
     /// The central tabs ("centralTabs"): tab 0 "Model" holds the viewport, tab 1 "Photo" the
-    /// photo view. Page 0 of the central stack.
+    /// photo view, tab 2 "Ortho" the ortho view. Page 0 of the central stack.
     QTabWidget* central_tabs() const { return central_tabs_; }
     /// Show the Photo tab and open `camera_id` in it.
     void open_photo(std::int32_t camera_id);
@@ -283,6 +295,9 @@ private:
     QTabWidget* central_tabs_ = nullptr;  ///< page 0 of the stack: Model / Photo
     ViewportWidget* viewport_ = nullptr;
     PhotoView* photo_view_ = nullptr;
+    OrthoView* ortho_view_ = nullptr;
+    SeamEditor* seam_editor_ = nullptr;
+    DemEditTools* dem_edit_tools_ = nullptr;
     StartScreen* start_screen_ = nullptr;
     WorkspaceSelection* selection_ = nullptr;  ///< tree -> Properties, Photos panes and viewport
     WorkspacePane* workspace_pane_ = nullptr;

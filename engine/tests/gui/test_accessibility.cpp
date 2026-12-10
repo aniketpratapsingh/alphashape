@@ -550,11 +550,15 @@ TEST_F(Accessibility, CentreTabsCycleAndShortcutsAreBound) {
     open_project_page();
     AccessibilityController& a11y = window().accessibility();
     QTabWidget* tabs = window().central_tabs();
-    ASSERT_EQ(tabs->count(), 2);
+    ASSERT_EQ(tabs->count(), 3);
     ASSERT_EQ(tabs->currentIndex(), 0);
     EXPECT_EQ(a11y.cycle_centre_tab(true), 1);
     EXPECT_EQ(tabs->currentIndex(), 1);
+    EXPECT_EQ(a11y.cycle_centre_tab(true), 2);
+    EXPECT_EQ(tabs->currentIndex(), 2);
     EXPECT_EQ(a11y.cycle_centre_tab(true), 0);  // wraps
+    EXPECT_EQ(a11y.cycle_centre_tab(false), 2);
+    EXPECT_EQ(tabs->currentIndex(), 2);
     EXPECT_EQ(a11y.cycle_centre_tab(false), 1);
     EXPECT_EQ(a11y.cycle_centre_tab(false), 0);
 
