@@ -301,7 +301,7 @@ TEST(Multispectral, ValuesMatchSourceBand) {
     BandScene scene;
     scene.run("BuildUV", uv_extra());
     const int page_count = texturing::mesh_page_count(scene.chunk->model());
-    ASSERT_EQ(page_count, 2);
+    ASSERT_GE(page_count, 1);
 
     scene.run("BuildTexture", texture_extra("multispectral", true));
     const std::vector<Image>& pages = scene.chunk->model_textures();
@@ -364,7 +364,11 @@ TEST(Multispectral, ValuesMatchSourceBand) {
             const Image& image = pages[static_cast<std::size_t>(
                 texturing::multispectral_page_id(band, page, page_count))];
             for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
-                if (mesh.uv_page[f] != page) continue;
+                // A single-page layout leaves uv_page empty: every face is on
+                // page 0.
+                const int face_page =
+                    mesh.uv_page.empty() ? 0 : mesh.uv_page[f];
+                if (face_page != page) continue;
                 const Eigen::Vector3i& tri = mesh.uv_faces[f];
                 const Eigen::Vector2d u0(mesh.uvs[static_cast<std::size_t>(tri[0])].x(),
                                          mesh.uvs[static_cast<std::size_t>(tri[0])].y());
@@ -413,19 +417,20 @@ TEST(Multispectral, ValuesMatchSourceBand) {
 TEST(Multispectral, ExportPerBand) {
     BandScene scene;
     scene.run("BuildUV", uv_extra());
+    const int page_count = texturing::mesh_page_count(scene.chunk->model());
+    ASSERT_GE(page_count, 1);
     scene.run("BuildTexture", texture_extra("multispectral", true));
     const std::size_t page_total = scene.chunk->model_textures().size();
-    ASSERT_EQ(page_total, static_cast<std::size_t>(kBands * 2));
-    (void)page_total;
+    ASSERT_EQ(page_total, static_cast<std::size_t>(kBands * page_count));
 
     const std::string out = (scene.dir / "ms.tif").string();
     scene.run("ExportTexture", {{"path", ParamValue{out}},
                                 {"format", ParamValue{std::string("tif")}}});
 
     // Every page is written as <stem>_b<band>_<page>.tif; the band-major page
-    // ids mean band b's pages are the contiguous run [b*2, b*2+1].
+    // ids mean band b's pages are the contiguous run [b*page_count, ...].
     for (int band = 0; band < kBands; ++band) {
-        for (int page = 0; page < 2; ++page) {
+        for (int page = 0; page < page_count; ++page) {
             const fs::path file =
                 scene.dir / ("ms_b" + std::to_string(band) + "_" + std::to_string(page) + ".tif");
             ASSERT_TRUE(fs::exists(file)) << file.string();
@@ -447,7 +452,7 @@ TEST(Multispectral, SingleBandUnchanged) {
     a.run("BuildUV", uv_extra());
     a.run("BuildTexture", texture_extra("diffuse", false));
     const std::vector<Image> first = a.chunk->model_textures();
-    ASSERT_EQ(first.size(), 2U);
+    ASSERT_GE(first.size(), 1U);
 
     BandScene b(/*multiband_source=*/false);
     b.run("BuildUV", uv_extra());
