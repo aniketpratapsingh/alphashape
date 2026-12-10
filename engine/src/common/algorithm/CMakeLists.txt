@@ -188,6 +188,7 @@ add_library(alphashape_algorithms STATIC
     ortho/seam_layer.cpp
     ortho/roof_edges.cpp
     ortho/blend.cpp
+    ortho/blend_gpu.cpp
     ortho/gain.cpp
     ortho/colour_model.cpp
     ortho/ghosting.cpp
