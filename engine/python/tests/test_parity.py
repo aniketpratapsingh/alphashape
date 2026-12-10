@@ -293,8 +293,9 @@ def _prepared_document(task):
     if task in ("AlignCameras", "OptimizeCameras", "BuildDepthMaps", "BuildPointCloud",
                 "BuildModel", "BuildUV", "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                 "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                "ExportOrthophotos", "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate",
-                "DemMerge", "TransformRaster", "BuildSeamlines",
+                "ExportOrthophotos", "ExportRaster", "ImportRaster",
+                "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate", "DemMerge",
+                "TransformRaster", "BuildSeamlines",
                 "UpdateOrthomosaic", "ResetOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "ImportModel",
@@ -327,8 +328,9 @@ def _prepared_document(task):
         elif task in ("BuildDepthMaps", "BuildPointCloud", "BuildModel", "BuildUV",
                       "BuildTexture", "ExportModel", "ResizeTexture", "RemoveLighting", "CalibrateColors", "ExportTexture", "ImportTexture", "ExportPointCloud",
                       "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
-                      "ExportOrthophotos", "DemFill", "DemErase", "DemClipToPolygon",
-                      "DemUpdate", "DemMerge", "TransformRaster", "BuildSeamlines",
+                      "ExportOrthophotos", "ExportRaster", "ImportRaster",
+                      "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate", "DemMerge",
+                      "TransformRaster", "BuildSeamlines",
                       "UpdateOrthomosaic", "ResetOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                       "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
@@ -456,7 +458,8 @@ def _prepared_document(task):
             # Milestone 9: all four product tasks need a DEM (the ortho
             # tasks use it as their surface too).
             if task in ("BuildDem", "BuildOrthomosaic", "ExportDem",
-                        "ExportOrthomosaic", "ExportOrthophotos", "DemFill", "DemErase",
+                        "ExportOrthomosaic", "ExportOrthophotos", "ExportRaster",
+                        "ImportRaster", "DemFill", "DemErase",
                         "DemClipToPolygon", "DemUpdate", "DemMerge", "TransformRaster",
                         "BuildSeamlines", "UpdateOrthomosaic", "ResetOrthomosaic"):
                 doc.run_task("BuildDem")
@@ -497,6 +500,17 @@ def _prepared_document(task):
             if task == "ExportOrthophotos":
                 with tempfile.TemporaryDirectory() as tmp:
                     doc.run_task(task, path=os.path.join(tmp, "photos"))
+            if task == "ExportRaster":
+                # The unified export needs a destination path; the DEM built
+                # above is the default raster_type.
+                with tempfile.TemporaryDirectory() as tmp:
+                    doc.run_task(task, path=os.path.join(tmp, "export.tif"))
+            if task == "ImportRaster":
+                # Round-trip the DEM through a GeoTIFF in the temp dir.
+                with tempfile.TemporaryDirectory() as tmp:
+                    tif = os.path.join(tmp, "import.tif")
+                    doc.run_task("ExportRaster", path=tif)
+                    doc.run_task(task, path=tif)
             if task == "BuildSeamlines":
                 # Exports the seams of the orthomosaic built just above.
                 doc.run_task(task)

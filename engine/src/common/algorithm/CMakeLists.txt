@@ -184,6 +184,8 @@ add_library(alphashape_algorithms STATIC
     elevation/transform_raster_task.cpp
     elevation/contours.cpp
     elevation/export_formats.cpp
+    raster/export_raster.cpp
+    raster/export_raster_task.cpp
     ortho/orthorectify.cpp
     ortho/photo_tile_store.cpp
     ortho/seamlines.cpp
