@@ -99,19 +99,8 @@ std::string source_wkt(const std::optional<crs::CoordinateSystem>& engine, const
     return recorded.wkt;
 }
 
-/// The CRS the written file declares: the target's when reprojecting, else the
-/// container's own.
-CRS output_crs(const CRS& source, const RasterExportOptions& options) {
-    if (options.epsg == 0) {
-        return source;
-    }
-    CRS out;
-    out.epsg = options.epsg;
-    return out;
-}
-
 /// The transform request an export's CRS / region / boundary options describe.
-elevation::TransformRequest transform_request(const CRS& source, const RasterExportOptions& options,
+elevation::TransformRequest transform_request(const RasterExportOptions& options,
                                               float nodata_in, float nodata_out) {
     elevation::TransformRequest request;
     if (options.epsg != 0) {
@@ -123,7 +112,6 @@ elevation::TransformRequest transform_request(const CRS& source, const RasterExp
     request.nodata_in = nodata_in;
     request.nodata_out = nodata_out;
     request.boundary = options.boundary;
-    (void)source;
     return request;
 }
 
@@ -511,7 +499,7 @@ void export_elevation(const GeoRaster<float>& elevation, const CRS& crs,
     CRS out_crs = crs;
     if (needs_transform(options)) {
         const elevation::TransformRequest request =
-            transform_request(crs, options, options.nodata, options.nodata);
+            transform_request(options, options.source_nodata, options.nodata);
         raster = elevation::transform_raster(elevation, crs, request);
         out_crs = elevation::transform_output_crs(crs, request);
     }
@@ -555,8 +543,7 @@ void export_orthomosaic(const GeoRaster<std::uint8_t>& orthomosaic, const CRS& c
     GeoRaster<std::uint8_t> raster = orthomosaic;
     CRS out_crs = crs;
     if (needs_transform(options)) {
-        const elevation::TransformRequest request =
-            transform_request(crs, options, 0.0F, 0.0F);
+        const elevation::TransformRequest request = transform_request(options, 0.0F, 0.0F);
         raster = elevation::transform_raster(orthomosaic, crs, request);
         out_crs = elevation::transform_output_crs(crs, request);
     }

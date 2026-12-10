@@ -74,7 +74,8 @@ struct RasterExportOptions {
     bool white_background = false;  ///< transparent cells become opaque white
 
     // -- Elevation ----------------------------------------------------------
-    float nodata = -32767.0F;
+    float nodata = -32767.0F;       ///< sentinel written for unmeasured cells
+    float source_nodata = -32767.0F;  ///< the source raster's own sentinel
     std::string palette;  ///< empty = none; a built-in name or "file:<path>"
 
     // -- Split in blocks ----------------------------------------------------

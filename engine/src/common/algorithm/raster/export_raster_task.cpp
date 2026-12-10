@@ -312,6 +312,7 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
         if (asset == nullptr || !asset->data || asset->data->empty()) {
             throw Error("No elevation model");
         }
+        options.source_nodata = asset->data->nodata;
         raster::export_elevation(asset->data->raster, asset->data->crs, options);
     } else {
         const std::int32_t wanted = asset_id < 0 ? chunk->active_orthomosaic_id()
