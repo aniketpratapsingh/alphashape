@@ -31,6 +31,7 @@
 #include "apps/gui/modal_hooks.hpp"
 #include "apps/gui/photo_view.hpp"
 #include "apps/gui/viewer/viewport_widget.hpp"
+#include "apps/gui/views2d/ortho_view.hpp"
 #include "apps/gui/workspace_model.hpp"
 #include "common/commands/model_commands.hpp"
 #include "common/core/document.hpp"
