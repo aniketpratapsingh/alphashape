@@ -213,8 +213,9 @@ TextureType parse_texture_type(const std::string& text) {
     if (text == "normal") return TextureType::Normal;
     if (text == "occlusion") return TextureType::Occlusion;
     if (text == "displacement") return TextureType::Displacement;
-    throw ValueError("texture_type must be \"diffuse\", \"normal\", \"occlusion\" or "
-                     "\"displacement\", got \"" + text + "\"");
+    if (text == "multispectral") return TextureType::Multispectral;
+    throw ValueError("texture_type must be \"diffuse\", \"normal\", \"occlusion\", "
+                     "\"displacement\" or \"multispectral\", got \"" + text + "\"");
 }
 
 std::string to_string(TextureType type) {
@@ -223,6 +224,7 @@ std::string to_string(TextureType type) {
         case TextureType::Normal: return "normal";
         case TextureType::Occlusion: return "occlusion";
         case TextureType::Displacement: return "displacement";
+        case TextureType::Multispectral: return "multispectral";
     }
     return "diffuse";
 }

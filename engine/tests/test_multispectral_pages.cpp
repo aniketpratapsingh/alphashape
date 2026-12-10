@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -348,19 +349,23 @@ TEST(Multispectral, ExportPerBand) {
     scene.run("BuildTexture", texture_extra("multispectral", true));
     const std::size_t page_total = scene.chunk->model_textures().size();
     ASSERT_EQ(page_total, static_cast<std::size_t>(kBands * 2));
+    (void)page_total;
 
     const std::string out = (scene.dir / "ms.tif").string();
     scene.run("ExportTexture", {{"path", ParamValue{out}},
                                 {"format", ParamValue{std::string("tif")}}});
 
-    // Every page is written as <stem>_<page>.tif; the band-major page ids mean
-    // band b's pages are the contiguous run [b*2, b*2+1].
-    for (std::size_t page = 0; page < page_total; ++page) {
-        const fs::path file = scene.dir / ("ms_" + std::to_string(page) + ".tif");
-        ASSERT_TRUE(fs::exists(file)) << file.string();
-        const Image read_back = read_image(file.string());
-        EXPECT_EQ(read_back.width(), 256);
-        EXPECT_EQ(read_back.height(), 256);
+    // Every page is written as <stem>_b<band>_<page>.tif; the band-major page
+    // ids mean band b's pages are the contiguous run [b*2, b*2+1].
+    for (int band = 0; band < kBands; ++band) {
+        for (int page = 0; page < 2; ++page) {
+            const fs::path file =
+                scene.dir / ("ms_b" + std::to_string(band) + "_" + std::to_string(page) + ".tif");
+            ASSERT_TRUE(fs::exists(file)) << file.string();
+            const Image read_back = read_image(file.string());
+            EXPECT_EQ(read_back.width(), 256);
+            EXPECT_EQ(read_back.height(), 256);
+        }
     }
 }
 

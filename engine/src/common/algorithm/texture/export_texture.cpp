@@ -5,15 +5,34 @@
 #include <filesystem>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/texture/page_layout.hpp"
 #include "common/core/document.hpp"
+#include "common/tasks/params.hpp"
 
 namespace alphashape {
 namespace texturing {
+
+namespace {
+
+/// The band count a multispectral BuildTexture recorded, or 0 for an ordinary
+/// texture. The task records its parameters into the chunk meta, so the band
+/// list is the authoritative record of how the pages are grouped.
+int recorded_band_count(const Chunk& chunk) {
+    const std::string* bands = chunk.meta().find("BuildTexture/texture_bands");
+    if (bands == nullptr || bands->empty()) {
+        return 0;
+    }
+    const ParamValue parsed = parse_param_value(ParamType::StringList, *bands);
+    const auto* list = std::get_if<std::vector<std::string>>(&parsed);
+    return list == nullptr ? 0 : static_cast<int>(list->size());
+}
+
+}  // namespace
 
 std::vector<std::pair<int, std::string>> texture_export_paths(const std::string& path,
                                                               OutputFormat format, int page,
@@ -45,6 +64,52 @@ std::vector<std::pair<int, std::string>> texture_export_paths(const std::string&
             out.emplace_back(p, fs_path.has_extension() ? path : path + "." + ext);
         } else {
             out.emplace_back(p, stem + "_" + std::to_string(p) + "." + ext);
+        }
+    }
+    return out;
+}
+
+std::vector<std::pair<int, std::string>> multispectral_export_paths(
+    const std::string& path, OutputFormat format, int page, int band_count, int page_count,
+    bool save_udim) {
+    if (path.empty()) {
+        throw ValueError("path is required");
+    }
+    if (band_count < 1 || band_count > kMaxTextureBands) {
+        throw ValueError("band_count must be between 1 and " +
+                         std::to_string(kMaxTextureBands));
+    }
+    if (page_count < 1 || page_count > kMaxTexturePages) {
+        throw ValueError("page_count must be between 1 and " +
+                         std::to_string(kMaxTexturePages));
+    }
+    const int total = multispectral_page_total(band_count, page_count);
+    if (page < -1 || page >= total) {
+        throw ValueError("page " + std::to_string(page) + " is out of range (the model has " +
+                         std::to_string(total) + " pages)");
+    }
+    const std::string ext = output_format_extension(format);
+    const std::filesystem::path fs_path(path);
+    const std::string stem =
+        fs_path.has_extension() ? path.substr(0, path.size() - fs_path.extension().string().size())
+                                : path;
+
+    std::vector<int> selected;
+    for (int p = 0; p < total; ++p) {
+        if (page < 0 || p == page) {
+            selected.push_back(p);
+        }
+    }
+    std::vector<std::pair<int, std::string>> out;
+    for (int p : selected) {
+        const BandPage split = multispectral_page_split(p, page_count);
+        if (save_udim) {
+            out.emplace_back(p, udim_name(stem, p, ext));
+        } else if (selected.size() == 1) {
+            out.emplace_back(p, fs_path.has_extension() ? path : path + "." + ext);
+        } else {
+            out.emplace_back(p, stem + "_b" + std::to_string(split.band) + "_" +
+                                    std::to_string(split.page) + "." + ext);
         }
     }
     return out;
@@ -98,9 +163,21 @@ void ExportTextureTask::apply(Document& document, Params& params, const Progress
     if (pages.empty()) {
         throw Error("No texture");
     }
-    const auto files = texturing::texture_export_paths(
-        path, format, static_cast<int>(params.get_int("page")), static_cast<int>(pages.size()),
-        params.get_bool("save_udim"));
+    // A multispectral model carries one page group per band; name its files per
+    // band so a band's pages sort together. An ordinary model keeps the
+    // historical naming exactly.
+    const int band_count = texturing::recorded_band_count(*chunk);
+    std::vector<std::pair<int, std::string>> files;
+    if (band_count > 0 && pages.size() % static_cast<std::size_t>(band_count) == 0) {
+        const int page_count = static_cast<int>(pages.size()) / band_count;
+        files = texturing::multispectral_export_paths(
+            path, format, static_cast<int>(params.get_int("page")), band_count, page_count,
+            params.get_bool("save_udim"));
+    } else {
+        files = texturing::texture_export_paths(
+            path, format, static_cast<int>(params.get_int("page")),
+            static_cast<int>(pages.size()), params.get_bool("save_udim"));
+    }
     for (const auto& entry : files) {
         if (pages[static_cast<std::size_t>(entry.first)].empty()) {
             throw Error("ExportTexture: page " + std::to_string(entry.first) + " is empty");

@@ -64,10 +64,20 @@ std::vector<BandPalette> resolve_band_palettes(const std::vector<std::string>& b
 /// returns the page replicated to three channels unchanged.
 Image colour_band_page(const Image& grey, const BandPalette& palette);
 
-/// Bake every band's page group. `base_views` and `face_views` are the base
-/// band's views and view selection; `band_views[b]` holds band b's views in the
-/// same order. `page_count` is the base layout's page count. Returns
-/// band_count * page_count pages, band-major (see multispectral_page_id).
+/// Bake one band's page group. `band_views` is parallel to the base band's
+/// views; `face_views` is the base band's view selection, reused unchanged.
+/// Returns `page_count` pages, page order. This is the streaming entry point:
+/// a caller decodes one band's views, calls this, and releases them before the
+/// next band.
+std::vector<Image> bake_band_group(const Mesh& mesh, const std::vector<BandView>& band_views,
+                                   const FaceViews& face_views, int page_count,
+                                   int texture_size, const BakeOptions& options,
+                                   const BandPalette& palette);
+
+/// Bake every band's page group from views the caller already holds. Returns
+/// band_count * page_count pages, band-major (see multispectral_page_id). The
+/// task streams instead (bake_band_group); this overload is for callers that
+/// already have every band resident.
 ///
 /// Throws ValueError when the band count is outside [1, kMaxTextureBands], when
 /// a band's view count differs from the base's, or when a band view's image

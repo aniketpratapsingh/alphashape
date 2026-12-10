@@ -122,6 +122,35 @@ Image colour_band_page(const Image& grey, const BandPalette& palette) {
     return out;
 }
 
+std::vector<Image> bake_band_group(const Mesh& mesh, const std::vector<BandView>& band_views,
+                                   const FaceViews& face_views, int page_count,
+                                   int texture_size, const BakeOptions& options,
+                                   const BandPalette& palette) {
+    if (page_count < 1 || page_count > kMaxTexturePages) {
+        throw ValueError("bake_band_group: page_count must be between 1 and " +
+                         std::to_string(kMaxTexturePages));
+    }
+    if (mesh.uv_faces.empty()) {
+        throw ValueError("bake_band_group: the model has no texture coordinates");
+    }
+    if (page_count > 1 && mesh.uv_page.size() != mesh.faces.size()) {
+        throw ValueError("bake_band_group: the page table does not match the faces");
+    }
+    for (const BandView& view : band_views) {
+        if (view.image.width() != view.calibration.width ||
+            view.image.height() != view.calibration.height) {
+            throw ValueError("bake_band_group: a view's image size does not match its "
+                             "calibration");
+        }
+    }
+    std::vector<Image> pages =
+        bake_band_pages(mesh, band_views, face_views, page_count, texture_size, options);
+    for (Image& page : pages) {
+        page = colour_band_page(page, palette);
+    }
+    return pages;
+}
+
 std::vector<Image> bake_multispectral_pages(const Mesh& mesh,
                                            const std::vector<TexView>& base_views,
                                            const FaceViews& face_views,
@@ -134,43 +163,25 @@ std::vector<Image> bake_multispectral_pages(const Mesh& mesh,
         throw ValueError("bake_multispectral_pages: band count must be between 1 and " +
                          std::to_string(kMaxTextureBands));
     }
-    if (page_count < 1 || page_count > kMaxTexturePages) {
-        throw ValueError("bake_multispectral_pages: page_count must be between 1 and " +
-                         std::to_string(kMaxTexturePages));
-    }
-    if (mesh.uv_faces.empty()) {
-        throw ValueError("bake_multispectral_pages: the model has no texture coordinates");
-    }
-    if (page_count > 1 && mesh.uv_page.size() != mesh.faces.size()) {
-        throw ValueError("bake_multispectral_pages: the page table does not match the faces");
-    }
     for (int b = 0; b < band_count; ++b) {
-        const std::vector<BandView>& views = band_views[static_cast<std::size_t>(b)];
-        if (views.size() != base_views.size()) {
+        if (band_views[static_cast<std::size_t>(b)].size() != base_views.size()) {
             throw ValueError("bake_multispectral_pages: band " + std::to_string(b) + " has " +
-                             std::to_string(views.size()) + " views, expected " +
-                             std::to_string(base_views.size()));
-        }
-        for (const BandView& view : views) {
-            if (view.image.width() != view.calibration.width ||
-                view.image.height() != view.calibration.height) {
-                throw ValueError("bake_multispectral_pages: band " + std::to_string(b) +
-                                 " has a view whose image size does not match its calibration");
-            }
+                             std::to_string(band_views[static_cast<std::size_t>(b)].size()) +
+                             " views, expected " + std::to_string(base_views.size()));
         }
     }
 
     std::vector<Image> pages;
     pages.reserve(static_cast<std::size_t>(band_count) * static_cast<std::size_t>(page_count));
     for (int b = 0; b < band_count; ++b) {
-        const std::vector<BandView>& views = band_views[static_cast<std::size_t>(b)];
-        std::vector<Image> band_pages =
-            bake_band_pages(mesh, views, face_views, page_count, texture_size, options);
         const BandPalette palette =
             static_cast<std::size_t>(b) < palettes.size() ? palettes[static_cast<std::size_t>(b)]
                                                          : BandPalette{};
+        std::vector<Image> band_pages =
+            bake_band_group(mesh, band_views[static_cast<std::size_t>(b)], face_views,
+                            page_count, texture_size, options, palette);
         for (Image& page : band_pages) {
-            pages.push_back(colour_band_page(page, palette));
+            pages.push_back(std::move(page));
         }
     }
     return pages;
