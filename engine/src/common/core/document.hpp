@@ -29,6 +29,7 @@ public:
     const std::vector<std::shared_ptr<Chunk>>& chunks() const { return chunks_; }
 
     Chunk* find_chunk(std::int32_t id);
+    const Chunk* find_chunk(std::int32_t id) const;
 
     /// Allocate the next chunk id and append a chunk.
     Chunk& add_chunk(std::string label);

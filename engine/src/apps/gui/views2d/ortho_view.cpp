@@ -168,13 +168,7 @@ void make_dem_images(const Elevation& dem, QImage* ramp, QImage* hillshade) {
 /// is never copied out of the lock: the tile is box-filtered straight from the document.
 QImage cut_document_tile(const GuiApp& app, std::int32_t chunk_id, int level, int tx, int ty) {
     return app.read_document([chunk_id, level, tx, ty](const Document& document) {
-        const Chunk* chunk = nullptr;
-        for (const std::shared_ptr<Chunk>& candidate : document.workspace().chunks()) {
-            if (candidate != nullptr && candidate->id() == chunk_id) {
-                chunk = candidate.get();
-                break;
-            }
-        }
+        const Chunk* chunk = document.workspace().find_chunk(chunk_id);
         if (chunk == nullptr) {
             return QImage();
         }
@@ -331,6 +325,29 @@ void OrthoView::set_orthomosaic(Orthomosaic ortho) {
     Q_EMIT view_changed();
 }
 
+void OrthoView::set_procedural_source(const TileCache::Spec& spec, TileCache::Reader reader) {
+    grid_ = spec.grid;
+    overview_ = QImage();
+    stale_ = false;
+    if (spec.empty()) {
+        grid_ = RasterGrid{};
+        tile_cache_->clear();
+        message_item_->setText(tr("No orthomosaic in this chunk"));
+        message_item_->setVisible(true);
+        message_item_->setPos(0, 0);
+        scene_->setSceneRect(QRectF(0, 0, 1, 1));
+        viewport()->update();
+        return;
+    }
+    message_item_->setVisible(false);
+    tile_cache_->set_source(spec, std::move(reader), QImage());
+    scene_->setSceneRect(raster_rect());
+    fit_raster();
+    request_visible_tiles();
+    viewport()->update();
+    Q_EMIT view_changed();
+}
+
 void OrthoView::set_elevation(const std::optional<Elevation>& dem) {
     dem_grid_ = RasterGrid{};
     dem_image_ = QImage();
@@ -455,7 +472,7 @@ QPointF OrthoView::world_at(const QPointF& cell) const {
     return QPointF(centre.x(), centre.y());
 }
 
-QString OrthoView::pixel_readout(const QPointF& cell) const {
+QString OrthoView::pixel_readout(const QPointF& cell) {
     if (grid_.width <= 0 || grid_.height <= 0) {
         return QString();
     }
@@ -644,17 +661,6 @@ QRectF OrthoView::raster_rect() const {
         return QRectF(0, 0, 1, 1);
     }
     return QRectF(0, 0, grid_.width, grid_.height);
-}
-
-QRgb OrthoView::dem_colour(int col, int row) const {
-    if (dem_image_.isNull() || dem_grid_.width <= 0 || dem_grid_.height <= 0) {
-        return qRgba(0, 0, 0, 0);
-    }
-    const int px = std::clamp(col * dem_image_.width() / dem_grid_.width, 0,
-                              dem_image_.width() - 1);
-    const int py = std::clamp(row * dem_image_.height() / dem_grid_.height, 0,
-                              dem_image_.height() - 1);
-    return dem_image_.pixel(px, py);
 }
 
 // --- painting -------------------------------------------------------------------------------

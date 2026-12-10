@@ -79,6 +79,9 @@ public:
     /// Show `ortho` (a test hook: the reader owns the synthetic raster; the view keeps only the
     /// cache and the overview). An empty raster clears the view. Resets the zoom to fit.
     void set_orthomosaic(Orthomosaic ortho);
+    /// Install a procedural source (a test hook): the reader cuts tiles on demand, so a huge
+    /// synthetic raster never has to be materialised. Resets the zoom to fit.
+    void set_procedural_source(const TileCache::Spec& spec, TileCache::Reader reader);
     /// Show `dem` as a grey ramp beneath the ortho, or clear it with nullopt. A test hook: the
     /// DEM is turned into two bounded images and dropped.
     void set_elevation(const std::optional<Elevation>& dem);
@@ -97,6 +100,8 @@ public:
     const RasterGrid& grid() const { return grid_; }
     /// The bounded overview image of the whole raster (may be null).
     const QImage& overview() const { return overview_; }
+    /// The tile cache the picture is drawn from.
+    TileCache* tile_cache() const { return tile_cache_; }
 
     /// Scene coordinates are output cells; these convert to and from the raster's grid.
     QPointF cell_to_scene(const QPointF& cell) const { return cell; }
@@ -106,7 +111,7 @@ public:
     /// The world coordinate of a (fractional) cell's centre through the grid.
     QPointF world_at(const QPointF& cell) const;
     /// The pixel readout at a cell: the DEM height, or the ortho's RGB. Empty when neither.
-    QString pixel_readout(const QPointF& cell) const;
+    QString pixel_readout(const QPointF& cell);
 
     /// Frame the whole raster in the viewport.
     void fit_raster();
@@ -204,8 +209,6 @@ private:
     void request_visible_tiles();
     /// The scene rectangle of the whole raster.
     QRectF raster_rect() const;
-    /// The DEM ramp colour at a cell, or 0 when there is no DEM.
-    QRgb dem_colour(int col, int row) const;
     void report(const QString& title, const QString& message);
     void emit_readout(const QPoint& view_pos);
 

@@ -14,10 +14,12 @@
 #include "harness.hpp"
 
 using namespace alphashape;
-using namespace alphashape::gui;
 using alphashape::gui::testing::GuiTest;
 
 namespace {
+
+/// The `TileCache` suite's fixture. The cache itself is alphashape::gui::TileCache.
+class TileCache : public GuiTest {};
 
 /// A synthetic RGBA raster: a left half of one colour and a right half of another, so a tile
 /// decode is visible in the pixels.
@@ -55,10 +57,10 @@ struct Synthetic {
         const int factor = 1 << level;
         const int level_width = std::max(1, grid.width / factor);
         const int level_height = std::max(1, grid.height / factor);
-        const int x0 = tx * TileCache::kTileSize;
-        const int y0 = ty * TileCache::kTileSize;
-        const int w = std::min(TileCache::kTileSize, level_width - x0);
-        const int h = std::min(TileCache::kTileSize, level_height - y0);
+        const int x0 = tx * alphashape::gui::TileCache::kTileSize;
+        const int y0 = ty * alphashape::gui::TileCache::kTileSize;
+        const int w = std::min(alphashape::gui::TileCache::kTileSize, level_width - x0);
+        const int h = std::min(alphashape::gui::TileCache::kTileSize, level_height - y0);
         if (w <= 0 || h <= 0) {
             return QImage();
         }
@@ -82,21 +84,21 @@ struct Synthetic {
 
 }  // namespace
 
-TEST_F(GuiTest, TileCacheDecodesAndServesTiles) {
+TEST_F(TileCache, DecodesAndServesTiles) {
     Synthetic raster = Synthetic::make(300, 200);
-    TileCache cache;
-    cache.set_source(TileCache::Spec{raster.grid, 4},
+    alphashape::gui::TileCache cache;
+    cache.set_source(alphashape::gui::TileCache::Spec{raster.grid, 4},
                      [&raster](int level, int tx, int ty) { return raster.cut(level, tx, ty); },
                      QImage());
     EXPECT_FALSE(cache.empty());
     EXPECT_EQ(cache.tile_grid(0).width(), 2);
     EXPECT_EQ(cache.tile_grid(0).height(), 1);
-    EXPECT_EQ(cache.state(0, 0, 0), TileState::Empty);
+    EXPECT_EQ(cache.state(0, 0, 0), alphashape::gui::TileState::Empty);
 
     cache.request_all(0);
     ASSERT_TRUE(cache.wait_until_idle());
-    EXPECT_EQ(cache.state(0, 0, 0), TileState::Ready);
-    EXPECT_EQ(cache.state(0, 1, 0), TileState::Ready);
+    EXPECT_EQ(cache.state(0, 0, 0), alphashape::gui::TileState::Ready);
+    EXPECT_EQ(cache.state(0, 1, 0), alphashape::gui::TileState::Ready);
     EXPECT_GT(cache.decoded_tiles(), 0);
 
     const QImage left = cache.tile(0, 0, 0);
@@ -110,10 +112,10 @@ TEST_F(GuiTest, TileCacheDecodesAndServesTiles) {
     EXPECT_EQ(qRed(right.pixel(0, 0)), 40);
 }
 
-TEST_F(GuiTest, TileCacheBudgetEvicts) {
+TEST_F(TileCache, BudgetEvicts) {
     Synthetic raster = Synthetic::make(1024, 1024);
-    TileCache cache;
-    cache.set_source(TileCache::Spec{raster.grid, 4},
+    alphashape::gui::TileCache cache;
+    cache.set_source(alphashape::gui::TileCache::Spec{raster.grid, 4},
                      [&raster](int level, int tx, int ty) { return raster.cut(level, tx, ty); },
                      QImage());
     // 16 tiles of 256x256x4 = 4 MiB. A 6 MiB budget holds one tile, a 10 MiB budget two.
@@ -132,10 +134,10 @@ TEST_F(GuiTest, TileCacheBudgetEvicts) {
     EXPECT_LE(cache.bytes(), cache.budget());
 }
 
-TEST_F(GuiTest, TileCacheLevels) {
+TEST_F(TileCache, Levels) {
     Synthetic raster = Synthetic::make(1024, 512);
-    TileCache cache;
-    cache.set_source(TileCache::Spec{raster.grid, 4},
+    alphashape::gui::TileCache cache;
+    cache.set_source(alphashape::gui::TileCache::Spec{raster.grid, 4},
                      [&raster](int level, int tx, int ty) { return raster.cut(level, tx, ty); },
                      QImage());
     EXPECT_GE(cache.level_count(), 2);
@@ -145,13 +147,13 @@ TEST_F(GuiTest, TileCacheLevels) {
     EXPECT_EQ(cache.tile_grid(1), QSize(2, 1));
     cache.request(1, 0, 0);
     ASSERT_TRUE(cache.wait_until_idle());
-    EXPECT_EQ(cache.state(1, 0, 0), TileState::Ready);
+    EXPECT_EQ(cache.state(1, 0, 0), alphashape::gui::TileState::Ready);
 }
 
-TEST_F(GuiTest, TileCacheClearDropsEverything) {
+TEST_F(TileCache, ClearDropsEverything) {
     Synthetic raster = Synthetic::make(300, 200);
-    TileCache cache;
-    cache.set_source(TileCache::Spec{raster.grid, 4},
+    alphashape::gui::TileCache cache;
+    cache.set_source(alphashape::gui::TileCache::Spec{raster.grid, 4},
                      [&raster](int level, int tx, int ty) { return raster.cut(level, tx, ty); },
                      QImage());
     cache.request_all(0);
@@ -161,5 +163,5 @@ TEST_F(GuiTest, TileCacheClearDropsEverything) {
     EXPECT_TRUE(cache.empty());
     EXPECT_EQ(cache.resident_tiles(), 0);
     EXPECT_EQ(cache.bytes(), 0U);
-    EXPECT_EQ(cache.state(0, 0, 0), TileState::Empty);
+    EXPECT_EQ(cache.state(0, 0, 0), alphashape::gui::TileState::Empty);
 }

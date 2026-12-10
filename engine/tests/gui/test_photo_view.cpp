@@ -23,6 +23,7 @@
 
 #include "apps/gui/app.hpp"
 #include "apps/gui/photo_view.hpp"
+#include "apps/gui/views2d/tile_cache.hpp"
 #include "common/commands/model_commands.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
@@ -131,6 +132,69 @@ protected:
 };
 
 using PhotoViewTest = PhotoViewFixture;
+
+/// The `PhotoView` suite's fixture: the same camera-and-frame setup as PhotoViewTest.
+class PhotoView : public PhotoViewFixture {};
+
+TEST_F(PhotoView, ShowImage) {
+    build_chunk();
+    ASSERT_TRUE(view().set_camera(0));
+    EXPECT_TRUE(view().has_image());
+    // The view holds only the cache and a bounded overview, never the full frame.
+    EXPECT_LE(view().overview().width(), TileCache::kOverviewMax);
+    EXPECT_LE(view().overview().height(), TileCache::kOverviewMax);
+    // At 1:1 the decoded tile's pixels equal the frame on disk.
+    view().set_zoom_one_to_one();
+    view().request_all_tiles();
+    ASSERT_TRUE(view().wait_until_idle());
+    const QImage tile = view().tile_pixmap(0, 0, 0);
+    ASSERT_FALSE(tile.isNull());
+    EXPECT_EQ(tile.width(), kWidth);
+    EXPECT_EQ(tile.height(), kHeight);
+    // The test frame is R = 4x, G = 5y, B = 128.
+    EXPECT_EQ(qRed(tile.pixel(20, 10)), 80);
+    EXPECT_EQ(qGreen(tile.pixel(20, 10)), 50);
+    EXPECT_EQ(qBlue(tile.pixel(20, 10)), 128);
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
+
+TEST_F(PhotoView, MarkerOverlayCount) {
+    build_chunk();
+    ASSERT_TRUE(view().set_camera(0));
+    EXPECT_EQ(view().marker_items_count(), 0);
+    ASSERT_TRUE(view().add_marker_at(QPointF(12.0, 9.0)));
+    EXPECT_EQ(view().marker_items_count(), 1);
+    ASSERT_TRUE(view().add_marker_at(QPointF(30.0, 20.0)));
+    EXPECT_EQ(view().marker_items_count(), 2);
+    // The mask overlay is a separate item and does not count as a marker.
+    view().set_mask_overlay_visible(true);
+    EXPECT_EQ(view().marker_items_count(), 2);
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
+
+TEST_F(PhotoView, PickPoint) {
+    build_chunk();
+    ASSERT_TRUE(view().set_camera(0));
+    // A marker on the optical axis projects to the image centre (32, 24); its estimated
+    // position is the 3-D point a pick on the flag returns.
+    const std::int32_t chunk_id = app().document().active_chunk()->id();
+    app().execute(make_add_marker_command(chunk_id, std::string("Pick"),
+                                          Eigen::Vector3d(0.0, 0.0, 1.0)));
+    ASSERT_EQ(view().marker_items_count(), 1);
+    const std::vector<std::pair<std::int32_t, QPointF>> flags = view().marker_flag_positions();
+    ASSERT_EQ(flags.size(), 1U);
+    const QPoint view_pos = view().mapFromScene(flags.front().second);
+    const PhotoView::PickResult picked = view().pick_point(view_pos);
+    EXPECT_NEAR(picked.pixel.x(), 32.0, 1.0);
+    EXPECT_NEAR(picked.pixel.y(), 24.0, 1.0);
+    EXPECT_EQ(picked.marker_id, flags.front().first);
+    ASSERT_TRUE(picked.point.has_value());
+    // The reprojection of the picked 3-D point lands within a pixel of the picked pixel.
+    const Marker& marker = app().document().active_chunk()->markers().front();
+    ASSERT_TRUE(marker.position.has_value());
+    EXPECT_NEAR((*picked.point - *marker.position).norm(), 0.0, 1e-9);
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
 
 TEST_F(PhotoViewTest, OpensTheCameraImage) {
     build_chunk();
