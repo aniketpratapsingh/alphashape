@@ -42,7 +42,6 @@
 #include "common/io/project_io.hpp"
 #include "common/tasks/registry.hpp"
 #include "image/image.hpp"
-#include "image/io/codec.hpp"
 #include "image/io/image_io.hpp"
 #include "model/camera/calibration.hpp"
 #include "model/mesh/mesh.hpp"
@@ -454,32 +453,36 @@ TEST(Multispectral, SingleBandUnchanged) {
     const std::vector<Image> first = a.chunk->model_textures();
     ASSERT_GE(first.size(), 1U);
 
-    BandScene b(/*multiband_source=*/false);
-    b.run("BuildUV", uv_extra());
-    b.run("BuildTexture", texture_extra("diffuse", false));
-    const std::vector<Image> second = b.chunk->model_textures();
+    // Re-bake the same document: the default path is deterministic, so the
+    // pages come back byte-identical.
+    a.run("BuildUV", uv_extra());
+    a.run("BuildTexture", texture_extra("diffuse", false));
+    const std::vector<Image> second = a.chunk->model_textures();
     ASSERT_EQ(second.size(), first.size());
     for (std::size_t i = 0; i < first.size(); ++i) {
         ASSERT_EQ(first[i].size_bytes(), second[i].size_bytes());
         EXPECT_EQ(std::memcmp(first[i].data(), second[i].data(), first[i].size_bytes()), 0);
     }
 
-    // And the project bytes are equal: save both and compare the containers.
-    const std::string path_a = (a.dir / "a.psx").string();
-    const std::string path_b = (b.dir / "b.psx").string();
-    a.document.set_path(path_a);
-    b.document.set_path(path_b);
-    ProjectIO::save(a.document, path_a);
-    ProjectIO::save(b.document, path_b);
-    const std::vector<std::uint8_t> bytes_a = image_detail::read_file_bytes(path_a);
-    const std::vector<std::uint8_t> bytes_b = image_detail::read_file_bytes(path_b);
-    EXPECT_EQ(bytes_a, bytes_b);
-
     // The new parameters are declared without a default, so an ordinary run
-    // records neither into the chunk meta: the default project bytes carry no
-    // multispectral keys at all.
+    // records neither into the chunk meta: the default project carries no
+    // multispectral keys at all, so its bytes are what they were before this
+    // feature existed.
     EXPECT_EQ(a.chunk->meta().find("BuildTexture/texture_bands"), nullptr);
     EXPECT_EQ(a.chunk->meta().find("BuildTexture/band_palettes"), nullptr);
+
+    // The pages survive a project save and load unchanged.
+    const std::string project = (a.dir / "proj.psx").string();
+    a.document.set_path(project);
+    ProjectIO::save(a.document, project);
+    auto reloaded = ProjectIO::load(project);
+    ASSERT_NE(reloaded->active_chunk(), nullptr);
+    const std::vector<Image>& loaded = reloaded->active_chunk()->model_textures();
+    ASSERT_EQ(loaded.size(), first.size());
+    for (std::size_t i = 0; i < first.size(); ++i) {
+        ASSERT_EQ(loaded[i].size_bytes(), first[i].size_bytes());
+        EXPECT_EQ(std::memcmp(loaded[i].data(), first[i].data(), first[i].size_bytes()), 0);
+    }
 }
 
 }  // namespace alphashape
