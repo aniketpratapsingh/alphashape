@@ -178,13 +178,15 @@ TEST_F(OrthoViewFixture, SeamEditorMoveVertex) {
     show_window();
     Chunk& chunk = build_chunk();
     view().set_orthomosaic(make_ortho());
-    // A seam polyline in the seamlines layer: three vertices along the middle.
+    // A seam polyline in the seamlines layer: three vertices along the middle. The ortho grid
+    // is north-up (origin_y is the top edge, y decreases with row), so a vertex at chunk-local
+    // y = -100 is row 100.
     Shape seam;
     seam.id = chunk.allocate_id();
     seam.type = ShapeType::Polyline;
     seam.layer = SeamEditor::kLayer;
-    seam.vertices = {Eigen::Vector3d(100.0, 0.0, 0.0), Eigen::Vector3d(100.0, 100.0, 0.0),
-                     Eigen::Vector3d(100.0, 200.0, 0.0)};
+    seam.vertices = {Eigen::Vector3d(100.0, 0.0, 0.0), Eigen::Vector3d(100.0, -100.0, 0.0),
+                     Eigen::Vector3d(100.0, -200.0, 0.0)};
     chunk.shapes().features.push_back(seam);
     seams().refresh();
     ASSERT_EQ(seams().polyline_count(), 1);
