@@ -236,6 +236,14 @@ void write_orthomosaic_geotiff(const Orthomosaic& ortho, const std::string& path
 /// Decode an orthomosaic from a GeoTIFF already on disk.
 Orthomosaic decode_orthomosaic_file(const std::string& path);
 
+/// The optional 16-bit spectral bands of an orthomosaic, written as one
+/// multi-band 16-bit GeoTIFF side file. `write_ortho_bands_geotiff` is a no-op
+/// when `ortho.bands` is empty (an ordinary orthomosaic has no such file).
+void write_ortho_bands_geotiff(const Orthomosaic& ortho, const std::string& path);
+/// Decode the bands side file into `ortho.bands`, validating the grid against
+/// the display raster. Throws ProjectIOError on a mismatch.
+void decode_ortho_bands_file(const std::string& path, Orthomosaic& ortho);
+
 /// The same pair for the DEM.
 void write_elevation_geotiff(const Elevation& elevation, const std::string& path);
 Elevation decode_elevation_file(const std::string& path);

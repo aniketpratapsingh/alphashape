@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "common/algorithm/ortho/orthorectify.hpp"
+#include "model/raster/geo_raster.hpp"
 
 namespace alphashape::ortho {
 
@@ -79,6 +80,22 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                   int pyramid_levels = -1,
                   const std::vector<std::vector<std::uint8_t>>* avoid = nullptr,
                   bool use_gpu = false);
+
+/// Blend the OPTIONAL per-band planes of `tiles` with the SAME labels and the
+/// SAME operator blend() applies to the display colour, returning one 16-bit
+/// plane per band. This is the multiband pass: it reuses the seam labels and
+/// the blend weights the display mosaic already computed, so a band cell is
+/// blended from exactly the cameras (and with exactly the weights) the display
+/// cell was. `band_count` is the number of planes to produce; a tile with fewer
+/// band planes contributes nothing to the missing ones.
+///
+/// The result is empty when `band_count` is 0 or no tile carries bands. A cell
+/// is valid where the display mosaic is valid (the same `labels` and tile
+/// validity), so the band planes line up with the display raster cell for cell.
+std::vector<GeoRaster<std::uint16_t>> blend_bands(
+    int width, int height, const std::vector<OrthoTile>& tiles,
+    const std::vector<std::int32_t>& labels, Blending mode, int band_count,
+    int pyramid_levels = -1);
 
 /// The pyramid depth blend() would pick for a `width` x `height` grid. A block
 /// plan uses this to pin the depth at the whole grid's value.

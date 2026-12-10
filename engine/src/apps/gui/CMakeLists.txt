@@ -31,6 +31,9 @@ add_library(alphashape_gui_lib STATIC
     generate_masks_dialog.cpp
     mask_tools.cpp
     transform_dialog.cpp
+    dialogs/raster_calculator_dialog.cpp
+    dialogs/transform_raster_dialog.cpp
+    measure_dem.cpp
     marker_tools_dialogs.cpp
     match_graph_dialog.cpp
     components_dialog.cpp

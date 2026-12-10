@@ -77,6 +77,12 @@ void write_geotiff(const std::string& path, const GeoRaster<float>& raster,
 void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raster,
                    const GeoTiffOptions& options = {});
 
+/// Writes a 16-bit unsigned GeoTIFF with 1 to 8 channels (a multiband spectral
+/// raster). Samples are written exactly, with no rescaling. JPEG compression is
+/// rejected (it is 8-bit only).
+void write_geotiff(const std::string& path, const GeoRaster<std::uint16_t>& raster,
+                   const GeoTiffOptions& options = {});
+
 /// Writes a multiband float32 GeoTIFF: one single-channel plane per band, all
 /// on the same grid, stored band-interleaved (PLANARCONFIG_CONTIG). This is the
 /// output of a pansharpened stack and the input the multiband reader expects.
@@ -116,6 +122,10 @@ GeoRaster<float> read_geotiff_float(const std::string& path);
 /// Reads an 8-bit GeoTIFF. Throws ProjectIOError if the file is not 8-bit
 /// unsigned integer.
 GeoRaster<std::uint8_t> read_geotiff_u8(const std::string& path);
+
+/// Reads a 16-bit unsigned GeoTIFF with 1 to 8 channels. Throws ProjectIOError
+/// if the file is not 16-bit unsigned integer.
+GeoRaster<std::uint16_t> read_geotiff_u16(const std::string& path);
 
 /// ESRI world file (.tfw/.jgw): 6 lines = psx, 0, 0, -psy, x of TOP-LEFT PIXEL
 /// CENTRE, y of top-left pixel centre.

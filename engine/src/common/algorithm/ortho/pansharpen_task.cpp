@@ -87,9 +87,9 @@ std::vector<GeoRaster<float>> align_to_pan(const BandImage& image, const RasterG
     return ms;
 }
 
-/// The CRS a source GeoTIFF records, best effort: the multiband reader accepts
-/// 1-8 bands while the info reader accepts 1/3/4, so a 2-band source has no
-/// readable CRS and the output simply records none.
+/// The CRS a source GeoTIFF records, best effort. The info reader accepts 1-8
+/// bands, so a 2-band multispectral source keeps its CRS; a file it cannot
+/// parse simply yields the local frame.
 GeoTiffOptions source_options(const std::string& path) {
     GeoTiffOptions options;
     try {

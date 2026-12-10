@@ -727,6 +727,54 @@ std::vector<std::uint8_t> halve_level(const std::uint8_t* src, int w, int h, int
     return out;
 }
 
+/// 2x2 mean of a 16-bit level, rounded. Cells equal to the nodata value do not
+/// contribute; a block with no valid cell stays nodata (0 without one).
+std::vector<std::uint16_t> halve_level(const std::uint16_t* src, int w, int h, int channels,
+                                       const std::optional<double>& nodata) {
+    const int ow = (w + 1) / 2;
+    const int oh = (h + 1) / 2;
+    const std::size_t ch = static_cast<std::size_t>(channels);
+    const std::uint16_t nd =
+        nodata.has_value() ? static_cast<std::uint16_t>(*nodata) : std::uint16_t{0};
+    std::vector<std::uint16_t> out(
+        static_cast<std::size_t>(ow) * static_cast<std::size_t>(oh) * ch, nd);
+    for (int y = 0; y < oh; ++y) {
+        for (int x = 0; x < ow; ++x) {
+            std::uint16_t* dst = out.data() + (static_cast<std::size_t>(y) *
+                                                   static_cast<std::size_t>(ow) +
+                                               static_cast<std::size_t>(x)) *
+                                                  ch;
+            for (std::size_t c = 0; c < ch; ++c) {
+                std::uint32_t sum = 0;
+                std::uint32_t n = 0;
+                for (int dy = 0; dy < 2; ++dy) {
+                    for (int dx = 0; dx < 2; ++dx) {
+                        const int yy = 2 * y + dy;
+                        const int xx = 2 * x + dx;
+                        if (yy >= h || xx >= w) {
+                            continue;
+                        }
+                        const std::uint16_t v =
+                            src[(static_cast<std::size_t>(yy) * static_cast<std::size_t>(w) +
+                                 static_cast<std::size_t>(xx)) *
+                                    ch +
+                                c];
+                        if (nodata.has_value() && v == nd) {
+                            continue;
+                        }
+                        sum += v;
+                        ++n;
+                    }
+                }
+                if (n > 0) {
+                    dst[c] = static_cast<std::uint16_t>((sum + n / 2U) / n);
+                }
+            }
+        }
+    }
+    return out;
+}
+
 template <typename T>
 T pad_value(const std::optional<double>& nodata) {
     return nodata.has_value() ? static_cast<T>(*nodata) : T{0};
@@ -779,6 +827,9 @@ void write_cog(const std::string& path, const T* base, const RasterGrid& grid, i
     constexpr bool kIsFloat = std::is_same<T, float>::value;
     constexpr int kBits = static_cast<int>(sizeof(T) * 8U);
     constexpr std::uint16_t kSampleFormat = kIsFloat ? SAMPLEFORMAT_IEEEFP : SAMPLEFORMAT_UINT;
+    // A 16-bit multiband raster is not an RGB image: it is written as
+    // MINISBLACK with no extra samples, whatever its channel count.
+    constexpr bool kIsU16 = std::is_same<T, std::uint16_t>::value;
     if (!options.tiled) {
         throw ValueError("GeoTIFF: the Cloud-Optimized layout needs a tiled GeoTIFF");
     }
@@ -833,8 +884,9 @@ void write_cog(const std::string& path, const T* base, const RasterGrid& grid, i
             apply_common_tags(tif, plane.width, plane.height, options, channels, kBits, codec);
             TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, static_cast<int>(kSampleFormat));
             TIFFSetField(tif, TIFFTAG_PHOTOMETRIC,
-                         channels == 1 || kIsFloat ? PHOTOMETRIC_MINISBLACK : PHOTOMETRIC_RGB);
-            if (!kIsFloat && channels == 4) {
+                         channels == 1 || kIsFloat || kIsU16 ? PHOTOMETRIC_MINISBLACK
+                                                             : PHOTOMETRIC_RGB);
+            if (!kIsFloat && !kIsU16 && channels == 4) {
                 const std::uint16_t extra = EXTRASAMPLE_UNASSALPHA;
                 TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra);
             }
@@ -905,7 +957,7 @@ void write_cog(const std::string& path, const T* base, const RasterGrid& grid, i
         }
         entries.push_back(long_entry(TIFFTAG_TILEWIDTH, static_cast<std::uint32_t>(ts)));
         entries.push_back(long_entry(TIFFTAG_TILELENGTH, static_cast<std::uint32_t>(ts)));
-        if (!kIsFloat && channels == 4) {
+        if (!kIsFloat && !kIsU16 && channels == 4) {
             entries.push_back(shorts_entry(
                 TIFFTAG_EXTRASAMPLES,
                 std::vector<std::uint16_t>{static_cast<std::uint16_t>(EXTRASAMPLE_UNASSALPHA)}));
@@ -1284,6 +1336,100 @@ void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raste
     }
 }
 
+void write_geotiff(const std::string& path, const GeoRaster<std::uint16_t>& raster,
+                   const GeoTiffOptions& options) {
+    validate_grid(raster.grid, "16-bit raster");
+    if (raster.channels < 1 || raster.channels > 8) {
+        throw ValueError("GeoTIFF: 16-bit GeoTIFF must have 1 to 8 channels");
+    }
+    const std::size_t expected = static_cast<std::size_t>(raster.grid.width) *
+                                 static_cast<std::size_t>(raster.grid.height) *
+                                 static_cast<std::size_t>(raster.channels);
+    if (raster.data.size() != expected) {
+        throw ValueError("GeoTIFF: 16-bit raster data size does not match width*height*channels");
+    }
+    if (options.tiled && (options.tile_size <= 0 || options.tile_size % 16 != 0)) {
+        throw ValueError("GeoTIFF: tile_size must be a positive multiple of 16");
+    }
+
+    const std::uint16_t codec = resolve_codec(options, false, raster.channels);
+    if (codec == COMPRESSION_JPEG) {
+        throw ValueError("GeoTIFF: JPEG compression is 8-bit only; a 16-bit raster cannot use it");
+    }
+    if (uses_cog_layout(options)) {
+        write_cog(path, raster.data.data(), raster.grid, raster.channels, options, codec);
+        return;
+    }
+
+    TiffOpener opener;
+    TiffCloser close;
+    close.tif = open_for_write(path, static_cast<std::uint64_t>(raster.data.size()) * 2U, opener,
+                               options.bigtiff);
+    TIFF* tif = close.tif;
+
+    apply_common_tags(tif, raster.grid.width, raster.grid.height, options, raster.channels, 16,
+                      codec);
+    TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_UINT);
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC,
+                 raster.channels == 1 ? PHOTOMETRIC_MINISBLACK : PHOTOMETRIC_RGB);
+    apply_codec_tags(tif, codec, options, raster.channels);
+    if (predictor_for(codec, false) != PREDICTOR_NONE) {
+        TIFFSetField(tif, TIFFTAG_PREDICTOR, PREDICTOR_HORIZONTAL);
+    }
+    write_geo_tags(tif, raster.grid, options);
+
+    const int width = raster.grid.width;
+    const int height = raster.grid.height;
+    const int ch = raster.channels;
+    const std::uint16_t pad =
+        options.nodata.has_value() ? static_cast<std::uint16_t>(*options.nodata) : std::uint16_t{0};
+    if (options.tiled) {
+        const int ts = options.tile_size;
+        std::vector<std::uint16_t> tile(static_cast<std::size_t>(ts) * static_cast<std::size_t>(ts) *
+                                            static_cast<std::size_t>(ch),
+                                        pad);
+        for (int y = 0; y < height; y += ts) {
+            for (int x = 0; x < width; x += ts) {
+                const int copy_w = std::min(ts, width - x);
+                const int copy_h = std::min(ts, height - y);
+                std::fill(tile.begin(), tile.end(), pad);
+                const std::size_t tile_row =
+                    static_cast<std::size_t>(ts) * static_cast<std::size_t>(ch);
+                for (int ty = 0; ty < copy_h; ++ty) {
+                    const std::uint16_t* src =
+                        raster.data.data() +
+                        (static_cast<std::size_t>(y + ty) * static_cast<std::size_t>(width) +
+                         static_cast<std::size_t>(x)) *
+                            static_cast<std::size_t>(ch);
+                    std::copy(src, src + static_cast<std::size_t>(copy_w) * static_cast<std::size_t>(ch),
+                              tile.data() + static_cast<std::size_t>(ty) * tile_row);
+                }
+                if (TIFFWriteTile(tif, tile.data(), static_cast<std::uint32_t>(x),
+                                  static_cast<std::uint32_t>(y), 0, 0) < 0) {
+                    throw ProjectIOError("GeoTIFF: failed to write a tile to '" + path + "'");
+                }
+            }
+        }
+    } else {
+        // Same in-place predictor hazard as the other writers: encode into a
+        // scratch row rather than the caller's raster.
+        std::vector<std::uint16_t> row(static_cast<std::size_t>(width) *
+                                       static_cast<std::size_t>(ch));
+        for (int y = 0; y < height; ++y) {
+            const std::uint16_t* src =
+                raster.data.data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(width) *
+                                         static_cast<std::size_t>(ch);
+            std::copy(src, src + row.size(), row.begin());
+            if (TIFFWriteScanline(tif, row.data(), static_cast<std::uint32_t>(y), 0) < 0) {
+                throw ProjectIOError("GeoTIFF: failed to write a scanline to '" + path + "'");
+            }
+        }
+    }
+    if (TIFFFlush(tif) != 1) {
+        throw ProjectIOError("GeoTIFF: failed to flush '" + path + "'");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Reader
 // ---------------------------------------------------------------------------
@@ -1302,7 +1448,11 @@ struct ReadLayout {
     int tile_height = 0;
 };
 
-ReadLayout read_layout(TIFF* tif, const std::string& path) {
+/// `any_band_count` widens the accepted sample count to 1..8 for every bit
+/// depth. The pixel readers keep the historical 1/3/4 rule (8-bit) and 1..8
+/// (16-bit); only the header-only info reader opts in, so a 2-band
+/// multispectral source still yields its grid and CRS.
+ReadLayout read_layout(TIFF* tif, const std::string& path, bool any_band_count = false) {
     ReadLayout out;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -1333,8 +1483,8 @@ ReadLayout read_layout(TIFF* tif, const std::string& path) {
             TIFFSetField(tif, TIFFTAG_JPEGCOLORMODE, JPEGCOLORMODE_RGB);
         }
     }
-    if (bits != 8 && bits != 32) {
-        throw ProjectIOError("'" + path + "': only 8- and 32-bit samples are supported (got " +
+    if (bits != 8 && bits != 16 && bits != 32) {
+        throw ProjectIOError("'" + path + "': only 8-, 16- and 32-bit samples are supported (got " +
                              std::to_string(bits) + ")");
     }
     if (bits == 32 && sample_format != SAMPLEFORMAT_IEEEFP) {
@@ -1343,7 +1493,16 @@ ReadLayout read_layout(TIFF* tif, const std::string& path) {
     if (bits == 8 && sample_format != SAMPLEFORMAT_UINT && sample_format != SAMPLEFORMAT_VOID) {
         throw ProjectIOError("'" + path + "': 8-bit samples must be unsigned integer");
     }
-    if (samples != 1 && samples != 3 && samples != 4) {
+    if (bits == 16 && sample_format != SAMPLEFORMAT_UINT && sample_format != SAMPLEFORMAT_VOID) {
+        throw ProjectIOError("'" + path + "': 16-bit samples must be unsigned integer");
+    }
+    // 8-bit rasters are grey, RGB or RGBA; a 16-bit raster may carry 1..8
+    // spectral bands. Anything else is rejected before a buffer is sized.
+    // The header-only info reader accepts 1..8 at any depth.
+    const bool samples_ok = any_band_count ? (samples >= 1 && samples <= 8)
+                            : bits == 16     ? (samples >= 1 && samples <= 8)
+                                             : (samples == 1 || samples == 3 || samples == 4);
+    if (!samples_ok) {
         throw ProjectIOError("'" + path + "': unsupported sample count (" +
                              std::to_string(samples) + ")");
     }
@@ -1669,7 +1828,7 @@ GeoTiffInfo read_geotiff_info(const std::string& path) {
     close.tif = opener.open(path, "r");
     TIFF* tif = close.tif;
 
-    const ReadLayout layout = read_layout(tif, path);
+    const ReadLayout layout = read_layout(tif, path, /*any_band_count=*/true);
     GeoTiffInfo info;
     info.grid = read_grid(tif, path, layout.width, layout.height);
     info.channels = layout.channels;
@@ -1731,6 +1890,30 @@ GeoRaster<std::uint8_t> read_geotiff_u8(const std::string& path) {
     const std::size_t row_bytes = static_cast<std::size_t>(layout.width) *
                                   static_cast<std::size_t>(layout.channels);
     read_pixels(tif, layout, path, raster.data.data(), row_bytes);
+    return raster;
+}
+
+GeoRaster<std::uint16_t> read_geotiff_u16(const std::string& path) {
+    TiffOpener opener;
+    TiffCloser close;
+    close.tif = opener.open(path, "r");
+    TIFF* tif = close.tif;
+
+    const ReadLayout layout = read_layout(tif, path);
+    if (layout.is_float || layout.bits_per_sample != 16) {
+        throw ProjectIOError("'" + path + "': not a 16-bit GeoTIFF");
+    }
+
+    GeoRaster<std::uint16_t> raster;
+    raster.grid = read_grid(tif, path, layout.width, layout.height);
+    raster.channels = layout.channels;
+    raster.data.assign(static_cast<std::size_t>(layout.width) *
+                           static_cast<std::size_t>(layout.height) *
+                           static_cast<std::size_t>(layout.channels),
+                       0);
+    const std::size_t row_bytes = static_cast<std::size_t>(layout.width) *
+                                  static_cast<std::size_t>(layout.channels) * sizeof(std::uint16_t);
+    read_pixels(tif, layout, path, reinterpret_cast<std::uint8_t*>(raster.data.data()), row_bytes);
     return raster;
 }
 
