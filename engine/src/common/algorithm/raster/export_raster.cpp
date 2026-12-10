@@ -122,6 +122,20 @@ bool needs_transform(const RasterExportOptions& options) {
            !options.boundary.empty();
 }
 
+/// Rewrites the source sentinel to the requested one. The transform layer does
+/// this when it runs; this covers the plain "export as built" path, where a
+/// custom `nodata` must still match the cells it declares.
+void remap_nodata(GeoRaster<float>& raster, float from, float to) {
+    if (from == to) {
+        return;
+    }
+    for (float& v : raster.data) {
+        if (v == from) {
+            v = to;
+        }
+    }
+}
+
 GeoTiffOptions geotiff_options(const CRS& crs, const RasterExportOptions& options) {
     GeoTiffOptions out;
     out.epsg = crs.epsg;
@@ -503,6 +517,8 @@ void export_elevation(const GeoRaster<float>& elevation, const CRS& crs,
             transform_request(options, options.source_nodata, options.nodata);
         raster = elevation::transform_raster(elevation, crs, request);
         out_crs = elevation::transform_output_crs(crs, request);
+    } else {
+        remap_nodata(raster, options.source_nodata, options.nodata);
     }
 
     if (is_tile_format(format)) {
