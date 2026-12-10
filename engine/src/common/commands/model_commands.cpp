@@ -4088,6 +4088,81 @@ std::unique_ptr<AbstractCommand> make_move_shape_vertex_command(std::int32_t chu
                                                     vertex);
 }
 
+namespace {
+
+/// Append one shape. Staging records the id the shape will carry (allocated from
+/// the chunk's counter when the caller left it -1); commit pushes it; restore
+/// removes it by id. The shape is appended at the end, so undo is a pop when it
+/// is still last, else a find-and-erase.
+class AddShapeCommand : public StagedMutation {
+public:
+    AddShapeCommand(std::int32_t chunk_id, Shape shape)
+        : chunk_id_(chunk_id), shape_(std::move(shape)) {}
+
+    std::string name() const override { return "Add Shape"; }
+
+protected:
+    void validate(Document& document) override {
+        Chunk* chunk = find_chunk(document, chunk_id_);
+        if (chunk == nullptr) {
+            throw ValueError("no chunk with id " + std::to_string(chunk_id_));
+        }
+        const std::size_t count = shape_.vertices.size();
+        if (shape_.type == ShapeType::Point && count != 1) {
+            throw ValueError("a point shape needs exactly one vertex");
+        }
+        if (shape_.type == ShapeType::Polyline && count < 2) {
+            throw ValueError("a polyline shape needs at least two vertices");
+        }
+        if (shape_.type == ShapeType::Polygon && count < 3) {
+            throw ValueError("a polygon shape needs at least three vertices");
+        }
+    }
+
+    void stage(Document& document) override {
+        Chunk* chunk = find_chunk(document, chunk_id_);
+        if (shape_.id < 0) {
+            shape_.id = chunk->allocate_id();
+        } else {
+            chunk->reserve_id(shape_.id);
+        }
+    }
+
+    void commit(Document& document) override {
+        Chunk* chunk = find_chunk(document, chunk_id_);
+        if (chunk == nullptr) {
+            throw ValueError("no chunk with id " + std::to_string(chunk_id_));
+        }
+        chunk->shapes().features.push_back(shape_);
+    }
+
+    void restore(Document& document) override {
+        Chunk* chunk = find_chunk(document, chunk_id_);
+        if (chunk == nullptr) {
+            return;
+        }
+        std::vector<Shape>& features = chunk->shapes().features;
+        features.erase(std::remove_if(features.begin(), features.end(),
+                                      [this](const Shape& shape) { return shape.id == shape_.id; }),
+                       features.end());
+        for (ShapeGroup& group : chunk->shapes().groups) {
+            group.members.erase(
+                std::remove(group.members.begin(), group.members.end(), shape_.id),
+                group.members.end());
+        }
+    }
+
+private:
+    std::int32_t chunk_id_;
+    Shape shape_;
+};
+
+}  // namespace
+
+std::unique_ptr<AbstractCommand> make_add_shape_command(std::int32_t chunk_id, Shape shape) {
+    return std::make_unique<AddShapeCommand>(chunk_id, std::move(shape));
+}
+
 std::unique_ptr<AbstractCommand> make_add_chunk_command(Workspace& workspace,
                                                         std::string label,
                                                         std::int32_t insert_index) {
