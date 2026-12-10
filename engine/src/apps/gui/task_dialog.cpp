@@ -175,6 +175,11 @@ std::string list_text(const std::vector<std::string>& items) {
 /// directory), so there the field stays optional.
 bool is_required(const ParamSpec& spec) {
     if (is_unset(spec.default_value)) {
+        // A parameter that is only needed for one mode of the task says so in
+        // its doc ("leave unset"); the dialog then leaves it optional.
+        if (spec.doc.find("leave unset") != std::string::npos) {
+            return false;
+        }
         return true;
     }
     if (spec.type != ParamType::String) {

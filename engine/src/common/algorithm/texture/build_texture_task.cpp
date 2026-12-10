@@ -551,7 +551,8 @@ void BuildTextureTask::declare_params(Params& params) const {
     params.declare({"band_palettes", ParamType::StringList, std::monostate{},
                     "With texture_type \"multispectral\": an optional palette name per band "
                     "(terrain, grey, viridis, spectral, elevation), positionally matched to "
-                    "texture_bands. A missing or empty entry leaves that band grey."});
+                    "texture_bands. A missing or empty entry leaves that band grey; leave unset "
+                    "for every other texture_type."});
     params.declare({"use_occlusion_texture", ParamType::Bool, false,
                     "With texture_type diffuse, also bake the occlusion map next to the colour "
                     "pages (ours)."});
