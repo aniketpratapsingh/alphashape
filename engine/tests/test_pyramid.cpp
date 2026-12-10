@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -173,6 +174,192 @@ TEST(Multiband, RejectsMismatchedSizes) {
     const FloatImage w(11, 10, 1.0F);
     Image out(10, 10, 3);
     EXPECT_THROW(multiband_blend(out, {{&a, &w}}, {}), ValueError);
+}
+
+
+// Reference copy of the all-at-once blend (every weight and Laplacian pyramid
+// held for the whole call). The streaming accumulator must match it byte for byte.
+void reference_multiband_blend(Image& out, const std::vector<BlendContribution>& contributions,
+                               const MultibandOptions& options) {
+    const int w = out.width();
+    const int h = out.height();
+    const int ch = out.channels();
+    if (contributions.empty()) {
+        return;
+    }
+    const std::size_t n = contributions.size();
+    const PyramidOptions popt{options.levels};
+
+    std::vector<std::vector<FloatImage>> wpyr(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        FloatImage wt = *contributions[i].second;
+        for (float& v : wt.pixels()) {
+            v = (v > 0.0F && std::isfinite(v)) ? v : 0.0F;
+        }
+        wpyr[i] = gaussian_pyramid(wt, popt);
+    }
+    const std::size_t levels = wpyr[0].size();
+
+    for (int c = 0; c < ch; ++c) {
+        std::vector<std::vector<FloatImage>> lpyr(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const Image& im = *contributions[i].first;
+            FloatImage plane(w, h);
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    plane.at(x, y) = static_cast<float>(im.at(x, y, c));
+                }
+            }
+            lpyr[i] = laplacian_pyramid(gaussian_pyramid(plane, popt));
+        }
+        std::vector<FloatImage> blended;
+        blended.reserve(levels);
+        for (std::size_t lv = 0; lv < levels; ++lv) {
+            const int lw = wpyr[0][lv].width();
+            const int lh = wpyr[0][lv].height();
+            FloatImage band(lw, lh);
+            for (int y = 0; y < lh; ++y) {
+                for (int x = 0; x < lw; ++x) {
+                    float num = 0.0F;
+                    float den = 0.0F;
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const float wv = wpyr[i][lv].at(x, y);
+                        num += wv * lpyr[i][lv].at(x, y);
+                        den += wv;
+                    }
+                    if (options.normalize_weights) {
+                        band.at(x, y) = den >= options.weight_floor ? num / den : 0.0F;
+                    } else {
+                        band.at(x, y) = num;
+                    }
+                }
+            }
+            blended.push_back(std::move(band));
+        }
+        const FloatImage result = reconstruct_from_laplacian(blended);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                float total = 0.0F;
+                for (std::size_t i = 0; i < n; ++i) {
+                    total += wpyr[i][0].at(x, y);
+                }
+                if (total <= 0.0F) {
+                    continue;
+                }
+                const float v = std::clamp(result.at(x, y), 0.0F, 255.0F);
+                out.at(x, y, c) = static_cast<std::uint8_t>(std::lround(v));
+            }
+        }
+    }
+}
+
+struct RandomBlendCase {
+    std::vector<Image> images;
+    std::vector<FloatImage> weights;
+};
+
+RandomBlendCase random_case(int w, int h, int channels, int n, std::uint32_t seed) {
+    RandomBlendCase rc;
+    std::uint32_t s = seed;
+    const auto next = [&s]() {
+        s = s * 1664525U + 1013904223U;
+        return s >> 8;
+    };
+    for (int i = 0; i < n; ++i) {
+        Image im(w, h, channels);
+        for (std::size_t k = 0; k < im.size_bytes(); ++k) {
+            im.data()[k] = static_cast<std::uint8_t>(next() & 0xFFU);
+        }
+        FloatImage wt(w, h, 0.0F);
+        for (float& v : wt.pixels()) {
+            const std::uint32_t r = next() % 16U;
+            if (r == 0U) {
+                v = 0.0F;
+            } else if (r == 1U) {
+                v = std::numeric_limits<float>::quiet_NaN();
+            } else if (r == 2U) {
+                v = -static_cast<float>(next() & 0xFFU) / 64.0F;
+            } else if (r == 3U) {
+                v = std::numeric_limits<float>::infinity();
+            } else {
+                v = static_cast<float>(next() & 0xFFFFU) / 4096.0F;
+            }
+        }
+        rc.images.push_back(std::move(im));
+        rc.weights.push_back(std::move(wt));
+    }
+    return rc;
+}
+
+TEST(MultibandAccumulator, ByteIdenticalToAllAtOnceBlend) {
+    const int sizes[][2] = {{1, 1}, {7, 5}, {33, 17}, {64, 48}, {61, 83}};
+    for (const auto& sz : sizes) {
+        for (int channels : {1, 3}) {
+            for (int n = 1; n <= 6; ++n) {
+                for (bool normalize : {true, false}) {
+                    const std::uint32_t seed =
+                        static_cast<std::uint32_t>(sz[0] * 131 + sz[1] * 17 + channels * 7 + n);
+                    const RandomBlendCase rc = random_case(sz[0], sz[1], channels, n, seed);
+                    std::vector<BlendContribution> parts;
+                    for (std::size_t i = 0; i < rc.images.size(); ++i) {
+                        parts.emplace_back(&rc.images[i], &rc.weights[i]);
+                    }
+                    MultibandOptions opt;
+                    opt.normalize_weights = normalize;
+
+                    Image background(sz[0], sz[1], channels);
+                    for (std::size_t k = 0; k < background.size_bytes(); ++k) {
+                        background.data()[k] = static_cast<std::uint8_t>((k * 29 + 3) % 256);
+                    }
+                    Image expected = background;
+                    reference_multiband_blend(expected, parts, opt);
+
+                    Image streamed = background;
+                    MultibandAccumulator acc(sz[0], sz[1], channels, opt);
+                    for (const BlendContribution& p : parts) {
+                        acc.add(*p.first, *p.second);
+                    }
+                    EXPECT_EQ(acc.count(), parts.size());
+                    acc.finish(streamed);
+
+                    Image wrapped = background;
+                    multiband_blend(wrapped, parts, opt);
+
+                    const std::vector<std::uint8_t> e(expected.data(),
+                                                      expected.data() + expected.size_bytes());
+                    const std::vector<std::uint8_t> s(streamed.data(),
+                                                      streamed.data() + streamed.size_bytes());
+                    const std::vector<std::uint8_t> wv(wrapped.data(),
+                                                       wrapped.data() + wrapped.size_bytes());
+                    EXPECT_EQ(e, s) << sz[0] << "x" << sz[1] << " ch=" << channels << " n=" << n;
+                    EXPECT_EQ(e, wv) << sz[0] << "x" << sz[1] << " ch=" << channels << " n=" << n;
+                }
+            }
+        }
+    }
+}
+
+TEST(MultibandAccumulator, FinishWithoutContributionsLeavesOutput) {
+    Image out = constant_image(9, 9, 77);
+    const MultibandAccumulator acc(9, 9, 3);
+    acc.finish(out);
+    for (std::size_t i = 0; i < out.size_bytes(); ++i) {
+        ASSERT_EQ(out.data()[i], 77);
+    }
+}
+
+TEST(MultibandAccumulator, RejectsBadShapes) {
+    EXPECT_THROW(MultibandAccumulator(0, 4, 3), ValueError);
+    EXPECT_THROW(MultibandAccumulator(4, 4, 2), ValueError);
+    MultibandAccumulator acc(10, 10, 3);
+    const Image a = constant_image(10, 10, 1);
+    const FloatImage bad(11, 10, 1.0F);
+    EXPECT_THROW(acc.add(a, bad), ValueError);
+    const Image gray(10, 10, 1);
+    const FloatImage ok(10, 10, 1.0F);
+    EXPECT_THROW(acc.add(gray, ok), ValueError);
+    Image wrong(9, 10, 3);
+    EXPECT_THROW(acc.finish(wrong), ValueError);
 }
 
 }  // namespace

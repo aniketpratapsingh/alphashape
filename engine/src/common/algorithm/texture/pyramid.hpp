@@ -56,6 +56,42 @@ struct MultibandOptions {
     float weight_floor = 1e-4F;     ///< summed weights below this contribute nothing
 };
 
+/// Streaming form of multiband_blend(): contributions are added one at a time
+/// and each is released as soon as it is folded in, so memory is bounded by one
+/// contribution plus the running per-level sums instead of growing with the
+/// number of contributions. Adding contributions i = 0..n-1 in order and then
+/// calling finish() produces exactly the bytes multiband_blend() produced for
+/// the same list: every per-pixel float sum runs over the contributions in the
+/// same order with the same expressions.
+class MultibandAccumulator {
+public:
+    /// Throws ValueError on a non-positive size or a channel count other than 1 or 3.
+    MultibandAccumulator(int width, int height, int channels, const MultibandOptions& options = {});
+
+    /// Fold one contribution in. `img` and `weight` must match the accumulator's
+    /// size (and `img` its channel count) or ValueError is thrown. Weights that
+    /// are not positive and finite count as zero.
+    void add(const Image& img, const FloatImage& weight);
+
+    /// Number of contributions added so far.
+    std::size_t count() const { return count_; }
+
+    /// Write the blend into `out` (same size and channel count). Pixels whose
+    /// weight sum is not positive are left untouched. Does nothing when no
+    /// contribution was added.
+    void finish(Image& out) const;
+
+private:
+    int width_;
+    int height_;
+    int channels_;
+    MultibandOptions options_;
+    std::size_t count_ = 0;
+    /// num_[channel][level]: sum of weight * Laplacian band; den_[level]: sum of weights.
+    std::vector<std::vector<FloatImage>> num_;
+    std::vector<FloatImage> den_;
+};
+
 /// One image with its per-pixel weight (same size, 1 or 3 channels, weights >= 0).
 using BlendContribution = std::pair<const Image*, const FloatImage*>;
 

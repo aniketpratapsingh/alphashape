@@ -128,6 +128,7 @@ add_executable(alphashape_tests
     test_contours.cpp
     test_interpolate.cpp
     test_tgv_denoise.cpp
+    test_tgv_gpu.cpp
     test_step_edges.cpp
     test_aerial_fixture.cpp
     test_build_dem.cpp
@@ -218,6 +219,7 @@ if(ALPHASHAPE_USE_PROJ)
         test_colorize_georef.cpp
         test_point_select_georef.cpp
         test_reproject.cpp
+        test_transform_raster.cpp
         test_las.cpp)
     # PROJ is linked PRIVATE by alphashape_crs, and this test includes <proj.h>
     # directly for the raw-API assertions; linking the interface target keeps
