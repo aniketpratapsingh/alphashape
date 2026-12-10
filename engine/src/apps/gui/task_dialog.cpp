@@ -761,6 +761,13 @@ Params TaskDialog::params() const {
         result.declare(field.spec);
     }
     for (const Field& field : fields_) {
+        // A required parameter the user never touched stays unset, so the task
+        // sees "not provided" rather than an empty value it would have to
+        // reject. A touched one is read as usual.
+        if (field.required && !field.dirty &&
+            std::holds_alternative<std::monostate>(field.spec.default_value)) {
+            continue;
+        }
         result.set(field.spec.name, read(field));
     }
     return result;
