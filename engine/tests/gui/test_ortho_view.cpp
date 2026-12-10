@@ -184,7 +184,11 @@ TEST_F(RasterView, TilesBeyondMaxTexture) {
     show_window();
     // A synthetic 20000x20000 grey raster, generated procedurally so the test never allocates
     // the full image: the reader cuts each tile from the pattern on demand.
-    constexpr int kSide = 20000;
+    // 80 x 256: every tile is a full 256 x 256 tile, so a byte budget of four tiles is
+    // exactly four resident tiles. (With 20000 the right/bottom edge tiles are 32-px
+    // strips, and 25 of them fit in the same byte budget.) Still beyond the 16384-px
+    // maximum texture size.
+    constexpr int kSide = 20480;
     TileCache::Spec spec;
     spec.grid.width = kSide;
     spec.grid.height = kSide;
