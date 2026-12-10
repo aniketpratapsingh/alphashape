@@ -111,12 +111,13 @@ def write_reflectance_sheet(path):
 
 
 def write_multiband_tiff(path, width=32, height=24, bands=4):
-    """A small multiband float32 GeoTIFF written with the standard library only.
+    """A small multiband float32 TIFF written with the standard library only.
 
     The pansharpen and prescription tasks read a multiband GeoTIFF; the engine
     writes one, but the parity recipe must not depend on a prior task, so this
     writes a minimal little-endian float32 TIFF by hand. Band b of cell (c, r)
-    is a smooth ramp so the index and the zones are well defined.
+    is a smooth ramp so the index and the zones are well defined. Values that
+    fit in four bytes go inline in the IFD entry; longer arrays follow the IFD.
     """
     import struct
 
@@ -126,46 +127,50 @@ def write_multiband_tiff(path, width=32, height=24, bands=4):
             for band in range(bands):
                 samples.append(0.1 + 0.2 * band + 0.01 * col + 0.005 * row)
     pixel_bytes = struct.pack("<{}f".format(len(samples)), *samples)
-    # One strip holding every row.
-    entries = []
-
-    def entry(tag, typ, count, value):
-        entries.append((tag, typ, count, value))
-
-    # Layout: header (8) + IFD. Compute offsets after the IFD.
-    num_entries = 10
-    ifd_offset = 8
-    ifd_size = 2 + num_entries * 12 + 4
-    data_offset = ifd_offset + ifd_size
-    bits_offset = data_offset
     bits = struct.pack("<{}H".format(bands), *([32] * bands))
-    sample_format_offset = bits_offset + len(bits)
     sample_format = struct.pack("<{}H".format(bands), *([3] * bands))
-    pixel_offset = sample_format_offset + len(sample_format)
 
-    entry(256, 4, 1, width)            # ImageWidth
-    entry(257, 4, 1, height)           # ImageLength
-    entry(258, 3, bands, bits_offset)  # BitsPerSample
-    entry(259, 3, 1, 1)                # Compression = none
-    entry(262, 3, 1, 1)                # Photometric = min-is-black
-    entry(273, 4, 1, pixel_offset)     # StripOffsets
-    entry(277, 3, 1, bands)            # SamplesPerPixel
-    entry(278, 4, 1, height)           # RowsPerStrip
-    entry(279, 4, 1, len(pixel_bytes)) # StripByteCounts
-    entry(339, 3, bands, sample_format_offset)  # SampleFormat = IEEE float
-    entries.sort(key=lambda e: e[0])
+    # (tag, type, count, payload bytes). A payload of <= 4 bytes is inline.
+    fields = [
+        (256, 4, 1, struct.pack("<I", width)),          # ImageWidth
+        (257, 4, 1, struct.pack("<I", height)),         # ImageLength
+        (258, 3, bands, bits),                          # BitsPerSample
+        (259, 3, 1, struct.pack("<H", 1)),              # Compression = none
+        (262, 3, 1, struct.pack("<H", 1)),              # Photometric = min-is-black
+        (273, 4, 1, None),                              # StripOffsets (patched)
+        (277, 3, 1, struct.pack("<H", bands)),          # SamplesPerPixel
+        (278, 4, 1, struct.pack("<I", height)),         # RowsPerStrip
+        (279, 4, 1, struct.pack("<I", len(pixel_bytes))),  # StripByteCounts
+        (339, 3, bands, sample_format),                 # SampleFormat = IEEE float
+    ]
+    fields.sort(key=lambda f: f[0])
+
+    ifd_offset = 8
+    ifd_size = 2 + len(fields) * 12 + 4
+    blob_offset = ifd_offset + ifd_size
+    blob = bytearray()
+    entries = []
+    for tag, typ, count, payload in fields:
+        if tag == 273:
+            entries.append((tag, typ, count, None))  # patched after the blob
+            continue
+        if len(payload) <= 4:
+            entries.append((tag, typ, count, payload.ljust(4, b"\x00")))
+        else:
+            entries.append((tag, typ, count, struct.pack("<I", blob_offset + len(blob))))
+            blob += payload
+    pixel_offset = blob_offset + len(blob)
+    entries = [(tag, typ, count,
+                struct.pack("<I", pixel_offset) if tag == 273 else value)
+               for tag, typ, count, value in entries]
 
     out = bytearray()
     out += b"II" + struct.pack("<HI", 42, ifd_offset)
-    out += struct.pack("<H", num_entries)
+    out += struct.pack("<H", len(entries))
     for tag, typ, count, value in entries:
-        if typ == 3 and count == 1:
-            out += struct.pack("<HHIHH", tag, typ, count, value, 0)
-        else:
-            out += struct.pack("<HHII", tag, typ, count, value)
+        out += struct.pack("<HHI", tag, typ, count) + value
     out += struct.pack("<I", 0)
-    out += bits
-    out += sample_format
+    out += blob
     out += pixel_bytes
     with open(path, "wb") as handle:
         handle.write(bytes(out))
@@ -541,12 +546,15 @@ def _prepared_document(task):
             if task in ("PansharpenOrthomosaic", "GeneratePrescriptionMap"):
                 # Both read a multiband GeoTIFF and write a GeoTIFF; the
                 # multiband source is written by hand so the recipe does not
-                # depend on a prior task.
+                # depend on a prior task. PansharpenOrthomosaic also needs a
+                # pan band, written as a one-band float TIFF.
                 with tempfile.TemporaryDirectory() as tmp:
                     source = os.path.join(tmp, "multispectral.tif")
                     write_multiband_tiff(source)
                     if task == "PansharpenOrthomosaic":
-                        doc.run_task(task, multispectral=source,
+                        pan = os.path.join(tmp, "pan.tif")
+                        write_multiband_tiff(pan, bands=1)
+                        doc.run_task(task, multispectral=source, panchromatic=pan,
                                      path=os.path.join(tmp, "fused.tif"))
                     else:
                         doc.run_task(task, source=source,
