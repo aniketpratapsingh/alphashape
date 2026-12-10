@@ -37,7 +37,11 @@
 #include "common/algorithm/elevation/transform_raster.hpp"
 #include "model/raster/geo_raster.hpp"
 
-namespace alphashape::raster {
+namespace alphashape {
+
+class Chunk;
+
+namespace raster {
 
 /// Which product an export or import concerns.
 enum class RasterKind { Elevation, Orthomosaic };
@@ -135,4 +139,5 @@ struct RasterImportOptions {
 /// @throws ValueError for an unknown format or an unreadable file.
 std::int32_t import_raster(Chunk& chunk, const RasterImportOptions& options);
 
-}  // namespace alphashape::raster
+}  // namespace raster
+}  // namespace alphashape
