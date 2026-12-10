@@ -542,7 +542,8 @@ py::tuple ortho_preview_rgba(const alphashape::Orthomosaic& orthomosaic, int max
             std::uint64_t count = 0;
             for (int sy = y0; sy < y1; ++sy) {
                 for (int sx = x0; sx < x1; ++sx) {
-                    const std::uint8_t alpha = raster.at(sx, sy, 3);
+                    const std::uint64_t alpha =
+                        static_cast<std::uint64_t>(raster.at(sx, sy, 3));
                     r_sum += static_cast<std::uint64_t>(raster.at(sx, sy, 0)) * alpha;
                     g_sum += static_cast<std::uint64_t>(raster.at(sx, sy, 1)) * alpha;
                     b_sum += static_cast<std::uint64_t>(raster.at(sx, sy, 2)) * alpha;
@@ -560,7 +561,9 @@ py::tuple ortho_preview_rgba(const alphashape::Orthomosaic& orthomosaic, int max
                 out[index + 1] = static_cast<std::uint8_t>(g_sum / weight);
                 out[index + 2] = static_cast<std::uint8_t>(b_sum / weight);
             }
-            out[index + 3] = count > 0 ? static_cast<std::uint8_t>(a_sum / count) : 0U;
+            out[index + 3] = count > 0
+                                 ? static_cast<std::uint8_t>(a_sum / count)
+                                 : static_cast<std::uint8_t>(0);
         }
     }
     return py::make_tuple(out_w, out_h,
