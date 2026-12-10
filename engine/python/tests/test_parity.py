@@ -110,6 +110,67 @@ def write_reflectance_sheet(path):
         handle.write(bytes(data))
 
 
+def write_multiband_tiff(path, width=32, height=24, bands=4):
+    """A small multiband float32 GeoTIFF written with the standard library only.
+
+    The pansharpen and prescription tasks read a multiband GeoTIFF; the engine
+    writes one, but the parity recipe must not depend on a prior task, so this
+    writes a minimal little-endian float32 TIFF by hand. Band b of cell (c, r)
+    is a smooth ramp so the index and the zones are well defined.
+    """
+    import struct
+
+    samples = []
+    for row in range(height):
+        for col in range(width):
+            for band in range(bands):
+                samples.append(0.1 + 0.2 * band + 0.01 * col + 0.005 * row)
+    pixel_bytes = struct.pack("<{}f".format(len(samples)), *samples)
+    # One strip holding every row.
+    entries = []
+
+    def entry(tag, typ, count, value):
+        entries.append((tag, typ, count, value))
+
+    # Layout: header (8) + IFD. Compute offsets after the IFD.
+    num_entries = 10
+    ifd_offset = 8
+    ifd_size = 2 + num_entries * 12 + 4
+    data_offset = ifd_offset + ifd_size
+    bits_offset = data_offset
+    bits = struct.pack("<{}H".format(bands), *([32] * bands))
+    sample_format_offset = bits_offset + len(bits)
+    sample_format = struct.pack("<{}H".format(bands), *([3] * bands))
+    pixel_offset = sample_format_offset + len(sample_format)
+
+    entry(256, 4, 1, width)            # ImageWidth
+    entry(257, 4, 1, height)           # ImageLength
+    entry(258, 3, bands, bits_offset)  # BitsPerSample
+    entry(259, 3, 1, 1)                # Compression = none
+    entry(262, 3, 1, 1)                # Photometric = min-is-black
+    entry(273, 4, 1, pixel_offset)     # StripOffsets
+    entry(277, 3, 1, bands)            # SamplesPerPixel
+    entry(278, 4, 1, height)           # RowsPerStrip
+    entry(279, 4, 1, len(pixel_bytes)) # StripByteCounts
+    entry(339, 3, bands, sample_format_offset)  # SampleFormat = IEEE float
+    entries.sort(key=lambda e: e[0])
+
+    out = bytearray()
+    out += b"II" + struct.pack("<HI", 42, ifd_offset)
+    out += struct.pack("<H", num_entries)
+    for tag, typ, count, value in entries:
+        if typ == 3 and count == 1:
+            out += struct.pack("<HHIHH", tag, typ, count, value, 0)
+        else:
+            out += struct.pack("<HHII", tag, typ, count, value)
+    out += struct.pack("<I", 0)
+    out += bits
+    out += sample_format
+    out += pixel_bytes
+    with open(path, "wb") as handle:
+        handle.write(bytes(out))
+
+
 def make_document_with_images(*paths):
     """A one-chunk document with each image imported through AddPhotos."""
     doc = alphashape.Document()
@@ -296,6 +357,7 @@ def _prepared_document(task):
                 "ExportOrthophotos", "ExportRaster", "ImportRaster",
                 "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate", "DemMerge",
                 "TransformRaster", "BuildSeamlines",
+                "PansharpenOrthomosaic", "GeneratePrescriptionMap",
                 "UpdateOrthomosaic", "ResetOrthomosaic",
                 "ReduceOverlap", "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                 "ImportModel",
@@ -331,6 +393,7 @@ def _prepared_document(task):
                       "ExportOrthophotos", "ExportRaster", "ImportRaster",
                       "DemFill", "DemErase", "DemClipToPolygon", "DemUpdate", "DemMerge",
                       "TransformRaster", "BuildSeamlines",
+                      "PansharpenOrthomosaic", "GeneratePrescriptionMap",
                       "UpdateOrthomosaic", "ResetOrthomosaic",
                       "RenderImages", "SmoothModel", "DecimateModel", "RefineModel",
                       "FilterPointCloud", "CalculatePointNormals", "SmoothPointCloud",
@@ -475,6 +538,19 @@ def _prepared_document(task):
                 doc.run_task(task)
             if task == "TransformRaster":
                 doc.run_task(task)
+            if task in ("PansharpenOrthomosaic", "GeneratePrescriptionMap"):
+                # Both read a multiband GeoTIFF and write a GeoTIFF; the
+                # multiband source is written by hand so the recipe does not
+                # depend on a prior task.
+                with tempfile.TemporaryDirectory() as tmp:
+                    source = os.path.join(tmp, "multispectral.tif")
+                    write_multiband_tiff(source)
+                    if task == "PansharpenOrthomosaic":
+                        doc.run_task(task, multispectral=source,
+                                     path=os.path.join(tmp, "fused.tif"))
+                    else:
+                        doc.run_task(task, source=source,
+                                     path=os.path.join(tmp, "zones.tif"))
             if task in ("BuildOrthomosaic", "ExportOrthomosaic", "ExportOrthophotos",
                         "BuildSeamlines", "UpdateOrthomosaic", "ResetOrthomosaic"):
                 doc.run_task("BuildOrthomosaic", refine_seamlines=False,
