@@ -43,6 +43,7 @@
 
 #include "image/image.hpp"
 #include "model/camera/calibration.hpp"
+#include "model/raster/band_image.hpp"
 #include "model/raster/geo_raster.hpp"
 
 namespace alphashape::ortho {
@@ -136,6 +137,16 @@ struct OrthoCamera {
     /// Absolute depth tolerance for the mesh test, in metres.
     double mesh_depth_tolerance = 0.0;
 
+    /// Optional multiband source (opt-in). When set, the rectifier also samples
+    /// every band at the SAME (u, v) it samples the display colour, so the band
+    /// tiles share the display tile's geometry, validity and score exactly. The
+    /// planes are on the photograph's own pixel grid (one per band, chunky
+    /// source widened to float); `band_bits` is the source bit depth (8 or 16),
+    /// used to scale an 8-bit source 1:1 into the 16-bit output. Null keeps the
+    /// historical single-image path untouched.
+    const BandImage* bands = nullptr;
+    int band_bits = 16;
+
     /// The optical centre in the frame R, t act in (chunk-local when
     /// plane_to_local is set, plane frame otherwise): X = -R^T t.
     Eigen::Vector3d centre() const { return -R.transpose() * t; }
@@ -151,6 +162,10 @@ struct OrthoTile {
     std::vector<std::uint8_t> rgb;          ///< 3 * width * height, row-major
     std::vector<std::uint8_t> valid;        ///< width * height, 1 when visible
     std::vector<float> score;               ///< width * height, (0, 1]; 0 invalid
+    /// Optional per-band samples, one plane per band, each width*height in the
+    /// tile's own cell order. Empty unless the camera carried a multiband
+    /// source. A cell is valid here exactly where `valid` is 1.
+    std::vector<std::vector<std::uint16_t>> bands;
 
     bool empty() const { return width <= 0 || height <= 0; }
 

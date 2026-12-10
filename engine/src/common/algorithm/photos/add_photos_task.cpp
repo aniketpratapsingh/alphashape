@@ -480,8 +480,9 @@ void AddPhotosTask::declare_params(Params& params) const {
     ParamSpec primary{"primary_channel", ParamType::Int, std::int64_t{0},
                       "Which stored sample of a multiband TIFF feeds the 8-bit pipeline "
                       "(0-based). 0 is the default and keeps the historical behaviour: a "
-                      "grey or RGB file decodes as before, and a multispectral stack uses "
-                      "its first band. Set 1..7 to pick another band of a chunky TIFF."};
+                      "grey, RGB or RGBA file decodes as before. A TIFF with more than four "
+                      "samples is rejected by the default decode path; set 1..7 to read a "
+                      "band of a chunky TIFF instead."};
     primary.minimum = std::int64_t{0};
     primary.maximum = std::int64_t{7};
     params.declare(primary);

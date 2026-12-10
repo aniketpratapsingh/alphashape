@@ -111,6 +111,11 @@ std::string ortho_labels_entry(const Chunk& chunk, std::int32_t asset_id) {
            ".labels.bin";
 }
 
+std::string ortho_bands_entry(const Chunk& chunk, std::int32_t asset_id) {
+    return chunk_prefix(chunk) + "/orthomosaics/" + std::to_string(asset_id) +
+           ".bands.tif";
+}
+
 std::string mask_entry(const Chunk& chunk, int camera_id) {
     return chunk_prefix(chunk) + "/masks/" + std::to_string(camera_id) + ".bin";
 }
@@ -928,6 +933,16 @@ void write_orthomosaics(const Chunk& chunk, XmlNode& node, ZipSink& sink,
             sink.add_file(entry, scratch.path(), /*store_only=*/true);
         }
         sink.add_stream(labels, sidecar::ortho_labels_producer(ortho));
+        // The optional 16-bit spectral bands, written only when present so an
+        // ordinary orthomosaic's project bytes are unchanged.
+        if (!ortho.bands.empty()) {
+            const std::string bands_entry = ortho_bands_entry(chunk, asset.id);
+            sidecar::ScopedScratchFile scratch("ortho_bands", context.scratch_dir);
+            sidecar::write_ortho_bands_geotiff(ortho, scratch.path());
+            sink.add_file(bands_entry, scratch.path(), /*store_only=*/true);
+            set_attr(e, "bands_path", bands_entry);
+            set_attr(e, "band_count", std::to_string(ortho.band_count()));
+        }
         const RasterGrid& g = ortho.raster.grid;
         set_attr(e, "path", entry);
         set_attr(e, "labels_path", labels);
@@ -2031,8 +2046,8 @@ void read_orthomosaics(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
     for (const XmlNode& e : container->children) {
         warn_unknown_attrs(e,
                            {"id", "label", "group", "enabled", "active", "path",
-                            "labels_path", "width", "height", "origin",
-                            "pixel_size", "epsg", "crs_wkt", "blendingMode"},
+                            "labels_path", "bands_path", "band_count", "width", "height",
+                            "origin", "pixel_size", "epsg", "crs_wkt", "blendingMode"},
                            report);
         OrthomosaicAsset slot;
         read_slot_identity(e, slot);
@@ -2077,6 +2092,23 @@ void read_orthomosaics(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
                     decoder.consume(p, n);
                 });
             mosaic.labels = decoder.finish();
+            // The optional 16-bit spectral bands. Absent for an ordinary
+            // orthomosaic, which then loads with no bands exactly as before.
+            if (const std::string* bands_path = find_attr(e, "bands_path")) {
+                if (!source.contains(*bands_path)) {
+                    throw ProjectIOError("project.zip is missing '" + *bands_path + "'");
+                }
+                sidecar::ScopedScratchFile bands_scratch("ortho_bands_read",
+                                                         context.scratch_dir);
+                source.extract_to_file(*bands_path, bands_scratch.path());
+                sidecar::decode_ortho_bands_file(bands_scratch.path(), mosaic);
+                if (const std::string* count = find_attr(e, "band_count")) {
+                    if (parse_int(*count) != mosaic.band_count()) {
+                        throw ProjectIOError(
+                            "doc.xml: <orthomosaic> band_count does not match the bands GeoTIFF");
+                    }
+                }
+            }
             *slot.data = std::move(mosaic);
         }
         if (attr_or(e, "active", "false") == "true") {

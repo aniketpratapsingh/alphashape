@@ -41,6 +41,21 @@ struct BandImage {
     const RasterGrid& grid() const { return planes.front().grid; }
 };
 
+/// The header of a multiband TIFF, without decoding any pixels. Used to decide
+/// whether a camera's photograph is a multiband source before paying for a full
+/// read.
+struct BandImageInfo {
+    int bands = 0;
+    int bits = 0;
+    int width = 0;
+    int height = 0;
+    bool is_float = false;
+};
+
+/// Reads the header of `path`. Throws ProjectIOError under the same conditions
+/// as read_band_image (it validates the same layout).
+BandImageInfo read_band_image_info(const std::string& path);
+
 /// Reads `path` as a BandImage.
 /// @throws ProjectIOError for a file that is not a readable TIFF, a
 ///         planar-separate layout, an unsupported sample type, or a band count
