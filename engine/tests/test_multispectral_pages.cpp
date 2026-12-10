@@ -402,6 +402,12 @@ TEST(Multispectral, SingleBandUnchanged) {
     const std::vector<std::uint8_t> bytes_a = image_detail::read_file_bytes(path_a);
     const std::vector<std::uint8_t> bytes_b = image_detail::read_file_bytes(path_b);
     EXPECT_EQ(bytes_a, bytes_b);
+
+    // The new parameters are declared without a default, so an ordinary run
+    // records neither into the chunk meta: the default project bytes carry no
+    // multispectral keys at all.
+    EXPECT_EQ(a.chunk->meta().find("BuildTexture/texture_bands"), nullptr);
+    EXPECT_EQ(a.chunk->meta().find("BuildTexture/band_palettes"), nullptr);
 }
 
 }  // namespace alphashape
