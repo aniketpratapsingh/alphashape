@@ -85,7 +85,7 @@ struct DemOptions {
     bool tgv_tiled = false;
     /// Tile core edge and overlap, in cells, when `tgv_tiled`.
     int tgv_tile = 512;
-    int tgv_overlap = 32;
+    int tgv_overlap = 64;
     /// Run the TGV^2 pass on the GPU (tgv_gpu.hpp), falling back to the CPU when
     /// no device is usable. The device solver is float32 and does not reproduce
     /// the CPU's double-precision output bit for bit, so this is opt-in.

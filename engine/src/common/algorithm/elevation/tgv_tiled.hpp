@@ -26,8 +26,11 @@ struct TgvTileOptions {
     /// Edge of one tile's core, in cells (>= 16).
     int tile = 512;
     /// Cells of overlap added on each interior side of a core, 0 <= overlap <=
-    /// tile / 4. The blend ramp spans 2 * overlap cells. 0 = hard seams.
-    int overlap = 32;
+    /// tile / 2. The blend ramp spans 2 * overlap cells; at overlap = tile / 2
+    /// the ramp reaches full weight exactly at the tile centre, so the whole
+    /// core is blended and the seam is spread over the widest possible band.
+    /// 0 = hard seams.
+    int overlap = 64;
     /// Warm-start the tiles from a coarse solve of the whole grid. Ignored when
     /// the caller passes an initial guess in `u`.
     bool coarse_solve = true;

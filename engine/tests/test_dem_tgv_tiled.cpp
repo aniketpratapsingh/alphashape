@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iostream>
 #include <string>
 #include <vector>
 
@@ -122,14 +123,17 @@ TEST(DemTgvTiled, ExactWhenOneTileCoversTheGrid) {
 }
 
 TEST(DemTgvTiled, MatchesUntiled) {
-    // 150 x 140 grid, 64-cell tiles with 16-cell overlap: a 3 x 3 tile layout.
+    // 150 x 140 grid, 128-cell tiles with a 64-cell overlap: a 2 x 2 tile layout
+    // whose blend ramp spans the whole core. The design bound is 1e-3 of the
+    // range; the wider overlap is what brings the seam error under it (a
+    // 64-cell tile with a 16-cell overlap measured 3.44e-3).
     const Field field = make_field(150, 140, 0.02, true);
     const TgvOptions options = solver_options();
     std::vector<float> untiled;
     elevation::tgv2_denoise(field.width, field.height, field.f, field.confidence, untiled, options);
     TgvTileOptions tiles;
-    tiles.tile = 64;
-    tiles.overlap = 16;
+    tiles.tile = 128;
+    tiles.overlap = 64;
     EXPECT_TRUE(elevation::tgv_needs_tiling(field.width, field.height, tiles));
     std::vector<float> tiled;
     const elevation::TgvResult result = elevation::tgv2_denoise_tiled(
@@ -140,17 +144,20 @@ TEST(DemTgvTiled, MatchesUntiled) {
         ASSERT_TRUE(std::isfinite(v));
     }
     const double relative = max_difference(tiled, untiled) / range_of(untiled);
-    // Measured on CI (Linux, macOS, Windows alike): 3.44e-3 of the range at the worst
-    // cell with 64-cell tiles and a 16-cell overlap; the production default (512/32)
-    // has far fewer seams. Tiling is opt-in.
-    EXPECT_LE(relative, 5e-3) << "tiled and untiled differ by " << relative << " of the range";
+    EXPECT_LE(relative, 1e-3) << "tiled and untiled differ by " << relative << " of the range";
 
-    // Without the coarse warm start the answer is still close.
+    // Without the coarse warm start the answer is still close, but the tiles
+    // start from the data alone, so the bound is looser. Measured on CI: see
+    // the printed value; the design bound for the warm path does not apply.
     tiles.coarse_solve = false;
     std::vector<float> cold;
     elevation::tgv2_denoise_tiled(field.width, field.height, field.f, field.confidence, cold,
                                   options, tiles);
-    EXPECT_LE(max_difference(cold, untiled) / range_of(untiled), 5e-3);
+    const double cold_relative = max_difference(cold, untiled) / range_of(untiled);
+    std::cout << "[ measured ] tiled vs untiled, 128/64 on 150x140: warm " << relative
+              << ", cold " << cold_relative << " of the range\n";
+    EXPECT_LE(cold_relative, 5e-3) << "cold tiled and untiled differ by " << cold_relative
+                                   << " of the range";
 }
 
 TEST(DemTgvTiled, FeatherInvisibleOnAffineSurface) {
@@ -210,7 +217,7 @@ TEST(DemTgvTiled, UnobservedTileAndValidation) {
                                                solver_options(), bad),
                  alphashape::ValueError);
     bad = tiles;
-    bad.overlap = 9;  // > tile / 4
+    bad.overlap = 17;  // > tile / 2 (tile is 32 here)
     EXPECT_THROW(elevation::tgv2_denoise_tiled(100, 100, field.f, field.confidence, none,
                                                solver_options(), bad),
                  alphashape::ValueError);
@@ -240,8 +247,9 @@ TEST(DemTgvTiled, MemoryBounded) {
 #else
     // 4096 x 4096 = 16.7 M cells. The untiled solver needs a dozen double
     // fields of this size (> 2 GB); the tiled driver keeps the solver to one
-    // 576 x 576 tile, so the whole process stays well under 512 MB. Iterations
-    // are cut to 2: the memory profile does not depend on them.
+    // 640 x 640 tile (512 core + 2 x 64 overlap), so the whole process stays
+    // well under 512 MB. Iterations are cut to 2: the memory profile does not
+    // depend on them.
     const int size = 4096;
     const std::size_t n = static_cast<std::size_t>(size) * static_cast<std::size_t>(size);
     std::vector<float> f(n);
@@ -256,7 +264,7 @@ TEST(DemTgvTiled, MemoryBounded) {
     std::vector<float> u;
     TgvOptions options = solver_options();
     options.max_iterations = 2;
-    TgvTileOptions tiles;  // 512 / 32
+    TgvTileOptions tiles;  // 512 / 64
     elevation::tgv2_denoise_tiled(size, size, f, confidence, u, options, tiles);
     ASSERT_EQ(u.size(), n);
     EXPECT_TRUE(std::isfinite(u[n / 2 + 1000]));
@@ -305,7 +313,7 @@ TEST(DemTgvTiled, BuildDemIsOptIn) {
     Params params = make_params(builtin_registry().require("BuildDem"));
     EXPECT_FALSE(params.get_bool("tgv_tiled"));
     EXPECT_EQ(params.get_int("tgv_tile"), 512);
-    EXPECT_EQ(params.get_int("tgv_overlap"), 32);
+    EXPECT_EQ(params.get_int("tgv_overlap"), 64);
 
     Scene scene;
     add_lattice(scene.chunk(), 40.0, 0.25);

@@ -20,8 +20,8 @@ void validate_tiles(const TgvTileOptions& tiles) {
         throw ValueError("tgv tile must be at least 16 cells (got " +
                          std::to_string(tiles.tile) + ")");
     }
-    if (tiles.overlap < 0 || tiles.overlap > tiles.tile / 4) {
-        throw ValueError("tgv overlap must be within [0, tile / 4] (got " +
+    if (tiles.overlap < 0 || tiles.overlap > tiles.tile / 2) {
+        throw ValueError("tgv overlap must be within [0, tile / 2] (got " +
                          std::to_string(tiles.overlap) + ")");
     }
 }
