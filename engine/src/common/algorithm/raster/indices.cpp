@@ -76,7 +76,14 @@ std::vector<std::string> index_names() {
 }
 
 std::string index_expression(const std::string& name) {
-    return index_expression(name, IndexConstants{});
+    // The preset's own expression carries each index's published defaults
+    // (EVI L = 1, SAVI L = 0.5), which differ, so the no-argument form must
+    // not route through the shared IndexConstants.
+    const Preset* preset = find_preset(name);
+    if (preset == nullptr) {
+        throw ValueError("unknown index '" + name + "'; valid names are " + valid_names());
+    }
+    return preset->expression;
 }
 
 std::string index_expression(const std::string& name, const IndexConstants& constants) {
