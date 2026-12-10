@@ -857,6 +857,12 @@ struct CameraEntry {
     /// Film geometry (WP-13.18b), so the decode can resample a scanned film.
     FilmSettings film;
     std::optional<Eigen::Matrix3d> film_transform;
+    /// The stored sample the DISPLAY image is decoded from, or -1 for the
+    /// historical whole-image decode. Set to 0 for a multiband TIFF source,
+    /// whose whole-image decode the 8-bit path rejects (more than four
+    /// samples); the display mosaic then shows band 0 as grey while the bands
+    /// carry the real data.
+    int display_channel = -1;
 };
 
 /// Collect every enabled camera that has a pose and a linked image (the paths
@@ -1346,7 +1352,13 @@ public:
         // decoded scaled.
         const int denom = entry.film.enabled ? 1 : decode_denom_;
         Image image;
-        if (denom > 1) {
+        if (entry.display_channel >= 0) {
+            // A multiband TIFF source: the whole-image decode rejects more than
+            // four samples, so the display mosaic reads band 0 as grey. The
+            // scaled decode does not apply to a TIFF, so this is full
+            // resolution.
+            image = read_image_channel(entry.image_path, entry.display_channel);
+        } else if (denom > 1) {
             image = std::move(read_image_scaled(entry.image_path, denom).image);
         } else {
             image = read_image(entry.image_path);
@@ -1368,6 +1380,11 @@ public:
     /// The OrthoCamera::image_scale for `entry`: the denominator the frame was
     /// decoded at (1 for a film camera, whose scan is always full resolution).
     double image_scale(const CameraEntry& entry) const {
+        // A multiband TIFF is decoded at full resolution (the scaled decode is
+        // a JPEG path), so its display image is scale 1.
+        if (entry.display_channel >= 0) {
+            return 1.0;
+        }
         return entry.film.enabled ? 1.0 : static_cast<double>(decode_denom_);
     }
 
@@ -2834,7 +2851,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     int band_count = 0;
     int band_bits = 16;
     if (options.multiband) {
-        for (const CameraEntry& entry : cameras) {
+        for (CameraEntry& entry : cameras) {
             BandImageInfo info;
             try {
                 info = read_band_image_info(entry.image_path);
@@ -2865,6 +2882,10 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                  std::to_string(info.bands) + ", expected " +
                                  std::to_string(band_count) + ")");
             }
+            // The display mosaic decodes band 0 as grey: the whole-image decode
+            // rejects a TIFF with more than four samples, and the bands carry
+            // the real data anyway.
+            entry.display_channel = 0;
         }
         if (Log::enabled(LogLevel::Info)) {
             log(LogLevel::Info) << "BuildOrthomosaic: multiband " << band_count << " bands at "
