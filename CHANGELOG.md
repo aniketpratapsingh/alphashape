@@ -25,6 +25,94 @@ All notable changes to alphashape are recorded here. The format follows
 
 - **BuildTexture: per-image radiometry (opt-in) and CalibrateColors.** New `calibrate_colors` (default false) and `brightness_tolerance` parameters replace the gain-only levelling with a per-view, per-channel gain and offset found by a seeded RANSAC line fit over readings of the same surface points in overlapping views, then a global least-squares solve. The new `CalibrateColors` task stores each enabled camera's levels in the chunk meta as `CalibrateColors/gain/<camera_id>` ("gR gG gB oR oG oB"). `calibrate_colors` defaults to off and runs on the CPU path only (the GPU bake declines), so default texture output is unchanged and project files are unchanged unless the new task is run (older versions read them and ignore the extra meta entries).
 
+- **DEM editing.** New tasks `DemFill` (constant, plane or interpolated patches inside polygons), `DemErase`, `DemClipToPolygon`, `DemUpdate` (re-rasterise the DEM's source into its grid, keeping edited patches unless `overwrite_patches`) and `DemMerge` (highest, lowest, average or prefer-new on the union grid). Each in-place edit is one undoable command that stores only the changed tiles, and edited cells are flagged in the project. Opt-in: BuildDem, ExportDem and projects that never edit a DEM are unchanged byte for byte.
+
+- **DEM queries, palettes and tiled TGV smoothing.** New read-only DEM queries (bilinear
+  altitude, Horn slope and aspect, nearest valid cell, profile along a polyline, volume
+  above/below a plane or another DEM inside a polygon, statistics), exposed in C++ and as
+  `Chunk.elevation.slope_aspect / pick_point / profile / volume / statistics`. Named colour
+  palettes (terrain, grey, viridis, spectral, elevation) and user LUT files with optional
+  hillshade, via `Chunk.elevation.render_rgba` and new opt-in `ExportDem` parameters
+  (`palette`, `palette_lut`, `palette_min`, `palette_max`, `palette_reverse`, `hillshade`).
+  New opt-in `BuildDem` parameters `tgv_tiled`, `tgv_tile`, `tgv_overlap` solve the TGV
+  smoothing in overlapping tiles, bounding solver memory on very large DEMs. Observed cells
+  start from their own data (so each tile reaches the untiled minimum) and unobserved cells
+  from a coarse solve of the whole grid; the tiles are blended with a linear ramp across the
+  overlap (64 cells on a 512-cell tile by default), which leaves no visible seam.
+  All defaults are unchanged: with none of these set, DEM and export outputs are identical,
+  and a grid that fits one tile gives the untiled bytes.
+
+- **BuildDem sources: classes, region, boundary; BuildOrthomosaic point-cloud surface.**
+  New opt-in BuildDem parameters `classes` (build from points of the named classes,
+  point_cloud source), `region` (`"cx,cy,sx,sy"` rectangle), `clip_to_boundary` and
+  `boundary_layer` (mask cells outside the layer's polygons, even-odd rule at cell
+  centres). BuildOrthomosaic accepts `surface_data="point_cloud"` (a DSM built from the
+  dense cloud). All defaults are unchanged: with none of these set the DEM and ortho
+  outputs are identical.
+
+- **GeoTIFF writer: Cloud-Optimized layout, overviews, BigTIFF, compression.**
+  `ExportDem` and `ExportOrthomosaic` gain opt-in `compression` (none, deflate,
+  lzw, jpeg for 8-bit grey/RGB), `jpeg_quality`, `cog`, `overview_levels`
+  (internal 2x2-mean overviews, `-1` = until one tile) and `bigtiff`;
+  `ExportDem` also takes `vertical_epsg` (VerticalCSTypeGeoKey). Defaults are
+  unchanged and write the same bytes as before, checked by a test against the
+  previous writer.
+
+- **BuildOrthomosaic: `gpu_blend` (opt-in).** Runs the mosaic blend's per-tile pyramid construction and weighted accumulation on the GPU; colour extension, coverage normalisation and the final collapse stay on the CPU. Off by default, so default output and file bytes are unchanged; with it on, the result agrees with the CPU path to within a few grey levels and any device failure falls back to the CPU. Average and disabled blending always stay on the CPU.
+
+- **Mesh visibility for the orthomosaic; per-camera orthophotos.** BuildOrthomosaic has a
+  new opt-in `visibility` parameter (`"surface"` default, `"mesh"`): with `"mesh"` the
+  chunk's mesh is rasterised into a per-camera depth buffer and a ground point hidden
+  behind any triangle (a wall or overhang a height field lacks) is left uncovered, on
+  top of the surface occlusion test. New task ExportOrthophotos writes one orthorectified
+  image per camera, `<stem>_<camera label>.tif` (or `.png` with `image_format="png"`),
+  cropped to the camera's footprint, RGBA with alpha 0 where the camera does not see the
+  surface, plus a world file. It takes the surface from the DEM, the mesh or the dense
+  cloud (`surface_data`) and accepts the same `visibility` option. Defaults are
+  unchanged: with `visibility` unset BuildOrthomosaic output is byte-identical.
+
+- **UpdateOrthomosaic and ResetOrthomosaic tasks.** `chunk.updateOrthomosaic()` re-blends an existing orthomosaic after seam edits or camera changes: it reuses the block-wise local re-blend of `seamlines_base`, so only the processing blocks a hand-drawn constraint, a changed camera (`changed_cameras`) or a camera that is no longer enabled can reach are rectified and re-blended; every other block is copied from the orthomosaic being updated. `chunk.resetOrthomosaic()` deletes the hand-drawn constraints of the seamline layer and re-solves only the blocks around them automatically (`full` rebuilds everything, `rebuild=false` only deletes the shapes). Both append a new orthomosaic asset and leave the one they started from untouched. `BuildOrthomosaic` gains the opt-in parameters `update_cameras` and `seamlines_release` (both inert unless `seamlines_base` is set) and the engine reports how many blocks a run rewrote. The default `BuildOrthomosaic` output and existing projects are byte-identical.
+
+- **Tile, grid and contour exports.** `ExportOrthomosaic` and `ExportDem` take a new
+  `format` parameter (default `geotiff`, unchanged bytes). Orthomosaics can be written
+  as `gpkg` (GeoPackage 1.3 tiles), `mbtiles`, `tiles` (an XYZ or TMS directory with
+  optional `scheme.json` / `tilemapresource.xml`) or `kmz` (super-overlay with
+  `folder_depth`); elevations as the same tile formats (lossless terrain-RGB PNG), `asc`
+  (ESRI ASCII grid), `bil` (+ `.hdr`), `xyz` (x y z text rows) or `contours` (GeoJSON
+  from marching squares, with `contour_interval`, `contour_base` and
+  `contour_tolerance`). The tile formats share one pyramid generator (`global_profile`
+  mercator, geodetic or source, `tile_levels`, `max_zoom`). GeoPackage and MBTiles need
+  SQLite3 in the build. Every new behaviour is opt-in through the new parameters.
+
+- **BuildSeamlines task and seamline editing.** `BuildSeamlines` writes the orthomosaic's
+  seams to the shape layer "seamlines" as polylines (one per boundary between two
+  cameras' regions, attributes `left_camera` / `right_camera`, simplified to half a cell),
+  as `chunk.buildSeamlines()`. Shapes drawn into the same layer are hard constraints: a
+  polygon with a `camera` attribute assigns its interior to that camera, a polyline with
+  `left_camera` / `right_camera` pins a seam along itself, and the task re-blends only
+  the processing blocks near the edit (new `BuildOrthomosaic` parameters
+  `seamlines_layer`, `seamlines_base`, `seamlines_edit_radius`). `refine_seamlines`
+  "content" / "roof_edges" re-solves the seams at full resolution, the latter pulling
+  them onto DEM discontinuities (`seam_roof_edges`, `roof_gradient_threshold`);
+  `roof_edge_interpolation` straightens building tops in the working DEM copy. All new
+  behaviour is opt-in and off by default: the default `BuildOrthomosaic` output is
+  byte-identical.
+
+- **BuildDem: `tgv_gpu` (GPU TGV smoothing).** New opt-in boolean, default off. When on, the TGV^2 smoothing pass runs as Vulkan compute kernels (the same Chambolle-Pock iteration and stopping rule as the CPU, in float32), falling back to the CPU on any device failure, an oversize grid (above 4096 x 4096) or a device without enough memory. The default CPU path, its outputs and saved projects that do not use the parameter are unchanged.
+
+- **TransformRaster task.** Reprojects, resamples and cuts a DEM or orthomosaic into
+  a new asset (and optionally a GeoTIFF): target CRS, per-axis cell size, an output
+  window, nearest / bilinear / Catmull-Rom cubic kernels (nodata-aware for DEMs,
+  premultiplied-alpha for RGBA orthomosaics) and a polygon cut. New task only: no
+  existing task's output changes (the shared reprojector gains an opt-in cubic
+  kernel and opt-in 8-bit blending that default to the old behaviour).
+
+### Fixed
+
+- **Texturing: natural blending memory.** Natural blending no longer keeps a
+  full page and weight pyramid per camera in memory, so peak memory no longer
+  grows with the number of cameras. The output is byte-for-byte unchanged.
+
 ## [0.6.0]
 
 ### Added
