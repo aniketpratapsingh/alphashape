@@ -170,6 +170,9 @@ private:
     QComboBox* palette_combo_ = nullptr;
     QComboBox* band_combos_[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
     QLabel* error_label_ = nullptr;
+    /// The current parse error text ("" when the expression parses). Kept apart
+    /// from the label so it is readable while the dialog is not shown.
+    QString error_text_;
     QLabel* range_label_ = nullptr;
     QLabel* preview_label_ = nullptr;
     QDialogButtonBox* buttons_ = nullptr;

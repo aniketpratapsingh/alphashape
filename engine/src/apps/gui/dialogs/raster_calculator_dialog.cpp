@@ -600,16 +600,19 @@ void RasterCalculatorDialog::refresh_preview() {
         (void)parsed;
     } catch (const ValueError& error) {
         const QString message = QString::fromUtf8(error.what());
+        error_text_ = message;
         error_label_->setText(message);
         error_label_->setVisible(true);
         update_apply_state();
         return;
     } catch (const std::exception& error) {
-        error_label_->setText(QString::fromUtf8(error.what()));
+        error_text_ = QString::fromUtf8(error.what());
+        error_label_->setText(error_text_);
         error_label_->setVisible(true);
         update_apply_state();
         return;
     }
+    error_text_.clear();
     error_label_->clear();
     error_label_->setVisible(false);
 
@@ -642,7 +645,8 @@ void RasterCalculatorDialog::apply_preview(PreviewState& state) {
         return;  // a newer preview superseded this one
     }
     if (state.failed) {
-        error_label_->setText(QString::fromUtf8(state.error.c_str()));
+        error_text_ = QString::fromUtf8(state.error.c_str());
+        error_label_->setText(error_text_);
         error_label_->setVisible(true);
         update_apply_state();
         return;
@@ -707,7 +711,7 @@ int RasterCalculatorDialog::preview_height() const {
 }
 
 QString RasterCalculatorDialog::error_text() const {
-    return error_label_ != nullptr && error_label_->isVisible() ? error_label_->text() : QString();
+    return error_text_;
 }
 
 int RasterCalculatorDialog::error_position() const {
@@ -786,7 +790,8 @@ bool RasterCalculatorDialog::apply() {
     try {
         app_.jobs().submit("TransformRaster", params(), chunk_id_);
     } catch (const std::exception& error) {
-        error_label_->setText(QString::fromUtf8(error.what()));
+        error_text_ = QString::fromUtf8(error.what());
+        error_label_->setText(error_text_);
         error_label_->setVisible(true);
         return false;
     }
