@@ -87,6 +87,23 @@ std::vector<GeoRaster<float>> align_to_pan(const BandImage& image, const RasterG
     return ms;
 }
 
+/// The CRS a source GeoTIFF records, best effort: the multiband reader accepts
+/// 1-8 bands while the info reader accepts 1/3/4, so a 2-band source has no
+/// readable CRS and the output simply records none.
+GeoTiffOptions source_options(const std::string& path) {
+    GeoTiffOptions options;
+    try {
+        const GeoTiffInfo info = read_geotiff_info(path);
+        options.epsg = info.epsg;
+        if (info.crs.has_value()) {
+            options.crs = info.crs;
+        }
+    } catch (const ProjectIOError&) {
+        // No readable CRS: write the fused stack in the local frame.
+    }
+    return options;
+}
+
 }  // namespace
 
 void PansharpenOrthomosaicTask::declare_params(Params& params) const {
@@ -149,12 +166,7 @@ void PansharpenOrthomosaicTask::apply(Document& document, Params& params,
     progress.update("fuse", 1.0);
 
     progress.update("write", 0.0);
-    GeoTiffOptions file_options;
-    const GeoTiffInfo info = read_geotiff_info(ms_path);
-    file_options.epsg = info.epsg;
-    if (info.crs.has_value()) {
-        file_options.crs = info.crs;
-    }
+    const GeoTiffOptions file_options = source_options(ms_path);
     write_geotiff_multiband(out_path, fused, file_options);
     progress.update("write", 1.0);
 

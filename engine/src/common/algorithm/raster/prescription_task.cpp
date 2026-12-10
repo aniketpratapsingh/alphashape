@@ -1,6 +1,7 @@
 #include "common/algorithm/raster/prescription_task.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -152,10 +153,14 @@ void GeneratePrescriptionMapTask::apply(Document& document, Params& params,
     progress.update("write", 0.0);
     const int zone_count = static_cast<int>(result.zones.size());
     GeoTiffOptions file_options;
-    const GeoTiffInfo info = read_geotiff_info(source);
-    file_options.epsg = info.epsg;
-    if (info.crs.has_value()) {
-        file_options.crs = info.crs;
+    try {
+        const GeoTiffInfo info = read_geotiff_info(source);
+        file_options.epsg = info.epsg;
+        if (info.crs.has_value()) {
+            file_options.crs = info.crs;
+        }
+    } catch (const ProjectIOError&) {
+        // No readable CRS: write the zone raster in the local frame.
     }
     write_geotiff(path, zone_rgba(result.zone_raster, zone_count), file_options);
 

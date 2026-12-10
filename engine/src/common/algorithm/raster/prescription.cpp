@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <map>
 #include <string>
@@ -81,22 +82,29 @@ int cell_segments(int mask, Seg out[2]) {
 }
 
 /// Traces the closed rings of a binary mask. Vertices are pixel-centre
-/// coordinates in the raster's CRS.
+/// coordinates in the raster's CRS. The mask is padded by one cell of "outside"
+/// on every side, so a zone that touches the raster border still closes.
 std::vector<std::vector<Eigen::Vector3d>> mask_rings(const std::vector<char>& mask,
                                                      const RasterGrid& grid) {
     const int w = grid.width;
     const int h = grid.height;
-    const auto inside = [&mask, w](int c, int r) {
+    // Padded node lattice: node (c, r) in the padded frame maps to raster cell
+    // (c - 1, r - 1); the padded frame is (w + 2) x (h + 2) nodes.
+    const int pw = w + 2;
+    const auto inside = [&mask, w, h](int c, int r) {
+        if (c < 0 || r < 0 || c >= w || r >= h) {
+            return false;
+        }
         return mask[static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
                     static_cast<std::size_t>(c)] != 0;
     };
-    // Edge ids: a horizontal edge joins (c,r)-(c+1,r); a vertical edge joins
-    // (c,r)-(c,r+1); both numbered from the node (c,r).
-    const auto horizontal = [w](int c, int r) {
-        return 2 * (static_cast<std::int64_t>(r) * w + c);
+    // Edge ids in the padded frame: a horizontal edge joins (c,r)-(c+1,r); a
+    // vertical edge joins (c,r)-(c,r+1); both numbered from the node (c,r).
+    const auto horizontal = [pw](int c, int r) {
+        return 2 * (static_cast<std::int64_t>(r) * pw + c);
     };
-    const auto vertical = [w](int c, int r) {
-        return 2 * (static_cast<std::int64_t>(r) * w + c) + 1;
+    const auto vertical = [pw](int c, int r) {
+        return 2 * (static_cast<std::int64_t>(r) * pw + c) + 1;
     };
     const auto edge_id = [&](Edge e, int c, int r) {
         switch (e) {
@@ -107,19 +115,20 @@ std::vector<std::vector<Eigen::Vector3d>> mask_rings(const std::vector<char>& ma
         }
         return horizontal(c, r);
     };
-    // The node an edge starts from, and the node it ends at.
+    // The node an edge starts from, and the node it ends at, in the padded
+    // frame.
     const auto edge_nodes = [&](std::int64_t id, int& c0, int& r0, int& c1, int& r1) {
         const std::int64_t node = id / 2;
         const bool is_vertical = (id % 2) != 0;
-        c0 = static_cast<int>(node % w);
-        r0 = static_cast<int>(node / w);
+        c0 = static_cast<int>(node % pw);
+        r0 = static_cast<int>(node / pw);
         c1 = c0 + (is_vertical ? 0 : 1);
         r1 = r0 + (is_vertical ? 1 : 0);
     };
 
     std::map<std::int64_t, std::vector<std::int64_t>> adjacency;
-    for (int r = 0; r + 1 < h; ++r) {
-        for (int c = 0; c + 1 < w; ++c) {
+    for (int r = -1; r < h; ++r) {
+        for (int c = -1; c < w; ++c) {
             int mask_bits = 0;
             if (inside(c, r)) mask_bits |= 1;
             if (inside(c + 1, r)) mask_bits |= 2;
@@ -128,8 +137,8 @@ std::vector<std::vector<Eigen::Vector3d>> mask_rings(const std::vector<char>& ma
             Seg segs[2];
             const int count = cell_segments(mask_bits, segs);
             for (int s = 0; s < count; ++s) {
-                const std::int64_t a = edge_id(segs[s].a, c, r);
-                const std::int64_t b = edge_id(segs[s].b, c, r);
+                const std::int64_t a = edge_id(segs[s].a, c + 1, r + 1);
+                const std::int64_t b = edge_id(segs[s].b, c + 1, r + 1);
                 adjacency[a].push_back(b);
                 adjacency[b].push_back(a);
             }
@@ -138,7 +147,8 @@ std::vector<std::vector<Eigen::Vector3d>> mask_rings(const std::vector<char>& ma
 
     std::vector<std::vector<Eigen::Vector3d>> rings;
     std::map<std::int64_t, bool> used;
-    for (const auto& [start, neighbours] : adjacency) {
+    for (const auto& entry : adjacency) {
+        const std::int64_t start = entry.first;
         if (used[start]) {
             continue;
         }
@@ -175,8 +185,14 @@ std::vector<std::vector<Eigen::Vector3d>> mask_rings(const std::vector<char>& ma
             int c1 = 0;
             int r1 = 0;
             edge_nodes(id, c0, r0, c1, r1);
-            const Eigen::Vector2d mid =
-                0.5 * (grid.pixel_center(c0, r0) + grid.pixel_center(c1, r1));
+            // Padded node (c, r) sits at the corner of raster cell (c-1, r-1);
+            // its world position is the cell corner, which is the pixel centre
+            // of the padded frame shifted by half a cell.
+            const Eigen::Vector2d p0(grid.origin_x + (static_cast<double>(c0) - 1.0) * grid.pixel_size_x,
+                                     grid.origin_y - (static_cast<double>(r0) - 1.0) * grid.pixel_size_y);
+            const Eigen::Vector2d p1(grid.origin_x + (static_cast<double>(c1) - 1.0) * grid.pixel_size_x,
+                                     grid.origin_y - (static_cast<double>(r1) - 1.0) * grid.pixel_size_y);
+            const Eigen::Vector2d mid = 0.5 * (p0 + p1);
             ring.emplace_back(mid.x(), mid.y(), 0.0);
         }
         rings.push_back(std::move(ring));

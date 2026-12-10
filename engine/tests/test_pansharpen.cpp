@@ -220,15 +220,16 @@ TEST(Pansharpen, CoalignShift) {
             reference.at(col, row) = static_cast<float>(detail_field(col, row));
         }
     }
-    // Shift the moving plane by (3, -2) pixels.
+    // Shift the moving plane by (3, -2) pixels: moving(x, y) = ref(x - 3, y + 2).
+    // The shift that undoes it is (-3, 2), which is what estimate_shift returns.
     const GeoRaster<float> moving = ortho::shift_plane(reference, 3.0, -2.0);
     const Eigen::Vector2d shift = ortho::estimate_shift(reference, moving);
     std::printf("Pansharpen co-align: recovered (%.3f, %.3f) for a (3, -2) shift\n",
                 shift.x(), shift.y());
     testing::Test::RecordProperty("shift_x", shift.x());
     testing::Test::RecordProperty("shift_y", shift.y());
-    EXPECT_NEAR(shift.x(), 3.0, 0.5);
-    EXPECT_NEAR(shift.y(), -2.0, 0.5);
+    EXPECT_NEAR(shift.x(), -3.0, 0.5);
+    EXPECT_NEAR(shift.y(), 2.0, 0.5);
 }
 
 TEST(Pansharpen, Perf4096) {
@@ -245,7 +246,7 @@ TEST(Pansharpen, Perf4096) {
     std::printf("Pansharpen 4096^2 4-band gram_schmidt: %.2f s\n", seconds);
     testing::Test::RecordProperty("seconds", seconds);
     EXPECT_EQ(fused.size(), 4U);
-#if !defined(__SANITIZE_ADDRESS__) && !defined(ALPHASHAPE_SANITIZER)
+#if !defined(ALPHASHAPE_SANITIZED_BUILD)
     EXPECT_LE(seconds, 30.0);
 #endif
 }
