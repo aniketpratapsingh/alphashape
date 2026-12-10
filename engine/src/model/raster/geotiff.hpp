@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "model/crs/coordinate_system.hpp"
 #include "model/raster/geo_raster.hpp"
@@ -81,6 +82,15 @@ void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raste
 /// rejected (it is 8-bit only).
 void write_geotiff(const std::string& path, const GeoRaster<std::uint16_t>& raster,
                    const GeoTiffOptions& options = {});
+
+/// Writes a multiband float32 GeoTIFF: one single-channel plane per band, all
+/// on the same grid, stored band-interleaved (PLANARCONFIG_CONTIG). This is the
+/// output of a pansharpened stack and the input the multiband reader expects.
+/// Throws ValueError for an empty stack, mismatched grids, or more than 8
+/// bands.
+void write_geotiff_multiband(const std::string& path,
+                             const std::vector<GeoRaster<float>>& bands,
+                             const GeoTiffOptions& options = {});
 
 /// Everything about a GeoTIFF that can be learned without decoding pixels.
 struct GeoTiffInfo {
