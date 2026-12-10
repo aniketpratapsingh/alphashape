@@ -11,13 +11,10 @@
 #include <string>
 #include <vector>
 
-#if !defined(_WIN32)
-#include <sys/resource.h>
-#endif
-
 #include <Eigen/Core>
 #include <gtest/gtest.h>
 
+#include "base/platform/memory.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/elevation/build_dem_task.hpp"
 #include "common/algorithm/elevation/dem_builder.hpp"
@@ -230,30 +227,21 @@ TEST(DemTgvTiled, UnobservedTileAndValidation) {
                  alphashape::ValueError);
 }
 
-#if !defined(_WIN32)
-/// Peak resident set size of this process in megabytes.
-double peak_rss_megabytes() {
-    struct rusage usage {};
-    if (getrusage(RUSAGE_SELF, &usage) != 0) {
-        return -1.0;
-    }
-#if defined(__APPLE__)
-    return static_cast<double>(usage.ru_maxrss) / (1024.0 * 1024.0);  // bytes
-#else
-    return static_cast<double>(usage.ru_maxrss) / 1024.0;  // kilobytes
-#endif
-}
-#endif
-
 TEST(DemTgvTiled, MemoryBounded) {
-#if defined(_WIN32)
-    GTEST_SKIP() << "peak RSS is measured with getrusage";
-#else
     // 4096 x 4096 = 16.7 M cells. The untiled solver needs a dozen double
     // fields of this size (> 2 GB); the tiled driver keeps the solver to one
-    // 640 x 640 tile (512 core + 2 x 64 overlap), so the whole process stays
-    // well under 512 MB. Iterations are cut to 2: the memory profile does not
-    // depend on them.
+    // 640 x 640 tile (512 core + 2 x 64 overlap), so the solver's own working
+    // set stays well under 512 MB. Iterations are cut to 2: the memory profile
+    // does not depend on them.
+    //
+    // The bound is on the *growth* of the process's resident set across the
+    // call, not on its absolute peak. Peak RSS is a process-wide high-water
+    // mark: it includes the test binary, gtest, and the input vectors this test
+    // allocates before the call, none of which the solver owns. Measuring the
+    // delta from the resident set taken immediately before the call isolates
+    // the solver's own allocation (its tile buffers plus the output grid).
+    // gtest_discover_tests runs each test in its own process, so that baseline
+    // is the fresh-process footprint rather than another test's leftovers.
     const int size = 4096;
     const std::size_t n = static_cast<std::size_t>(size) * static_cast<std::size_t>(size);
     std::vector<float> f(n);
@@ -269,21 +257,29 @@ TEST(DemTgvTiled, MemoryBounded) {
     TgvOptions options = solver_options();
     options.max_iterations = 2;
     TgvTileOptions tiles;  // 512 / 64
+
+    const std::uint64_t baseline = platform::current_resident_set_bytes();
     elevation::tgv2_denoise_tiled(size, size, f, confidence, u, options, tiles);
+    const std::uint64_t peak = platform::peak_resident_set_bytes();
+
     ASSERT_EQ(u.size(), n);
     EXPECT_TRUE(std::isfinite(u[n / 2 + 1000]));
-    const double peak = peak_rss_megabytes();
-    ASSERT_GT(peak, 0.0);
-    std::cout << "[ measured ] tiled TGV 4096x4096, 512/64: peak RSS " << peak << " MB\n";
+    ASSERT_GT(baseline, 0U) << "the platform cannot report the resident set size";
+    ASSERT_GT(peak, 0U) << "the platform cannot report the peak resident set size";
+    const double baseline_mb = static_cast<double>(baseline) / (1024.0 * 1024.0);
+    const double peak_mb = static_cast<double>(peak) / (1024.0 * 1024.0);
+    const double growth_mb = peak_mb - baseline_mb;
+    std::cout << "[ measured ] tiled TGV 4096x4096, 512/64: baseline RSS " << baseline_mb
+              << " MB, peak RSS " << peak_mb << " MB, growth " << growth_mb << " MB\n";
 #if defined(ALPHASHAPE_SANITIZED_BUILD)
     // ASan's redzones and quarantine inflate process RSS by several times, so an
     // absolute bound here would measure the instrumentation, not the solver.
     // The functional assertions above still run; the memory bound is checked in
     // the ordinary build.
-    (void)peak;
+    (void)growth_mb;
 #else
-    EXPECT_LT(peak, 512.0) << "peak resident set " << peak << " MB";
-#endif
+    EXPECT_LT(growth_mb, 512.0) << "resident set grew by " << growth_mb << " MB (baseline "
+                                << baseline_mb << " MB, peak " << peak_mb << " MB)";
 #endif
 }
 
