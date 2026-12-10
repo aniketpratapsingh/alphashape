@@ -120,22 +120,20 @@ std::vector<QPointF> SeamEditor::cells_of(const Shape& shape) const {
 }
 
 QPointF SeamEditor::local_to_cell(const Eigen::Vector3d& local) const {
-    const Orthomosaic& ortho = view_.orthomosaic();
-    if (ortho.raster.empty()) {
+    const RasterGrid& grid = view_.grid();
+    if (grid.width <= 0 || grid.height <= 0) {
         return QPointF(local.x(), -local.y());
     }
-    const RasterGrid& grid = ortho.raster.grid;
     const double col = (local.x() - grid.origin_x) / grid.pixel_size_x;
     const double row = (grid.origin_y - local.y()) / grid.pixel_size_y;
     return QPointF(col, row);
 }
 
 Eigen::Vector3d SeamEditor::cell_to_local(const QPointF& cell, double z) const {
-    const Orthomosaic& ortho = view_.orthomosaic();
-    if (ortho.raster.empty()) {
+    const RasterGrid& grid = view_.grid();
+    if (grid.width <= 0 || grid.height <= 0) {
         return Eigen::Vector3d(cell.x(), -cell.y(), z);
     }
-    const RasterGrid& grid = ortho.raster.grid;
     const double x = grid.origin_x + cell.x() * grid.pixel_size_x;
     const double y = grid.origin_y - cell.y() * grid.pixel_size_y;
     return Eigen::Vector3d(x, y, z);
