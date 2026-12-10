@@ -1,6 +1,7 @@
 #include "apps/gui/viewport/basemap.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -20,8 +21,10 @@
 #include <QTimer>
 #include <QUrl>
 
+#if defined(ALPHASHAPE_USE_PROJ)
 #include "model/crs/coordinate_system.hpp"
 #include "model/crs/transform.hpp"
+#endif
 
 namespace alphashape::gui {
 
@@ -281,11 +284,17 @@ BasemapProjection BasemapProjection::make(const RasterGrid& grid, const CRS& crs
     // The grid's four corners in the chunk CRS, then in Web Mercator world coordinates. The
     // transform is built once; a local frame or a build without PROJ leaves the projection
     // invalid, and the view simply draws no basemap.
-    std::array<QPointF, 4> world;
+    std::array<QPointF, 4> world{};
+#if defined(ALPHASHAPE_USE_PROJ)
     try {
         const crs::CoordinateSystem source = static_cast<crs::CoordinateSystem>(crs);
         const crs::CoordinateSystem target = crs::CoordinateSystem::from_epsg(3857);
-        const crs::CrsTransform transform = crs::CrsTransform::create(source, target);
+        // A grid already in Web Mercator needs no transform; PROJ may refuse an identity pair.
+        const bool identity = source.is_equivalent_to(target);
+        const std::optional<crs::CrsTransform> transform =
+            identity ? std::nullopt
+                     : std::optional<crs::CrsTransform>(
+                           crs::CrsTransform::create(source, target));
         const std::array<QPointF, 4> corners = {
             QPointF(grid.origin_x, grid.origin_y),
             QPointF(grid.origin_x + static_cast<double>(grid.width) * grid.pixel_size_x,
@@ -295,20 +304,31 @@ BasemapProjection BasemapProjection::make(const RasterGrid& grid, const CRS& crs
             QPointF(grid.origin_x,
                     grid.origin_y - static_cast<double>(grid.height) * grid.pixel_size_y)};
         for (std::size_t i = 0; i < corners.size(); ++i) {
-            const std::optional<crs::CrsPoint> point =
-                transform.forward(crs::CrsPoint{corners[i].x(), corners[i].y(), 0.0});
-            if (!point) {
-                return projection;
+            double mx = corners[i].x();
+            double my = corners[i].y();
+            if (transform) {
+                const std::optional<crs::CrsPoint> point =
+                    transform->forward(crs::CrsPoint{mx, my, 0.0});
+                if (!point) {
+                    return projection;
+                }
+                mx = point->x;
+                my = point->y;
             }
             // Web Mercator metres to the unit square: the projection's world extent is
             // +/- 20037508.342789244 m on both axes.
             constexpr double kHalfExtent = 20037508.342789244;
-            world[i] = QPointF((point->x + kHalfExtent) / (2.0 * kHalfExtent),
-                               0.5 - point->y / (2.0 * kHalfExtent));
+            world[i] = QPointF((mx + kHalfExtent) / (2.0 * kHalfExtent),
+                               0.5 - my / (2.0 * kHalfExtent));
         }
     } catch (...) {
         return projection;
     }
+#else
+    // Without the PROJ-backed CRS engine a grid cannot be placed on the world map.
+    static_cast<void>(world);
+    return projection;
+#endif
 
     // Fit the affine world -> cell map from the north-west and north-east corners (the x axis)
     // and the north-west and south-west corners (the y axis). A north-up grid makes this exact;
@@ -424,12 +444,15 @@ QImage BasemapLayer::tile(int z, int x, int y) {
         return QImage();
     }
     const Key key{z, x, y};
-    const auto found = tiles_.find(key);
+    auto found = tiles_.find(key);
     if (found != tiles_.end()) {
         return found->second;
     }
     request(z, x, y);
-    return QImage();
+    // A synchronous source (the memory source) has already stored the tile by now; the network
+    // source has not, and the view repaints when tile_ready() arrives.
+    found = tiles_.find(key);
+    return found != tiles_.end() ? found->second : QImage();
 }
 
 void BasemapLayer::request(int z, int x, int y) {

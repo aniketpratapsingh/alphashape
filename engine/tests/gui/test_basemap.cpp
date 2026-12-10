@@ -64,6 +64,7 @@ CRS mercator_crs() {
 
 }  // namespace
 
+#if defined(ALPHASHAPE_USE_PROJ)
 TEST(Basemap, StretchedImageProvider) {
     // A provider whose tiles are a known pattern, drawn through the projection into an image the
     // size of the grid. The tile boundaries must land within one pixel of where the grid's own
@@ -77,6 +78,8 @@ TEST(Basemap, StretchedImageProvider) {
     const RasterGrid grid = mercator_grid();
     const BasemapProjection projection = BasemapProjection::make(grid, mercator_crs(), 18);
     ASSERT_TRUE(projection.valid());
+    // The grid is 256 m across, so at zoom 18 (a ~0.6 m tile) the whole grid sits inside one
+    // tile; the alignment check is about the tile's corner landing where the grid says.
 
     // The grid's north-west corner in world coordinates, and the tile that contains it.
     const QPointF nw_world = projection.cell_to_world(QPointF(0.0, 0.0));
@@ -104,6 +107,8 @@ TEST(Basemap, StretchedImageProvider) {
     }
     EXPECT_GT(raw->requests(), 0);
 }
+
+#endif  // ALPHASHAPE_USE_PROJ
 
 TEST(Basemap, OfflineShowsUnavailable) {
     // A source that fails every fetch (the network is down) marks the layer unavailable, which is
@@ -169,6 +174,7 @@ TEST_F(GuiTest, BasemapOffByDefaultAndPersists) {
     EXPECT_TRUE(app().preferences().basemap_enabled);
 }
 
+#if defined(ALPHASHAPE_USE_PROJ)
 TEST(Basemap, LocalFrameHasNoProjection) {
     // A chunk in the local engineering frame cannot be placed on a world map, so the projection
     // is invalid and the view draws no basemap.
@@ -176,3 +182,4 @@ TEST(Basemap, LocalFrameHasNoProjection) {
     const BasemapProjection projection = BasemapProjection::make(mercator_grid(), local, 18);
     EXPECT_FALSE(projection.valid());
 }
+#endif  // ALPHASHAPE_USE_PROJ

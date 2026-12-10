@@ -250,8 +250,6 @@ private:
     /// The basemap layer and the projection it draws through.
     BasemapLayer* basemap_ = nullptr;
     BasemapProjection basemap_projection_;
-    /// The chunk CRS the projection was built from (rebuilt when the chunk changes).
-    CRS basemap_crs_;
 
     /// Pan state.
     bool panning_ = false;

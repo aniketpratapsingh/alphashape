@@ -679,7 +679,6 @@ void OrthoView::rebuild_basemap_projection() {
         const Chunk* chunk = document.active_chunk();
         return chunk == nullptr ? CRS{} : chunk->crs;
     });
-    basemap_crs_ = crs;
     // Pick a zoom whose tiles are roughly one screen pixel per cell at the current zoom, clamped
     // to the provider's range.
     const int zoom = std::clamp(static_cast<int>(std::lround(std::log2(std::max(zoom_, 1e-6)))) +
