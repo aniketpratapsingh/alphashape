@@ -63,6 +63,11 @@
 
 namespace alphashape {
 
+/// Camera meta key recording which stored sample of a multiband TIFF feeds the
+/// 8-bit pipeline. Written only when `primary_channel` is set, so a project
+/// imported with the default keeps its bytes.
+inline constexpr const char* kMetaPrimaryChannel = "image/primary_channel";
+
 class AddPhotosTask : public AbstractTask {
 public:
     std::string name() const override { return "AddPhotos"; }

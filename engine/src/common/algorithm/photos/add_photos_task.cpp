@@ -477,6 +477,14 @@ void AddPhotosTask::declare_params(Params& params) const {
                     "under it, including subdirectories, in sorted order."});
     params.declare({"substitute", ParamType::StringList, std::vector<std::string>{},
                     "Ordered \"old=new\" pairs applied to every imported camera label."});
+    ParamSpec primary{"primary_channel", ParamType::Int, std::int64_t{0},
+                      "Which stored sample of a multiband TIFF feeds the 8-bit pipeline "
+                      "(0-based). 0 is the default and keeps the historical behaviour: a "
+                      "grey or RGB file decodes as before, and a multispectral stack uses "
+                      "its first band. Set 1..7 to pick another band of a chunky TIFF."};
+    primary.minimum = std::int64_t{0};
+    primary.maximum = std::int64_t{7};
+    params.declare(primary);
 }
 
 std::vector<Stage> AddPhotosTask::stages() const {
@@ -502,6 +510,10 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
     const bool recursive = params.get_bool("recursive");
     const std::vector<Substitution> substitutions =
         parse_substitutions(params.get_string_list("substitute"));
+    const std::int64_t primary_channel = params.get_int("primary_channel");
+    if (primary_channel < 0 || primary_channel > 7) {
+        throw ValueError("AddPhotos: primary_channel must be within 0..7");
+    }
     // Any of these reads XMP; with all of them off the packet scan is skipped.
     const bool want_xmp =
         load_reference || load_xmp_accuracy || load_xmp_orientation || load_xmp_calibration;
@@ -727,6 +739,13 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
             item.frame = std::make_shared<Frame>(path, info.width, info.height);
             item.frame->set_id(frame_id++);
             item.frame->set_camera_id(item.camera.id);
+            // A non-zero primary channel is recorded per camera so the 8-bit
+            // pipeline reads that band of a multiband TIFF. The default writes
+            // nothing, keeping an ordinary import byte-identical.
+            if (primary_channel > 0) {
+                item.camera.meta.set(kMetaPrimaryChannel,
+                                     std::to_string(primary_channel));
+            }
         } catch (const std::exception& e) {
             throw Error("AddPhotos: '" + path + "': " + e.what());
         }

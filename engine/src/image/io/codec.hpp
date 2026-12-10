@@ -81,6 +81,11 @@ ImageInfo tiff_info(const std::string& path);
 Image tiff_decode(const std::string& path);
 /// As tiff_decode, plus the alpha plane when the file stores one (else empty).
 Image tiff_decode_with_alpha(const std::string& path, std::vector<std::uint8_t>& alpha);
+/// Decodes one stored sample of a multiband TIFF as a single-channel grey
+/// image. `channel` is 0-based; a value outside the file's sample count throws
+/// ProjectIOError. This is how a multispectral band stack (up to 8 samples)
+/// reaches the 8-bit pipeline; the default decode is unchanged.
+Image tiff_decode_channel(const std::string& path, int channel);
 
 /// The PNM header probe reused by read_image_info; the pixels are still read by
 /// the existing read_pnm().
