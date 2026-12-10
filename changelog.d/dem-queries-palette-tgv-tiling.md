@@ -8,8 +8,9 @@ Added
   hillshade, via `Chunk.elevation.render_rgba` and new opt-in `ExportDem` parameters
   (`palette`, `palette_lut`, `palette_min`, `palette_max`, `palette_reverse`, `hillshade`).
   New opt-in `BuildDem` parameters `tgv_tiled`, `tgv_tile`, `tgv_overlap` solve the TGV
-  smoothing in overlapping tiles with a coarse warm start and a linear seam blend, bounding
-  solver memory on very large DEMs. The default overlap (64 cells on a 512-cell tile) spreads
-  the seam over the whole core, keeping the tiled surface within 1e-3 of the untiled one.
+  smoothing in overlapping tiles, bounding solver memory on very large DEMs. Observed cells
+  start from their own data (so each tile reaches the untiled minimum) and unobserved cells
+  from a coarse solve of the whole grid; the tiles are blended with a linear ramp across the
+  overlap (64 cells on a 512-cell tile by default), which leaves no visible seam.
   All defaults are unchanged: with none of these set, DEM and export outputs are identical,
   and a grid that fits one tile gives the untiled bytes.

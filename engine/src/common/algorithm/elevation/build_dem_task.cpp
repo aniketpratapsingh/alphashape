@@ -229,8 +229,7 @@ void BuildDemTask::declare_params(Params& params) const {
     params.declare({"tgv_overlap", ParamType::Int, std::int64_t{64},
                     "tgv_tiled: overlap in cells on each interior tile side (0 to tgv_tile/2); "
                     "the blend ramp spans twice this. The default (64) spreads the seam over "
-                    "the whole 128-cell core, which keeps the tiled result within 1e-3 of the "
-                    "untiled one."});
+                    "the whole 128-cell core, so the blend leaves no visible step."});
 
     params.declare({"tgv_gpu", ParamType::Bool, false,
                     "Run the TGV smoothing on the GPU when one is usable (float32, so the "

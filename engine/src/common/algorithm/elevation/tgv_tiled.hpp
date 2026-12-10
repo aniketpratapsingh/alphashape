@@ -8,8 +8,11 @@
 //   1. solves a coarse version of the whole grid (a confidence-weighted block
 //      average, at most about one tile in size) -- the "coarse solve" of a
 //      two-level scheme, which fixes the low-frequency shape globally;
-//   2. refines each overlapping tile with the ordinary solver, warm-started from
-//      the up-sampled coarse solution; and
+//   2. refines each overlapping tile with the ordinary solver. Observed cells
+//      start from their own data (the convex problem then reaches the same
+//      minimum as the untiled solve); unobserved cells start from the up-sampled
+//      coarse solution, which is the low-frequency shape a tile cannot see on
+//      its own; and
 //   3. blends the tiles' results with a linear ramp across the overlap, so
 //      peak solver memory is bounded by one tile whatever the grid size.
 //
@@ -31,8 +34,9 @@ struct TgvTileOptions {
     /// core is blended and the seam is spread over the widest possible band.
     /// 0 = hard seams.
     int overlap = 64;
-    /// Warm-start the tiles from a coarse solve of the whole grid. Ignored when
-    /// the caller passes an initial guess in `u`.
+    /// Seed unobserved cells from a coarse solve of the whole grid. Ignored when
+    /// the caller passes an initial guess in `u`. Observed cells always start
+    /// from their data, so the fine solve reaches the untiled minimum.
     bool coarse_solve = true;
 };
 

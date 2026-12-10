@@ -125,8 +125,10 @@ TEST(DemTgvTiled, ExactWhenOneTileCoversTheGrid) {
 TEST(DemTgvTiled, MatchesUntiled) {
     // 150 x 140 grid, 128-cell tiles with a 64-cell overlap: a 2 x 2 tile layout
     // whose blend ramp spans the whole core. The design bound is 1e-3 of the
-    // range; the wider overlap is what brings the seam error under it (a
-    // 64-cell tile with a 16-cell overlap measured 3.44e-3).
+    // range. Two things bring the tiled result under it: the wide overlap makes
+    // the seam blend invisible, and observed cells start from their own data
+    // (not the coarse field), so each tile's convex solve reaches the untiled
+    // minimum. Measured on CI: see the printed value.
     const Field field = make_field(150, 140, 0.02, true);
     const TgvOptions options = solver_options();
     std::vector<float> untiled;
@@ -146,9 +148,10 @@ TEST(DemTgvTiled, MatchesUntiled) {
     const double relative = max_difference(tiled, untiled) / range_of(untiled);
     EXPECT_LE(relative, 1e-3) << "tiled and untiled differ by " << relative << " of the range";
 
-    // Without the coarse warm start the answer is still close, but the tiles
-    // start from the data alone, so the bound is looser. Measured on CI: see
-    // the printed value; the design bound for the warm path does not apply.
+    // Without the coarse solve the unobserved cells start from the mean height
+    // instead of the coarse field. The observed cells are unaffected, so the
+    // result stays close; the bound is looser because a large hole converges
+    // more slowly from the mean. Measured on CI: see the printed value.
     tiles.coarse_solve = false;
     std::vector<float> cold;
     elevation::tgv2_denoise_tiled(field.width, field.height, field.f, field.confidence, cold,
