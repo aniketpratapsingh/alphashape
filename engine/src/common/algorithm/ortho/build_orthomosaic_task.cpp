@@ -26,6 +26,7 @@
 #include "common/algorithm/elevation/dem_builder.hpp"
 #include "common/algorithm/elevation/interpolate.hpp"
 #include "model/crs/coordinate_system.hpp"
+#include "model/raster/band_image.hpp"
 #include "model/raster/reproject.hpp"
 #include "common/algorithm/ortho/blend.hpp"
 #include "common/algorithm/ortho/colour_model.hpp"
@@ -446,6 +447,10 @@ struct ResolvedOptions {
     double roof_gradient_threshold = 0.5;
     /// True when visibility = "mesh": the chunk's mesh also occludes.
     bool mesh_visibility = false;
+    /// Opt-in multiband: also rectify and blend every band of a multiband TIFF
+    /// source, storing 16-bit bands on the orthomosaic. Off by default, so an
+    /// ordinary run is byte-identical.
+    bool multiband = false;
 };
 
 /// Parse the `color_correction` choice. The parameter used to be a Bool; a
@@ -494,6 +499,7 @@ ResolvedOptions resolve_options(const Params& params) {
     options.refine_seamlines = params.get_bool("refine_seamlines");
     options.ghosting_filter = params.get_bool("ghosting_filter");
     options.gpu_blend = params.get_bool("gpu_blend");
+    options.multiband = params.get_bool("multiband");
     options.seam_gradient_weight = params.get_float("seam_gradient_weight");
     if (!std::isfinite(options.seam_gradient_weight) || options.seam_gradient_weight < 0.0) {
         throw ValueError("BuildOrthomosaic: seam_gradient_weight must be a finite value >= 0");
@@ -2613,6 +2619,14 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
                     "with it to a few grey levels (float summation order differs), and any "
                     "device failure falls back to the CPU. Only affects blending_mode "
                     "\"mosaic\"."});
+    params.declare({"multiband", ParamType::Bool, false,
+                    "Also rectify and blend every band of a multiband TIFF source, storing "
+                    "16-bit bands on the orthomosaic (see Orthomosaic.band_count). Off by "
+                    "default, so an ordinary RGB/grey run is byte-identical. The bands reuse "
+                    "the display mosaic's geometry, seam labels and blend weights; colour "
+                    "correction and the ghosting filter apply only to the display mosaic. "
+                    "Refused when the cameras are not multiband TIFFs, and for float-band "
+                    "sources."});
     ParamSpec seam_gradient_weight{"seam_gradient_weight", ParamType::Float, 0.0,
                                    "Weight of the gradient-matching seam term; 0 = off"};
     seam_gradient_weight.minimum = 0.0;
@@ -2809,6 +2823,53 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     std::vector<CameraEntry> cameras = collect_cameras(document, *chunk);
     if (cameras.empty()) {
         throw ValueError("BuildOrthomosaic: no enabled camera with a pose and an image");
+    }
+
+    // -- opt-in multiband ----------------------------------------------------
+    // When `multiband` is set, every camera's photograph must be a multiband
+    // TIFF (2..8 bands, 8- or 16-bit integer). The band count and bit depth are
+    // read from the header once; a float-band source is refused for now, and a
+    // non-multiband source is refused with a clear message rather than silently
+    // producing an empty band set.
+    int band_count = 0;
+    int band_bits = 16;
+    if (options.multiband) {
+        for (const CameraEntry& entry : cameras) {
+            BandImageInfo info;
+            try {
+                info = read_band_image_info(entry.image_path);
+            } catch (const ProjectIOError& error) {
+                throw ValueError("BuildOrthomosaic: multiband needs multiband TIFF sources, but "
+                                 "camera " +
+                                 std::to_string(entry.camera_id) + " is not a readable TIFF (" +
+                                 std::string(error.what()) + ")");
+            }
+            if (info.bands < 2) {
+                throw ValueError("BuildOrthomosaic: multiband needs multiband TIFF sources, but "
+                                 "camera " +
+                                 std::to_string(entry.camera_id) + " has " +
+                                 std::to_string(info.bands) + " band(s)");
+            }
+            if (info.is_float) {
+                throw ValueError("BuildOrthomosaic: multiband does not support float-band "
+                                 "sources yet (camera " +
+                                 std::to_string(entry.camera_id) + ")");
+            }
+            if (band_count == 0) {
+                band_count = info.bands;
+                band_bits = info.bits;
+            } else if (info.bands != band_count) {
+                throw ValueError("BuildOrthomosaic: multiband sources disagree on the band "
+                                 "count (camera " +
+                                 std::to_string(entry.camera_id) + " has " +
+                                 std::to_string(info.bands) + ", expected " +
+                                 std::to_string(band_count) + ")");
+            }
+        }
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildOrthomosaic: multiband " << band_count << " bands at "
+                                << band_bits << " bits";
+        }
     }
     progress.update("initialize", 0.5);
 
@@ -3400,6 +3461,28 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const std::size_t output_cells =
         static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height);
 
+    // Opt-in multiband: the assembled 16-bit band planes, one per band, on the
+    // same grid as the display raster. Allocated lazily by the first block that
+    // writes, exactly like the display raster, so an ordinary run never touches
+    // them.
+    if (band_count > 0) {
+        result.bands.resize(static_cast<std::size_t>(band_count));
+        for (GeoRaster<std::uint16_t>& plane : result.bands) {
+            plane.grid = grid;
+            plane.channels = 1;
+        }
+    }
+    const auto ensure_band_storage = [&]() {
+        if (band_count <= 0) {
+            return;
+        }
+        for (GeoRaster<std::uint16_t>& plane : result.bands) {
+            if (plane.data.empty()) {
+                plane.data.assign(output_cells, 0);
+            }
+        }
+    };
+
     std::unordered_map<std::int32_t, std::size_t> camera_slot;
     camera_slot.reserve(cameras.size());
     for (std::size_t i = 0; i < cameras.size(); ++i) {
@@ -3412,6 +3495,61 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << " scale (output cell " << format_number(cell_metres_for(grid))
                             << " m, finest photo ground pixel "
                             << format_number(finest_ground_pixel) << " m)";
+    }
+
+    // -- opt-in multiband: the band source cache -----------------------------
+    // The band planes are decoded at full resolution (a multiband TIFF is not a
+    // JPEG, so the scaled decode does not apply) and cached by camera slot. The
+    // cache is bounded by the same photo-cache budget; a miss re-reads the file.
+    // Only allocated when `multiband` is set, so an ordinary run pays nothing.
+    struct BandCache {
+        std::uint64_t budget = 0;
+        std::uint64_t used = 0;
+        std::uint64_t clock = 0;
+        struct Entry {
+            std::size_t slot = 0;
+            std::uint64_t bytes = 0;
+            std::uint64_t last = 0;
+            BandImage image;
+        };
+        std::vector<Entry> entries;
+        std::unordered_map<std::size_t, std::size_t> index;
+
+        const BandImage& get(std::size_t slot, const CameraEntry& entry) {
+            const auto found = index.find(slot);
+            if (found != index.end()) {
+                entries[found->second].last = ++clock;
+                return entries[found->second].image;
+            }
+            BandImage image = read_band_image(entry.image_path);
+            std::uint64_t bytes = 0;
+            for (const GeoRaster<float>& plane : image.planes) {
+                bytes += static_cast<std::uint64_t>(plane.data.size()) * sizeof(float);
+            }
+            while (budget > 0 && !entries.empty() && used + bytes > budget) {
+                std::size_t victim = 0;
+                for (std::size_t i = 1; i < entries.size(); ++i) {
+                    if (entries[i].last < entries[victim].last) {
+                        victim = i;
+                    }
+                }
+                used -= entries[victim].bytes;
+                index.erase(entries[victim].slot);
+                entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(victim));
+                for (std::size_t i = victim; i < entries.size(); ++i) {
+                    index[entries[i].slot] = i;
+                }
+            }
+            entries.push_back(Entry{slot, bytes, ++clock, std::move(image)});
+            index.emplace(slot, entries.size() - 1);
+            used += bytes;
+            return entries.back().image;
+        }
+    };
+    std::unique_ptr<BandCache> band_cache;
+    if (band_count > 0) {
+        band_cache = std::make_unique<BandCache>();
+        band_cache->budget = plan.photo_cache_bytes;
     }
 
     // -- the disk spill ------------------------------------------------------
@@ -3800,6 +3938,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             edit_base && block_camera_dirty(bx0, by0, bx1, by1, window, wx0, wy0);
         if (edit_base && plan.block_cells > 0 && !zone_hit && !camera_dirty) {
             ensure_result_storage();
+            ensure_band_storage();
             std::vector<std::int32_t> copied(static_cast<std::size_t>(bx1 - bx0));
             for (int row = by0; row < by1; ++row) {
                 const std::size_t offset =
@@ -3809,6 +3948,21 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 std::copy_n(edit_base->raster.data.begin() + static_cast<std::ptrdiff_t>(offset),
                             static_cast<std::size_t>(bx1 - bx0) * 4U,
                             result.raster.data.begin() + static_cast<std::ptrdiff_t>(offset));
+                // A copied block carries the base's band cells too, when both
+                // sides have bands on the same grid.
+                if (band_count > 0 && edit_base->band_count() == band_count) {
+                    const std::size_t band_offset =
+                        static_cast<std::size_t>(row) * static_cast<std::size_t>(grid.width) +
+                        static_cast<std::size_t>(bx0);
+                    for (int b = 0; b < band_count; ++b) {
+                        const std::vector<std::uint16_t>& src =
+                            edit_base->bands[static_cast<std::size_t>(b)].data;
+                        std::copy_n(src.begin() + static_cast<std::ptrdiff_t>(band_offset),
+                                    static_cast<std::size_t>(bx1 - bx0),
+                                    result.bands[static_cast<std::size_t>(b)].data.begin() +
+                                        static_cast<std::ptrdiff_t>(band_offset));
+                    }
+                }
                 edit_base->labels.read_row(row, bx0, bx1 - bx0, copied.data());
                 result.labels.write_row(row, bx0, bx1 - bx0, copied.data());
             }
@@ -4299,6 +4453,18 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             camera.image_is_crop = view.is_crop;
             camera.image_frame_width = view.frame_width;
             camera.image_frame_height = view.frame_height;
+            // Opt-in multiband: hand the rectifier the camera's band planes so
+            // it samples every band at the same (u, v) as the display colour.
+            // The band planes are the FULL-resolution source, so the rectifier
+            // reads them at image_scale 1 with no crop origin; the display
+            // image may be a scaled decode or a crop, but the geometry (u, v)
+            // is in full-resolution sensor coordinates either way.
+            const BandImage* band_source = nullptr;
+            if (band_cache != nullptr) {
+                band_source = &band_cache->get(block_cameras[k], entry);
+                camera.bands = band_source;
+                camera.band_bits = band_bits;
+            }
             const auto rectify_started = std::chrono::steady_clock::now();
             if (label_first_used) {
                 // Rectify only the camera's fine region: a sub-grid of the
@@ -4547,6 +4713,15 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             ortho::blend(window.width, window.height, tiles, labels, options.blending,
                          plan.levels, options.ghosting_filter ? &deviant_masks : nullptr,
                          options.gpu_blend);
+        // Opt-in multiband: blend every band with the SAME labels and the same
+        // operator, so a band cell is blended from exactly the cameras (and
+        // weights) the display cell was. This is a separate pass that reuses
+        // the computed labels; the display blend above is untouched.
+        std::vector<GeoRaster<std::uint16_t>> band_mosaic;
+        if (band_count > 0) {
+            band_mosaic = ortho::blend_bands(window.width, window.height, tiles, labels,
+                                             options.blending, band_count, plan.levels);
+        }
         t_mosaic = seconds_between(mosaic_started, std::chrono::steady_clock::now());
         progress.update("blend", static_cast<double>(block_index + 1) /
                                      static_cast<double>(total_blocks));
@@ -4569,6 +4744,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // the blend continuous, it is not part of this block's output.
         const auto copy_started = std::chrono::steady_clock::now();
         ensure_result_storage();
+        ensure_band_storage();
         // The single-piece path assembles a dense label vector (one block over
         // the whole grid) and converts it to runs after the loop; the blocked
         // path writes each block's interior rows straight into the run
@@ -4599,6 +4775,14 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 result.raster.data[oc * 4 + 1] = mosaic.rgb[wc * 3 + 1];
                 result.raster.data[oc * 4 + 2] = mosaic.rgb[wc * 3 + 2];
                 result.raster.data[oc * 4 + 3] = mosaic.valid[wc] != 0 ? 255 : 0;
+                // Opt-in multiband: copy this block's interior band cells. A
+                // cell the display mosaic left invalid stays 0 in every band.
+                if (band_count > 0 && mosaic.valid[wc] != 0) {
+                    for (int b = 0; b < band_count; ++b) {
+                        result.bands[static_cast<std::size_t>(b)].data[oc] =
+                            band_mosaic[static_cast<std::size_t>(b)].data[wc];
+                    }
+                }
             }
             if (!single_piece) {
                 result.labels.write_row(row, bx0, bx1 - bx0, row_labels.data());
