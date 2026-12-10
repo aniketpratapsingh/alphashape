@@ -71,6 +71,12 @@ ImageInfo read_image_info(const std::string& path);
 /// Full decode, honouring the contract documented at the top of this file.
 Image read_image(const std::string& path);
 
+/// Full decode of one stored sample of a multiband TIFF as a single-channel
+/// grey image. `channel` is 0-based. A non-TIFF file, or a channel outside the
+/// file's sample count, throws Error. This is the opt-in path a multispectral
+/// band stack takes into the 8-bit pipeline; read_image() is unchanged.
+Image read_image_channel(const std::string& path, int channel);
+
 /// A decode at reduced resolution, plus the denominator actually applied.
 struct ScaledImage {
     Image image;

@@ -47,6 +47,10 @@
 #include "common/algorithm/calibration/calibration_io.hpp"
 #include "common/algorithm/elevation/dem_queries.hpp"
 #include "common/algorithm/elevation/palette.hpp"
+#include "common/algorithm/raster/indices.hpp"
+#include "common/algorithm/raster/panel_calibration.hpp"
+#include "common/algorithm/raster/raster_calculator.hpp"
+#include "common/algorithm/raster/raster_transform.hpp"
 #include "common/algorithm/ml/model_manager.hpp"
 #include "common/algorithm/point_cloud/point_classification.hpp"
 #include "common/algorithm/point_cloud/statistics.hpp"
@@ -1915,6 +1919,120 @@ void alphashape_python_bind_module(py::module_& m) {
 
     // The names of the built-in DEM palettes.
     m.def("dem_palettes", []() { return alphashape::elevation::palette_names(); });
+
+    // -- raster calculator ---------------------------------------------------
+    // The calculator evaluates an expression over a list of planes, each given
+    // as a list of rows (the shape `Elevation.heights()` returns). The result
+    // is the same shape, with NaN where the expression is undefined.
+    m.def(
+        "raster_calculator",
+        [](const std::string& expression, const py::list& bands) {
+            std::vector<GeoRaster<float>> planes;
+            planes.reserve(bands.size());
+            int width = 0;
+            int height = 0;
+            for (std::size_t b = 0; b < bands.size(); ++b) {
+                const py::list rows = py::cast<py::list>(bands[b]);
+                const int rows_count = static_cast<int>(rows.size());
+                int cols = 0;
+                if (rows_count > 0) {
+                    cols = static_cast<int>(py::cast<py::list>(rows[0]).size());
+                }
+                if (b == 0) {
+                    width = cols;
+                    height = rows_count;
+                } else if (cols != width || rows_count != height) {
+                    throw alphashape::ValueError(
+                        "raster_calculator: every band must have the same shape");
+                }
+                GeoRaster<float> plane;
+                plane.grid.width = width;
+                plane.grid.height = height;
+                plane.grid.pixel_size_x = 1.0;
+                plane.grid.pixel_size_y = 1.0;
+                plane.channels = 1;
+                plane.data.assign(static_cast<std::size_t>(width) *
+                                      static_cast<std::size_t>(height),
+                                  0.0F);
+                for (int row = 0; row < height; ++row) {
+                    const py::list line = py::cast<py::list>(rows[static_cast<py::ssize_t>(row)]);
+                    if (static_cast<int>(line.size()) != width) {
+                        throw alphashape::ValueError(
+                            "raster_calculator: every row must have the same length");
+                    }
+                    for (int col = 0; col < width; ++col) {
+                        plane.at(col, row) = py::cast<float>(line[static_cast<py::ssize_t>(col)]);
+                    }
+                }
+                planes.push_back(std::move(plane));
+            }
+            std::vector<const GeoRaster<float>*> pointers;
+            pointers.reserve(planes.size());
+            for (const GeoRaster<float>& plane : planes) {
+                pointers.push_back(&plane);
+            }
+            RasterGrid grid;
+            grid.width = width;
+            grid.height = height;
+            grid.pixel_size_x = 1.0;
+            grid.pixel_size_y = 1.0;
+            const GeoRaster<float> result =
+                alphashape::evaluate_raster_expression(expression, pointers, grid);
+            return reshape_scalar(result.data, height, width);
+        },
+        py::arg("expression"), py::arg("bands"),
+        "Evaluate a raster expression over a list of bands, each a list of rows. "
+        "Band references are B1..B8 (1-based). Functions: min, max, abs, sqrt, "
+        "log, exp, clamp, ndvi. Undefined cells are NaN.");
+
+    m.def("raster_indices", []() { return alphashape::index_names(); });
+
+    m.def(
+        "raster_index_expression",
+        [](const std::string& name) { return alphashape::index_expression(name); },
+        py::arg("name"),
+        "The expression of a built-in vegetation index (NDVI, GNDVI, NDRE, EVI, "
+        "SAVI).");
+
+    m.def(
+        "raster_index_bands",
+        [](const std::string& name) { return alphashape::index_bands(name); },
+        py::arg("name"),
+        "The physical band arguments an index expects, in expression order.");
+
+    m.def(
+        "raster_index",
+        [](const std::string& name, const py::list& bands) {
+            // Reuse the calculator binding's shape handling by evaluating the
+            // index's expression over the same planes.
+            return py::module_::import("alphashape").attr("raster_calculator")(
+                alphashape::index_expression(name), bands);
+        },
+        py::arg("name"), py::arg("bands"),
+        "Evaluate a built-in index over its bands (see raster_index_bands).");
+
+    m.def(
+        "panel_calibration",
+        [](double panel_reflectance, double black_level, const std::vector<double>& panel_dn,
+           bool sun_sensor, const std::vector<double>& irradiance_ratio) {
+            alphashape::PanelCalibration calibration;
+            calibration.panel_reflectance = panel_reflectance;
+            calibration.black_level = black_level;
+            calibration.sun_sensor = sun_sensor;
+            calibration.irradiance_ratio = irradiance_ratio;
+            const std::vector<double> gains =
+                alphashape::panel_gains(calibration, panel_dn);
+            py::list out;
+            for (const double gain : gains) {
+                out.append(gain);
+            }
+            return out;
+        },
+        py::arg("panel_dn"), py::arg("panel_reflectance") = 0.5,
+        py::arg("black_level") = 0.0, py::arg("sun_sensor") = false,
+        py::arg("irradiance_ratio") = std::vector<double>{},
+        "The per-band DN -> reflectance gains of a grey panel: "
+        "panel_reflectance / (panel_dn - black_level).");
 
     py::class_<OrthomosaicView>(m, "Orthomosaic")
         .def_property_readonly("width", [](const OrthomosaicView& v) {

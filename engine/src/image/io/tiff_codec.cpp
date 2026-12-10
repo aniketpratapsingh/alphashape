@@ -63,7 +63,7 @@ struct TiffLayout {
     enum class Model { Grey, Rgb, Palette } model = Model::Grey;
 };
 
-TiffLayout read_layout(TIFF* tif, const std::string& path) {
+TiffLayout read_layout(TIFF* tif, const std::string& path, int max_samples = 4) {
     TiffLayout layout;
     if (TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &layout.width) == 0 ||
         TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &layout.height) == 0) {
@@ -99,14 +99,19 @@ TiffLayout read_layout(TIFF* tif, const std::string& path) {
     if (layout.sample_format != SAMPLEFORMAT_UINT && layout.sample_format != SAMPLEFORMAT_VOID) {
         throw ProjectIOError("'" + path + "': only unsigned integer samples are supported");
     }
-    if (layout.samples_per_pixel < 1 || layout.samples_per_pixel > 4) {
+    if (layout.samples_per_pixel < 1 ||
+        layout.samples_per_pixel > static_cast<std::uint16_t>(max_samples)) {
         throw ProjectIOError("'" + path + "': unsupported sample count (" +
                              std::to_string(layout.samples_per_pixel) + ")");
     }
     switch (layout.photometric) {
         case PHOTOMETRIC_MINISWHITE:
         case PHOTOMETRIC_MINISBLACK:
-            if (layout.samples_per_pixel != 1 && layout.samples_per_pixel != 2) {
+            // A grey file may carry 1 or 2 samples (grey, grey+alpha) in the
+            // default path; the channel-selecting path accepts up to 8, which
+            // is how a multispectral band stack is stored.
+            if (layout.samples_per_pixel != 1 && layout.samples_per_pixel != 2 &&
+                max_samples <= 4) {
                 throw ProjectIOError("'" + path + "': grey TIFF with " +
                                      std::to_string(layout.samples_per_pixel) + " samples");
             }
@@ -251,7 +256,13 @@ namespace {
 
 /// Shared decode. When `alpha_out` is non-null and the file stores an alpha
 /// sample, it receives width * height 8-bit alpha values (left empty otherwise).
-Image tiff_decode_impl(const std::string& path, std::vector<std::uint8_t>* alpha_out) {
+/// `channel` selects which stored sample feeds the output: -1 keeps the
+/// historical behaviour (grey stays grey, RGB stays RGB), while a value >= 0
+/// reads that sample as a single-channel grey image. The channel path is how a
+/// multispectral band stack (up to 8 samples) reaches the 8-bit matching
+/// pipeline; the default path is unchanged.
+Image tiff_decode_impl(const std::string& path, std::vector<std::uint8_t>* alpha_out,
+                       int channel) {
     TiffOpener opener;
     TIFF* tif = opener.open(path);
     struct Close {
@@ -259,7 +270,13 @@ Image tiff_decode_impl(const std::string& path, std::vector<std::uint8_t>* alpha
         ~Close() { TIFFClose(t); }
     } close{tif};
 
-    const TiffLayout layout = read_layout(tif, path);
+    const bool select_channel = channel >= 0;
+    const TiffLayout layout = read_layout(tif, path, select_channel ? 8 : 4);
+    if (select_channel && channel >= static_cast<int>(layout.samples_per_pixel)) {
+        throw ProjectIOError("'" + path + "': channel " + std::to_string(channel) +
+                             " is outside the file's " +
+                             std::to_string(layout.samples_per_pixel) + " samples");
+    }
     std::vector<std::uint8_t> raw;
     read_raw_pixels(tif, layout, path, raw);
 
@@ -281,7 +298,8 @@ Image tiff_decode_impl(const std::string& path, std::vector<std::uint8_t>* alpha
     }
 
     const bool sixteen = layout.bits_per_sample == 16;
-    const int out_components = layout.model == TiffLayout::Model::Grey ? 1 : 3;
+    const int out_components =
+        select_channel ? 1 : (layout.model == TiffLayout::Model::Grey ? 1 : 3);
     const std::size_t sample_bytes = layout.bits_per_sample / 8;
     const std::size_t pixel_bytes =
         static_cast<std::size_t>(layout.samples_per_pixel) * sample_bytes;
@@ -318,7 +336,9 @@ Image tiff_decode_impl(const std::string& path, std::vector<std::uint8_t>* alpha
                              static_cast<std::size_t>(x)] = static_cast<std::uint8_t>(a);
             }
             std::uint16_t out[3] = {0, 0, 0};
-            if (layout.model == TiffLayout::Model::Palette) {
+            if (select_channel) {
+                out[0] = sample(channel);
+            } else if (layout.model == TiffLayout::Model::Palette) {
                 const std::uint16_t index = sample(0);
                 if (index >= palette_entries) {
                     throw ProjectIOError("'" + path + "': palette index out of range");
@@ -355,10 +375,14 @@ Image tiff_decode_impl(const std::string& path, std::vector<std::uint8_t>* alpha
 
 }  // namespace
 
-Image tiff_decode(const std::string& path) { return tiff_decode_impl(path, nullptr); }
+Image tiff_decode(const std::string& path) { return tiff_decode_impl(path, nullptr, -1); }
 
 Image tiff_decode_with_alpha(const std::string& path, std::vector<std::uint8_t>& alpha) {
-    return tiff_decode_impl(path, &alpha);
+    return tiff_decode_impl(path, &alpha, -1);
+}
+
+Image tiff_decode_channel(const std::string& path, int channel) {
+    return tiff_decode_impl(path, nullptr, channel);
 }
 
 }  // namespace alphashape::image_detail

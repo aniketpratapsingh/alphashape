@@ -29,6 +29,7 @@ add_library(alphashape_model STATIC
     mesh/render_depth.cpp
     mesh/render.cpp
     raster/geotiff.cpp
+    raster/band_image.cpp
     raster/reproject.cpp
     raster/writers/tile_pyramid.cpp
     raster/writers/geopackage.cpp

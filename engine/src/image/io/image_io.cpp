@@ -165,6 +165,19 @@ Image read_image(const std::string& path) {
     throw ProjectIOError("'" + path + "': unrecognised image format");
 }
 
+Image read_image_channel(const std::string& path, int channel) {
+    if (channel < 0) {
+        throw ValueError("read_image_channel: channel must be >= 0");
+    }
+    const std::vector<std::uint8_t> bytes = image_detail::read_file_bytes(path);
+    if (detect_from_bytes(bytes) != ImageFormat::Tiff) {
+        throw ProjectIOError("'" + path +
+                             "': channel selection needs a TIFF; other formats have no "
+                             "multiband samples");
+    }
+    return image_detail::tiff_decode_channel(path, channel);
+}
+
 ScaledImage read_image_scaled(const std::string& path, int denom) {
     // Only the power-of-two ratios are universally supported by libjpeg's DCT
     // scaling; anything else falls back to full resolution so the caller's

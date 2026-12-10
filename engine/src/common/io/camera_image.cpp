@@ -1,9 +1,12 @@
 #include "common/io/camera_image.hpp"
 
 #include <cstddef>
+#include <cstdlib>
 #include <memory>
+#include <string>
 
 #include "base/utils/error.hpp"
+#include "common/algorithm/photos/add_photos_task.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
@@ -18,6 +21,18 @@ std::string camera_name(const Camera& camera) {
         return "camera '" + camera.label + "'";
     }
     return "camera #" + std::to_string(camera.id);
+}
+
+/// The stored sample the camera's frames should be decoded from, or -1 for the
+/// historical whole-image decode. Only a camera imported with a non-zero
+/// `primary_channel` carries the key, so an ordinary import is unchanged.
+int primary_channel_of(const Camera& camera) {
+    const std::string* value = camera.meta.find(kMetaPrimaryChannel);
+    if (value == nullptr || value->empty()) {
+        return -1;
+    }
+    const int channel = std::atoi(value->c_str());
+    return channel > 0 ? channel : -1;
 }
 
 }  // namespace
@@ -79,8 +94,10 @@ Image load_camera_image(const Document& document, const Chunk& chunk,
     if (linked == nullptr) {
         throw Error(camera_name(camera) + " has no linked frame");
     }
-    const Image scan =
-        read_image(resolve_frame_path(document, (*linked)->path()).string());
+    const std::string frame_path = resolve_frame_path(document, (*linked)->path()).string();
+    const int channel = primary_channel_of(camera);
+    const Image scan = channel >= 0 ? read_image_channel(frame_path, channel)
+                                    : read_image(frame_path);
     // A digital camera with no sensor (or a chunk built without sensors, as
     // some digital-only tests do) has no film geometry, so the raw frame
     // stands. A FILM camera without a usable sensor link must never fall back
