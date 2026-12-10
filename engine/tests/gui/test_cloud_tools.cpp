@@ -35,6 +35,7 @@
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/tasks/registry.hpp"
+#include "gui_fixture.hpp"
 #include "harness.hpp"
 #include "model/cloud/cloud_ops.hpp"
 #include "model/cloud/point_attributes.hpp"
@@ -42,49 +43,10 @@
 
 using namespace alphashape;
 using namespace alphashape::gui;
+using alphashape::gui::testing::Gui;
 using alphashape::gui::testing::GuiTest;
 
 namespace {
-
-class Gui : public GuiTest {
-protected:
-    void SetUp() override {
-        GuiTest::SetUp();
-        Chunk& added = app().document().workspace().add_chunk("Chunk 1");
-        chunk_id_ = added.id();
-        app().document().set_active_chunk_id(chunk_id_);
-        window().set_error_handler([this](const QString& title, const QString& message) {
-            errors_.push_back(title + QStringLiteral(": ") + message);
-        });
-        window().cloud_model_tools().set_error_handler(
-            [this](const QString& title, const QString& message) {
-                errors_.push_back(title + QStringLiteral(": ") + message);
-            });
-    }
-
-    Chunk& chunk() {
-        for (const std::shared_ptr<Chunk>& candidate : app().document().workspace().chunks()) {
-            if (candidate != nullptr && candidate->id() == chunk_id_) {
-                return *candidate;
-            }
-        }
-        throw std::runtime_error("the test chunk is gone");
-    }
-
-    /// `count` points on the X axis, 0.1 apart.
-    void give_line_cloud(std::size_t count) {
-        PointCloud& cloud = chunk().point_cloud();
-        cloud.points.clear();
-        for (std::size_t i = 0; i < count; ++i) {
-            cloud.points.emplace_back(0.1 * static_cast<double>(i), 0.0, 0.0);
-        }
-        cloud.classes.clear();
-        cloud.selected.clear();
-    }
-
-    std::int32_t chunk_id_ = -1;
-    QStringList errors_;
-};
 
 std::size_t count_value(const std::vector<std::uint8_t>& values, std::uint8_t value) {
     std::size_t count = 0;

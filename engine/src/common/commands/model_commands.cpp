@@ -4010,6 +4010,84 @@ std::unique_ptr<AbstractCommand> make_append_document_command(
                                                    std::move(source_path));
 }
 
+namespace {
+
+/// Move one vertex of a shape. Staging records the previous vertex; commit writes the new one;
+/// restore puts the old one back. The shape is found by id in the chunk's shapes container.
+class MoveShapeVertexCommand : public StagedMutation {
+public:
+    MoveShapeVertexCommand(std::int32_t chunk_id, std::int32_t shape_id, int vertex_index,
+                           Eigen::Vector3d vertex)
+        : chunk_id_(chunk_id),
+          shape_id_(shape_id),
+          vertex_index_(vertex_index),
+          vertex_(vertex) {}
+
+    std::string name() const override { return "Move Shape Vertex"; }
+
+protected:
+    void validate(Document& document) override {
+        Shape* shape = find_shape(document);
+        if (shape == nullptr) {
+            throw ValueError("no shape with id " + std::to_string(shape_id_));
+        }
+        if (vertex_index_ < 0 || vertex_index_ >= static_cast<int>(shape->vertices.size())) {
+            throw ValueError("shape vertex index out of range");
+        }
+    }
+
+    void stage(Document& document) override {
+        Shape* shape = find_shape(document);
+        previous_ = shape->vertices[static_cast<std::size_t>(vertex_index_)];
+    }
+
+    void commit(Document& document) override {
+        Shape* shape = find_shape(document);
+        if (shape == nullptr) {
+            throw ValueError("no shape with id " + std::to_string(shape_id_));
+        }
+        shape->vertices[static_cast<std::size_t>(vertex_index_)] = vertex_;
+    }
+
+    void restore(Document& document) override {
+        Shape* shape = find_shape(document);
+        if (shape == nullptr) {
+            throw ValueError("no shape with id " + std::to_string(shape_id_));
+        }
+        shape->vertices[static_cast<std::size_t>(vertex_index_)] = previous_;
+    }
+
+private:
+    Shape* find_shape(Document& document) const {
+        Chunk* chunk = find_chunk(document, chunk_id_);
+        if (chunk == nullptr) {
+            return nullptr;
+        }
+        for (Shape& shape : chunk->shapes().features) {
+            if (shape.id == shape_id_) {
+                return &shape;
+            }
+        }
+        return nullptr;
+    }
+
+    std::int32_t chunk_id_;
+    std::int32_t shape_id_;
+    int vertex_index_;
+    Eigen::Vector3d vertex_;
+    Eigen::Vector3d previous_ = Eigen::Vector3d::Zero();
+};
+
+}  // namespace
+
+std::unique_ptr<AbstractCommand> make_move_shape_vertex_command(std::int32_t chunk_id,
+                                                                std::int32_t shape_id,
+                                                                int vertex_index,
+                                                                Eigen::Vector3d vertex) {
+    return std::make_unique<MoveShapeVertexCommand>(chunk_id, shape_id, vertex_index,
+                                                    vertex);
+}
+
 std::unique_ptr<AbstractCommand> make_add_chunk_command(Workspace& workspace,
                                                         std::string label,
                                                         std::int32_t insert_index) {

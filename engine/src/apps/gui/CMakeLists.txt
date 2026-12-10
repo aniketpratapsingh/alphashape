@@ -48,6 +48,9 @@ add_library(alphashape_gui_lib STATIC
     photos_model.cpp
     photos_pane.cpp
     photo_view.cpp
+    views2d/ortho_view.cpp
+    views2d/seam_editor.cpp
+    views2d/dem_edit_tools.cpp
     properties_pane.cpp
     log_pane.cpp
     docks/console_pane.cpp

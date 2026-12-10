@@ -348,6 +348,15 @@ std::unique_ptr<AbstractCommand> make_set_sensor_physical_command(
     std::int32_t chunk_id, std::int32_t sensor_index, double pixel_size_um,
     double focal_length_mm);
 
+// --- Shapes ----------------------------------------------------------------
+
+/// Move one vertex of a shape to `vertex` (chunk-local). Undo restores the exact previous
+/// vertex. Throws ValueError for an unknown chunk or shape, or a vertex index out of range.
+std::unique_ptr<AbstractCommand> make_move_shape_vertex_command(std::int32_t chunk_id,
+                                                                std::int32_t shape_id,
+                                                                int vertex_index,
+                                                                Eigen::Vector3d vertex);
+
 // --- Cross-document (WP-11.5b) ---------------------------------------------
 
 std::unique_ptr<AbstractCommand> make_append_document_command(
