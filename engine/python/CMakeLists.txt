@@ -127,6 +127,14 @@ alphashape_add_python_test(python_assets ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_
 alphashape_add_python_test(python_texture ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_texture.py
     TIMEOUT 600)
 
+# The raster tools: orthomosaic coverage_area / camera / render_preview, the
+# elevation edit and palette views, the DEM / ortho / raster task shortcuts, and
+# the DEM -> contours -> TransformRaster -> GPKG and ortho -> seam edit ->
+# UpdateOrthomosaic -> KMZ round trips, on the georeferenced aerial block.
+alphashape_add_python_test(python_raster_tools
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_raster_tools.py
+    TIMEOUT 600)
+
 # Model groups (addModelGroup, Asset.group, undo) and mergeModels.
 alphashape_add_python_test(python_model_groups ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_groups.py
     TIMEOUT 300)

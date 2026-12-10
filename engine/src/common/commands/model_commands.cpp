@@ -2078,6 +2078,64 @@ private:
 
 // --- Shape commands --------------------------------------------------------
 
+/// Add one shape to the chunk. The id is allocated at apply time; undo removes
+/// it. A shape with fewer than two vertices, a non-finite vertex, or a polygon
+/// with fewer than three is a ValueError.
+class AddShapeCommand : public StagedMutation {
+public:
+    AddShapeCommand(std::int32_t chunk_id, Shape shape)
+        : chunk_id_(chunk_id), shape_(std::move(shape)) {}
+
+    std::string name() const override { return "Add Shape"; }
+
+protected:
+    void validate(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        (void)chunk;
+        if (shape_.vertices.size() < 2U) {
+            throw ValueError("add shape: a shape needs at least two vertices");
+        }
+        if (shape_.type == ShapeType::Polygon && shape_.vertices.size() < 3U) {
+            throw ValueError("add shape: a polygon needs at least three vertices");
+        }
+        for (const Eigen::Vector3d& vertex : shape_.vertices) {
+            if (!vertex.allFinite()) {
+                throw ValueError("add shape: a vertex is not finite");
+            }
+        }
+    }
+
+    void stage(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        previous_next_id_ = chunk.next_id();
+    }
+
+    void commit(Document& document) override {
+        Chunk& chunk = require_chunk(document, chunk_id_);
+        Shape shape = shape_;
+        shape.id = chunk.allocate_id();
+        created_id_ = shape.id;
+        chunk.shapes().features.push_back(std::move(shape));
+    }
+
+    void restore(Document& document) override {
+        Chunk& chunk = require_chunk(document, chunk_id_);
+        std::vector<Shape>& features = chunk.shapes().features;
+        features.erase(std::remove_if(features.begin(), features.end(),
+                                      [this](const Shape& shape) {
+                                          return shape.id == created_id_;
+                                      }),
+                       features.end());
+        chunk.set_next_id(previous_next_id_);
+    }
+
+private:
+    std::int32_t chunk_id_;
+    Shape shape_;
+    std::int32_t created_id_ = -1;
+    std::int32_t previous_next_id_ = 0;
+};
+
 /// Replace one shape's vertex list. Undo restores the previous vertices
 /// verbatim. The shape's type, layer and attributes are untouched, so a seam
 /// constraint can be nudged without losing the camera attributes that make it
@@ -4010,6 +4068,11 @@ std::unique_ptr<AbstractCommand> make_set_shape_vertices_command(
     std::vector<Eigen::Vector3d> vertices) {
     return std::make_unique<SetShapeVerticesCommand>(chunk_id, shape_id,
                                                      std::move(vertices));
+}
+
+std::unique_ptr<AbstractCommand> make_add_shape_command(std::int32_t chunk_id,
+                                                        Shape shape) {
+    return std::make_unique<AddShapeCommand>(chunk_id, std::move(shape));
 }
 
 std::unique_ptr<AbstractCommand> make_add_scalebar_command(std::int32_t chunk_id,

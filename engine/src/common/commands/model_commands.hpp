@@ -29,6 +29,7 @@
 #include "common/core/document.hpp"
 #include "common/core/marker.hpp"
 #include "common/core/scalebar.hpp"
+#include "common/core/shapes.hpp"
 #include "model/mesh/mesh.hpp"
 
 namespace alphashape {
@@ -206,6 +207,12 @@ std::unique_ptr<AbstractCommand> make_set_marker_position_command(
     std::optional<Eigen::Vector3d> position);
 
 // --- Shapes ----------------------------------------------------------------
+
+/// Add one shape to the chunk. The id is allocated at apply time; undo removes
+/// it and restores the id counter. Throws ValueError for fewer than two
+/// vertices, a polygon with fewer than three, or a non-finite vertex.
+std::unique_ptr<AbstractCommand> make_add_shape_command(std::int32_t chunk_id,
+                                                        Shape shape);
 
 /// Replace one shape's vertex list (a seam constraint nudged by hand, for
 /// example). Undo restores the previous vertices verbatim; the shape's type,

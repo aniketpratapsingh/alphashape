@@ -3984,6 +3984,93 @@ void alphashape_python_bind_module(py::module_& m) {
             py::arg("accuracy") = 0.001, py::arg("label") = "",
             "Add a scale bar between two endpoints. Each endpoint is a marker "
             "id, a marker label, or (\"marker\"|\"camera\", id-or-label).")
+        // Add a vector feature (a hand-drawn seam constraint, for example). The
+        // edit is an undoable command; the new shape's id is returned.
+        .def(
+            "addShape",
+            [](py::object self, const std::string& type, py::object vertices,
+               const std::string& layer, py::object attributes, bool closed) {
+                auto chunk = self.cast<std::shared_ptr<Chunk>>();
+                py::object document = owning_document_object(self);
+                alphashape::Shape shape;
+                if (type == "point") {
+                    shape.type = alphashape::ShapeType::Point;
+                } else if (type == "polyline") {
+                    shape.type = alphashape::ShapeType::Polyline;
+                } else if (type == "polygon") {
+                    shape.type = alphashape::ShapeType::Polygon;
+                } else {
+                    throw alphashape::ValueError(
+                        "addShape: type must be point, polyline or polygon");
+                }
+                for (py::handle item : vertices) {
+                    const auto values = py::cast<std::vector<double>>(item);
+                    if (values.size() != 3) {
+                        throw alphashape::ValueError(
+                            "addShape: each vertex must be an (x, y, z) tuple");
+                    }
+                    shape.vertices.emplace_back(values[0], values[1], values[2]);
+                }
+                shape.layer = layer;
+                shape.closed = closed;
+                if (!attributes.is_none()) {
+                    for (auto item : attributes.cast<py::dict>()) {
+                        shape.attributes[py::cast<std::string>(item.first)] =
+                            py::cast<std::string>(item.second);
+                    }
+                }
+                const std::int32_t new_id = chunk->next_id();
+                execute_command(
+                    document,
+                    alphashape::make_add_shape_command(chunk->id(), std::move(shape)));
+                return new_id;
+            },
+            py::arg("type"), py::arg("vertices"), py::arg("layer") = "Default",
+            py::arg("attributes") = py::none(), py::arg("closed") = false,
+            "Add a shape (point, polyline or polygon) from (x, y, z) chunk-local "
+            "vertices and return its id. Undoable.")
+        .def(
+            "add_shape",
+            [](py::object self, const std::string& type, py::object vertices,
+               const std::string& layer, py::object attributes, bool closed) {
+                auto chunk = self.cast<std::shared_ptr<Chunk>>();
+                py::object document = owning_document_object(self);
+                alphashape::Shape shape;
+                if (type == "point") {
+                    shape.type = alphashape::ShapeType::Point;
+                } else if (type == "polyline") {
+                    shape.type = alphashape::ShapeType::Polyline;
+                } else if (type == "polygon") {
+                    shape.type = alphashape::ShapeType::Polygon;
+                } else {
+                    throw alphashape::ValueError(
+                        "add_shape: type must be point, polyline or polygon");
+                }
+                for (py::handle item : vertices) {
+                    const auto values = py::cast<std::vector<double>>(item);
+                    if (values.size() != 3) {
+                        throw alphashape::ValueError(
+                            "add_shape: each vertex must be an (x, y, z) tuple");
+                    }
+                    shape.vertices.emplace_back(values[0], values[1], values[2]);
+                }
+                shape.layer = layer;
+                shape.closed = closed;
+                if (!attributes.is_none()) {
+                    for (auto item : attributes.cast<py::dict>()) {
+                        shape.attributes[py::cast<std::string>(item.first)] =
+                            py::cast<std::string>(item.second);
+                    }
+                }
+                const std::int32_t new_id = chunk->next_id();
+                execute_command(
+                    document,
+                    alphashape::make_add_shape_command(chunk->id(), std::move(shape)));
+                return new_id;
+            },
+            py::arg("type"), py::arg("vertices"), py::arg("layer") = "Default",
+            py::arg("attributes") = py::none(), py::arg("closed") = false,
+            "snake_case twin of addShape.")
         .def(
             "copy",
             [](py::object self, const std::string& label) -> py::object {
