@@ -250,7 +250,8 @@ QSize OrthoView::tile_grid(int level) const {
     if (level < 0 || level >= static_cast<int>(levels_.size())) {
         return QSize(0, 0);
     }
-    return QSize(levels_[static_cast<std::size_t>(level)].tiles_x, levels_[static_cast<std::size_t>(level)].tiles_y);
+    const Level& lvl = levels_[static_cast<std::size_t>(level)];
+    return QSize(lvl.tiles_x, lvl.tiles_y);
 }
 
 TileState OrthoView::tile_state(int level, int tx, int ty) const {
