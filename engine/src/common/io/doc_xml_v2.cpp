@@ -97,6 +97,11 @@ std::string elevation_support_entry(const Chunk& chunk, std::int32_t asset_id) {
            ".support.bin";
 }
 
+std::string elevation_edited_entry(const Chunk& chunk, std::int32_t asset_id) {
+    return chunk_prefix(chunk) + "/elevations/" + std::to_string(asset_id) +
+           ".edited.bin";
+}
+
 std::string ortho_entry(const Chunk& chunk, std::int32_t asset_id) {
     return chunk_prefix(chunk) + "/orthomosaics/" + std::to_string(asset_id) + ".tif";
 }
@@ -884,6 +889,14 @@ void write_elevations(const Chunk& chunk, XmlNode& node, ZipSink& sink,
             sink.add(support_entry,
                         sidecar::encode_elevation_support(elevation.support, g.width, g.height));
             set_attr(e, "support_path", support_entry);
+        }
+        // The edited mask (DEM edits) follows the same rule: written only when
+        // an edit created it, so an unedited DEM keeps its bytes.
+        if (!elevation.edited.empty()) {
+            const std::string edited_entry = elevation_edited_entry(chunk, asset.id);
+            sink.add(edited_entry,
+                     sidecar::encode_elevation_support(elevation.edited, g.width, g.height));
+            set_attr(e, "edited_path", edited_entry);
         }
     }
 }
@@ -1952,7 +1965,7 @@ void read_elevations(const XmlNode& node, Chunk& chunk, const ZipSource& source,
                            {"id", "label", "group", "enabled", "active", "path",
                             "width", "height", "origin", "pixel_size", "epsg",
                             "crs_wkt", "nodataValue", "source_data", "support_path",
-                            "interpolation"},
+                            "interpolation", "edited_path"},
                            report);
         ElevationAsset slot;
         read_slot_identity(e, slot);
@@ -1994,6 +2007,10 @@ void read_elevations(const XmlNode& node, Chunk& chunk, const ZipSource& source,
             if (const std::string* support_path = find_attr(e, "support_path")) {
                 dem.support = sidecar::decode_elevation_support(
                     require_entry(source, *support_path), g.width, g.height);
+            }
+            if (const std::string* edited_path = find_attr(e, "edited_path")) {
+                dem.edited = sidecar::decode_elevation_support(
+                    require_entry(source, *edited_path), g.width, g.height);
             }
             *slot.data = std::move(dem);
         }
