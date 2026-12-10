@@ -289,7 +289,9 @@ TEST(Multispectral, OneGroupPerBand) {
     EXPECT_THROW(texturing::multispectral_page_total(0, 2), ValueError);
     EXPECT_THROW(texturing::multispectral_page_total(9, 2), ValueError);
     EXPECT_THROW(texturing::multispectral_page_id(0, 2, 2), ValueError);
-    EXPECT_THROW(texturing::multispectral_page_split(8, 2), ValueError);
+    // The largest valid id is kMaxTextureBands * page_count - 1.
+    EXPECT_THROW(texturing::multispectral_page_split(
+                     texturing::kMaxTextureBands * 2, 2), ValueError);
 }
 
 // ---------------------------------------------------------------------------
