@@ -4536,6 +4536,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 tile.rgb = std::move(sub_tile.rgb);
                 tile.valid = std::move(sub_tile.valid);
                 tile.score = std::move(sub_tile.score);
+                // The band planes are cropped to the same sub-grid, so they
+                // move across unchanged (empty when the camera has no bands).
+                tile.bands = std::move(sub_tile.bands);
             } else {
                 tiles[k] = ortho::orthorectify(
                     surface, surface_nodata, window, camera, static_cast<int>(k),
