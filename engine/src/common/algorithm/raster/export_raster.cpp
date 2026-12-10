@@ -19,7 +19,6 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/elevation/contours.hpp"
-#include "common/algorithm/elevation/export_crs.hpp"
 #include "common/algorithm/raster/palette.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/chunk.hpp"
