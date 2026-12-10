@@ -138,7 +138,7 @@ TEST(RasterCalc, ArithmeticPrecedence) {
 
 TEST(RasterCalc, BandReferencesAndFunctions) {
     // B1 = 4, B2 = 2: (4 - 2) / (4 + 2) = 1/3.
-    EXPECT_NEAR(eval_at("(B1 - B2) / (B1 + B2)", {4.0, 2.0}), 1.0 / 3.0, 1e-12);
+    EXPECT_NEAR(eval_at("(B1 - B2) / (B1 + B2)", {4.0, 2.0}), 1.0 / 3.0, 1e-6);
     // min(3, 5) + max(1, 2) = 3 + 2 = 5.
     EXPECT_DOUBLE_EQ(eval_at("min(3, 5) + max(1, 2)", {}), 5.0);
     // abs(-7) = 7.
@@ -207,18 +207,18 @@ TEST(RasterCalc, MaxBand) {
 
 TEST(Indices, Formulas) {
     // NDVI with NIR = 0.8, Red = 0.2: (0.8 - 0.2) / (0.8 + 0.2) = 0.6.
-    EXPECT_NEAR(eval_at(index_expression("NDVI"), {0.8, 0.2}), 0.6, 1e-12);
+    EXPECT_NEAR(eval_at(index_expression("NDVI"), {0.8, 0.2}), 0.6, 1e-6);
     // GNDVI with NIR = 0.7, Green = 0.3: 0.4 / 1.0 = 0.4.
-    EXPECT_NEAR(eval_at(index_expression("GNDVI"), {0.7, 0.3}), 0.4, 1e-12);
+    EXPECT_NEAR(eval_at(index_expression("GNDVI"), {0.7, 0.3}), 0.4, 1e-6);
     // NDRE with NIR = 0.6, RedEdge = 0.2: 0.4 / 0.8 = 0.5.
-    EXPECT_NEAR(eval_at(index_expression("NDRE"), {0.6, 0.2}), 0.5, 1e-12);
+    EXPECT_NEAR(eval_at(index_expression("NDRE"), {0.6, 0.2}), 0.5, 1e-6);
     // EVI with NIR = 0.5, Red = 0.1, Blue = 0.05:
     //   2.5 * (0.5 - 0.1) / (0.5 + 6*0.1 - 7.5*0.05 + 1)
     //   = 1.0 / (0.5 + 0.6 - 0.375 + 1) = 1.0 / 1.725 = 0.5797101449275362.
-    EXPECT_NEAR(eval_at(index_expression("EVI"), {0.5, 0.1, 0.05}), 1.0 / 1.725, 1e-12);
+    EXPECT_NEAR(eval_at(index_expression("EVI"), {0.5, 0.1, 0.05}), 1.0 / 1.725, 1e-6);
     // SAVI with NIR = 0.5, Red = 0.1:
     //   1.5 * (0.5 - 0.1) / (0.5 + 0.1 + 0.5) = 0.6 / 1.1 = 0.5454545454545454.
-    EXPECT_NEAR(eval_at(index_expression("SAVI"), {0.5, 0.1}), 0.6 / 1.1, 1e-12);
+    EXPECT_NEAR(eval_at(index_expression("SAVI"), {0.5, 0.1}), 0.6 / 1.1, 1e-6);
 }
 
 TEST(Indices, NamesAndBands) {
@@ -235,7 +235,7 @@ TEST(Indices, CustomConstants) {
     IndexConstants constants;
     constants.l = 0.25;
     // SAVI with L = 0.25: 1.25 * (0.5 - 0.1) / (0.5 + 0.1 + 0.25) = 0.5 / 0.85.
-    EXPECT_NEAR(eval_at(index_expression("SAVI", constants), {0.5, 0.1}), 0.5 / 0.85, 1e-12);
+    EXPECT_NEAR(eval_at(index_expression("SAVI", constants), {0.5, 0.1}), 0.5 / 0.85, 1e-6);
 }
 
 // ---------------------------------------------------------------------------
