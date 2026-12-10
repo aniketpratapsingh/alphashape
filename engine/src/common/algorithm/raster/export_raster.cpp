@@ -19,7 +19,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/elevation/contours.hpp"
-#include "common/algorithm/raster/palette.hpp"
+#include "common/algorithm/elevation/palette.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/chunk.hpp"
 #include "image/io/codec.hpp"
@@ -389,8 +389,12 @@ void write_elevation_file(const std::string& path, const std::string& format,
             throw ValueError("ExportRaster: an image export of an elevation raster needs a "
                              "palette (set `palette`)");
         }
-        const GeoRaster<std::uint8_t> rgba =
-            apply_palette(raster, parse_palette(options.palette), options.nodata);
+        Elevation shown;
+        shown.raster = raster;
+        shown.nodata = options.nodata;
+        elevation::PaletteOptions colours;
+        colours.name = options.palette;
+        const GeoRaster<std::uint8_t> rgba = elevation::render_dem_rgba(shown, colours);
         OutputFormat out = OutputFormat::Png;
         if (format == "jpg" || format == "jpeg") {
             out = OutputFormat::Jpeg;

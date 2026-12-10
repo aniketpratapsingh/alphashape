@@ -169,8 +169,8 @@ void ExportRasterTask::declare_params(Params& params) const {
     params.declare({"nodata", ParamType::Float, -32767.0,
                     "Sentinel written for unmeasured elevation cells (GDAL_NODATA)."});
     params.declare({"palette", ParamType::String, std::string{},
-                    "Colour palette for an elevation image export: grayscale, terrain, "
-                    "viridis or file:<path>. Empty = none."});
+                    "Colour palette for an elevation image export: terrain, grey, viridis, "
+                    "spectral or elevation. Empty = none."});
     ParamSpec block_width{"block_width", ParamType::Int, std::int64_t{0},
                           "Split the export into blocks this many cells wide. 0 = no split."};
     block_width.minimum = std::int64_t{0};

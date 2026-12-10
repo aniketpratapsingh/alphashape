@@ -7,7 +7,6 @@
 // hand parse for the text grids. Lossless formats must round-trip exactly;
 // lossy ones (JPEG) must stay close (NCC >= 0.99).
 #include "common/algorithm/raster/export_raster.hpp"
-#include "common/algorithm/raster/palette.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -34,6 +33,7 @@
 #include "base/io/zip.hpp"
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
+#include "common/algorithm/elevation/palette.hpp"
 #include "common/algorithm/raster/export_raster_task.hpp"
 #include "common/core/document.hpp"
 #include "common/tasks/registry.hpp"
@@ -446,14 +446,18 @@ TEST(RasterExport, SplitBlocks) {
 // ---------------------------------------------------------------------------
 
 TEST(RasterExport, PaletteApplied) {
-    // A two-stop palette: 0 -> red, 100 -> blue. A height of 50 is the midpoint.
-    raster::Palette palette;
-    palette.stops = {{0.0, 255, 0, 0, 255}, {100.0, 0, 0, 255, 255}};
-    GeoRaster<float> dem;
-    dem.grid = make_grid(3, 1, 0.0, 0.0, 1.0);
-    dem.channels = 1;
-    dem.data = {0.0F, 50.0F, 100.0F};
-    const GeoRaster<std::uint8_t> rgba = raster::apply_palette(dem, palette, -32767.0F);
+    // A two-colour LUT: red at the low end, blue at the high end. A height of
+    // 50 is the midpoint of the [0, 100] range.
+    elevation::PaletteOptions colours;
+    colours.lut = {{255, 0, 0}, {0, 0, 255}};
+    colours.min_height = 0.0;
+    colours.max_height = 100.0;
+    Elevation dem;
+    dem.raster.grid = make_grid(3, 1, 0.0, 0.0, 1.0);
+    dem.raster.channels = 1;
+    dem.raster.data = {0.0F, 50.0F, 100.0F};
+    dem.nodata = -32767.0F;
+    const GeoRaster<std::uint8_t> rgba = elevation::render_dem_rgba(dem, colours);
     ASSERT_EQ(rgba.channels, 4);
     EXPECT_EQ(rgba.at(0, 0, 0), 255);
     EXPECT_EQ(rgba.at(0, 0, 2), 0);
@@ -463,8 +467,8 @@ TEST(RasterExport, PaletteApplied) {
     EXPECT_EQ(rgba.at(2, 0, 2), 255);
 
     // A nodata cell is fully transparent.
-    dem.data[1] = -32767.0F;
-    const GeoRaster<std::uint8_t> masked = raster::apply_palette(dem, palette, -32767.0F);
+    dem.raster.data[1] = -32767.0F;
+    const GeoRaster<std::uint8_t> masked = elevation::render_dem_rgba(dem, colours);
     EXPECT_EQ(masked.at(1, 0, 3), 0);
 }
 
