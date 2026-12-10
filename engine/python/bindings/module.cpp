@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -60,6 +61,7 @@
 #include "common/algorithm/reference/convert_reference.hpp"
 #include "common/algorithm/reference/reference_table.hpp"
 #include "common/algorithm/photos/camera_groups.hpp"
+#include "common/algorithm/photos/add_photos_task.hpp"
 #include "common/commands/command.hpp"
 #include "common/commands/mesh_commands.hpp"
 #include "common/commands/model_commands.hpp"
@@ -330,6 +332,35 @@ py::list raster_calculator_impl(const std::string& expression, const py::list& b
     const alphashape::GeoRaster<float> result =
         alphashape::evaluate_raster_expression(expression, pointers, grid);
     return reshape_scalar(result.data, height, width);
+}
+
+// -- raster transform -----------------------------------------------------
+// A Python mirror of the engine's RasterTransformOptions. The class is a plain
+// value type: it holds the options, validates the type name on construction,
+// and round-trips through the same text form the chunk meta stores, so a
+// transform set on a chunk and one built in Python are the same object.
+
+/// The engine options behind a Python RasterTransform, or the default when the
+/// object is None. Used by the chunk property and the task shortcuts.
+alphashape::RasterTransformOptions raster_transform_options_of(const py::object& value) {
+    if (value.is_none()) {
+        return alphashape::RasterTransformOptions{};
+    }
+    return value.cast<alphashape::RasterTransformOptions>();
+}
+
+/// The text form of a transform, or "" for None (which the chunk meta treats as
+/// "no transform").
+std::string raster_transform_text_of(const py::object& value) {
+    if (value.is_none()) {
+        return std::string{};
+    }
+    const alphashape::RasterTransformOptions options =
+        value.cast<alphashape::RasterTransformOptions>();
+    if (options.type == alphashape::RasterTransformType::None) {
+        return std::string{};
+    }
+    return alphashape::serialize_raster_transform(options);
 }
 
 /// `height` rows of `width` (x, y, z) tuples from a row-major vector of size
@@ -2134,6 +2165,91 @@ void alphashape_python_bind_module(py::module_& m) {
         "The per-band DN -> reflectance gains of a grey panel: "
         "panel_reflectance / (panel_dn - black_level).");
 
+    // -- raster transform ----------------------------------------------------
+    // A value type mirroring the engine's RasterTransformOptions. `type` is one
+    // of none, index, pseudocolour or falsecolour; the rest are the fields that
+    // type reads. Equality and repr make it usable in tests and as a dict key.
+    py::class_<alphashape::RasterTransformOptions>(m, "RasterTransform")
+        .def(py::init([](const std::string& type, const std::string& expression,
+                         const std::string& index_name, const std::vector<int>& band_map,
+                         double min_value, double max_value, const std::string& palette,
+                         bool reverse_palette, int nir_band, int red_band, int green_band) {
+                 alphashape::RasterTransformOptions options;
+                 options.type = alphashape::parse_raster_transform(type);
+                 options.expression = expression;
+                 options.index_name = index_name;
+                 options.band_map = band_map;
+                 options.min_value = min_value;
+                 options.max_value = max_value;
+                 options.palette = palette;
+                 options.reverse_palette = reverse_palette;
+                 options.nir_band = nir_band;
+                 options.red_band = red_band;
+                 options.green_band = green_band;
+                 return options;
+             }),
+             py::arg("type") = "none", py::arg("expression") = "",
+             py::arg("index_name") = "", py::arg("band_map") = std::vector<int>{},
+             py::arg("min_value") = 0.0, py::arg("max_value") = 0.0,
+             py::arg("palette") = "viridis", py::arg("reverse_palette") = false,
+             py::arg("nir_band") = 1, py::arg("red_band") = 2, py::arg("green_band") = 3,
+             "A raster transform: type (none, index, pseudocolour, falsecolour) plus the "
+             "fields that type reads.")
+        .def_property(
+            "type",
+            [](const alphashape::RasterTransformOptions& o) {
+                return std::string(alphashape::raster_transform_name(o.type));
+            },
+            [](alphashape::RasterTransformOptions& o, const std::string& name) {
+                o.type = alphashape::parse_raster_transform(name);
+            })
+        .def_readwrite("expression", &alphashape::RasterTransformOptions::expression)
+        .def_readwrite("index_name", &alphashape::RasterTransformOptions::index_name)
+        .def_readwrite("band_map", &alphashape::RasterTransformOptions::band_map)
+        .def_property(
+            "range",
+            [](const alphashape::RasterTransformOptions& o) {
+                return py::make_tuple(o.min_value, o.max_value);
+            },
+            [](alphashape::RasterTransformOptions& o, const py::tuple& value) {
+                if (value.size() != 2) {
+                    throw alphashape::ValueError("RasterTransform.range needs (min, max)");
+                }
+                o.min_value = py::cast<double>(value[0]);
+                o.max_value = py::cast<double>(value[1]);
+            })
+        .def_readwrite("palette", &alphashape::RasterTransformOptions::palette)
+        .def_readwrite("reverse_palette", &alphashape::RasterTransformOptions::reverse_palette)
+        .def_readwrite("nir_band", &alphashape::RasterTransformOptions::nir_band)
+        .def_readwrite("red_band", &alphashape::RasterTransformOptions::red_band)
+        .def_readwrite("green_band", &alphashape::RasterTransformOptions::green_band)
+        .def("__eq__",
+             [](const alphashape::RasterTransformOptions& a,
+                const alphashape::RasterTransformOptions& b) {
+                 return a.type == b.type && a.expression == b.expression &&
+                        a.index_name == b.index_name && a.band_map == b.band_map &&
+                        a.min_value == b.min_value && a.max_value == b.max_value &&
+                        a.palette == b.palette && a.reverse_palette == b.reverse_palette &&
+                        a.nir_band == b.nir_band && a.red_band == b.red_band &&
+                        a.green_band == b.green_band;
+             })
+        .def("__repr__", [](const alphashape::RasterTransformOptions& o) {
+            return "RasterTransform(type='" +
+                   std::string(alphashape::raster_transform_name(o.type)) + "', expression='" +
+                   o.expression + "', index_name='" + o.index_name + "', palette='" +
+                   o.palette + "', range=(" + std::to_string(o.min_value) + ", " +
+                   std::to_string(o.max_value) + "))";
+        })
+        .def("to_text", &alphashape::serialize_raster_transform,
+             "The compact text form stored in the chunk meta.")
+        .def_static(
+            "from_text",
+            [](const std::string& text) {
+                return alphashape::parse_raster_transform_text(text);
+            },
+            py::arg("text"),
+            "Parse the text form a chunk stores back into a RasterTransform.");
+
     py::class_<OrthomosaicView>(m, "Orthomosaic")
         .def_property_readonly("width", [](const OrthomosaicView& v) {
             return v.orthomosaic->raster.grid.width;
@@ -2644,6 +2760,26 @@ void alphashape_python_bind_module(py::module_& m) {
                 return py::none();
             }
             return mask_view(*mask);
+        })
+        // The stored sample this camera's frames decode from (0-based), or 0
+        // when the camera was imported without a primary channel. A non-zero
+        // value is what AddPhotos(primary_channel=...) records for a multiband
+        // TIFF; an ordinary import leaves it 0.
+        .def_property_readonly("primary_channel", [](const CameraRef& r) {
+            const std::string* value =
+                r.get().meta.find(alphashape::kMetaPrimaryChannel);
+            if (value == nullptr || value->empty()) {
+                return 0;
+            }
+            return std::atoi(value->c_str());
+        })
+        .def_property_readonly("primaryChannel", [](const CameraRef& r) {
+            const std::string* value =
+                r.get().meta.find(alphashape::kMetaPrimaryChannel);
+            if (value == nullptr || value->empty()) {
+                return 0;
+            }
+            return std::atoi(value->c_str());
         });
     // The 4x4 world->camera transform, as a list of four rows of four
     // floats. Identity on a camera that has not been aligned.
@@ -4343,6 +4479,46 @@ void alphashape_python_bind_module(py::module_& m) {
                                                                   value));
             },
             py::arg("key"), py::arg("value"))
+        // The chunk's default raster transform, stored in chunk meta through
+        // the undoable "Set Chunk Metadata" command. ExportRaster and
+        // TransformRaster consult it when their own `transform` parameter is
+        // left empty, so a caller sets it once and every export honours it.
+        // Reading returns a RasterTransform (type none when nothing is stored);
+        // assigning None or a type-none transform clears the key.
+        .def_property(
+            "raster_transform",
+            [](const Chunk& c) {
+                const std::string* stored = c.meta().find(alphashape::kMetaRasterTransform);
+                return alphashape::parse_raster_transform_text(stored == nullptr
+                                                                   ? std::string{}
+                                                                   : *stored);
+            },
+            [](py::object self, const py::object& value) {
+                const std::int32_t chunk_id = self.cast<const Chunk&>().id();
+                const std::string text = raster_transform_text_of(value);
+                execute_on_chunk(
+                    self, alphashape::make_set_chunk_meta_command(
+                              chunk_id, alphashape::kMetaRasterTransform, text));
+            },
+            "The chunk's default raster transform (a RasterTransform). ExportRaster and "
+            "TransformRaster use it when their `transform` parameter is empty. Assign None "
+            "to clear it.")
+        .def_property(
+            "rasterTransform",
+            [](const Chunk& c) {
+                const std::string* stored = c.meta().find(alphashape::kMetaRasterTransform);
+                return alphashape::parse_raster_transform_text(stored == nullptr
+                                                                   ? std::string{}
+                                                                   : *stored);
+            },
+            [](py::object self, const py::object& value) {
+                const std::int32_t chunk_id = self.cast<const Chunk&>().id();
+                const std::string text = raster_transform_text_of(value);
+                execute_on_chunk(
+                    self, alphashape::make_set_chunk_meta_command(
+                              chunk_id, alphashape::kMetaRasterTransform, text));
+            },
+            "camelCase twin of raster_transform.")
         // Replace one sensor's calibration through the undoable "Set Sensor
         // Calibration" command on the document's stack.
         .def(

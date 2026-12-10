@@ -13,6 +13,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/raster/export_raster.hpp"
+#include "common/algorithm/raster/raster_transform.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 
@@ -171,6 +172,10 @@ void ExportRasterTask::declare_params(Params& params) const {
     params.declare({"palette", ParamType::String, std::string{},
                     "Colour palette for an elevation image export: terrain, grey, viridis, "
                     "spectral or elevation. Empty = none."});
+    params.declare({"transform", ParamType::String, std::string{},
+                    "Raster transform applied before writing: none, index, pseudocolour or "
+                    "falsecolour, in the text form Chunk.raster_transform stores. Empty uses "
+                    "the chunk's stored transform, or none when the chunk has none."});
     ParamSpec block_width{"block_width", ParamType::Int, std::int64_t{0},
                           "Split the export into blocks this many cells wide. 0 = no split."};
     block_width.minimum = std::int64_t{0};
@@ -271,6 +276,7 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
     options.white_background = params.get_bool("white_background");
     options.nodata = static_cast<float>(params.get_float("nodata"));
     options.palette = params.get_string("palette");
+    options.transform = params.get_string("transform");
     options.block_width = static_cast<int>(params.get_int("block_width"));
     options.block_height = static_cast<int>(params.get_int("block_height"));
     options.global_profile = params.get_string("global_profile");
@@ -313,6 +319,16 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
             throw Error("No elevation model");
         }
         options.source_nodata = asset->data->nodata;
+        // An empty `transform` falls back to the chunk's stored default, so a
+        // caller that set Chunk.raster_transform once gets it on every export.
+        // With nothing stored the transform is `none` and the output is
+        // byte-identical to the historical export.
+        if (options.transform.empty()) {
+            const std::string* stored = chunk->meta().find(kMetaRasterTransform);
+            if (stored != nullptr) {
+                options.transform = *stored;
+            }
+        }
         raster::export_elevation(asset->data->raster, asset->data->crs, options);
     } else {
         const std::int32_t wanted = asset_id < 0 ? chunk->active_orthomosaic_id()
@@ -324,6 +340,12 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
         }
         if (asset == nullptr || !asset->data || asset->data->empty()) {
             throw Error("No orthomosaic");
+        }
+        if (options.transform.empty()) {
+            const std::string* stored = chunk->meta().find(kMetaRasterTransform);
+            if (stored != nullptr) {
+                options.transform = *stored;
+            }
         }
         raster::export_orthomosaic(asset->data->raster, asset->data->crs, options);
     }

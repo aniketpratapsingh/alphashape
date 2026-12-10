@@ -67,4 +67,20 @@ GeoRaster<float> transform_to_index(const BandImage& source, const RasterTransfo
 GeoRaster<std::uint8_t> transform_to_rgba(const BandImage& source,
                                           const RasterTransformOptions& options);
 
+/// The chunk-meta key that stores a chunk's default raster transform. A task
+/// that leaves its own transform parameter at its default consults this key, so
+/// a caller can set the transform once and have every export honour it. Absent
+/// or empty means "no transform", which keeps the default outputs unchanged.
+inline constexpr const char* kMetaRasterTransform = "raster/transform";
+
+/// Serialises a transform to a compact single-line text form, the value stored
+/// under kMetaRasterTransform. The calculator expression grammar cannot contain
+/// ';' or '=', so those are safe field separators. The inverse is
+/// parse_raster_transform_text.
+std::string serialize_raster_transform(const RasterTransformOptions& options);
+
+/// Parses the text form serialize_raster_transform writes. An empty string
+/// yields the default (type none). Throws ValueError on a malformed field.
+RasterTransformOptions parse_raster_transform_text(const std::string& text);
+
 }  // namespace alphashape

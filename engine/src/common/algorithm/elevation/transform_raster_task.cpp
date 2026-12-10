@@ -14,6 +14,7 @@
 #include "base/utils/log.hpp"
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/algorithm/elevation/transform_raster.hpp"
+#include "common/algorithm/raster/raster_transform.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "model/raster/geotiff.hpp"
@@ -178,6 +179,12 @@ void TransformRasterTask::declare_params(Params& params) const {
                     "Label of the new asset. Empty derives it from the source."});
     params.declare({"path", ParamType::String, std::string{},
                     "Also write the result to this GeoTIFF path. Empty writes none."});
+    params.declare({"transform", ParamType::String, std::string{},
+                    "Raster transform applied to the result before it is stored: none, index, "
+                    "pseudocolour or falsecolour, in the text form Chunk.raster_transform "
+                    "stores. Empty uses the chunk's stored transform, or none when the chunk "
+                    "has none. An index/pseudocolour transform turns an elevation result into "
+                    "an 8-bit image written to `path`; the stored asset keeps the float grid."});
 }
 
 std::vector<Stage> TransformRasterTask::stages() const {
@@ -215,6 +222,13 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
     const std::string boundary_text = params.get_string("boundary");
     const std::string path = params.get_string("path");
     const std::string label_param = params.get_string("label");
+    std::string transform_text = params.get_string("transform");
+    if (transform_text.empty()) {
+        const std::string* stored = chunk->meta().find(kMetaRasterTransform);
+        if (stored != nullptr) {
+            transform_text = *stored;
+        }
+    }
     progress.update("validate", 1.0);
 
     progress.update("transform", 0.0);
@@ -286,7 +300,24 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
         GeoTiffOptions options = file_options(result_crs);
         if (is_elevation) {
             options.nodata = static_cast<double>(request.nodata_out);
-            write_geotiff(path, dem, options);
+            // An index/pseudocolour transform writes an 8-bit image instead of
+            // the float grid. `none` (or nothing stored) keeps the float file.
+            const RasterTransformOptions transform =
+                parse_raster_transform_text(transform_text);
+            if (transform.type != RasterTransformType::None) {
+                if (transform.type == RasterTransformType::FalseColour) {
+                    throw ValueError("TransformRaster: falsecolour needs a multiband source; "
+                                     "an elevation raster is single-band");
+                }
+                BandImage source;
+                source.bands = 1;
+                source.bits = 32;
+                source.planes.push_back(dem);
+                const GeoRaster<std::uint8_t> rgba = transform_to_rgba(source, transform);
+                write_geotiff(path, rgba, options);
+            } else {
+                write_geotiff(path, dem, options);
+            }
         } else {
             write_geotiff(path, ortho, options);
         }

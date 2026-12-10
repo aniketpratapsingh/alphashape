@@ -81,6 +81,12 @@ struct RasterExportOptions {
     float nodata = -32767.0F;       ///< sentinel written for unmeasured cells
     float source_nodata = -32767.0F;  ///< the source raster's own sentinel
     std::string palette;  ///< empty = none; a built-in name or "file:<path>"
+    /// A raster transform in the text form Chunk.raster_transform stores (see
+    /// raster_transform.hpp). Empty = none, which keeps the historical output.
+    /// An `index`/`pseudocolour` transform turns an elevation export into an
+    /// 8-bit image; `falsecolour` needs a multiband source and is rejected on
+    /// the single-band elevation and RGBA orthomosaic rasters.
+    std::string transform;
 
     // -- Split in blocks ----------------------------------------------------
     int block_width = 0;   ///< 0 = no split
