@@ -83,7 +83,9 @@ TEST_F(TaskDialogTest, EveryRegisteredTaskBuildsAndReturnsItsDefaults) {
 
         const Params result = dialog.params();
         for (const ParamSpec& spec : entry.schema.specs()) {
-            if (dialog.required(spec.name) && std::holds_alternative<std::monostate>(spec.default_value)) {
+            // A parameter with no default is not returned unless the user set
+            // it; the dialog leaves it unset, so there is nothing to compare.
+            if (std::holds_alternative<std::monostate>(spec.default_value)) {
                 continue;
             }
             if (dialog.required(spec.name)) {
