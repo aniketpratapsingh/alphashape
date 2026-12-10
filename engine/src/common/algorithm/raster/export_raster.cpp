@@ -466,6 +466,23 @@ void write_orthomosaic_file(const std::string& path, const std::string& format,
     }
 }
 
+/// The RasterTransformOptions an export's transform fields describe.
+RasterTransformOptions transform_options(const RasterExportOptions& options) {
+    RasterTransformOptions out;
+    out.type = parse_raster_transform(options.transform);
+    out.expression = options.transform_expression;
+    out.index_name = options.transform_index;
+    out.band_map = options.transform_band_map;
+    out.min_value = options.transform_min;
+    out.max_value = options.transform_max;
+    out.palette = options.transform_palette;
+    out.reverse_palette = options.transform_reverse_palette;
+    out.nir_band = options.transform_nir_band;
+    out.red_band = options.transform_red_band;
+    out.green_band = options.transform_green_band;
+    return out;
+}
+
 }  // namespace
 
 std::string resolve_export_format(const std::string& path, const std::string& format) {
@@ -526,6 +543,35 @@ void export_elevation(const GeoRaster<float>& dem, const CRS& crs,
         remap_nodata(raster, options.source_nodata, options.nodata);
     }
 
+    // An index/pseudocolour transform turns the single-band elevation into an
+    // 8-bit image. It is applied after the CRS/region work so the transform
+    // sees the final grid, and only when the caller asked for one: an empty
+    // `transform` leaves the float path untouched and byte-identical.
+    if (!options.transform.empty() && lower(options.transform) != "none") {
+        const RasterTransformOptions transform = transform_options(options);
+        if (transform.type != RasterTransformType::None) {
+            if (transform.type == RasterTransformType::FalseColour) {
+                throw ValueError("ExportRaster: falsecolour needs a multiband source; an "
+                                 "elevation raster is single-band");
+            }
+            if (format == "asc" || format == "bil" || format == "contours") {
+                throw ValueError("ExportRaster: a raster transform produces an image; it "
+                                 "cannot be written as " + format);
+            }
+            BandImage source;
+            source.bands = 1;
+            source.bits = 32;
+            source.planes.push_back(raster);
+            const GeoRaster<std::uint8_t> rgba = transform_to_rgba(source, transform);
+            // The transform is already applied; clear it so the RGBA writer
+            // does not run it a second time.
+            RasterExportOptions image_options = options;
+            image_options.transform.clear();
+            export_orthomosaic(rgba, out_crs, image_options);
+            return;
+        }
+    }
+
     if (is_tile_format(format)) {
         const std::optional<crs::CoordinateSystem> engine = engine_crs(out_crs);
         const TileOptions tile = tile_options(options, format, /*elevation=*/true);
@@ -572,6 +618,32 @@ void export_orthomosaic(const GeoRaster<std::uint8_t>& orthomosaic, const CRS& c
         out_crs = elevation::transform_output_crs(crs, request);
     }
 
+    // A transform on an orthomosaic reads the RGBA raster as a 3-band source
+    // (R, G, B; alpha is dropped) and rewrites it. `none` is a no-op, so an
+    // empty or `none` transform leaves the historical output byte-identical.
+    if (!options.transform.empty() && lower(options.transform) != "none") {
+        const RasterTransformOptions transform = transform_options(options);
+        if (transform.type != RasterTransformType::None) {
+            BandImage source;
+            source.bands = 3;
+            source.bits = 8;
+            const std::size_t cells = static_cast<std::size_t>(raster.grid.width) *
+                                      static_cast<std::size_t>(raster.grid.height);
+            for (int band = 0; band < 3; ++band) {
+                GeoRaster<float> plane;
+                plane.grid = raster.grid;
+                plane.channels = 1;
+                plane.data.resize(cells);
+                for (std::size_t i = 0; i < cells; ++i) {
+                    plane.data[i] = static_cast<float>(raster.data[i * 4U +
+                                                                 static_cast<std::size_t>(band)]);
+                }
+                source.planes.push_back(std::move(plane));
+            }
+            raster = transform_to_rgba(source, transform);
+        }
+    }
+
     if (is_tile_format(format)) {
         const std::optional<crs::CoordinateSystem> engine = engine_crs(out_crs);
         const TileOptions tile = tile_options(options, format, /*elevation=*/false);
@@ -603,23 +675,6 @@ std::string band_path(const std::string& path, int band) {
     const fs::path file(path);
     const std::string stem = file.stem().string() + "_b" + std::to_string(band);
     return (file.parent_path() / (stem + file.extension().string())).string();
-}
-
-/// The RasterTransformOptions an export's transform fields describe.
-RasterTransformOptions transform_options(const RasterExportOptions& options) {
-    RasterTransformOptions out;
-    out.type = parse_raster_transform(options.transform);
-    out.expression = options.transform_expression;
-    out.index_name = options.transform_index;
-    out.band_map = options.transform_band_map;
-    out.min_value = options.transform_min;
-    out.max_value = options.transform_max;
-    out.palette = options.transform_palette;
-    out.reverse_palette = options.transform_reverse_palette;
-    out.nir_band = options.transform_nir_band;
-    out.red_band = options.transform_red_band;
-    out.green_band = options.transform_green_band;
-    return out;
 }
 
 /// A BandImage view of an orthomosaic's 16-bit bands, for the transform layer.

@@ -348,7 +348,17 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
     GeoRaster<std::uint8_t> ortho;
     const ElevationAsset* source_dem = nullptr;
     const OrthomosaicAsset* source_ortho = nullptr;
-    const RasterTransformOptions transform = parse_transform(params);
+    RasterTransformOptions transform = parse_transform(params);
+    // A caller that leaves `transform` at its default ("none") inherits the
+    // chunk's stored default transform, when one is set. With nothing stored
+    // the transform stays `none`, so the output is unchanged from a plain
+    // transform (byte-identical to the historical result).
+    if (transform.type == RasterTransformType::None) {
+        const std::string* stored = chunk->meta().find(kMetaRasterTransform);
+        if (stored != nullptr && !stored->empty()) {
+            transform = parse_raster_transform_text(*stored);
+        }
+    }
     if (is_elevation) {
         const std::int32_t wanted =
             asset_id < 0 ? chunk->active_elevation_id() : static_cast<std::int32_t>(asset_id);

@@ -4,8 +4,11 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <limits>
+#include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/utils/error.hpp"
@@ -270,6 +273,153 @@ GeoRaster<std::uint8_t> transform_to_rgba(const BandImage& source,
         }
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// Text form (chunk meta)
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// A double in a form that round-trips exactly and never contains a separator.
+std::string format_double(double value) {
+    std::ostringstream out;
+    out.precision(17);
+    out << value;
+    return out.str();
+}
+
+double parse_double_field(const std::string& text, const char* what) {
+    char* end = nullptr;
+    const double value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || *end != '\0' || !std::isfinite(value)) {
+        throw ValueError(std::string("RasterTransform: ") + what + " has a bad number '" +
+                         text + "'");
+    }
+    return value;
+}
+
+int parse_int_field(const std::string& text, const char* what) {
+    char* end = nullptr;
+    const long value = std::strtol(text.c_str(), &end, 10);
+    if (end == text.c_str() || *end != '\0') {
+        throw ValueError(std::string("RasterTransform: ") + what + " has a bad integer '" +
+                         text + "'");
+    }
+    if (value < static_cast<long>(std::numeric_limits<int>::min()) ||
+        value > static_cast<long>(std::numeric_limits<int>::max())) {
+        throw ValueError(std::string("RasterTransform: ") + what + " is out of range");
+    }
+    return static_cast<int>(value);
+}
+
+/// Splits "key=value" fields separated by ';'. A field with no '=' is an error.
+std::vector<std::pair<std::string, std::string>> split_fields(const std::string& text) {
+    std::vector<std::pair<std::string, std::string>> fields;
+    std::size_t start = 0;
+    while (start <= text.size()) {
+        const std::size_t end = text.find(';', start);
+        const std::string field =
+            text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (!field.empty()) {
+            const std::size_t eq = field.find('=');
+            if (eq == std::string::npos) {
+                throw ValueError("RasterTransform: malformed field '" + field + "'");
+            }
+            fields.emplace_back(field.substr(0, eq), field.substr(eq + 1));
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return fields;
+}
+
+}  // namespace
+
+std::string serialize_raster_transform(const RasterTransformOptions& options) {
+    // A `none` transform is the absence of a transform: the chunk meta stores
+    // an empty value for it, and parse_raster_transform_text("") reads it back
+    // as the default. Keeping the two in step means a round trip through the
+    // meta is lossless and a chunk with no transform writes no key.
+    if (options.type == RasterTransformType::None) {
+        return std::string{};
+    }
+    std::ostringstream out;
+    out << "type=" << raster_transform_name(options.type);
+    if (!options.expression.empty()) {
+        out << ";expression=" << options.expression;
+    }
+    if (!options.index_name.empty()) {
+        out << ";index=" << options.index_name;
+    }
+    if (!options.band_map.empty()) {
+        out << ";bands=";
+        for (std::size_t i = 0; i < options.band_map.size(); ++i) {
+            if (i != 0) {
+                out << ',';
+            }
+            out << options.band_map[i];
+        }
+    }
+    out << ";min=" << format_double(options.min_value);
+    out << ";max=" << format_double(options.max_value);
+    out << ";palette=" << options.palette;
+    out << ";reverse=" << (options.reverse_palette ? 1 : 0);
+    out << ";nir=" << options.nir_band;
+    out << ";red=" << options.red_band;
+    out << ";green=" << options.green_band;
+    return out.str();
+}
+
+RasterTransformOptions parse_raster_transform_text(const std::string& text) {
+    RasterTransformOptions options;
+    if (text.empty()) {
+        return options;
+    }
+    for (const auto& [key, value] : split_fields(text)) {
+        if (key == "type") {
+            options.type = parse_raster_transform(value);
+        } else if (key == "expression") {
+            options.expression = value;
+        } else if (key == "index") {
+            options.index_name = value;
+        } else if (key == "bands") {
+            options.band_map.clear();
+            std::size_t start = 0;
+            while (start <= value.size()) {
+                const std::size_t end = value.find(',', start);
+                const std::string part =
+                    value.substr(start, end == std::string::npos ? std::string::npos
+                                                                 : end - start);
+                if (!part.empty()) {
+                    options.band_map.push_back(parse_int_field(part, "band"));
+                }
+                if (end == std::string::npos) {
+                    break;
+                }
+                start = end + 1;
+            }
+        } else if (key == "min") {
+            options.min_value = parse_double_field(value, "min");
+        } else if (key == "max") {
+            options.max_value = parse_double_field(value, "max");
+        } else if (key == "palette") {
+            options.palette = value;
+        } else if (key == "reverse") {
+            options.reverse_palette = parse_int_field(value, "reverse") != 0;
+        } else if (key == "nir") {
+            options.nir_band = parse_int_field(value, "nir");
+        } else if (key == "red") {
+            options.red_band = parse_int_field(value, "red");
+        } else if (key == "green") {
+            options.green_band = parse_int_field(value, "green");
+        }
+        // Unknown keys are ignored so a newer writer's extra field does not
+        // break an older reader.
+    }
+    return options;
 }
 
 }  // namespace alphashape
