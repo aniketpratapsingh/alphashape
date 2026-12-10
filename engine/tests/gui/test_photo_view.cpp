@@ -184,7 +184,7 @@ TEST_F(PhotoView, PickPoint) {
     const std::vector<std::pair<std::int32_t, QPointF>> flags = view().marker_flag_positions();
     ASSERT_EQ(flags.size(), 1U);
     const QPoint view_pos = view().mapFromScene(flags.front().second);
-    const PhotoView::PickResult picked = view().pick_point(view_pos);
+    const auto picked = view().pick_point(view_pos);
     EXPECT_NEAR(picked.pixel.x(), 32.0, 1.0);
     EXPECT_NEAR(picked.pixel.y(), 24.0, 1.0);
     EXPECT_EQ(picked.marker_id, flags.front().first);
