@@ -192,30 +192,11 @@ std::optional<Eigen::Vector2d> MeasureDem::cell_to_plane(const QPointF& cell) co
     return Eigen::Vector2d(x, y);
 }
 
-std::optional<Elevation> MeasureDem::read_dem() const {
-    return app_.read_document([](const Document& document) -> std::optional<Elevation> {
-        const Chunk* chunk = document.active_chunk();
-        if (chunk == nullptr || chunk->elevations().empty()) {
-            return std::nullopt;
-        }
-        const Elevation& dem = chunk->elevation();
-        if (dem.raster.empty()) {
-            return std::nullopt;
-        }
-        return dem;
-    });
-}
-
 bool MeasureDem::measure_profile(const std::vector<QPointF>& polyline) {
     if (polyline.size() < 2) {
         return false;
     }
     if (app_.jobs().busy()) {
-        return false;
-    }
-    const std::optional<Elevation> dem = read_dem();
-    if (!dem) {
-        error_handler_(tr("Profile"), tr("This chunk has no elevation model."));
         return false;
     }
     std::vector<Eigen::Vector2d> plane;
@@ -228,38 +209,62 @@ bool MeasureDem::measure_profile(const std::vector<QPointF>& polyline) {
         }
         plane.push_back(*point);
     }
-    // The step is the DEM's own cell size, so a sample lands on every cell the
-    // line crosses.
-    const double step = std::max(dem->raster.grid.pixel_size_x, 1e-9);
-    std::vector<elevation::ProfileSample> samples;
-    try {
-        samples = elevation::profile(*dem, plane, step);
-    } catch (const std::exception& error) {
-        error_handler_(tr("Profile"), QString::fromUtf8(error.what()));
+    // Sample inside the read lock so the DEM is never copied out of the document.
+    struct Outcome {
+        bool ok = false;
+        bool no_dem = false;
+        std::string error;
+        ProfileResult result;
+    };
+    const Outcome outcome = app_.read_document([&plane](const Document& document) {
+        Outcome out;
+        const Chunk* chunk = document.active_chunk();
+        if (chunk == nullptr || chunk->elevations().empty() || chunk->elevation().raster.empty()) {
+            out.no_dem = true;
+            return out;
+        }
+        const Elevation& dem = chunk->elevation();
+        // The step is the DEM's own cell size, so a sample lands on every cell the line crosses.
+        const double step = std::max(dem.raster.grid.pixel_size_x, 1e-9);
+        std::vector<elevation::ProfileSample> samples;
+        try {
+            samples = elevation::profile(dem, plane, step);
+        } catch (const std::exception& error) {
+            out.error = error.what();
+            return out;
+        }
+        double min_h = std::numeric_limits<double>::infinity();
+        double max_h = -min_h;
+        out.result.samples.reserve(samples.size());
+        for (const elevation::ProfileSample& sample : samples) {
+            ProfilePoint point;
+            point.distance = sample.distance;
+            point.height = sample.height;
+            point.valid = sample.valid;
+            out.result.samples.push_back(point);
+            if (sample.valid) {
+                min_h = std::min(min_h, sample.height);
+                max_h = std::max(max_h, sample.height);
+            }
+        }
+        out.result.length = samples.empty() ? 0.0 : samples.back().distance;
+        if (max_h >= min_h) {
+            out.result.min_height = min_h;
+            out.result.max_height = max_h;
+            out.result.has_range = true;
+        }
+        out.ok = true;
+        return out;
+    });
+    if (outcome.no_dem) {
+        error_handler_(tr("Profile"), tr("This chunk has no elevation model."));
         return false;
     }
-    ProfileResult result;
-    result.samples.reserve(samples.size());
-    double min_h = std::numeric_limits<double>::infinity();
-    double max_h = -min_h;
-    for (const elevation::ProfileSample& sample : samples) {
-        ProfilePoint point;
-        point.distance = sample.distance;
-        point.height = sample.height;
-        point.valid = sample.valid;
-        result.samples.push_back(point);
-        if (sample.valid) {
-            min_h = std::min(min_h, sample.height);
-            max_h = std::max(max_h, sample.height);
-        }
+    if (!outcome.ok) {
+        error_handler_(tr("Profile"), QString::fromUtf8(outcome.error.c_str()));
+        return false;
     }
-    result.length = samples.empty() ? 0.0 : samples.back().distance;
-    if (max_h >= min_h) {
-        result.min_height = min_h;
-        result.max_height = max_h;
-        result.has_range = true;
-    }
-    profile_ = std::move(result);
+    profile_ = outcome.result;
     last_plane_ = std::move(plane);
     last_was_volume_ = false;
     Q_EMIT measured();
@@ -273,11 +278,6 @@ bool MeasureDem::measure_volume(const std::vector<QPointF>& polygon) {
     if (app_.jobs().busy()) {
         return false;
     }
-    const std::optional<Elevation> dem = read_dem();
-    if (!dem) {
-        error_handler_(tr("Volume"), tr("This chunk has no elevation model."));
-        return false;
-    }
     elevation::DemPolygon ring;
     ring.reserve(polygon.size());
     for (const QPointF& cell : polygon) {
@@ -288,33 +288,64 @@ bool MeasureDem::measure_volume(const std::vector<QPointF>& polygon) {
         }
         ring.push_back(*point);
     }
-    elevation::BaseFn base;
-    if (volume_base_ == VolumeBase::BestFit) {
-        const std::optional<elevation::BasePlane> plane = best_fit_plane(*dem, ring);
-        if (!plane) {
-            error_handler_(tr("Volume"),
-                           tr("The polygon has too few valid cells for a best-fit plane."));
-            return false;
+    const VolumeBase base_kind = volume_base_;
+    const double base_height = base_height_;
+    // Integrate inside the read lock so the DEM is never copied out of the document.
+    struct Outcome {
+        bool ok = false;
+        bool no_dem = false;
+        bool no_plane = false;
+        std::string error;
+        VolumeMeasurement result;
+    };
+    const Outcome outcome = app_.read_document([&ring, base_kind, base_height](const Document& document) {
+        Outcome out;
+        const Chunk* chunk = document.active_chunk();
+        if (chunk == nullptr || chunk->elevations().empty() || chunk->elevation().raster.empty()) {
+            out.no_dem = true;
+            return out;
         }
-        base = elevation::base_from_plane(*plane);
-    } else {
-        const double height = base_height_;
-        base = [height](double, double) -> std::optional<double> { return height; };
-    }
-    elevation::VolumeResult volume;
-    try {
-        volume = elevation::volume(*dem, ring, base);
-    } catch (const std::exception& error) {
-        error_handler_(tr("Volume"), QString::fromUtf8(error.what()));
+        const Elevation& dem = chunk->elevation();
+        elevation::BaseFn base;
+        if (base_kind == VolumeBase::BestFit) {
+            const std::optional<elevation::BasePlane> plane = best_fit_plane(dem, ring);
+            if (!plane) {
+                out.no_plane = true;
+                return out;
+            }
+            base = elevation::base_from_plane(*plane);
+        } else {
+            base = [base_height](double, double) -> std::optional<double> { return base_height; };
+        }
+        elevation::VolumeResult volume;
+        try {
+            volume = elevation::volume(dem, ring, base);
+        } catch (const std::exception& error) {
+            out.error = error.what();
+            return out;
+        }
+        out.result.fill = volume.above;
+        out.result.cut = volume.below;
+        out.result.net = volume.net;
+        out.result.area = volume.area;
+        out.result.cells = volume.cells;
+        out.ok = true;
+        return out;
+    });
+    if (outcome.no_dem) {
+        error_handler_(tr("Volume"), tr("This chunk has no elevation model."));
         return false;
     }
-    VolumeMeasurement result;
-    result.fill = volume.above;
-    result.cut = volume.below;
-    result.net = volume.net;
-    result.area = volume.area;
-    result.cells = volume.cells;
-    volume_ = result;
+    if (outcome.no_plane) {
+        error_handler_(tr("Volume"),
+                       tr("The polygon has too few valid cells for a best-fit plane."));
+        return false;
+    }
+    if (!outcome.ok) {
+        error_handler_(tr("Volume"), QString::fromUtf8(outcome.error.c_str()));
+        return false;
+    }
+    volume_ = outcome.result;
     last_plane_ = std::move(ring);
     last_was_volume_ = true;
     Q_EMIT measured();

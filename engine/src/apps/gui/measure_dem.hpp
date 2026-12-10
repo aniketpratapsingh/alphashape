@@ -142,8 +142,6 @@ protected:
 private:
     /// Map a scene (ortho cell) point to the DEM's plane frame.
     std::optional<Eigen::Vector2d> cell_to_plane(const QPointF& cell) const;
-    /// Copy the active DEM out under the document lock (empty when there is none).
-    std::optional<Elevation> read_dem() const;
     void rebuild_overlay();
     void report(const QString& title, const QString& message);
 
