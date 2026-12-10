@@ -15,6 +15,7 @@
 #include "common/algorithm/chunk/merge_chunks_task.hpp"
 #include "common/algorithm/elevation/build_dem_task.hpp"
 #include "common/algorithm/elevation/export_dem_task.hpp"
+#include "common/algorithm/elevation/transform_raster_task.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"
 #include "common/algorithm/jobs/run_script_task.hpp"
 #include "common/algorithm/markers/detect_markers_task.hpp"
@@ -35,6 +36,7 @@
 #include "common/algorithm/ml/download_models_task.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/algorithm/ortho/build_seamlines_task.hpp"
+#include "common/algorithm/ortho/ortho_update_tasks.hpp"
 #include "common/algorithm/point_cloud/calculate_normals_task.hpp"
 #include "common/algorithm/point_cloud/colorize_task.hpp"
 #include "common/algorithm/point_cloud/classify_overlap_task.hpp"
@@ -132,9 +134,12 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<ImportTextureTask>());
     registry.register_task(std::make_shared<BuildDemTask>());
     registry.register_task(std::make_shared<ExportDemTask>());
+    registry.register_task(std::make_shared<TransformRasterTask>());
     registry.register_task(std::make_shared<BuildOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportOrthomosaicTask>());
     registry.register_task(std::make_shared<BuildSeamlinesTask>());
+    registry.register_task(std::make_shared<UpdateOrthomosaicTask>());
+    registry.register_task(std::make_shared<ResetOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportModelTask>());
     registry.register_task(std::make_shared<RenderImagesTask>());
     registry.register_task(std::make_shared<ImportModelTask>());

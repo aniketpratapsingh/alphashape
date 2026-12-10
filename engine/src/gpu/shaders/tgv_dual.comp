@@ -1,0 +1,66 @@
+#version 450
+// Dual ascent + projection of one Chambolle-Pock TGV^2 iteration, transcribed
+// from tgv_denoise.cpp:
+//   p <- proj_{|.|<=alpha1}(p + sigma * (grad x_bar - w_bar))
+//   q <- proj_{|.|<=alpha0}(q + sigma * eps(w_bar))
+// grad / eps use forward differences, zero on the last column / row. This kernel
+// only reads x_bar and w_bar (never written here) and writes its own cell of p
+// and q, so there is no cross-invocation hazard.
+#include "tgv_common.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) buffer U { float u[]; };
+layout(binding = 1) buffer W { float w[]; };
+layout(binding = 2) buffer P { float p[]; };
+layout(binding = 3) buffer Q { float q[]; };
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height) {
+        return;
+    }
+    const uint n = pc.n;
+    const uint i = y * pc.width + x;
+    const bool has_x = x + 1u < pc.width;
+    const bool has_y = y + 1u < pc.height;
+
+    const float xb = u[U_XBAR * n + i];
+    const float gx = has_x ? u[U_XBAR * n + i + 1u] - xb : 0.0;
+    const float gy = has_y ? u[U_XBAR * n + i + pc.width] - xb : 0.0;
+    const float w1b = w[W_1_BAR * n + i];
+    const float w2b = w[W_2_BAR * n + i];
+
+    float p1 = p[i] + pc.sigma * (gx - w1b);
+    float p2 = p[n + i] + pc.sigma * (gy - w2b);
+    const float pnorm = sqrt(p1 * p1 + p2 * p2);
+    if (pnorm > pc.alpha1) {
+        const float s = pc.alpha1 / pnorm;
+        p1 *= s;
+        p2 *= s;
+    }
+    p[i] = p1;
+    p[n + i] = p2;
+
+    // eps(w_bar) = (Dx w1, Dy w2, (Dy w1 + Dx w2) / 2)
+    const float e11 = has_x ? w[W_1_BAR * n + i + 1u] - w1b : 0.0;
+    const float e22 = has_y ? w[W_2_BAR * n + i + pc.width] - w2b : 0.0;
+    const float dy_w1 = has_y ? w[W_1_BAR * n + i + pc.width] - w1b : 0.0;
+    const float dx_w2 = has_x ? w[W_2_BAR * n + i + 1u] - w2b : 0.0;
+    const float e12 = 0.5 * (dy_w1 + dx_w2);
+
+    float q11 = q[i] + pc.sigma * e11;
+    float q22 = q[n + i] + pc.sigma * e22;
+    float q12 = q[2u * n + i] + pc.sigma * e12;
+    const float qnorm = sqrt(q11 * q11 + q22 * q22 + 2.0 * q12 * q12);
+    if (qnorm > pc.alpha0) {
+        const float s = pc.alpha0 / qnorm;
+        q11 *= s;
+        q22 *= s;
+        q12 *= s;
+    }
+    q[i] = q11;
+    q[n + i] = q22;
+    q[2u * n + i] = q12;
+}

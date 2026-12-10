@@ -1,0 +1,132 @@
+#version 450
+// Primal update + over-relaxed extrapolation of one Chambolle-Pock TGV^2
+// iteration, transcribed from tgv_denoise.cpp:
+//   x <- prox_{tau D}(x - tau * (A_x^T p1 + A_y^T p2))
+//   w <- w + tau * (p - eps^T q)
+//   x_bar = 2x - x_old, w_bar = 2w - w_old (theta = 1)
+// A_x^T / A_y^T are the exact transposes of the zero-last-column / zero-last-row
+// forward differences (backward differences with their own boundary terms).
+// This kernel reads p and q at neighbouring cells, which it never writes, and
+// updates only its own cell of x, x_bar, w, w_old and w_bar.
+//
+// When pc.check != 0 it also writes, per workgroup, the sum of (x - x_old)^2 and
+// of x^2 (partial[2g], partial[2g+1]); tgv_reduce.comp folds them, the host sums
+// the result in double.
+#include "tgv_common.glsl"
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) buffer U { float u[]; };
+layout(binding = 1) buffer W { float w[]; };
+layout(binding = 2) buffer P { float p[]; };
+layout(binding = 3) buffer Q { float q[]; };
+layout(binding = 4) buffer Partials { float partial[]; };
+
+shared float scratch_delta[256];
+shared float scratch_abs[256];
+
+// A_x^T v at cell (x, y) of the plane starting at `base` in buffer P.
+float adj_x_p(uint base, uint i, uint x) {
+    if (x == 0u) {
+        return -p[base + i];
+    }
+    if (x == pc.width - 1u) {
+        return p[base + i - 1u];
+    }
+    return p[base + i - 1u] - p[base + i];
+}
+float adj_y_p(uint base, uint i, uint y) {
+    if (y == 0u) {
+        return -p[base + i];
+    }
+    if (y == pc.height - 1u) {
+        return p[base + i - pc.width];
+    }
+    return p[base + i - pc.width] - p[base + i];
+}
+float adj_x_q(uint base, uint i, uint x) {
+    if (x == 0u) {
+        return -q[base + i];
+    }
+    if (x == pc.width - 1u) {
+        return q[base + i - 1u];
+    }
+    return q[base + i - 1u] - q[base + i];
+}
+float adj_y_q(uint base, uint i, uint y) {
+    if (y == 0u) {
+        return -q[base + i];
+    }
+    if (y == pc.height - 1u) {
+        return q[base + i - pc.width];
+    }
+    return q[base + i - pc.width] - q[base + i];
+}
+
+void main() {
+    const uint x = gl_GlobalInvocationID.x;
+    const uint y = gl_GlobalInvocationID.y;
+    const uint tid = gl_LocalInvocationIndex;
+    const bool valid = x < pc.width && y < pc.height;
+    float delta2 = 0.0;
+    float abs2 = 0.0;
+
+    if (valid) {
+        const uint n = pc.n;
+        const uint i = y * pc.width + x;
+
+        const float x_old = u[U_X * n + i];
+        const float f = u[U_F * n + i];
+        const float c = u[U_C * n + i];
+        const float v = x_old - pc.tau * (adj_x_p(0u, i, x) + adj_y_p(n, i, y));
+        float x_new;
+        if (pc.l2 != 0u) {
+            const float denom = 1.0 + pc.data_weight * c;
+            x_new = (v + pc.data_weight * c * f) / denom;
+        } else {
+            const float thr = pc.data_weight * c;
+            const float diff = v - f;
+            x_new = f + sign(diff) * max(abs(diff) - thr, 0.0);
+        }
+        u[U_X * n + i] = x_new;
+        u[U_XBAR * n + i] = 2.0 * x_new - x_old;
+
+        const float p1 = p[i];
+        const float p2 = p[n + i];
+        // eps^T q: out1 = A_x^T q11 + A_y^T q12, out2 = A_y^T q22 + A_x^T q12
+        const float s1 = adj_x_q(0u, i, x) + adj_y_q(2u * n, i, y);
+        const float s2 = adj_y_q(n, i, y) + adj_x_q(2u * n, i, x);
+        const float w1_new = w[W_1 * n + i] + pc.tau * (p1 - s1);
+        const float w2_new = w[W_2 * n + i] + pc.tau * (p2 - s2);
+        w[W_1_BAR * n + i] = 2.0 * w1_new - w[W_1_OLD * n + i];
+        w[W_2_BAR * n + i] = 2.0 * w2_new - w[W_2_OLD * n + i];
+        w[W_1_OLD * n + i] = w1_new;
+        w[W_2_OLD * n + i] = w2_new;
+        w[W_1 * n + i] = w1_new;
+        w[W_2 * n + i] = w2_new;
+
+        const float d = x_new - x_old;
+        delta2 = d * d;
+        abs2 = x_new * x_new;
+    }
+
+    // pc.check is uniform across the dispatch, so the barriers are reached by
+    // every invocation of every workgroup or by none.
+    if (pc.check != 0u) {
+        scratch_delta[tid] = delta2;
+        scratch_abs[tid] = abs2;
+        barrier();
+        for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+            if (tid < stride) {
+                scratch_delta[tid] += scratch_delta[tid + stride];
+                scratch_abs[tid] += scratch_abs[tid + stride];
+            }
+            barrier();
+        }
+        if (tid == 0u) {
+            const uint group = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+            partial[2u * group] = scratch_delta[0];
+            partial[2u * group + 1u] = scratch_abs[0];
+        }
+    }
+}

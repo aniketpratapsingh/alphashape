@@ -47,6 +47,11 @@ namespace alphashape {
 enum class Resampling {
     Nearest,   ///< the nearest source pixel centre, no mixing (u8 imagery)
     Bilinear,  ///< nodata-aware bilinear (float DEMs)
+    /// Catmull-Rom cubic over a 4x4 neighbourhood, clamped to the neighbourhood's
+    /// own value range (no overshoot at a step edge). Wherever the full 4x4 is not
+    /// available (raster border, nodata, transparent ortho cells) the cell falls
+    /// back to nodata-aware bilinear.
+    Cubic,
 };
 
 /// The lattice spacing the refinement starts from, in target pixels.
@@ -70,6 +75,12 @@ struct ReprojectOptions {
     /// 0 (default) refines from `kLatticeStep`; 1 is the exact per-pixel
     /// mapping; any other positive value pins that spacing.
     int lattice_step = 0;
+    /// Opt-in: let 8-bit rasters use `resampling` (bilinear / cubic) instead of
+    /// the always-nearest default. A 4-channel raster is treated as RGBA and
+    /// blended on PREMULTIPLIED alpha, so a transparent cell never bleeds its
+    /// (meaningless) colour into an opaque neighbour. Off keeps the historical
+    /// nearest-only behaviour byte for byte.
+    bool blend_u8 = false;
 };
 
 /// The target grid for reprojecting `src` from `src_crs` into `dst_crs`: the

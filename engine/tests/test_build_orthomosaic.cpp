@@ -49,6 +49,9 @@
 #include "common/algorithm/ortho/photo_tile_store.hpp"
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
 #include "common/algorithm/ortho/fill_holes_detail.hpp"
+#include "common/commands/command.hpp"
+#include "common/commands/model_commands.hpp"
+#include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/project_io.hpp"
@@ -4597,6 +4600,273 @@ TEST(BuildSeamlines, ExportsTheSeamsAndAppliesEdits) {
     }
     EXPECT_EQ(polygons, 1U) << "the hand-drawn polygon is kept";
     EXPECT_GT(regenerated, 0U);
+}
+
+// -- UpdateOrthomosaic / ResetOrthomosaic -----------------------------------------
+
+/// Re-enables every camera when it goes out of scope, so a test that disables one
+/// leaves the cached fixture as it found it.
+struct CameraEnableGuard {
+    explicit CameraEnableGuard(Chunk& target) : chunk(target) {
+        for (const Camera& camera : chunk.cameras()) {
+            enabled.push_back(camera.enabled);
+        }
+    }
+    ~CameraEnableGuard() {
+        for (std::size_t i = 0; i < enabled.size() && i < chunk.cameras().size(); ++i) {
+            chunk.cameras()[i].enabled = enabled[i];
+        }
+    }
+    CameraEnableGuard(const CameraEnableGuard&) = delete;
+    CameraEnableGuard& operator=(const CameraEnableGuard&) = delete;
+    Chunk& chunk;
+    std::vector<bool> enabled;
+};
+
+constexpr std::int64_t kUpdateBlock = 512;
+
+/// UpdateOrthomosaic / ResetOrthomosaic parameters matching the settings
+/// colour_mode_params(0.125, "none", kUpdateBlock, true, "mosaic") built the base with.
+Params update_task_params(const std::string& task) {
+    Params params = make_params(builtin_registry().require(task));
+    params.set("blending_mode", ParamValue{std::string("mosaic")});
+    params.set("color_correction", ParamValue{std::string("none")});
+    params.set("fill_holes", ParamValue{true});
+    params.set("refine_seamlines", ParamValue{true});
+    params.set("block_size", ParamValue{kUpdateBlock});
+    return params;
+}
+
+void run_update_task(OrthoSetup& s, const std::string& task, Params params) {
+    run_task(builtin_registry(), s.document, task, params);
+}
+
+std::size_t seamline_shape_count(const Chunk& chunk) {
+    return static_cast<std::size_t>(
+        std::count_if(chunk.shapes().features.begin(), chunk.shapes().features.end(),
+                      [](const Shape& shape) { return shape.layer == "seamlines"; }));
+}
+
+TEST(UpdateOrthomosaic, NothingChangedCopiesEveryBlock) {
+    OrthoSetup& s = setup();
+    Chunk& chunk = *s.document.active_chunk();
+    const Orthomosaic base = run_ortho(s, colour_mode_params(0.125, "none", kUpdateBlock, true, "mosaic"));
+    const std::size_t assets = chunk.orthomosaics().size();
+    const std::int32_t base_id = chunk.active_orthomosaic_id();
+
+    run_update_task(s, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
+    const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
+    ASSERT_EQ(chunk.orthomosaics().size(), assets + 1U) << "the update appends an asset";
+    EXPECT_NE(chunk.active_orthomosaic_id(), base_id);
+    ASSERT_GT(stats.blocks_total, 1U) << "the fixture must need several blocks";
+    EXPECT_EQ(stats.blocks_processed, 0U) << "no block changed, so none may be rewritten";
+    EXPECT_EQ(stats.blocks_reused, stats.blocks_total);
+
+    const Orthomosaic& updated = chunk.orthomosaic();
+    ASSERT_EQ(updated.raster.grid, base.raster.grid);
+    EXPECT_EQ(updated.raster.data, base.raster.data);
+    EXPECT_EQ(updated.labels, base.labels);
+    // The base asset itself is untouched.
+    const OrthomosaicAsset* kept = find_asset(chunk.orthomosaics(), base_id);
+    ASSERT_NE(kept, nullptr);
+    EXPECT_EQ(kept->data->raster.data, base.raster.data);
+}
+
+TEST(UpdateOrthomosaic, SeamEditReusesTheLocalReblend) {
+    OrthoSetup& s = setup();
+    Chunk& chunk = *s.document.active_chunk();
+    const Orthomosaic base = run_ortho(s, colour_mode_params(0.125, "none", kUpdateBlock, true, "mosaic"));
+    const std::int32_t base_id = chunk.active_orthomosaic_id();
+    SeamSpot spot;
+    ASSERT_TRUE(find_seam_spot(base, spot));
+    const double cx = static_cast<double>(spot.col) + 1.0;
+    const double cy = static_cast<double>(spot.row) + 0.5;
+    const double half = 6.0;
+    SeamLayerGuard guard(chunk);
+    add_square_polygon(chunk, base.raster.grid, cx, cy, half, spot.west);
+
+    run_update_task(s, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
+    const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
+    const Orthomosaic updated = chunk.orthomosaic();
+    EXPECT_GE(stats.blocks_processed, 1U);
+    EXPECT_LE(stats.blocks_processed, stats.blocks_total);
+    EXPECT_EQ(stats.blocks_processed + stats.blocks_reused, stats.blocks_total);
+    const SquareCount after = count_in_square(updated, cx, cy, half, spot.west, spot.east);
+    ASSERT_GT(after.inside, 0U);
+    EXPECT_GE(after.camera * 10U, after.inside * 9U);
+
+    // It is the SAME re-blend BuildOrthomosaic's seamlines_base runs: byte for byte.
+    Params local = colour_mode_params(0.125, "none", kUpdateBlock, true, "mosaic");
+    local.set("seamlines_layer", ParamValue{std::string("seamlines")});
+    local.set("seamlines_base", ParamValue{static_cast<std::int64_t>(base_id)});
+    const Orthomosaic reference = run_ortho(s, local);
+    EXPECT_EQ(updated.raster.data, reference.raster.data);
+    EXPECT_EQ(updated.labels, reference.labels);
+}
+
+TEST(UpdateOrthomosaic, DisabledCameraIsDroppedFromTheLabels) {
+    OrthoSetup& s = setup();
+    Chunk& chunk = *s.document.active_chunk();
+    const Orthomosaic base = run_ortho(s, colour_mode_params(0.125, "none", kUpdateBlock, true, "mosaic"));
+    std::set<std::int32_t> used;
+    for (const std::int32_t label : base.labels.to_dense()) {
+        if (label >= 0) {
+            used.insert(label);
+        }
+    }
+    ASSERT_GE(used.size(), 2U) << "the fixture's orthomosaic mixes several cameras";
+    const std::int32_t victim = *used.begin();
+
+    CameraEnableGuard guard(chunk);
+    for (Camera& camera : chunk.cameras()) {
+        if (camera.id == victim) {
+            camera.enabled = false;
+        }
+    }
+    run_update_task(s, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
+    const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
+    EXPECT_GE(stats.blocks_processed, 1U);
+    const Orthomosaic& updated = chunk.orthomosaic();
+    ASSERT_EQ(updated.raster.grid, base.raster.grid);
+    for (const std::int32_t label : updated.labels.to_dense()) {
+        ASSERT_NE(label, victim) << "a disabled camera must not label any cell";
+    }
+}
+
+TEST(UpdateOrthomosaic, ChangedCameraRegeneratesTheBlocksItSees) {
+    OrthoSetup& s = setup();
+    Chunk& chunk = *s.document.active_chunk();
+    const Orthomosaic base = run_ortho(s, colour_mode_params(0.125, "none", kUpdateBlock, true, "mosaic"));
+    const std::int32_t camera_id = chunk.cameras().front().id;
+
+    Params params = update_task_params("UpdateOrthomosaic");
+    params.set("changed_cameras", ParamValue{std::vector<std::string>{std::to_string(camera_id)}});
+    run_task(builtin_registry(), s.document, "UpdateOrthomosaic", params);
+    const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
+    EXPECT_GE(stats.blocks_processed, 1U) << "a changed camera that sees the grid dirties a block";
+    const Orthomosaic& updated = chunk.orthomosaic();
+    ASSERT_EQ(updated.raster.grid, base.raster.grid);
+    EXPECT_EQ(updated.labels.size(), base.labels.size());
+
+    Params bad = update_task_params("UpdateOrthomosaic");
+    bad.set("changed_cameras", ParamValue{std::vector<std::string>{"not-a-camera"}});
+    EXPECT_THROW(run_task(builtin_registry(), s.document, "UpdateOrthomosaic", bad), ValueError);
+}
+
+TEST(UpdateOrthomosaic, RejectsMissingBaseAndLayer) {
+    OrthoSetup& s = setup();
+    run_ortho(s, colour_mode_params(0.125, "none", kUpdateBlock, true, "mosaic"));
+    Params unknown = update_task_params("UpdateOrthomosaic");
+    unknown.set("asset_id", ParamValue{std::int64_t{99999}});
+    EXPECT_THROW(run_task(builtin_registry(), s.document, "UpdateOrthomosaic", unknown), ValueError);
+    Params no_layer = update_task_params("UpdateOrthomosaic");
+    no_layer.set("seamlines_layer", ParamValue{std::string{}});
+    EXPECT_THROW(run_task(builtin_registry(), s.document, "UpdateOrthomosaic", no_layer), ValueError);
+}
+
+TEST(ResetOrthomosaic, DiscardsTheEditsAndRestoresAutomaticSeams) {
+    OrthoSetup& s = setup();
+    Chunk& chunk = *s.document.active_chunk();
+    const Orthomosaic base = run_ortho(s, colour_mode_params(0.125, "none", kUpdateBlock, true, "mosaic"));
+    SeamSpot spot;
+    ASSERT_TRUE(find_seam_spot(base, spot));
+    const double cx = static_cast<double>(spot.col) + 1.0;
+    const double cy = static_cast<double>(spot.row) + 0.5;
+    const double half = 6.0;
+    SeamLayerGuard guard(chunk);
+    add_square_polygon(chunk, base.raster.grid, cx, cy, half, spot.west);
+
+    run_update_task(s, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
+    const Orthomosaic edited = chunk.orthomosaic();
+    const std::size_t assets = chunk.orthomosaics().size();
+    const SquareCount forced = count_in_square(edited, cx, cy, half, spot.west, spot.east);
+    ASSERT_GE(forced.camera * 10U, forced.inside * 9U);
+    ASSERT_EQ(seamline_shape_count(chunk), 1U);
+
+    // rebuild = false only deletes the constraints: no asset, no change.
+    {
+        // (a copy of the shape so the rebuild below still has something to remove)
+        const std::vector<Shape> saved = chunk.shapes().features;
+        Params only_shapes = update_task_params("ResetOrthomosaic");
+        only_shapes.set("rebuild", ParamValue{false});
+        run_task(builtin_registry(), s.document, "ResetOrthomosaic", only_shapes);
+        EXPECT_EQ(chunk.orthomosaics().size(), assets);
+        EXPECT_EQ(seamline_shape_count(chunk), 0U);
+        chunk.shapes().features = saved;
+    }
+
+    run_update_task(s, "ResetOrthomosaic", update_task_params("ResetOrthomosaic"));
+    const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
+    EXPECT_EQ(chunk.orthomosaics().size(), assets + 1U);
+    EXPECT_EQ(seamline_shape_count(chunk), 0U) << "the constraints are spent";
+    EXPECT_GE(stats.blocks_processed, 1U);
+    const Orthomosaic& reset = chunk.orthomosaic();
+    ASSERT_EQ(reset.raster.grid, base.raster.grid);
+    const SquareCount back = count_in_square(reset, cx, cy, half, spot.west, spot.east);
+    ASSERT_GT(back.inside, 0U);
+    EXPECT_GT(back.other, 0U) << "the seam must come back inside the released square";
+    EXPECT_LT(back.camera * 10U, back.inside * 9U);
+
+    // Nothing left to reset in the layer: a second reset is a plain no-op.
+    run_update_task(s, "ResetOrthomosaic", update_task_params("ResetOrthomosaic"));
+    EXPECT_EQ(chunk.orthomosaics().size(), assets + 1U);
+}
+
+TEST(ResetOrthomosaic, FullRebuildReproducesTheOriginalBuild) {
+    OrthoSetup& s = setup();
+    Chunk& chunk = *s.document.active_chunk();
+    const Orthomosaic base = run_ortho(s, colour_mode_params(0.125, "none", kUpdateBlock, true, "mosaic"));
+    const std::size_t assets = chunk.orthomosaics().size();
+    Params params = update_task_params("ResetOrthomosaic");
+    params.set("full", ParamValue{true});
+    run_task(builtin_registry(), s.document, "ResetOrthomosaic", params);
+    const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
+    EXPECT_EQ(chunk.orthomosaics().size(), assets + 1U);
+    EXPECT_EQ(stats.blocks_reused, 0U);
+    const Orthomosaic& rebuilt = chunk.orthomosaic();
+    ASSERT_EQ(rebuilt.raster.grid, base.raster.grid);
+    EXPECT_EQ(rebuilt.raster.data, base.raster.data);
+    EXPECT_EQ(rebuilt.labels, base.labels);
+}
+
+TEST(UpdateOrthomosaic, UndoAndSaveReload) {
+    OrthoSetup& s = setup();
+    Chunk& chunk = *s.document.active_chunk();
+    const Orthomosaic base = run_ortho(s, colour_mode_params(0.125, "none", kUpdateBlock, true, "mosaic"));
+    const std::int32_t base_id = chunk.active_orthomosaic_id();
+    SeamSpot spot;
+    ASSERT_TRUE(find_seam_spot(base, spot));
+    SeamLayerGuard guard(chunk);
+    add_square_polygon(chunk, base.raster.grid, static_cast<double>(spot.col) + 1.0,
+                       static_cast<double>(spot.row) + 0.5, 6.0, spot.west);
+    run_update_task(s, "UpdateOrthomosaic", update_task_params("UpdateOrthomosaic"));
+    const std::int32_t updated_id = chunk.active_orthomosaic_id();
+    ASSERT_NE(updated_id, base_id);
+    const Orthomosaic updated = chunk.orthomosaic();
+    ASSERT_NE(updated.labels, base.labels);
+
+    // Undo: dropping the new asset brings the base back, redo restores the update.
+    UndoStack stack(&s.document);
+    stack.execute(make_remove_asset_command(AssetKind::Orthomosaic, chunk.id(), updated_id));
+    EXPECT_EQ(chunk.active_orthomosaic_id(), base_id);
+    EXPECT_EQ(chunk.orthomosaic().labels, base.labels);
+    stack.undo();
+    EXPECT_EQ(chunk.active_orthomosaic_id(), updated_id);
+    EXPECT_EQ(chunk.orthomosaic().labels, updated.labels);
+
+    // Save / reload keeps the updated product.
+    Document project_document;
+    Chunk& project_chunk = project_document.workspace().add_chunk("updated");
+    project_document.set_active_chunk_id(project_chunk.id());
+    project_chunk.orthomosaic() = updated;
+    const std::string dir = ::testing::TempDir() + "/alphashape_ortho_update_save";
+    std::filesystem::create_directories(dir);
+    const std::string project = dir + "/update.psx";
+    ProjectIO::save(project_document, project);
+    std::shared_ptr<Document> loaded = ProjectIO::load(project);
+    const Chunk& got = *loaded->workspace().chunks().front();
+    EXPECT_EQ(got.orthomosaic().labels, updated.labels);
+    EXPECT_EQ(got.orthomosaic().raster.data, updated.raster.data);
 }
 
 }  // namespace

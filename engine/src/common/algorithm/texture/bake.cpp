@@ -985,13 +985,51 @@ std::size_t jacobi_pass(int size, const std::vector<std::uint8_t>& colored,
     return changed;
 }
 
+/// One view's contribution at one texel under natural blending: the blend
+/// weight (cos^2 of the viewing angle times the image-border taper) and the
+/// colour-corrected sample clamped to the 8-bit range. Returns false where the
+/// view does not cover the texel. Shared by both blending passes so the colour
+/// pass and the page rebuild agree bit for bit.
+bool natural_sample(const PreparedView& pv, std::size_t v, const Eigen::Vector3d& X,
+                    const Eigen::Vector3d& n, const TexelTaps* taps,
+                    const std::vector<std::array<double, 3>>& gains,
+                    const std::vector<std::array<double, 3>>& offsets, bool color_correction,
+                    double& w, double (&val)[3]) {
+    double samp[3] = {0.0, 0.0, 0.0};
+    double taper = 1.0;
+    if (!sample_prepared_aa(pv, X, taps, samp, &taper)) {
+        return false;
+    }
+    const Eigen::Vector3d d = pv.C - X;
+    const double dist2 = d.squaredNorm();
+    if (dist2 < kMinViewDistance * kMinViewDistance) {
+        return false;
+    }
+    const double cosang = n.dot(d / std::sqrt(dist2));
+    if (cosang <= 0.0) {
+        return false;
+    }
+    w = cosang * cosang * taper;
+    for (int c = 0; c < 3; ++c) {
+        const double g = color_correction ? gains[v][static_cast<std::size_t>(c)] : 1.0;
+        const double o = color_correction ? offsets[v][static_cast<std::size_t>(c)] : 0.0;
+        val[c] = std::clamp(samp[c] * g + o, 0.0, 255.0);
+    }
+    return true;
+}
+
 /// Natural blending: every visible view contributes a full-page image and a
-/// weight map (cos^2 of the viewing angle times the image-border taper, zero
-/// where the view does not cover the texel); the pages are mixed band by band
-/// with multiband_blend. Where a view has no weight its image holds a stand-in
-/// (the weighted average of the views that do cover the texel, extended a few
-/// texels past the charts) so the pyramid low-pass does not pull in black.
-/// Memory: one 8-bit RGB page plus one float page per view that sees any face.
+/// weight map (zero where the view does not cover the texel); the pages are
+/// mixed band by band (Burt-Adelson multi-band blend). Where a view has no
+/// weight its image holds a stand-in (the weighted average of the views that
+/// do cover the texel, extended a few texels past the charts) so the pyramid
+/// low-pass does not pull in black.
+///
+/// Memory does not grow with the number of views: the colour pass keeps only
+/// per-texel averages, then each view's page and weight map are rebuilt one at
+/// a time from the faces that view sees and folded into a streaming
+/// MultibandAccumulator. Views are added in increasing index order, the same
+/// order the all-pages version summed them in.
 void blend_natural(const Mesh& mesh, const std::vector<PreparedView>& views,
                    const FaceViews& face_views, const std::vector<TexelRef>& map,
                    const std::vector<std::array<double, 3>>& gains,
@@ -999,92 +1037,116 @@ void blend_natural(const Mesh& mesh, const std::vector<PreparedView>& views,
                    bool color_correction, bool anti_aliasing, const ViewFilter* filter,
                    std::vector<std::array<float, 3>>& colors, std::vector<std::uint8_t>& colored) {
     const std::size_t nv = views.size();
-    std::vector<std::uint8_t> used(nv, 0);
-    for (const std::vector<int>& vis : face_views.visible) {
-        for (int v : vis) {
-            used[static_cast<std::size_t>(v)] = 1;
-        }
-    }
-    std::vector<Image> contrib(nv);
-    std::vector<FloatImage> weight(nv);
-    for (std::size_t v = 0; v < nv; ++v) {
-        if (used[v] != 0) {
-            contrib[v] = Image(size, size, 3);
-            weight[v] = FloatImage(size, size, 0.0F);
+    const std::size_t nf = face_views.visible.size();
+    const std::size_t ntex = static_cast<std::size_t>(size) * static_cast<std::size_t>(size);
+
+    // Per view: the faces it sees, with the view's position in that face's list.
+    std::vector<std::vector<std::pair<int, int>>> view_faces(nv);
+    for (std::size_t f = 0; f < nf; ++f) {
+        const std::vector<int>& vis = face_views.visible[f];
+        for (std::size_t k = 0; k < vis.size(); ++k) {
+            view_faces[static_cast<std::size_t>(vis[k])].emplace_back(static_cast<int>(f),
+                                                                      static_cast<int>(k));
         }
     }
 
-    for (int j = 0; j < size; ++j) {
+    // Texels grouped by face (ascending texel index inside a face).
+    std::vector<std::size_t> face_start(nf + 1, 0);
+    for (std::size_t ti = 0; ti < ntex; ++ti) {
+        if (map[ti].face >= 0) {
+            face_start[static_cast<std::size_t>(map[ti].face) + 1] += 1;
+        }
+    }
+    for (std::size_t f = 0; f < nf; ++f) {
+        face_start[f + 1] += face_start[f];
+    }
+    std::vector<std::uint32_t> face_texels(face_start[nf]);
+    {
+        std::vector<std::size_t> cursor(face_start.begin(), face_start.end() - 1);
+        for (std::size_t ti = 0; ti < ntex; ++ti) {
+            if (map[ti].face >= 0) {
+                face_texels[cursor[static_cast<std::size_t>(map[ti].face)]++] =
+                    static_cast<std::uint32_t>(ti);
+            }
+        }
+    }
+
+    // With a view filter the kept subset depends on the texel: remember it as
+    // one bit per entry of the face's visible list, byte-aligned per texel so
+    // parallel writers never share a byte.
+    std::vector<std::size_t> kept_base;
+    std::vector<std::uint8_t> kept_bits;
+    if (filter != nullptr) {
+        kept_base.assign(nf + 1, 0);
+        for (std::size_t f = 0; f < nf; ++f) {
+            const std::size_t per_texel = (face_views.visible[f].size() + 7) / 8;
+            kept_base[f + 1] = kept_base[f] + (face_start[f + 1] - face_start[f]) * per_texel;
+        }
+        kept_bits.assign(kept_base[nf], 0);
+    }
+
+    // Pass A: the weighted average colour per texel.
+    const std::ptrdiff_t npos = static_cast<std::ptrdiff_t>(face_texels.size());
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #pragma omp parallel for schedule(static)
 #endif
-        for (int i = 0; i < size; ++i) {
-            const std::size_t ti = static_cast<std::size_t>(j) * static_cast<std::size_t>(size) +
-                                   static_cast<std::size_t>(i);
-            const TexelRef& ref = map[ti];
-            if (ref.face < 0) {
+    for (std::ptrdiff_t pos = 0; pos < npos; ++pos) {
+        const std::size_t ti = face_texels[static_cast<std::size_t>(pos)];
+        const int i = static_cast<int>(ti % static_cast<std::size_t>(size));
+        const int j = static_cast<int>(ti / static_cast<std::size_t>(size));
+        const TexelRef& ref = map[ti];
+        const int f = ref.face;
+        const std::size_t fu = static_cast<std::size_t>(f);
+        const Eigen::Vector3i& tri = mesh.faces[fu];
+        const Eigen::Vector3d X = static_cast<double>(ref.b[0]) *
+                                      mesh.vertices[static_cast<std::size_t>(tri[0])] +
+                                  static_cast<double>(ref.b[1]) *
+                                      mesh.vertices[static_cast<std::size_t>(tri[1])] +
+                                  static_cast<double>(ref.b[2]) *
+                                      mesh.vertices[static_cast<std::size_t>(tri[2])];
+        TexelTaps taps_storage;
+        const TexelTaps* taps = nullptr;
+        if (anti_aliasing) {
+            taps_storage = make_taps(mesh, f, i, j, size);
+            taps = &taps_storage;
+        }
+        const Eigen::Vector3d n = face_normal(mesh, f);
+        double acc[3] = {0.0, 0.0, 0.0};
+        double wsum = 0.0;
+        const std::vector<int>& vis = face_views.visible[fu];
+        std::vector<int> kept_views;
+        if (filter != nullptr) {
+            kept_views = filter_views(*filter, views, vis, X, gains, color_correction);
+        }
+        for (int v : (filter != nullptr ? kept_views : vis)) {
+            double w = 0.0;
+            double val[3] = {0.0, 0.0, 0.0};
+            if (!natural_sample(views[static_cast<std::size_t>(v)], static_cast<std::size_t>(v), X,
+                                n, taps, gains, offsets, color_correction, w, val)) {
                 continue;
             }
-            const int f = ref.face;
-            const Eigen::Vector3i& tri = mesh.faces[static_cast<std::size_t>(f)];
-            const Eigen::Vector3d X = static_cast<double>(ref.b[0]) *
-                                          mesh.vertices[static_cast<std::size_t>(tri[0])] +
-                                      static_cast<double>(ref.b[1]) *
-                                          mesh.vertices[static_cast<std::size_t>(tri[1])] +
-                                      static_cast<double>(ref.b[2]) *
-                                          mesh.vertices[static_cast<std::size_t>(tri[2])];
-            TexelTaps taps_storage;
-            const TexelTaps* taps = nullptr;
-            if (anti_aliasing) {
-                taps_storage = make_taps(mesh, f, i, j, size);
-                taps = &taps_storage;
+            wsum += w;
+            for (int c = 0; c < 3; ++c) {
+                acc[c] += w * val[c];
             }
-            const Eigen::Vector3d n = face_normal(mesh, f);
-            double acc[3] = {0.0, 0.0, 0.0};
-            double wsum = 0.0;
-            std::vector<int> kept_views;
-            if (filter != nullptr) {
-                kept_views = filter_views(*filter, views,
-                                          face_views.visible[static_cast<std::size_t>(f)], X, gains,
-                                          color_correction);
+        }
+        if (filter != nullptr) {
+            const std::size_t per_texel = (vis.size() + 7) / 8;
+            std::uint8_t* bits = kept_bits.data() + kept_base[fu] +
+                                 (static_cast<std::size_t>(pos) - face_start[fu]) * per_texel;
+            for (int v : kept_views) {
+                for (std::size_t k = 0; k < vis.size(); ++k) {
+                    if (vis[k] == v) {
+                        bits[k / 8] = static_cast<std::uint8_t>(bits[k / 8] | (1U << (k % 8)));
+                    }
+                }
             }
-            for (int v : (filter != nullptr ? kept_views
-                                            : face_views.visible[static_cast<std::size_t>(f)])) {
-                const PreparedView& pv = views[static_cast<std::size_t>(v)];
-                double samp[3] = {0.0, 0.0, 0.0};
-                double taper = 1.0;
-                if (!sample_prepared_aa(pv, X, taps, samp, &taper)) {
-                    continue;
-                }
-                const Eigen::Vector3d d = pv.C - X;
-                const double dist2 = d.squaredNorm();
-                if (dist2 < kMinViewDistance * kMinViewDistance) {
-                    continue;
-                }
-                const double cosang = n.dot(d / std::sqrt(dist2));
-                if (cosang <= 0.0) {
-                    continue;
-                }
-                const double w = cosang * cosang * taper;
-                wsum += w;
-                Image& page = contrib[static_cast<std::size_t>(v)];
-                for (int c = 0; c < 3; ++c) {
-                    const double g =
-                        color_correction ? gains[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)] : 1.0;
-                    const double o =
-                        color_correction ? offsets[static_cast<std::size_t>(v)][static_cast<std::size_t>(c)] : 0.0;
-                    const double val = std::clamp(samp[c] * g + o, 0.0, 255.0);
-                    acc[c] += w * val;
-                    page.at(i, j, c) = static_cast<std::uint8_t>(std::lround(val));
-                }
-                weight[static_cast<std::size_t>(v)].at(i, j) = static_cast<float>(w);
+        }
+        if (wsum > 1e-12) {
+            for (int c = 0; c < 3; ++c) {
+                colors[ti][static_cast<std::size_t>(c)] = static_cast<float>(acc[c] / wsum);
             }
-            if (wsum > 1e-12) {
-                for (int c = 0; c < 3; ++c) {
-                    colors[ti][static_cast<std::size_t>(c)] = static_cast<float>(acc[c] / wsum);
-                }
-                colored[ti] = 1;
-            }
+            colored[ti] = 1;
         }
     }
 
@@ -1120,24 +1182,82 @@ void blend_natural(const Mesh& mesh, const std::vector<PreparedView>& views,
                 continue;
             }
             for (int c = 0; c < 3; ++c) {
-                const std::uint8_t q = to_u8(fill[ti][static_cast<std::size_t>(c)]);
-                result.at(i, j, c) = q;
-                for (std::size_t v = 0; v < nv; ++v) {
-                    if (used[v] != 0 && weight[v].at(i, j) <= 0.0F) {
-                        contrib[v].at(i, j, c) = q;
+                result.at(i, j, c) = to_u8(fill[ti][static_cast<std::size_t>(c)]);
+            }
+        }
+    }
+    fill = std::vector<std::array<float, 3>>();
+
+    // Pass B: one view at a time. A view's page starts as the stand-in colour on
+    // every filled texel (and black elsewhere), which is `result` right now.
+    // Where the view samples a texel with a positive weight the page holds the
+    // view's own colour instead; a sampled texel with no weight keeps the
+    // stand-in unless nothing was filled there.
+    MultibandAccumulator accumulator(size, size, 3, MultibandOptions{});
+    Image page(size, size, 3);
+    FloatImage wt(size, size, 0.0F);
+    for (std::size_t v = 0; v < nv; ++v) {
+        if (view_faces[v].empty()) {
+            continue;
+        }
+        std::copy(result.data(), result.data() + result.size_bytes(), page.data());
+        std::fill(wt.pixels().begin(), wt.pixels().end(), 0.0F);
+        const std::vector<std::pair<int, int>>& entries = view_faces[v];
+        const std::ptrdiff_t nentries = static_cast<std::ptrdiff_t>(entries.size());
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp parallel for schedule(dynamic, 16)
+#endif
+        for (std::ptrdiff_t e = 0; e < nentries; ++e) {
+            const int f = entries[static_cast<std::size_t>(e)].first;
+            const std::size_t slot =
+                static_cast<std::size_t>(entries[static_cast<std::size_t>(e)].second);
+            const std::size_t fu = static_cast<std::size_t>(f);
+            const Eigen::Vector3i& tri = mesh.faces[fu];
+            const Eigen::Vector3d n = face_normal(mesh, f);
+            const std::size_t per_texel =
+                filter != nullptr ? (face_views.visible[fu].size() + 7) / 8 : 0;
+            for (std::size_t pos = face_start[fu]; pos < face_start[fu + 1]; ++pos) {
+                if (filter != nullptr) {
+                    const std::uint8_t* bits =
+                        kept_bits.data() + kept_base[fu] + (pos - face_start[fu]) * per_texel;
+                    if ((bits[slot / 8] & (1U << (slot % 8))) == 0) {
+                        continue;
+                    }
+                }
+                const std::size_t ti = face_texels[pos];
+                const int i = static_cast<int>(ti % static_cast<std::size_t>(size));
+                const int j = static_cast<int>(ti / static_cast<std::size_t>(size));
+                const TexelRef& ref = map[ti];
+                const Eigen::Vector3d X = static_cast<double>(ref.b[0]) *
+                                              mesh.vertices[static_cast<std::size_t>(tri[0])] +
+                                          static_cast<double>(ref.b[1]) *
+                                              mesh.vertices[static_cast<std::size_t>(tri[1])] +
+                                          static_cast<double>(ref.b[2]) *
+                                              mesh.vertices[static_cast<std::size_t>(tri[2])];
+                TexelTaps taps_storage;
+                const TexelTaps* taps = nullptr;
+                if (anti_aliasing) {
+                    taps_storage = make_taps(mesh, f, i, j, size);
+                    taps = &taps_storage;
+                }
+                double w = 0.0;
+                double val[3] = {0.0, 0.0, 0.0};
+                if (!natural_sample(views[v], v, X, n, taps, gains, offsets, color_correction, w,
+                                    val)) {
+                    continue;
+                }
+                const float wf = static_cast<float>(w);
+                wt.at(i, j) = wf;
+                if (wf > 0.0F || fill_ok[ti] == 0) {
+                    for (int c = 0; c < 3; ++c) {
+                        page.at(i, j, c) = static_cast<std::uint8_t>(std::lround(val[c]));
                     }
                 }
             }
         }
+        accumulator.add(page, wt);
     }
-
-    std::vector<BlendContribution> parts;
-    for (std::size_t v = 0; v < nv; ++v) {
-        if (used[v] != 0) {
-            parts.emplace_back(&contrib[v], &weight[v]);
-        }
-    }
-    multiband_blend(result, parts, MultibandOptions{});
+    accumulator.finish(result);
     for (int j = 0; j < size; ++j) {
         for (int i = 0; i < size; ++i) {
             const std::size_t ti = static_cast<std::size_t>(j) * static_cast<std::size_t>(size) +

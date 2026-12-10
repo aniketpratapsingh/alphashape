@@ -62,7 +62,10 @@ if(ALPHASHAPE_GPU)
         shaders/bake_fill.comp
         shaders/blur_sep.comp
         shaders/downsample2.comp
-        shaders/blend_acc.comp)
+        shaders/blend_acc.comp
+        shaders/tgv_dual.comp
+        shaders/tgv_primal.comp
+        shaders/tgv_reduce.comp)
     set(_spv_files "")
     # Both PatchMatch search kernels are built without the SPIR-V optimiser, on
     # every platform. An optimised module of either one returns different results

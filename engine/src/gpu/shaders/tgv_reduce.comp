@@ -1,0 +1,40 @@
+#version 450
+// Folds the primal kernel's per-workgroup partials (pairs: sum of squared change,
+// sum of squares) into one pair per reduce workgroup. Each group sums entries
+// g, g + G, g + 2G, ... (G = total group count) in a fixed order, so the result
+// is deterministic. The host adds the G pairs in double. Workgroup size must be
+// 256 (shared scratch below).
+#include "tgv_common.glsl"
+
+layout(local_size_x = 256) in;
+
+layout(binding = 0) buffer Partials { float partial[]; };
+layout(binding = 1) buffer Reduced { float reduced[]; };
+
+shared float scratch_delta[256];
+shared float scratch_abs[256];
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint groups = gl_NumWorkGroups.x;
+    float sum_delta = 0.0;
+    float sum_abs = 0.0;
+    for (uint i = gl_WorkGroupID.x * 256u + tid; i < pc.group_count; i += groups * 256u) {
+        sum_delta += partial[2u * i];
+        sum_abs += partial[2u * i + 1u];
+    }
+    scratch_delta[tid] = sum_delta;
+    scratch_abs[tid] = sum_abs;
+    barrier();
+    for (uint stride = 128u; stride > 0u; stride >>= 1u) {
+        if (tid < stride) {
+            scratch_delta[tid] += scratch_delta[tid + stride];
+            scratch_abs[tid] += scratch_abs[tid + stride];
+        }
+        barrier();
+    }
+    if (tid == 0u) {
+        reduced[2u * gl_WorkGroupID.x] = scratch_delta[0];
+        reduced[2u * gl_WorkGroupID.x + 1u] = scratch_abs[0];
+    }
+}

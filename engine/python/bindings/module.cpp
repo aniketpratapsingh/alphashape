@@ -4331,6 +4331,9 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("exportDem", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ExportDem", std::move(kwargs));
         })
+        .def("transformRaster", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "TransformRaster", std::move(kwargs));
+        })
         .def("buildOrthomosaic", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "BuildOrthomosaic", std::move(kwargs));
         })
@@ -4342,6 +4345,18 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         .def("build_seamlines", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "BuildSeamlines", std::move(kwargs));
+        })
+        .def("updateOrthomosaic", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "UpdateOrthomosaic", std::move(kwargs));
+        })
+        .def("update_orthomosaic", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "UpdateOrthomosaic", std::move(kwargs));
+        })
+        .def("resetOrthomosaic", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ResetOrthomosaic", std::move(kwargs));
+        })
+        .def("reset_orthomosaic", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ResetOrthomosaic", std::move(kwargs));
         })
         // Reference import/export (WP-13.2). The public Python API spellings;
         // each is the same run_task call as the task names. In a build without
