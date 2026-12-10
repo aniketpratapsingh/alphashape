@@ -1143,6 +1143,105 @@ void write_geotiff(const std::string& path, const GeoRaster<float>& raster,
     }
 }
 
+void write_geotiff_multiband(const std::string& path,
+                             const std::vector<GeoRaster<float>>& bands,
+                             const GeoTiffOptions& options) {
+    if (bands.empty()) {
+        throw ValueError("GeoTIFF: a multiband raster needs at least one band");
+    }
+    if (bands.size() > 8) {
+        throw ValueError("GeoTIFF: a multiband raster holds at most 8 bands");
+    }
+    const RasterGrid& grid = bands.front().grid;
+    validate_grid(grid, "multiband raster");
+    for (const GeoRaster<float>& band : bands) {
+        if (band.channels != 1 || !(band.grid == grid)) {
+            throw ValueError("GeoTIFF: every multiband plane must be single-channel and on "
+                             "the same grid");
+        }
+        if (band.data.size() != static_cast<std::size_t>(grid.width) *
+                                     static_cast<std::size_t>(grid.height)) {
+            throw ValueError("GeoTIFF: a multiband plane's data size does not match the grid");
+        }
+    }
+    if (options.tiled && (options.tile_size <= 0 || options.tile_size % 16 != 0)) {
+        throw ValueError("GeoTIFF: tile_size must be a positive multiple of 16");
+    }
+    const int channels = static_cast<int>(bands.size());
+    const std::uint16_t codec = resolve_codec(options, true, channels);
+
+    TiffOpener opener;
+    const std::uint64_t raw_bytes = static_cast<std::uint64_t>(grid.width) *
+                                    static_cast<std::uint64_t>(grid.height) *
+                                    static_cast<std::uint64_t>(channels) * sizeof(float);
+    TiffCloser close;
+    close.tif = open_for_write(path, raw_bytes, opener, options.bigtiff);
+    TIFF* tif = close.tif;
+
+    apply_common_tags(tif, grid.width, grid.height, options, channels, 32, codec);
+    TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_IEEEFP);
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
+    if (predictor_for(codec, true) != PREDICTOR_NONE) {
+        TIFFSetField(tif, TIFFTAG_PREDICTOR, PREDICTOR_FLOATINGPOINT);
+    }
+    write_geo_tags(tif, grid, options);
+
+    const int width = grid.width;
+    const int height = grid.height;
+    const std::size_t ch = static_cast<std::size_t>(channels);
+    const float pad =
+        options.nodata.has_value() ? static_cast<float>(*options.nodata) : 0.0F;
+    if (options.tiled) {
+        const int ts = options.tile_size;
+        std::vector<float> tile(static_cast<std::size_t>(ts) * static_cast<std::size_t>(ts) * ch,
+                                pad);
+        for (int y = 0; y < height; y += ts) {
+            for (int x = 0; x < width; x += ts) {
+                const int copy_w = std::min(ts, width - x);
+                const int copy_h = std::min(ts, height - y);
+                std::fill(tile.begin(), tile.end(), pad);
+                const std::size_t tile_row = static_cast<std::size_t>(ts) * ch;
+                for (int ty = 0; ty < copy_h; ++ty) {
+                    for (int tx = 0; tx < copy_w; ++tx) {
+                        const std::size_t cell =
+                            static_cast<std::size_t>(y + ty) * static_cast<std::size_t>(width) +
+                            static_cast<std::size_t>(x + tx);
+                        float* dst = tile.data() + static_cast<std::size_t>(ty) * tile_row +
+                                     static_cast<std::size_t>(tx) * ch;
+                        for (int b = 0; b < channels; ++b) {
+                            dst[static_cast<std::size_t>(b)] =
+                                bands[static_cast<std::size_t>(b)].data[cell];
+                        }
+                    }
+                }
+                if (TIFFWriteTile(tif, tile.data(), static_cast<std::uint32_t>(x),
+                                  static_cast<std::uint32_t>(y), 0, 0) < 0) {
+                    throw ProjectIOError("GeoTIFF: failed to write a tile to '" + path + "'");
+                }
+            }
+        }
+    } else {
+        std::vector<float> row(static_cast<std::size_t>(width) * ch);
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const std::size_t cell = static_cast<std::size_t>(y) *
+                                             static_cast<std::size_t>(width) +
+                                         static_cast<std::size_t>(x);
+                for (int b = 0; b < channels; ++b) {
+                    row[static_cast<std::size_t>(x) * ch + static_cast<std::size_t>(b)] =
+                        bands[static_cast<std::size_t>(b)].data[cell];
+                }
+            }
+            if (TIFFWriteScanline(tif, row.data(), static_cast<std::uint32_t>(y), 0) < 0) {
+                throw ProjectIOError("GeoTIFF: failed to write a scanline to '" + path + "'");
+            }
+        }
+    }
+    if (TIFFFlush(tif) != 1) {
+        throw ProjectIOError("GeoTIFF: failed to flush '" + path + "'");
+    }
+}
+
 void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raster,
                    const GeoTiffOptions& options) {
     validate_grid(raster.grid, "8-bit raster");
@@ -1349,7 +1448,11 @@ struct ReadLayout {
     int tile_height = 0;
 };
 
-ReadLayout read_layout(TIFF* tif, const std::string& path) {
+/// `any_band_count` widens the accepted sample count to 1..8 for every bit
+/// depth. The pixel readers keep the historical 1/3/4 rule (8-bit) and 1..8
+/// (16-bit); only the header-only info reader opts in, so a 2-band
+/// multispectral source still yields its grid and CRS.
+ReadLayout read_layout(TIFF* tif, const std::string& path, bool any_band_count = false) {
     ReadLayout out;
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -1395,8 +1498,10 @@ ReadLayout read_layout(TIFF* tif, const std::string& path) {
     }
     // 8-bit rasters are grey, RGB or RGBA; a 16-bit raster may carry 1..8
     // spectral bands. Anything else is rejected before a buffer is sized.
-    const bool samples_ok = bits == 16 ? (samples >= 1 && samples <= 8)
-                                       : (samples == 1 || samples == 3 || samples == 4);
+    // The header-only info reader accepts 1..8 at any depth.
+    const bool samples_ok = any_band_count ? (samples >= 1 && samples <= 8)
+                            : bits == 16     ? (samples >= 1 && samples <= 8)
+                                             : (samples == 1 || samples == 3 || samples == 4);
     if (!samples_ok) {
         throw ProjectIOError("'" + path + "': unsupported sample count (" +
                              std::to_string(samples) + ")");
@@ -1723,7 +1828,7 @@ GeoTiffInfo read_geotiff_info(const std::string& path) {
     close.tif = opener.open(path, "r");
     TIFF* tif = close.tif;
 
-    const ReadLayout layout = read_layout(tif, path);
+    const ReadLayout layout = read_layout(tif, path, /*any_band_count=*/true);
     GeoTiffInfo info;
     info.grid = read_grid(tif, path, layout.width, layout.height);
     info.channels = layout.channels;

@@ -125,6 +125,7 @@ add_executable(alphashape_tests
     test_geotiff.cpp
     test_geotiff_cog.cpp
     test_raster_calculator.cpp
+    test_pansharpen.cpp
     test_export_raster.cpp
     test_tile_writers.cpp
     test_contours.cpp

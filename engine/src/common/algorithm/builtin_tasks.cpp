@@ -17,6 +17,7 @@
 #include "common/algorithm/elevation/dem_edit_task.hpp"
 #include "common/algorithm/elevation/export_dem_task.hpp"
 #include "common/algorithm/elevation/transform_raster_task.hpp"
+#include "common/algorithm/ortho/pansharpen_task.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"
 #include "common/algorithm/jobs/run_script_task.hpp"
 #include "common/algorithm/markers/detect_markers_task.hpp"
@@ -48,6 +49,7 @@
 #include "common/algorithm/ortho/export_orthomosaic_task.hpp"
 #include "common/algorithm/ortho/export_orthophotos_task.hpp"
 #include "common/algorithm/raster/export_raster_task.hpp"
+#include "common/algorithm/raster/prescription_task.hpp"
 #include "common/algorithm/photos/add_photos_task.hpp"
 #include "common/algorithm/photos/analyze_images_task.hpp"
 #include "common/algorithm/photos/calibrate_reflectance_task.hpp"
@@ -143,6 +145,8 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<DemUpdateTask>());
     registry.register_task(std::make_shared<DemMergeTask>());
     registry.register_task(std::make_shared<TransformRasterTask>());
+    registry.register_task(std::make_shared<PansharpenOrthomosaicTask>());
+    registry.register_task(std::make_shared<GeneratePrescriptionMapTask>());
     registry.register_task(std::make_shared<BuildOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportOrthomosaicTask>());
     registry.register_task(std::make_shared<ExportOrthophotosTask>());

@@ -190,6 +190,8 @@ add_library(alphashape_algorithms STATIC
     raster/panel_calibration.cpp
     raster/export_raster.cpp
     raster/export_raster_task.cpp
+    raster/prescription.cpp
+    raster/prescription_task.cpp
     ortho/orthorectify.cpp
     ortho/photo_tile_store.cpp
     ortho/seamlines.cpp
@@ -208,6 +210,8 @@ add_library(alphashape_algorithms STATIC
     ortho/render_model.cpp
     ortho/build_seamlines_task.cpp
     ortho/ortho_update_tasks.cpp
+    ortho/pansharpen.cpp
+    ortho/pansharpen_task.cpp
     mask/guided_filter.cpp
     ml/lightgbm_loader.cpp
     ml/gbdt_trainer.cpp
