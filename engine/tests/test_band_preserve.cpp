@@ -125,6 +125,33 @@ void write_multiband_tiff(const std::string& path, const Eigen::Matrix3d& R,
     TIFFClose(tif);
 }
 
+/// Writes an ordinary RGB PNG the default 8-bit decode path reads, with the
+/// same ground-position colouring as the multiband source (band 0..2 -> RGB).
+void write_rgb_png(const std::string& path, const Eigen::Matrix3d& R,
+                   const Eigen::Vector3d& t) {
+    Image image(kWidth, kHeight, 3);
+    const Eigen::Matrix3d Rt = R.transpose();
+    const Eigen::Vector3d centre = -Rt * t;
+    for (int row = 0; row < kHeight; ++row) {
+        for (int col = 0; col < kWidth; ++col) {
+            const double u = static_cast<double>(col) + 0.5;
+            const double v = static_cast<double>(row) + 0.5;
+            const Eigen::Vector3d ray_cam((u - kWidth / 2.0) / kFocal,
+                                          (v - kHeight / 2.0) / kFocal, 1.0);
+            const Eigen::Vector3d ray_world = Rt * ray_cam;
+            const double s = -centre.z() / ray_world.z();
+            const double x = centre.x() + s * ray_world.x();
+            const double y = centre.y() + s * ray_world.y();
+            for (int c = 0; c < 3; ++c) {
+                // Scale the 16-bit DN down to 8 bits for the display image.
+                const std::uint16_t dn = band_dn(c, x, y);
+                image.at(col, row, c) = static_cast<std::uint8_t>(dn >> 8);
+            }
+        }
+    }
+    write_png(path, image);
+}
+
 /// A flat DEM (z = 0) over [x0, x0 + w] x [y1 - h, y1] at `cell` metres.
 GeoRaster<float> flat_dem(double x0, double y1, int w, int h, double cell) {
     GeoRaster<float> dem;
@@ -139,16 +166,17 @@ GeoRaster<float> flat_dem(double x0, double y1, int w, int h, double cell) {
     return dem;
 }
 
-/// A small nadir scene: ONE camera at 50 m over a flat ground, with a multiband
-/// TIFF. A single camera means every covered cell is single-camera, so the
-/// band DN is the source DN exactly (the mosaic blend has nothing to mix). The
-/// chunk is unreferenced (local frame).
+/// A small nadir scene: ONE camera at 50 m over a flat ground. A single camera
+/// means every covered cell is single-camera, so the band DN is the source DN
+/// exactly (the mosaic blend has nothing to mix). With `multiband_source` the
+/// photograph is a 4-band 16-bit TIFF; otherwise it is an ordinary RGB PNG that
+/// the default 8-bit decode path reads. The chunk is unreferenced (local frame).
 struct BandScene {
     Document document;
     Chunk* chunk = nullptr;
     fs::path dir;
 
-    BandScene() {
+    explicit BandScene(bool multiband_source) {
         dir = fs::path(platform::unique_temp_path("band_preserve_", ""));
         std::error_code ec;
         fs::create_directories(dir, ec);
@@ -178,8 +206,14 @@ struct BandScene {
         camera.pose.block<3, 1>(0, 3) = t;
         chunk->cameras().push_back(camera);
 
-        const std::string path = (dir / "cam0.tif").string();
-        write_multiband_tiff(path, R, t);
+        std::string path;
+        if (multiband_source) {
+            path = (dir / "cam0.tif").string();
+            write_multiband_tiff(path, R, t);
+        } else {
+            path = (dir / "cam0.png").string();
+            write_rgb_png(path, R, t);
+        }
         auto frame = std::make_shared<Frame>(path, kWidth, kHeight);
         frame->set_id(chunk->allocate_id());
         frame->set_camera_id(camera.id);
@@ -229,7 +263,7 @@ std::vector<std::pair<std::string, ParamValue>> ortho_extra(bool multiband) {
 // ---------------------------------------------------------------------------
 
 TEST(BandPreserve, Ortho16Bit) {
-    BandScene scene;
+    BandScene scene(true);
     scene.run("BuildOrthomosaic", ortho_extra(true));
 
     const Orthomosaic& ortho = scene.chunk->orthomosaic();
@@ -283,7 +317,7 @@ TEST(BandPreserve, Ortho16Bit) {
 }
 
 TEST(BandPreserve, NoDowncast) {
-    BandScene scene;
+    BandScene scene(true);
     scene.run("BuildOrthomosaic", ortho_extra(true));
     const Orthomosaic& ortho = scene.chunk->orthomosaic();
     ASSERT_EQ(ortho.band_count(), kBands);
@@ -313,7 +347,7 @@ TEST(BandPreserve, NoDowncast) {
 }
 
 TEST(BandPreserve, DefaultUnchanged) {
-    BandScene scene;
+    BandScene scene(false);
     scene.run("BuildOrthomosaic", ortho_extra(false));
     const Orthomosaic& ortho = scene.chunk->orthomosaic();
     // No bands stored on the default path.
@@ -343,7 +377,7 @@ TEST(BandPreserve, DefaultUnchanged) {
 // ---------------------------------------------------------------------------
 
 TEST(RasterExport, SplitBands) {
-    BandScene scene;
+    BandScene scene(true);
     scene.run("BuildOrthomosaic", ortho_extra(true));
     const Orthomosaic& ortho = scene.chunk->orthomosaic();
     ASSERT_EQ(ortho.band_count(), kBands);
@@ -370,7 +404,7 @@ TEST(RasterExport, SplitBands) {
 }
 
 TEST(RasterExport, IndexTransform) {
-    BandScene scene;
+    BandScene scene(true);
     scene.run("BuildOrthomosaic", ortho_extra(true));
     const Orthomosaic& ortho = scene.chunk->orthomosaic();
     ASSERT_EQ(ortho.band_count(), kBands);
