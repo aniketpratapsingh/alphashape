@@ -128,6 +128,32 @@ void write_multiband_tiff(const std::string& path, const Eigen::Matrix3d& R,
     TIFFClose(tif);
 }
 
+/// Writes an ordinary RGB PNG the default 8-bit decode path reads, with the
+/// same ground-position colouring as the multiband source (band 0..2 -> RGB).
+void write_rgb_png(const std::string& path, const Eigen::Matrix3d& R,
+                   const Eigen::Vector3d& t) {
+    Image image(kWidth, kHeight, 3);
+    const Eigen::Matrix3d Rt = R.transpose();
+    const Eigen::Vector3d centre = -Rt * t;
+    for (int row = 0; row < kHeight; ++row) {
+        for (int col = 0; col < kWidth; ++col) {
+            const double u = static_cast<double>(col) + 0.5;
+            const double v = static_cast<double>(row) + 0.5;
+            const Eigen::Vector3d ray_cam((u - kWidth / 2.0) / kFocal,
+                                          (v - kHeight / 2.0) / kFocal, 1.0);
+            const Eigen::Vector3d ray_world = Rt * ray_cam;
+            const double s = -centre.z() / ray_world.z();
+            const double x = centre.x() + s * ray_world.x();
+            const double y = centre.y() + s * ray_world.y();
+            for (int c = 0; c < 3; ++c) {
+                const std::uint16_t dn = band_dn(c, x, y);
+                image.at(col, row, c) = static_cast<std::uint8_t>(dn >> 8);
+            }
+        }
+    }
+    write_png(path, image);
+}
+
 /// A flat grid mesh on the ground plane (z = 0), CCW wound so its normal points
 /// up (+z).
 Mesh make_ground_grid(int nx, int ny, double size = 12.0) {
@@ -149,15 +175,17 @@ Mesh make_ground_grid(int nx, int ny, double size = 12.0) {
     return mesh;
 }
 
-/// A small nadir scene: ONE camera at 50 m over a flat ground, its photograph a
-/// 4-band 16-bit TIFF. A single camera means every covered texel is
-/// single-camera, so the baked grey is the source DN exactly.
+/// A small nadir scene: ONE camera at 50 m over a flat ground. A single camera
+/// means every covered texel is single-camera, so the baked grey is the source
+/// DN exactly. With `multiband_source` the photograph is a 4-band 16-bit TIFF
+/// (the multispectral path); otherwise it is an ordinary RGB PNG the default
+/// 8-bit decode path reads (the diffuse path).
 struct BandScene {
     Document document;
     Chunk* chunk = nullptr;
     fs::path dir;
 
-    explicit BandScene() {
+    explicit BandScene(bool multiband_source = true) {
         dir = fs::path(platform::unique_temp_path("multispectral_", ""));
         std::error_code ec;
         fs::create_directories(dir, ec);
@@ -185,8 +213,14 @@ struct BandScene {
         camera.pose.block<3, 1>(0, 3) = t;
         chunk->cameras().push_back(camera);
 
-        const std::string path = (dir / "cam0.tif").string();
-        write_multiband_tiff(path, R, t);
+        std::string path;
+        if (multiband_source) {
+            path = (dir / "cam0.tif").string();
+            write_multiband_tiff(path, R, t);
+        } else {
+            path = (dir / "cam0.png").string();
+            write_rgb_png(path, R, t);
+        }
         auto frame = std::make_shared<Frame>(path, kWidth, kHeight);
         frame->set_id(chunk->allocate_id());
         frame->set_camera_id(camera.id);
@@ -409,13 +443,13 @@ TEST(Multispectral, ExportPerBand) {
 TEST(Multispectral, SingleBandUnchanged) {
     // Bake the same scene twice through the ordinary diffuse path and compare
     // the page bytes. The multispectral code must not touch the default bake.
-    BandScene a;
+    BandScene a(/*multiband_source=*/false);
     a.run("BuildUV", uv_extra());
     a.run("BuildTexture", texture_extra("diffuse", false));
     const std::vector<Image> first = a.chunk->model_textures();
     ASSERT_EQ(first.size(), 2U);
 
-    BandScene b;
+    BandScene b(/*multiband_source=*/false);
     b.run("BuildUV", uv_extra());
     b.run("BuildTexture", texture_extra("diffuse", false));
     const std::vector<Image> second = b.chunk->model_textures();
