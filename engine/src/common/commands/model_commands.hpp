@@ -205,6 +205,16 @@ std::unique_ptr<AbstractCommand> make_set_marker_position_command(
     std::int32_t chunk_id, std::int32_t marker_id,
     std::optional<Eigen::Vector3d> position);
 
+// --- Shapes ----------------------------------------------------------------
+
+/// Replace one shape's vertex list (a seam constraint nudged by hand, for
+/// example). Undo restores the previous vertices verbatim; the shape's type,
+/// layer and attributes are untouched. Throws ValueError for an unknown shape,
+/// fewer than two vertices, or a non-finite vertex.
+std::unique_ptr<AbstractCommand> make_set_shape_vertices_command(
+    std::int32_t chunk_id, std::int32_t shape_id,
+    std::vector<Eigen::Vector3d> vertices);
+
 // --- Scale bars (WP-11.5b) -------------------------------------------------
 
 std::unique_ptr<AbstractCommand> make_add_scalebar_command(

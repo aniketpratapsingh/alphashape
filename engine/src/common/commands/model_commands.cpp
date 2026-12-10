@@ -2076,6 +2076,84 @@ private:
     std::optional<Eigen::Vector3d> position_;
 };
 
+// --- Shape commands --------------------------------------------------------
+
+/// Replace one shape's vertex list. Undo restores the previous vertices
+/// verbatim. The shape's type, layer and attributes are untouched, so a seam
+/// constraint can be nudged without losing the camera attributes that make it
+/// one.
+class SetShapeVerticesCommand : public StagedMutation {
+public:
+    SetShapeVerticesCommand(std::int32_t chunk_id, std::int32_t shape_id,
+                            std::vector<Eigen::Vector3d> vertices)
+        : chunk_id_(chunk_id), shape_id_(shape_id), vertices_(std::move(vertices)) {}
+
+    std::string name() const override { return "Set Shape Vertices"; }
+
+protected:
+    void validate(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        const Shape* shape = find_shape(chunk, shape_id_);
+        if (shape == nullptr) {
+            throw ValueError("no shape with id " + std::to_string(shape_id_));
+        }
+        if (vertices_.size() < 2U) {
+            throw ValueError("set shape vertices: a shape needs at least two vertices");
+        }
+        for (const Eigen::Vector3d& vertex : vertices_) {
+            if (!vertex.allFinite()) {
+                throw ValueError("set shape vertices: a vertex is not finite");
+            }
+        }
+    }
+
+    void stage(Document& document) override {
+        const Chunk& chunk = require_chunk(document, chunk_id_);
+        const Shape* shape = find_shape(chunk, shape_id_);
+        previous_ = shape != nullptr ? shape->vertices : std::vector<Eigen::Vector3d>{};
+    }
+
+    void commit(Document& document) override {
+        Chunk& chunk = require_chunk(document, chunk_id_);
+        Shape* shape = find_shape(chunk, shape_id_);
+        if (shape == nullptr) {
+            throw ValueError("no shape with id " + std::to_string(shape_id_));
+        }
+        shape->vertices = vertices_;
+    }
+
+    void restore(Document& document) override {
+        Chunk& chunk = require_chunk(document, chunk_id_);
+        Shape* shape = find_shape(chunk, shape_id_);
+        if (shape != nullptr) {
+            shape->vertices = previous_;
+        }
+    }
+
+private:
+    static Shape* find_shape(Chunk& chunk, std::int32_t id) {
+        for (Shape& shape : chunk.shapes().features) {
+            if (shape.id == id) {
+                return &shape;
+            }
+        }
+        return nullptr;
+    }
+    static const Shape* find_shape(const Chunk& chunk, std::int32_t id) {
+        for (const Shape& shape : chunk.shapes().features) {
+            if (shape.id == id) {
+                return &shape;
+            }
+        }
+        return nullptr;
+    }
+
+    std::int32_t chunk_id_;
+    std::int32_t shape_id_;
+    std::vector<Eigen::Vector3d> vertices_;
+    std::vector<Eigen::Vector3d> previous_;
+};
+
 // --- Scale-bar commands ----------------------------------------------------
 
 class AddScalebarCommand : public ChunkContainersCommand {
@@ -3925,6 +4003,13 @@ std::unique_ptr<AbstractCommand> make_set_marker_position_command(
     std::int32_t chunk_id, std::int32_t marker_id,
     std::optional<Eigen::Vector3d> position) {
     return std::make_unique<SetMarkerPositionCommand>(chunk_id, marker_id, position);
+}
+
+std::unique_ptr<AbstractCommand> make_set_shape_vertices_command(
+    std::int32_t chunk_id, std::int32_t shape_id,
+    std::vector<Eigen::Vector3d> vertices) {
+    return std::make_unique<SetShapeVerticesCommand>(chunk_id, shape_id,
+                                                     std::move(vertices));
 }
 
 std::unique_ptr<AbstractCommand> make_add_scalebar_command(std::int32_t chunk_id,

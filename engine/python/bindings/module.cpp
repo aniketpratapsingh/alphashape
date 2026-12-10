@@ -506,11 +506,81 @@ struct ElevationView {
     const alphashape::Elevation* elevation = nullptr;
 };
 
-/// The orthomosaic view. Same ownership scheme as ElevationView.
+/// The orthomosaic view. Same ownership scheme as ElevationView. `document` is
+/// the Python Document the chunk came from (or None for a standalone chunk); it
+/// is only needed to hand out a Camera view from `camera(x, y)`.
 struct OrthomosaicView {
     std::shared_ptr<alphashape::Chunk> chunk;
     const alphashape::Orthomosaic* orthomosaic = nullptr;
+    py::object document;
 };
+
+/// A downscaled RGBA preview of an orthomosaic: (width, height, bytes),
+/// row-major, long side at most min(max_side, 512). Each output cell is the box
+/// average of its source block; RGB is weighted by alpha so transparent cells
+/// do not darken the edges, and alpha is the plain average. Shared by
+/// render_preview and its camelCase twin.
+py::tuple ortho_preview_rgba(const alphashape::Orthomosaic& orthomosaic, int max_side) {
+    const alphashape::GeoRaster<std::uint8_t>& raster = orthomosaic.raster;
+    const alphashape::RasterGrid& grid = raster.grid;
+    const int limit = std::max(std::min(max_side, 512), 1);
+    const int long_side = std::max(grid.width, grid.height);
+    const int factor = long_side <= limit ? 1 : (long_side + limit - 1) / limit;
+    const int out_w = (grid.width + factor - 1) / factor;
+    const int out_h = (grid.height + factor - 1) / factor;
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(out_w) *
+                                      static_cast<std::size_t>(out_h) * 4U,
+                                  0U);
+    for (int oy = 0; oy < out_h; ++oy) {
+        for (int ox = 0; ox < out_w; ++ox) {
+            const int x0 = ox * factor;
+            const int y0 = oy * factor;
+            const int x1 = std::min(x0 + factor, grid.width);
+            const int y1 = std::min(y0 + factor, grid.height);
+            std::uint64_t r_sum = 0, g_sum = 0, b_sum = 0, a_sum = 0;
+            std::uint64_t weight = 0;
+            std::uint64_t count = 0;
+            for (int sy = y0; sy < y1; ++sy) {
+                for (int sx = x0; sx < x1; ++sx) {
+                    const std::uint8_t alpha = raster.at(sx, sy, 3);
+                    r_sum += static_cast<std::uint64_t>(raster.at(sx, sy, 0)) * alpha;
+                    g_sum += static_cast<std::uint64_t>(raster.at(sx, sy, 1)) * alpha;
+                    b_sum += static_cast<std::uint64_t>(raster.at(sx, sy, 2)) * alpha;
+                    a_sum += alpha;
+                    weight += alpha;
+                    ++count;
+                }
+            }
+            const std::size_t index =
+                (static_cast<std::size_t>(oy) * static_cast<std::size_t>(out_w) +
+                 static_cast<std::size_t>(ox)) *
+                4U;
+            if (weight > 0) {
+                out[index + 0] = static_cast<std::uint8_t>(r_sum / weight);
+                out[index + 1] = static_cast<std::uint8_t>(g_sum / weight);
+                out[index + 2] = static_cast<std::uint8_t>(b_sum / weight);
+            }
+            out[index + 3] = count > 0 ? static_cast<std::uint8_t>(a_sum / count) : 0U;
+        }
+    }
+    return py::make_tuple(out_w, out_h,
+                          py::bytes(reinterpret_cast<const char*>(out.data()), out.size()));
+}
+
+/// Area in CRS units^2 of the cells a camera observed (alpha > 0).
+double ortho_coverage_area(const alphashape::Orthomosaic& orthomosaic) {
+    const alphashape::GeoRaster<std::uint8_t>& raster = orthomosaic.raster;
+    const alphashape::RasterGrid& grid = raster.grid;
+    std::size_t covered = 0;
+    for (int r = 0; r < grid.height; ++r) {
+        for (int c = 0; c < grid.width; ++c) {
+            if (raster.at(c, r, 3) > 0) {
+                ++covered;
+            }
+        }
+    }
+    return static_cast<double>(covered) * grid.pixel_size_x * grid.pixel_size_y;
+}
 
 /// Proxy types below refer to an element INSIDE a chunk vector by (chunk, id)
 /// and re-resolve on every access. Holding the element's address would dangle
@@ -1733,6 +1803,34 @@ void alphashape_python_bind_module(py::module_& m) {
             return py::bytes(reinterpret_cast<const char*>(v.elevation->raster.data.data()),
                              v.elevation->raster.data.size() * sizeof(float));
         })
+        // -- raster tools (part 1): edit state and palettes ---------------------
+        // The per-cell EDITED mask the asset stores (1 = written by a DEM edit),
+        // as width*height bytes, or b"" when no cell was ever edited. The asset
+        // keeps the mask, not the individual patches, so this is the whole of
+        // what it records about edits.
+        .def_property_readonly("edited", [](const ElevationView& v) {
+            const std::vector<std::uint8_t>& edited = v.elevation->edited;
+            return py::bytes(reinterpret_cast<const char*>(edited.data()), edited.size());
+        })
+        // How many cells the edited mask marks, 0 when there is no mask.
+        .def_property_readonly("edited_cells", [](const ElevationView& v) {
+            std::size_t count = 0;
+            for (std::uint8_t flag : v.elevation->edited) {
+                if (flag != 0U) {
+                    ++count;
+                }
+            }
+            return count;
+        })
+        // The palette the asset records. The elevation asset does not store one
+        // (render_rgba takes it per call), so this is always "".
+        .def_property_readonly("palette", [](const ElevationView&) {
+            return std::string{};
+        })
+        // The names of the built-in palettes render_rgba accepts.
+        .def_property_readonly("palettes", [](const ElevationView&) {
+            return alphashape::elevation::palette_names();
+        })
         // height rows of width floats. Values equal to `nodata` are returned as
         // they are (the sentinel, not None), so a caller can test
         // `value == dem.nodata` without a second pass over the grid.
@@ -1969,7 +2067,59 @@ void alphashape_python_bind_module(py::module_& m) {
                 rows.append(cells);
             }
             return rows;
-        });
+        })
+        // -- raster tools (part 1) ---------------------------------------------
+        // Area in CRS units^2 of the cells a camera observed (alpha > 0). A
+        // nodata cell contributes nothing, so this is the covered footprint,
+        // never larger than the grid's own bounding box.
+        .def_property_readonly("coverage_area", [](const OrthomosaicView& v) {
+            return ortho_coverage_area(*v.orthomosaic);
+        })
+        .def_property_readonly("coverageArea", [](const OrthomosaicView& v) {
+            return ortho_coverage_area(*v.orthomosaic);
+        })
+        // The camera whose seam patch covers ground point (x, y), or None when
+        // the point is off the grid or no camera observed that cell.
+        .def(
+            "camera",
+            [](const OrthomosaicView& v, double x, double y) -> py::object {
+                const alphashape::RasterGrid& grid = v.orthomosaic->raster.grid;
+                const Eigen::Vector2d pixel = grid.to_pixel(x, y);
+                const int col = static_cast<int>(std::floor(pixel.x()));
+                const int row = static_cast<int>(std::floor(pixel.y()));
+                if (!grid.contains_pixel(col, row)) {
+                    return py::none();
+                }
+                const std::int32_t label = v.orthomosaic->labels.at(col, row);
+                if (label < 0) {
+                    return py::none();
+                }
+                for (const alphashape::Camera& camera : v.chunk->cameras()) {
+                    if (camera.id == label) {
+                        return py::cast(CameraRef{v.chunk, v.document, label});
+                    }
+                }
+                return py::none();
+            },
+            py::arg("x"), py::arg("y"),
+            "The camera whose seam patch covers ground point (x, y), or None.")
+        // A downscaled RGBA preview: (width, height, bytes), row-major, long
+        // side at most min(max_side, 512). See ortho_preview_rgba.
+        .def(
+            "render_preview",
+            [](const OrthomosaicView& v, int max_side) {
+                return ortho_preview_rgba(*v.orthomosaic, max_side);
+            },
+            py::arg("max_side") = 512,
+            "Downscaled RGBA preview as (width, height, bytes); long side at most "
+            "min(max_side, 512).")
+        .def(
+            "renderPreview",
+            [](const OrthomosaicView& v, int max_side) {
+                return ortho_preview_rgba(*v.orthomosaic, max_side);
+            },
+            py::arg("max_side") = 512,
+            "camelCase twin of render_preview.");
 
     // -- read-only views -----------------------------------------------------
     // Calibration, Sensor and Camera are exposed as COPIES. The chunk owns the
@@ -3652,6 +3802,53 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             return out;
         })
+        // Replace one shape's vertices (a seam constraint nudged by hand). The
+        // edit is an undoable command, like the marker edits above; the shape's
+        // type, layer and attributes are kept, so a seam keeps its camera
+        // attributes. `vertices` is a list of (x, y, z) chunk-local tuples.
+        .def(
+            "setShapeVertices",
+            [](py::object self, std::int32_t shape_id, py::object vertices) {
+                auto chunk = self.cast<std::shared_ptr<Chunk>>();
+                py::object document = owning_document_object(self);
+                std::vector<Eigen::Vector3d> points;
+                for (py::handle item : vertices) {
+                    const auto values = py::cast<std::vector<double>>(item);
+                    if (values.size() != 3) {
+                        throw alphashape::ValueError(
+                            "setShapeVertices: each vertex must be an (x, y, z) tuple");
+                    }
+                    points.emplace_back(values[0], values[1], values[2]);
+                }
+                execute_command(
+                    document,
+                    alphashape::make_set_shape_vertices_command(
+                        chunk->id(), shape_id, std::move(points)));
+            },
+            py::arg("shape_id"), py::arg("vertices"),
+            "Replace a shape's vertices with a list of (x, y, z) chunk-local "
+            "tuples. Undoable; the shape's type, layer and attributes are kept.")
+        .def(
+            "set_shape_vertices",
+            [](py::object self, std::int32_t shape_id, py::object vertices) {
+                auto chunk = self.cast<std::shared_ptr<Chunk>>();
+                py::object document = owning_document_object(self);
+                std::vector<Eigen::Vector3d> points;
+                for (py::handle item : vertices) {
+                    const auto values = py::cast<std::vector<double>>(item);
+                    if (values.size() != 3) {
+                        throw alphashape::ValueError(
+                            "set_shape_vertices: each vertex must be an (x, y, z) tuple");
+                    }
+                    points.emplace_back(values[0], values[1], values[2]);
+                }
+                execute_command(
+                    document,
+                    alphashape::make_set_shape_vertices_command(
+                        chunk->id(), shape_id, std::move(points)));
+            },
+            py::arg("shape_id"), py::arg("vertices"),
+            "snake_case twin of setShapeVertices.")
         // Timed camera tracks (declared and persisted; populated by future
         // video/import work).
         .def_property_readonly("trajectories", [](const Chunk& c) {
@@ -4347,13 +4544,15 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         // The orthomosaic (milestone 9, BuildOrthomosaic), or None.
         .def_property_readonly("orthomosaic",
-                               [](const std::shared_ptr<Chunk>& c) -> py::object {
+                               [](py::object self) -> py::object {
+                                   auto c = self.cast<std::shared_ptr<Chunk>>();
                                    if (c->orthomosaic().empty()) {
                                        return py::none();
                                    }
                                    OrthomosaicView view;
                                    view.chunk = c;
                                    view.orthomosaic = &c->orthomosaic();
+                                   view.document = owning_document_object(self);
                                    return py::cast(std::move(view));
                                })
         // -- multi-instance assets (milestone 11) ------------------------------
@@ -4528,6 +4727,67 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         .def("reset_orthomosaic", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ResetOrthomosaic", std::move(kwargs));
+        })
+        // -- raster tools (part 1): snake_case twins and the remaining tasks ----
+        // The snake_case spelling of every DEM / ortho / raster shortcut above,
+        // plus the DEM edit, unified raster and seam tasks that had no shortcut
+        // yet. Each is the same run_task call as doc.run_task(<Task>, ...).
+        .def("build_dem", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "BuildDem", std::move(kwargs));
+        })
+        .def("export_dem", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ExportDem", std::move(kwargs));
+        })
+        .def("transform_raster", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "TransformRaster", std::move(kwargs));
+        })
+        .def("build_orthomosaic", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "BuildOrthomosaic", std::move(kwargs));
+        })
+        .def("export_orthomosaic", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ExportOrthomosaic", std::move(kwargs));
+        })
+        .def("demFill", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "DemFill", std::move(kwargs));
+        })
+        .def("dem_fill", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "DemFill", std::move(kwargs));
+        })
+        .def("demErase", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "DemErase", std::move(kwargs));
+        })
+        .def("dem_erase", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "DemErase", std::move(kwargs));
+        })
+        .def("demClipToPolygon", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "DemClipToPolygon", std::move(kwargs));
+        })
+        .def("dem_clip_to_polygon", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "DemClipToPolygon", std::move(kwargs));
+        })
+        .def("demUpdate", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "DemUpdate", std::move(kwargs));
+        })
+        .def("dem_update", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "DemUpdate", std::move(kwargs));
+        })
+        .def("demMerge", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "DemMerge", std::move(kwargs));
+        })
+        .def("dem_merge", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "DemMerge", std::move(kwargs));
+        })
+        .def("exportRaster", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ExportRaster", std::move(kwargs));
+        })
+        .def("export_raster", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ExportRaster", std::move(kwargs));
+        })
+        .def("importRaster", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ImportRaster", std::move(kwargs));
+        })
+        .def("import_raster", [](py::object self, py::kwargs kwargs) {
+            run_chunk_task(self, "ImportRaster", std::move(kwargs));
         })
         // Reference import/export (WP-13.2). The public Python API spellings;
         // each is the same run_task call as the task names. In a build without
