@@ -157,6 +157,11 @@ GpuMosaicAccumulator::GpuMosaicAccumulator(int pad_w, int pad_h, int levels)
     int w = pad_w;
     int h = pad_h;
     for (int k = 0; k <= levels; ++k) {
+        // Every level size is a push constant to the shaders, so it must be a
+        // positive value the device can index: the padded grid is already in
+        // [1, kMaxSide] and each level only shrinks, but check it here so a
+        // future change to the decimation cannot silently dispatch a bad size.
+        require_size(w, h, "pyramid level");
         s.lw.push_back(w);
         s.lh.push_back(h);
         w = std::max(1, (w + 1) / 2);
