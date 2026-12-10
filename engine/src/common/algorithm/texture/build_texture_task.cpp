@@ -219,6 +219,9 @@ TextureMap bake_map(const Mesh& mesh, texturing::TextureType type,
                 map.pages.push_back(texturing::bake_displacement_page(mesh, field, page, options));
                 break;
             case texturing::TextureType::Diffuse:
+            case texturing::TextureType::Multispectral:
+                // Neither is a geometry-only map; bake_map is never called for
+                // them (the colour paths handle them before this point).
                 break;
         }
         progress.update("bake", static_cast<double>(page + 1) / static_cast<double>(page_total));
