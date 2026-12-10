@@ -15,6 +15,7 @@
 #include <QEventLoop>
 #include <QGraphicsScene>
 #include <QGraphicsSimpleTextItem>
+#include <QHideEvent>
 #include <QImage>
 #include <QMessageBox>
 #include <QMouseEvent>
@@ -22,6 +23,7 @@
 #include <QPointer>
 #include <QRunnable>
 #include <QScrollBar>
+#include <QShowEvent>
 #include <QThreadPool>
 #include <QTransform>
 #include <QWheelEvent>
@@ -140,14 +142,17 @@ OrthoView::~OrthoView() {
     pool_->pool.waitForDone();
 }
 
-void OrthoView::set_orthomosaic(const Orthomosaic& ortho) {
-    ortho_ = ortho;
+void OrthoView::set_orthomosaic(Orthomosaic ortho) {
+    // One copy of the pixels: the Orthomosaic owns them and raster_ aliases its raster, so the
+    // decode jobs and the view share the same buffer instead of holding two.
+    ortho_ = std::make_shared<const Orthomosaic>(std::move(ortho));
+    raster_ = std::shared_ptr<const GeoRaster<std::uint8_t>>(ortho_, &ortho_->raster);
+    stale_ = false;
     ++generation_;
     decoded_tiles_ = 0;
-    // The decodes read this shared copy, so a tile never copies the whole raster.
-    raster_ = std::make_shared<const GeoRaster<std::uint8_t>>(ortho_.raster);
     rebuild_levels();
-    if (ortho_.raster.empty()) {
+    if (ortho_->raster.empty()) {
+        raster_.reset();  // an empty ortho holds no raster
         message_item_->setText(tr("No orthomosaic in this chunk"));
         message_item_->setVisible(true);
         message_item_->setPos(0, 0);
@@ -163,9 +168,31 @@ void OrthoView::set_orthomosaic(const Orthomosaic& ortho) {
     Q_EMIT view_changed();
 }
 
+const Orthomosaic& OrthoView::orthomosaic() const {
+    static const Orthomosaic kEmpty;
+    return ortho_ != nullptr ? *ortho_ : kEmpty;
+}
+
 void OrthoView::set_elevation(const std::optional<Elevation>& dem) {
     dem_ = dem;
     rebuild_dem_image();
+    viewport()->update();
+}
+
+void OrthoView::release_raster() {
+    // Bump the generation first so any decode still in flight is dropped when it lands; the
+    // jobs hold their own shared_ptr to the raster, so clearing ours cannot free it under them.
+    ++generation_;
+    ortho_.reset();
+    raster_.reset();
+    dem_.reset();
+    dem_image_ = QImage();
+    levels_.clear();
+    shown_level_ = 0;
+    decoded_tiles_ = 0;
+    stale_ = true;
+    message_item_->setVisible(false);
+    scene_->setSceneRect(QRectF(0, 0, 1, 1));
     viewport()->update();
 }
 
@@ -173,20 +200,41 @@ void OrthoView::reload_from_document() {
     if (app_.jobs().busy()) {
         return;
     }
-    const Chunk* chunk = app_.read_document([](const Document& document) {
-        return document.active_chunk();
-    });
-    if (chunk == nullptr) {
-        set_orthomosaic(Orthomosaic{});
-        set_elevation(std::nullopt);
+    // A hidden view holds no raster: a job that ends with the Ortho tab in the background must
+    // not duplicate a multi-gigabyte orthomosaic. The next show reloads.
+    if (!isVisible()) {
+        release_raster();
         return;
     }
-    const Orthomosaic ortho = chunk->orthomosaic();
-    const std::optional<Elevation> dem =
-        chunk->elevations().empty() ? std::nullopt
-                                    : std::optional<Elevation>(chunk->elevation());
-    set_orthomosaic(ortho);
-    set_elevation(dem);
+    // Copy the assets inside the lock so no Chunk pointer escapes read_document().
+    LoadedAssets loaded = app_.read_document([](const Document& document) {
+        LoadedAssets assets;
+        const Chunk* chunk = document.active_chunk();
+        if (chunk == nullptr) {
+            return assets;
+        }
+        assets.ortho = chunk->orthomosaic();
+        if (!chunk->elevations().empty()) {
+            assets.dem = chunk->elevation();
+        }
+        return assets;
+    });
+    set_orthomosaic(std::move(loaded.ortho));
+    set_elevation(loaded.dem);
+}
+
+void OrthoView::showEvent(QShowEvent* event) {
+    QGraphicsView::showEvent(event);
+    // A job that owns the document leaves the view stale; its busy_changed reloads it.
+    if (stale_) {
+        reload_from_document();
+    }
+}
+
+void OrthoView::hideEvent(QHideEvent* event) {
+    QGraphicsView::hideEvent(event);
+    // A QTabWidget hides the tabs that are not current, so switching away frees the raster.
+    release_raster();
 }
 
 QPointF OrthoView::cell_at(const QPoint& view_pos) const {
@@ -194,7 +242,7 @@ QPointF OrthoView::cell_at(const QPoint& view_pos) const {
 }
 
 void OrthoView::fit_raster() {
-    if (ortho_.raster.empty()) {
+    if (orthomosaic().raster.empty()) {
         return;
     }
     const QRectF rect = raster_rect();
@@ -217,7 +265,7 @@ void OrthoView::fit_raster() {
 }
 
 void OrthoView::set_zoom(double zoom, const QPointF& anchor) {
-    if (ortho_.raster.empty()) {
+    if (orthomosaic().raster.empty()) {
         return;
     }
     const double target = std::clamp(zoom, kMinZoom, kMaxZoom);
@@ -277,8 +325,9 @@ QImage OrthoView::tile_pixmap(int level, int tx, int ty) const {
 }
 
 QRgb OrthoView::displayed_cell(int col, int row) const {
-    if (ortho_.raster.empty() || col < 0 || row < 0 || col >= ortho_.raster.grid.width ||
-        row >= ortho_.raster.grid.height) {
+    const GeoRaster<std::uint8_t>& raster = orthomosaic().raster;
+    if (raster.empty() || col < 0 || row < 0 || col >= raster.grid.width ||
+        row >= raster.grid.height) {
         return qRgba(0, 0, 0, 0);
     }
     const Level& lvl = levels_[static_cast<std::size_t>(shown_level_)];
@@ -320,7 +369,7 @@ bool OrthoView::is_idle() const {
 }
 
 void OrthoView::request_all_tiles() {
-    if (ortho_.raster.empty() || levels_.empty()) {
+    if (orthomosaic().raster.empty() || levels_.empty()) {
         return;
     }
     const int level = std::clamp(shown_level_, 0, static_cast<int>(levels_.size()) - 1);
@@ -348,13 +397,13 @@ void OrthoView::set_error_handler(ErrorHandler handler) {
 void OrthoView::rebuild_levels() {
     levels_.clear();
     shown_level_ = 0;
-    if (ortho_.raster.empty()) {
+    if (orthomosaic().raster.empty()) {
         return;
     }
     Level level0;
     level0.factor = 1;
-    level0.width = ortho_.raster.grid.width;
-    level0.height = ortho_.raster.grid.height;
+    level0.width = orthomosaic().raster.grid.width;
+    level0.height = orthomosaic().raster.grid.height;
     level0.tiles_x = (level0.width + kTileSize - 1) / kTileSize;
     level0.tiles_y = (level0.height + kTileSize - 1) / kTileSize;
     level0.tiles.resize(static_cast<std::size_t>(level0.tiles_x) *
@@ -362,7 +411,7 @@ void OrthoView::rebuild_levels() {
     for (int ty = 0; ty < level0.tiles_y; ++ty) {
         for (int tx = 0; tx < level0.tiles_x; ++tx) {
             Tile& tile = level0.tiles[tile_index(tx, ty, level0.tiles_x)];
-            tile.placeholder = tile_placeholder(ortho_.raster, 1, tx, ty);
+            tile.placeholder = tile_placeholder(orthomosaic().raster, 1, tx, ty);
         }
     }
     levels_.push_back(std::move(level0));
@@ -385,7 +434,7 @@ int OrthoView::level_for_zoom() const {
 }
 
 void OrthoView::ensure_level(int level) {
-    if (level <= 0 || ortho_.raster.empty()) {
+    if (level <= 0 || orthomosaic().raster.empty()) {
         return;
     }
     while (static_cast<int>(levels_.size()) <= level) {
@@ -401,7 +450,7 @@ void OrthoView::ensure_level(int level) {
         for (int ty = 0; ty < next.tiles_y; ++ty) {
             for (int tx = 0; tx < next.tiles_x; ++tx) {
                 Tile& tile = next.tiles[tile_index(tx, ty, next.tiles_x)];
-                tile.placeholder = tile_placeholder(ortho_.raster, next.factor, tx, ty);
+                tile.placeholder = tile_placeholder(orthomosaic().raster, next.factor, tx, ty);
             }
         }
         levels_.push_back(std::move(next));
@@ -409,7 +458,7 @@ void OrthoView::ensure_level(int level) {
 }
 
 void OrthoView::request_visible_tiles() {
-    if (ortho_.raster.empty() || levels_.empty()) {
+    if (orthomosaic().raster.empty() || levels_.empty()) {
         return;
     }
     const int level = std::clamp(shown_level_, 0, static_cast<int>(levels_.size()) - 1);
@@ -570,10 +619,10 @@ QRgb OrthoView::tile_placeholder(const GeoRaster<std::uint8_t>& raster, int fact
 }
 
 QRectF OrthoView::raster_rect() const {
-    if (ortho_.raster.empty()) {
+    if (orthomosaic().raster.empty()) {
         return QRectF(0, 0, 1, 1);
     }
-    return QRectF(0, 0, ortho_.raster.grid.width, ortho_.raster.grid.height);
+    return QRectF(0, 0, orthomosaic().raster.grid.width, orthomosaic().raster.grid.height);
 }
 
 // --- DEM ramp -------------------------------------------------------------------------------
@@ -649,7 +698,7 @@ QRgb OrthoView::dem_colour(int col, int row) const {
 
 void OrthoView::drawBackground(QPainter* painter, const QRectF& rect) {
     painter->fillRect(rect, backgroundBrush());
-    if (ortho_.raster.empty() || levels_.empty()) {
+    if (orthomosaic().raster.empty() || levels_.empty()) {
         return;
     }
     const int level = std::clamp(shown_level_, 0, static_cast<int>(levels_.size()) - 1);
@@ -690,7 +739,7 @@ void OrthoView::drawBackground(QPainter* painter, const QRectF& rect) {
 // --- input ----------------------------------------------------------------------------------
 
 void OrthoView::wheelEvent(QWheelEvent* event) {
-    if (ortho_.raster.empty()) {
+    if (orthomosaic().raster.empty()) {
         QGraphicsView::wheelEvent(event);
         return;
     }

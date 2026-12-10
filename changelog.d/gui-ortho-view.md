@@ -10,3 +10,6 @@ Added
   `DemFill` (constant / plane / interpolated), `DemErase` and `DemClipToPolygon` edits, each an
   undoable command that restores the previous raster. The tab is opened from View > Orthomosaic
   View; the default startup layout and every existing output are unchanged.
+- **Ortho tab: the view loads the raster only while its tab is shown and frees it when hidden.**
+  A job that ends with the Ortho tab in the background no longer duplicates a multi-gigabyte
+  orthomosaic; the next time the tab is shown it reloads from the active chunk.

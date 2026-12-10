@@ -22,6 +22,7 @@
 #include <QPointF>
 #include <QRgb>
 #include <QString>
+#include <QTabWidget>
 
 #include "apps/gui/app.hpp"
 #include "apps/gui/views2d/dem_edit_tools.hpp"
@@ -37,6 +38,7 @@
 using namespace alphashape;
 using namespace alphashape::gui;
 using alphashape::gui::testing::Gui;
+using alphashape::gui::testing::pump;
 
 // --- OrthoView ------------------------------------------------------------------------------
 
@@ -95,6 +97,30 @@ TEST_F(Gui, OrthoViewZoomSelectsACoarserLevel) {
     view().set_zoom(0.1);
     EXPECT_GT(view().current_level(), 0);
     ASSERT_TRUE(view().wait_until_idle());
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
+
+TEST_F(Gui, OrthoViewLazyWhenHidden) {
+    show_window();
+    build_ortho_chunk();
+    // Put the project view (the central tabs) on screen. The Ortho tab is not current, so the
+    // view is hidden and holds no raster.
+    window().open_ortho_view();
+    QTabWidget* tabs = window().central_tabs();
+    ASSERT_NE(tabs, nullptr);
+    // Tab 0 is the Model view; making it current hides the Ortho tab.
+    tabs->setCurrentWidget(tabs->widget(0));
+    pump(30);
+    ASSERT_FALSE(view().isVisible());
+    // A reload while hidden must not copy the orthomosaic: it releases and marks itself stale.
+    view().reload_from_document();
+    EXPECT_FALSE(view().has_loaded_raster());
+    // Making the tab current shows the view, which reloads the raster.
+    tabs->setCurrentWidget(&view());
+    pump(30);
+    ASSERT_TRUE(view().isVisible());
+    EXPECT_TRUE(view().has_loaded_raster());
+    EXPECT_TRUE(view().has_orthomosaic());
     EXPECT_TRUE(warnings().empty()) << warnings().text();
 }
 

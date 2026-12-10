@@ -48,9 +48,11 @@
 
 class QGraphicsScene;
 class QGraphicsSimpleTextItem;
+class QHideEvent;
 class QMouseEvent;
 class QPainter;
 class QResizeEvent;
+class QShowEvent;
 class QWheelEvent;
 
 namespace alphashape::gui {
@@ -76,17 +78,22 @@ public:
 
     /// Show `ortho` (a copy is kept; the caller may drop its own). An empty raster clears the
     /// view. Resets the zoom to fit the whole raster.
-    void set_orthomosaic(const Orthomosaic& ortho);
+    void set_orthomosaic(Orthomosaic ortho);
     /// Show `dem` as a grey ramp beneath the ortho, or clear it with nullopt.
     void set_elevation(const std::optional<Elevation>& dem);
     /// Reload from the active chunk's active orthomosaic and elevation. A no-op while a job
-    /// owns the document (the view reloads when the job finishes).
+    /// owns the document (the view reloads when the job finishes). While the view is hidden it
+    /// releases the raster instead and marks itself stale, so a job that ends with the Ortho tab
+    /// in the background does not duplicate a multi-gigabyte orthomosaic; the next show reloads.
     void reload_from_document();
 
-    bool has_orthomosaic() const { return !ortho_.raster.empty(); }
+    bool has_orthomosaic() const { return ortho_ != nullptr && !ortho_->raster.empty(); }
     bool has_elevation() const { return dem_.has_value() && !dem_->raster.empty(); }
+    /// True when the view holds a raster (the ortho or the DEM). False after a hidden reload
+    /// released it. Test hook.
+    bool has_loaded_raster() const { return raster_ != nullptr || dem_.has_value(); }
     /// The raster the view is showing (a copy).
-    const Orthomosaic& orthomosaic() const { return ortho_; }
+    const Orthomosaic& orthomosaic() const;
     const std::optional<Elevation>& elevation() const { return dem_; }
 
     /// Scene coordinates are output cells; these convert to and from the raster's grid.
@@ -141,6 +148,8 @@ Q_SIGNALS:
     void tile_ready();
 
 protected:
+    void showEvent(QShowEvent* event) override;
+    void hideEvent(QHideEvent* event) override;
     void drawBackground(QPainter* painter, const QRectF& rect) override;
     void wheelEvent(QWheelEvent* event) override;
     void mousePressEvent(QMouseEvent* event) override;
@@ -178,7 +187,19 @@ private:
         bool ok = false;
     };
 
+    /// The orthomosaic and DEM copies read out of the document under its lock, so no Chunk
+    /// pointer escapes read_document().
+    struct LoadedAssets {
+        Orthomosaic ortho;
+        std::optional<Elevation> dem;
+    };
+
     friend class OrthoDecodeJob;
+
+    /// Drop the raster, the DEM and every decoded tile, and mark the view stale so the next
+    /// show reloads. In-flight decodes keep their own shared_ptr to the raster, so releasing
+    /// here is safe; their results are dropped by the generation check in apply_result().
+    void release_raster();
 
     /// Build the level table for the current raster (level 0 only; coarser levels are built
     /// lazily by ensure_level()).
@@ -211,10 +232,14 @@ private:
     GuiApp& app_;
     QGraphicsScene* scene_ = nullptr;
     QGraphicsSimpleTextItem* message_item_ = nullptr;
-    Orthomosaic ortho_;
+    /// The orthomosaic metadata and pixels, shared with the decode jobs. raster_ aliases
+    /// ortho_->raster, so the pixels are held once, not twice.
+    std::shared_ptr<const Orthomosaic> ortho_;
     /// The raster the decodes read, shared with the worker jobs so a tile does not copy it.
     std::shared_ptr<const GeoRaster<std::uint8_t>> raster_;
     std::optional<Elevation> dem_;
+    /// True when the view holds no raster because it was hidden; the next show reloads.
+    bool stale_ = true;
     /// The DEM drawn as a grey ramp, at most kDemImageMax on its long side.
     QImage dem_image_;
     std::vector<Level> levels_;
