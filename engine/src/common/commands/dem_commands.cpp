@@ -45,6 +45,9 @@ DemEditRecorder::DemEditRecorder(Elevation& dem, int tile_size)
     if (tile_size_ < 1) {
         throw ValueError("DEM edit: the tile size must be positive");
     }
+    // An edit mutates cells in place, so a store-backed DEM is materialised
+    // first; the edit then works on `raster` exactly as it always has.
+    dem.ensure_in_memory();
     const RasterGrid& grid = dem.raster.grid;
     if (grid.width <= 0 || grid.height <= 0 ||
         dem.raster.data.size() !=

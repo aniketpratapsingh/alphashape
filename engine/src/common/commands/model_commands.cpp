@@ -3081,8 +3081,12 @@ struct PayloadCodec<Mesh> {
 template <>
 struct PayloadCodec<Elevation> {
     static std::size_t bytes(const Elevation& elevation) {
-        return elevation.raster.data.size() * sizeof(float) + elevation.support.size() +
-               elevation.edited.size();
+        // A store-backed DEM keeps its heights on disk, so count the grid's
+        // cells rather than the (empty) in-memory buffer.
+        const std::size_t cells =
+            static_cast<std::size_t>(elevation.raster.grid.width) *
+            static_cast<std::size_t>(elevation.raster.grid.height);
+        return cells * sizeof(float) + elevation.support.size() + elevation.edited.size();
     }
     static std::vector<std::uint8_t> encode(const Elevation& elevation) {
         std::vector<std::uint8_t> out;

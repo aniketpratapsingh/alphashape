@@ -51,10 +51,10 @@ HeightFieldResult build_height_field(const Chunk& chunk, const HeightFieldOption
     dem.spread_flags = &spread_flags;
     const Elevation grid = elevation::build_dem(chunk, dem);
 
-    const int width = grid.raster.grid.width;
-    const int height = grid.raster.grid.height;
+    const int width = grid.full_raster().grid.width;
+    const int height = grid.full_raster().grid.height;
     const std::size_t count = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
-    if (grid.raster.data.size() != count || spread_flags.size() != count) {
+    if (grid.full_raster().data.size() != count || spread_flags.size() != count) {
         throw Error("BuildModel: the height-field raster has an unexpected size");
     }
     const elevation::SurfaceFrame frame = elevation::SurfaceFrame::for_chunk(chunk, 0);
@@ -66,13 +66,13 @@ HeightFieldResult build_height_field(const Chunk& chunk, const HeightFieldOption
     // One vertex per occupied cell centre.
     std::vector<std::int32_t> vertex_of(count, -1);
     for (std::size_t i = 0; i < count; ++i) {
-        const float value = grid.raster.data[i];
+        const float value = grid.full_raster().data[i];
         if (!std::isfinite(value) || value == grid.nodata) {
             continue;
         }
         const int col = static_cast<int>(i % static_cast<std::size_t>(width));
         const int row = static_cast<int>(i / static_cast<std::size_t>(width));
-        const Eigen::Vector2d centre = grid.raster.grid.pixel_center(col, row);
+        const Eigen::Vector2d centre = grid.full_raster().grid.pixel_center(col, row);
         const Eigen::Vector3d plane(centre.x(), centre.y(), static_cast<double>(value));
         vertex_of[i] = static_cast<std::int32_t>(result.mesh.vertices.size());
         result.mesh.vertices.push_back(frame.to_local(plane));

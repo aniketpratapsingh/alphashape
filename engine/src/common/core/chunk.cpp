@@ -582,6 +582,26 @@ GeoRaster<float> Elevation::materialise() const {
     return out;
 }
 
+const GeoRaster<float>& Elevation::full_raster() const {
+    if (store == nullptr) {
+        return raster;
+    }
+    if (materialised_cache == nullptr) {
+        materialised_cache = std::make_shared<GeoRaster<float>>(materialise());
+    }
+    return *materialised_cache;
+}
+
+void Elevation::ensure_in_memory() {
+    if (store == nullptr) {
+        return;
+    }
+    raster = materialise();
+    store.reset();
+    store_scratch.reset();
+    materialised_cache.reset();
+}
+
 bool Elevation::operator==(const Elevation& other) const {
     if (!(raster.grid == other.raster.grid) || raster.channels != other.raster.channels ||
         !(crs == other.crs) || nodata != other.nodata || source != other.source ||

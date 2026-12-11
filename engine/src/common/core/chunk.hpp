@@ -292,6 +292,9 @@ struct Elevation {
     /// allocated by the first edit and persisted in the project only when set,
     /// so a project that never edits a DEM keeps its bytes.
     std::vector<std::uint8_t> edited;
+    /// Cache for full_raster() on a store-backed DEM. Mutable so the const
+    /// accessor can fill it; empty for an in-memory DEM.
+    mutable std::shared_ptr<GeoRaster<float>> materialised_cache;
 
     /// EPSG code of `crs` (0 for the local frame or a custom CRS).
     int epsg() const { return crs.epsg; }
@@ -313,6 +316,19 @@ struct Elevation {
     /// warning with the size, since that defeats the out-of-core path). Use
     /// read_window() where a window suffices.
     GeoRaster<float> materialise() const;
+
+    /// A reference to the full grid, materialising a store-backed DEM into an
+    /// internal cache on first call (and logging a warning with the size). This
+    /// is the accessor a consumer that truly needs the whole grid uses; it keeps
+    /// every existing reader working on a store-backed DEM. The reference is
+    /// valid for the lifetime of this Elevation.
+    const GeoRaster<float>& full_raster() const;
+
+    /// Convert a store-backed DEM to an in-memory one: materialise the grid into
+    /// `raster` and drop the store. A no-op for an in-memory DEM. An edit path
+    /// calls this before mutating cells, so the edit works on `raster` exactly
+    /// as it always has.
+    void ensure_in_memory();
 
     bool empty() const { return raster.empty() && store == nullptr; }
 

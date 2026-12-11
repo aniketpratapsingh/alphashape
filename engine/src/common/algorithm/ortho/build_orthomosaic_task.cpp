@@ -2915,7 +2915,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     }
 
     // -- the surface raster and the output grid ------------------------------
-    GeoRaster<float> surface = dem.raster;
+    GeoRaster<float> surface = dem.full_raster();
     float surface_nodata = dem.nodata;
     // The DTO naming the surface's CRS, so a model-surface DSM is rasterised
     // into the same plane the frame uses.
@@ -2949,7 +2949,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // that pair against the budget before either exists, so an impossible
         // request fails with an explanation instead of a bare bad_alloc.
         const std::uint64_t budget = platform::memory_budget_bytes();
-        const double needed = 2.0 * static_cast<double>(dem.raster.data.size()) *
+        const double needed = 2.0 * static_cast<double>(dem.full_raster().data.size()) *
                               static_cast<double>(sizeof(float));
         if (budget != 0 && needed > static_cast<double>(budget)) {
             throw ValueError(

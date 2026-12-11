@@ -374,7 +374,7 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
         request.nodata_in = src.nodata;
         resolve_boundary(src.crs);
         if (transform.type == RasterTransformType::None) {
-            dem = elevation::transform_raster(src.raster, src.crs, request);
+            dem = elevation::transform_raster(src.full_raster(), src.crs, request);
         } else {
             // An elevation asset is a single float plane, so only an index
             // transform (which stays float) can feed it; a colour transform
@@ -384,7 +384,7 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
                     "TransformRaster: an elevation asset accepts only the index transform");
             }
             const GeoRaster<float> index =
-                transform_to_index(to_band_image(src.raster), transform);
+                transform_to_index(to_band_image(src.full_raster()), transform);
             dem = elevation::transform_raster(index, src.crs, request);
         }
         result_crs = elevation::transform_output_crs(src.crs, request);
@@ -403,10 +403,10 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
         const Orthomosaic& src = *source_ortho->data;
         resolve_boundary(src.crs);
         if (transform.type == RasterTransformType::None) {
-            ortho = elevation::transform_raster(src.raster, src.crs, request);
+            ortho = elevation::transform_raster(src.full_raster(), src.crs, request);
         } else {
             const GeoRaster<std::uint8_t> rgba =
-                transform_to_rgba(to_band_image(src.raster), transform);
+                transform_to_rgba(to_band_image(src.full_raster()), transform);
             ortho = elevation::transform_raster(rgba, src.crs, request);
         }
         result_crs = elevation::transform_output_crs(src.crs, request);
