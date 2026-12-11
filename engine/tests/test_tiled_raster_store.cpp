@@ -390,22 +390,38 @@ TEST_F(TiledRasterTest, WriteThroughput) {
     opt.tile_size = 512;
     opt.grid = make_grid(4096, 4096);  // 16 M cells
     opt.root = path("throughput");
-    opt.compression = 1;
+    opt.compression = 6;  // the default level
     auto store = TiledRasterStore<float>::create(opt);
 
+    // A terrain-like surface (smooth relief plus centimetre-scale noise) so the
+    // deflate cost is representative of a real elevation model, not a repeat pattern.
     std::vector<float> tile(512 * 512);
-    for (std::size_t i = 0; i < tile.size(); ++i) {
-        tile[i] = static_cast<float>(i % 97);
-    }
+    std::uint32_t lcg = 12345U;
+    const auto fill = [&](int tx, int ty) {
+        for (int y = 0; y < 512; ++y) {
+            for (int x = 0; x < 512; ++x) {
+                const double gx = static_cast<double>(tx * 512 + x);
+                const double gy = static_cast<double>(ty * 512 + y);
+                lcg = lcg * 1664525U + 1013904223U;
+                const double noise = static_cast<double>(lcg >> 8) / 16777216.0 - 0.5;
+                const double z = 100.0 + 12.0 * std::sin(gx * 0.004) * std::cos(gy * 0.003) +
+                                 0.05 * noise;
+                tile[static_cast<std::size_t>(y) * 512U + static_cast<std::size_t>(x)] =
+                    static_cast<float>(z);
+            }
+        }
+    };
 
-    const auto start = std::chrono::steady_clock::now();
+    double seconds = 0.0;
     for (int ty = 0; ty < store.tile_rows(); ++ty) {
         for (int tx = 0; tx < store.tile_cols(); ++tx) {
+            fill(tx, ty);
+            const auto start = std::chrono::steady_clock::now();
             store.write_tile(tx, ty, tile.data());
+            seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
+                           .count();
         }
     }
-    const auto end = std::chrono::steady_clock::now();
-    const double seconds = std::chrono::duration<double>(end - start).count();
     std::cout << "WriteThroughput: " << seconds << " s for 16 M float cells\n";
     RecordProperty("seconds", seconds);
 
