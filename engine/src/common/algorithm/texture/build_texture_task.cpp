@@ -18,6 +18,7 @@
 
 #include "common/algorithm/texture/build_texture_task.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -32,8 +33,10 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "base/platform/memory.hpp"
 #include "common/algorithm/texture/bake.hpp"
 #include "common/algorithm/texture/face_views.hpp"
+#include "common/algorithm/texture/multispectral.hpp"
 #include "common/algorithm/texture/page_layout.hpp"
 #include "common/algorithm/texture/texture_types.hpp"
 #include "common/algorithm/texture/transfer.hpp"
@@ -41,9 +44,9 @@
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/camera_image.hpp"
-#include "image/io/image_io.hpp"
 #include "model/camera/calibration.hpp"
 #include "model/mesh/mesh.hpp"
+#include "model/raster/band_image.hpp"
 
 namespace alphashape {
 namespace {
@@ -81,6 +84,8 @@ struct ResolvedOptions {
     bool photoconsistency = false;
     texturing::ZnccOptions zncc;
     texturing::TextureType texture_type = texturing::TextureType::Diffuse;
+    std::vector<std::string> texture_bands;
+    std::vector<std::string> band_palettes;
     bool use_occlusion_texture = false;
     int occlusion_rays = 32;
     double occlusion_radius = 0.0;
@@ -135,7 +140,29 @@ ResolvedOptions resolve_options(const Params& params) {
         throw ValueError("BuildTexture: min_zncc must be between 0 and 1");
     }
     resolved.texture_type = texturing::parse_texture_type(params.get_string("texture_type"));
+    resolved.texture_bands = params.get_string_list("texture_bands");
+    resolved.band_palettes = params.get_string_list("band_palettes");
+    if (resolved.texture_type == texturing::TextureType::Multispectral) {
+        if (resolved.texture_bands.empty()) {
+            throw ValueError("BuildTexture: texture_type \"multispectral\" needs texture_bands "
+                             "(the band names, in order)");
+        }
+        if (resolved.texture_bands.size() > static_cast<std::size_t>(
+                texturing::kMaxTextureBands)) {
+            throw ValueError("BuildTexture: at most " +
+                             std::to_string(texturing::kMaxTextureBands) +
+                             " texture_bands are supported");
+        }
+    } else if (!resolved.texture_bands.empty() || !resolved.band_palettes.empty()) {
+        throw ValueError("BuildTexture: texture_bands and band_palettes need "
+                         "texture_type \"multispectral\"");
+    }
     resolved.use_occlusion_texture = params.get_bool("use_occlusion_texture");
+    if (resolved.use_occlusion_texture &&
+        resolved.texture_type == texturing::TextureType::Multispectral) {
+        throw ValueError("BuildTexture: use_occlusion_texture is not supported with "
+                         "texture_type \"multispectral\"");
+    }
     const std::int64_t rays = params.get_int("occlusion_rays");
     if (rays < 1 || rays > 4096) {
         throw ValueError("BuildTexture: occlusion_rays must be between 1 and 4096");
@@ -190,6 +217,9 @@ TextureMap bake_map(const Mesh& mesh, texturing::TextureType type,
                 map.pages.push_back(texturing::bake_displacement_page(mesh, field, page, options));
                 break;
             case texturing::TextureType::Diffuse:
+            case texturing::TextureType::Multispectral:
+                // Neither is a geometry-only map; bake_map is never called for
+                // them (the colour paths handle them before this point).
                 break;
         }
         progress.update("bake", static_cast<double>(page + 1) / static_cast<double>(page_total));
@@ -243,7 +273,14 @@ struct ViewSet {
     std::vector<texturing::TexView> views;   ///< one per enabled camera
 };
 
-ViewSet collect_views(const Document& document, const Chunk& chunk) {
+/// The enabled cameras that have a linked frame, in camera order. Shared by the
+/// ordinary and the multispectral view collection so both see exactly the same
+/// cameras.
+struct CameraFrame {
+    const Camera* camera = nullptr;
+};
+
+std::vector<CameraFrame> enabled_camera_frames(const Chunk& chunk) {
     std::unordered_map<std::int32_t, const Frame*> frame_of;
     for (const auto& frame : chunk.frames()) {
         if (frame->camera_id() >= 0) {
@@ -251,7 +288,7 @@ ViewSet collect_views(const Document& document, const Chunk& chunk) {
         }
     }
 
-    ViewSet set;
+    std::vector<CameraFrame> out;
     for (const Camera& camera : chunk.cameras()) {
         if (!camera.enabled) {
             continue;  // unaligned: identity pose, nothing to sample
@@ -266,6 +303,15 @@ ViewSet collect_views(const Document& document, const Chunk& chunk) {
             throw ValueError("BuildTexture: camera " + std::to_string(camera.id) +
                              " has no linked frame to sample from");
         }
+        out.push_back(CameraFrame{&camera});
+    }
+    return out;
+}
+
+ViewSet collect_views(const Document& document, const Chunk& chunk) {
+    ViewSet set;
+    for (const CameraFrame& entry : enabled_camera_frames(chunk)) {
+        const Camera& camera = *entry.camera;
         set.images.push_back(load_camera_image(document, chunk, camera));
 
         texturing::TexView view;
@@ -282,6 +328,165 @@ ViewSet collect_views(const Document& document, const Chunk& chunk) {
         set.views[i].image = &set.images[i];
     }
     return set;
+}
+
+/// One band's views: the same cameras as collect_views, each photograph decoded
+/// as the single stored sample `band`. The images are owned here, so the caller
+/// can release the whole group after baking it.
+std::vector<texturing::BandView> collect_band_views(const Document& document, const Chunk& chunk,
+                                                    int band) {
+    std::vector<texturing::BandView> views;
+    for (const CameraFrame& entry : enabled_camera_frames(chunk)) {
+        const Camera& camera = *entry.camera;
+        texturing::BandView view;
+        view.camera_id = camera.id;
+        view.image = load_camera_channel(document, chunk, camera, band);
+        view.calibration = sensor_pipeline_calibration(effective_sensor(chunk, camera));
+        view.R = pose_R(camera.pose);
+        view.t = pose_t(camera.pose);
+        views.push_back(std::move(view));
+    }
+    return views;
+}
+
+/// The multispectral bake: one page group per band, reusing the base band's UV
+/// layout and view selection. Bands are streamed one group at a time so only one
+/// band's photographs are resident; the finished pages are the only thing that
+/// accumulates. Commits the whole page list at the end, so a failure leaves the
+/// previous texture in place.
+void apply_multispectral(Document& document, Chunk& chunk, const Mesh& mesh,
+                         const ResolvedOptions& resolved, const Progress& progress) {
+    const int band_count = static_cast<int>(resolved.texture_bands.size());
+    if (band_count < 1 || band_count > texturing::kMaxTextureBands) {
+        throw ValueError("BuildTexture: multispectral needs 1 to " +
+                         std::to_string(texturing::kMaxTextureBands) + " bands");
+    }
+    const int page_count = texturing::mesh_page_count(mesh);
+    if (page_count > 1 && mesh.uv_page.size() != mesh.faces.size()) {
+        throw ValueError("BuildTexture: the page table does not match the faces; "
+                         "run BuildUV again");
+    }
+
+    // -- the base band's views and view selection ----------------------------
+    // The base band is the first entry of texture_bands. Its views and labels
+    // are what every band reuses, so the bands line up texel for texel. The
+    // base band's photograph is decoded as stored sample 0 of the multiband
+    // source (the whole-image decode rejects a band stack), and the same views
+    // are then baked as band 0.
+    progress.update("select_views", 0.0);
+    const std::vector<CameraFrame> cameras = enabled_camera_frames(chunk);
+    if (cameras.empty()) {
+        throw ValueError("BuildTexture: no enabled cameras to sample from");
+    }
+    std::vector<texturing::BandView> base_band = collect_band_views(document, chunk, 0);
+    std::vector<texturing::TexView> base_views;
+    base_views.reserve(base_band.size());
+    for (const texturing::BandView& band_view : base_band) {
+        texturing::TexView view;
+        view.camera_id = band_view.camera_id;
+        view.image = &band_view.image;
+        view.calibration = band_view.calibration;
+        view.R = band_view.R;
+        view.t = band_view.t;
+        base_views.push_back(std::move(view));
+    }
+    texturing::FaceViewOptions view_options;
+    texturing::FaceViews face_views =
+        resolved.photoconsistency
+            ? texturing::select_face_views(
+                  mesh, base_views, view_options,
+                  texturing::make_zncc_refiner(mesh, base_views, resolved.zncc))
+            : texturing::select_face_views(mesh, base_views, view_options);
+    if (resolved.use_assigned_images) {
+        std::vector<std::pair<std::int32_t, std::string>> camera_labels;
+        for (const Camera& camera : chunk.cameras()) {
+            camera_labels.emplace_back(camera.id, camera.label);
+        }
+        const std::vector<texturing::FaceAssignment> assignments =
+            texturing::parse_assigned_images(chunk.meta(), mesh.faces.size(), camera_labels);
+        if (!assignments.empty()) {
+            texturing::apply_assigned_images(face_views, assignments, base_views);
+        }
+    }
+    progress.update("select_views", 1.0);
+
+    // -- memory plan ---------------------------------------------------------
+    // One band group is resident at a time: every enabled camera's band plane.
+    // Refuse a plan that cannot fit the machine's budget before decoding.
+    std::uint64_t pixels = 0;
+    for (const CameraFrame& entry : cameras) {
+        const Sensor& sensor = effective_sensor(chunk, *entry.camera);
+        const std::pair<int, int> size = sensor_pipeline_size(sensor);
+        pixels = std::max(pixels, static_cast<std::uint64_t>(std::max(size.first, 0)) *
+                                      static_cast<std::uint64_t>(std::max(size.second, 0)));
+    }
+    const std::uint64_t group_bytes =
+        texturing::band_group_bytes(cameras.size(), pixels);
+    const std::uint64_t budget = platform::memory_budget_bytes();
+    if (budget > 0 && group_bytes > budget) {
+        throw ValueError("BuildTexture: one multispectral band group needs " +
+                         platform::format_gb(static_cast<double>(group_bytes)) +
+                         " but the memory budget is " +
+                         platform::format_gb(static_cast<double>(budget)) +
+                         "; reduce the band count or the photograph size");
+    }
+
+    const std::vector<texturing::BandPalette> palettes =
+        texturing::resolve_band_palettes(resolved.band_palettes, band_count);
+
+    texturing::BakeOptions bake_options;
+    bake_options.blending = resolved.blending;
+    bake_options.fill_holes = resolved.fill_holes;
+    bake_options.color_correction = resolved.color_correction;
+    bake_options.calibrate_colors = resolved.calibrate_colors;
+    bake_options.brightness_tolerance = static_cast<float>(resolved.brightness_tolerance);
+    bake_options.dilation_px = resolved.dilation_px;
+    bake_options.anti_aliasing = resolved.anti_aliasing;
+    bake_options.sharpening = static_cast<float>(resolved.sharpening);
+    bake_options.remove_ghosts = resolved.remove_ghosts;
+    bake_options.ghost_threshold = static_cast<float>(resolved.ghost_threshold);
+    bake_options.out_of_focus_filter = resolved.out_of_focus_filter;
+
+    // -- bake, one band group at a time --------------------------------------
+    // `base_views` borrows the base band's images; the move below transfers the
+    // vector's buffer, so those addresses stay valid for band 0. The expected
+    // view count is captured first so the loop never reads a dangling pointer.
+    const std::size_t expected_views = base_views.size();
+    base_views.clear();
+    progress.update("bake", 0.0);
+    std::vector<Image> pages;
+    pages.reserve(static_cast<std::size_t>(band_count) * static_cast<std::size_t>(page_count));
+    for (int band = 0; band < band_count; ++band) {
+        if (progress.is_cancelled()) {
+            throw Error("BuildTexture: cancelled");
+        }
+        // Band 0's views are already decoded for view selection; reuse them.
+        std::vector<texturing::BandView> band_views =
+            band == 0 ? std::move(base_band) : collect_band_views(document, chunk, band);
+        if (band_views.size() != expected_views) {
+            throw ValueError("BuildTexture: band " + std::to_string(band) + " has " +
+                             std::to_string(band_views.size()) + " views, expected " +
+                             std::to_string(expected_views));
+        }
+        std::vector<Image> band_pages = texturing::bake_band_group(
+            mesh, band_views, face_views, page_count, static_cast<int>(resolved.texture_size),
+            bake_options, palettes[static_cast<std::size_t>(band)]);
+        for (Image& page : band_pages) {
+            pages.push_back(std::move(page));
+        }
+        // Release this band's photographs before the next band decodes its own.
+        band_views.clear();
+        progress.update("bake", static_cast<double>(band + 1) / static_cast<double>(band_count));
+    }
+    progress.update("bake", 1.0);
+
+    // -- commit --------------------------------------------------------------
+    chunk.model_textures() = std::move(pages);
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "BuildTexture: multispectral " << band_count << " bands x "
+                            << page_count << " page(s) -> " << band_count * page_count
+                            << " pages";
+    }
 }
 
 }  // namespace
@@ -331,8 +536,17 @@ void BuildTextureTask::declare_params(Params& params) const {
     params.declare({"zncc_window", ParamType::Int, std::int64_t{5},
                     "Side of the per-face sample grid used by photoconsistency, 2 to 16 (ours)."});
     params.declare({"texture_type", ParamType::String, std::string("diffuse"),
-                    "What to bake: \"diffuse\" (colour from the photographs), or \"normal\", "
-                    "\"occlusion\" or \"displacement\" (from the geometry; no cameras needed)."});
+                    "What to bake: \"diffuse\" (colour from the photographs), \"normal\", "
+                    "\"occlusion\" or \"displacement\" (from the geometry; no cameras needed), "
+                    "or \"multispectral\" (one page group per spectral band; needs "
+                    "texture_bands)."});
+    params.declare({"texture_bands", ParamType::StringList, std::vector<std::string>{},
+                    "With texture_type \"multispectral\": the band names, in order. One page "
+                    "group is baked per entry, up to 8. Empty for every other texture_type."});
+    params.declare({"band_palettes", ParamType::StringList, std::vector<std::string>{},
+                    "With texture_type \"multispectral\": an optional palette name per band "
+                    "(terrain, grey, viridis, spectral, elevation), positionally matched to "
+                    "texture_bands. A missing or empty entry leaves that band grey."});
     params.declare({"use_occlusion_texture", ParamType::Bool, false,
                     "With texture_type diffuse, also bake the occlusion map next to the colour "
                     "pages (ours)."});
@@ -401,6 +615,10 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
     if (mesh.uv_faces.empty()) {
         throw ValueError("BuildTexture: the model has no texture coordinates; "
                          "run BuildUV first");
+    }
+    if (resolved.texture_type == texturing::TextureType::Multispectral) {
+        apply_multispectral(document, *chunk, mesh, resolved, progress);
+        return;
     }
     if (resolved.texture_type != texturing::TextureType::Diffuse) {
         // Geometry-only maps: no views, no colour pass. The colour pages stay as

@@ -34,10 +34,10 @@
 
 namespace alphashape::texturing {
 
-enum class TextureType { Diffuse, Normal, Occlusion, Displacement };
+enum class TextureType { Diffuse, Normal, Occlusion, Displacement, Multispectral };
 
-/// Parse "diffuse", "normal", "occlusion" or "displacement"; throws ValueError
-/// on anything else.
+/// Parse "diffuse", "normal", "occlusion", "displacement" or "multispectral";
+/// throws ValueError on anything else.
 TextureType parse_texture_type(const std::string& text);
 /// The lower-case name of `type`, the inverse of parse_texture_type.
 std::string to_string(TextureType type);

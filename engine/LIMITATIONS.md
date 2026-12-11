@@ -147,6 +147,15 @@ sections below give the engineering detail behind each item.
   visibility pass decides what is actually sampled.
 - **Ghosting filter is accepted and ignored.** `ghosting_filter` is in the
   schema for script compatibility, logs a warning, and changes nothing.
+- **Multispectral texture pages are opt-in and band-major.** `BuildTexture`
+  with `texture_type="multispectral"` bakes one page group per band named in
+  `texture_bands` (up to 8), reusing the base band's UV layout and view
+  selection. Page ids are `band * page_count + page`, and `ExportTexture` names
+  the files `<stem>_b<band>_<page>.<ext>`. Each band's photograph is decoded as
+  one stored sample of a chunky TIFF, so a non-TIFF source is refused. The
+  bands are streamed one group at a time under the memory budget; the finished
+  pages are the only thing that accumulates. An ordinary diffuse bake is
+  unchanged and byte-identical.
 - **The DEM and orthomosaic are single products per build.** Building again
   adds a new labelled asset, but there is no comparison, differencing or
   contour export.

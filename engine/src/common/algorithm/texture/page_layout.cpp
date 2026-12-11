@@ -169,4 +169,47 @@ std::string udim_name(const std::string& stem, int page, const std::string& exte
     return stem + "." + std::to_string(udim_tile(page)) + "." + extension;
 }
 
+int multispectral_page_total(int band_count, int page_count) {
+    if (band_count < 1 || band_count > kMaxTextureBands) {
+        throw ValueError("multispectral_page_total: band_count must be between 1 and " +
+                         std::to_string(kMaxTextureBands));
+    }
+    if (page_count < 1 || page_count > kMaxTexturePages) {
+        throw ValueError("multispectral_page_total: page_count must be between 1 and " +
+                         std::to_string(kMaxTexturePages));
+    }
+    return band_count * page_count;
+}
+
+int multispectral_page_id(int band, int page, int page_count) {
+    if (page_count < 1 || page_count > kMaxTexturePages) {
+        throw ValueError("multispectral_page_id: page_count must be between 1 and " +
+                         std::to_string(kMaxTexturePages));
+    }
+    if (band < 0 || band >= kMaxTextureBands) {
+        throw ValueError("multispectral_page_id: band must be between 0 and " +
+                         std::to_string(kMaxTextureBands - 1));
+    }
+    if (page < 0 || page >= page_count) {
+        throw ValueError("multispectral_page_id: page must be between 0 and " +
+                         std::to_string(page_count - 1));
+    }
+    return band * page_count + page;
+}
+
+BandPage multispectral_page_split(int page_id, int page_count) {
+    if (page_count < 1 || page_count > kMaxTexturePages) {
+        throw ValueError("multispectral_page_split: page_count must be between 1 and " +
+                         std::to_string(kMaxTexturePages));
+    }
+    if (page_id < 0 || page_id >= multispectral_page_total(kMaxTextureBands, page_count)) {
+        throw ValueError("multispectral_page_split: page id " + std::to_string(page_id) +
+                         " is out of range");
+    }
+    BandPage out;
+    out.band = page_id / page_count;
+    out.page = page_id % page_count;
+    return out;
+}
+
 }  // namespace alphashape::texturing

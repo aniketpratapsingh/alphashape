@@ -36,6 +36,7 @@
 #include <system_error>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <Eigen/Core>
@@ -4858,6 +4859,20 @@ void alphashape_python_bind_module(py::module_& m) {
         })
         .def_property_readonly("texture_page_count", [](const Chunk& c) {
             return c.model_textures().size();
+        })
+        // The band count a multispectral BuildTexture recorded, or 0 for an
+        // ordinary texture. The pages are band-major: page id
+        // band * page_count + page, so a consumer can slice a band's group out
+        // of `texture_pages` with this count.
+        .def_property_readonly("texture_band_count", [](const Chunk& c) {
+            const std::string* bands = c.meta().find("BuildTexture/texture_bands");
+            if (bands == nullptr || bands->empty()) {
+                return 0;
+            }
+            const alphashape::ParamValue parsed =
+                alphashape::parse_param_value(alphashape::ParamType::StringList, *bands);
+            const auto* list = std::get_if<std::vector<std::string>>(&parsed);
+            return list == nullptr ? 0 : static_cast<int>(list->size());
         })
         // The per-model normal / occlusion / displacement maps: a list of
         // {kind, page_count, range (lo, hi), pages: [page dicts]}.

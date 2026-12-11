@@ -23,6 +23,15 @@ std::vector<std::pair<int, std::string>> texture_export_paths(const std::string&
                                                               OutputFormat format, int page,
                                                               int page_count, bool save_udim);
 
+/// The (page, file path) pairs for a multispectral layout: `band_count` page
+/// groups of `page_count` pages each, band-major. A single selected page is
+/// written to `path` exactly; several pages go to "<stem>_b<band>_<page>.<ext>"
+/// so a band's pages sort together, or to "<stem>.<tile>.<ext>" with save_udim.
+/// `page` -1 selects every page. Pure naming logic, no file access.
+std::vector<std::pair<int, std::string>> multispectral_export_paths(
+    const std::string& path, OutputFormat format, int page, int band_count, int page_count,
+    bool save_udim);
+
 }  // namespace texturing
 
 class ExportTextureTask : public AbstractTask {
