@@ -107,11 +107,165 @@ All notable changes to alphashape are recorded here. The format follows
   existing task's output changes (the shared reprojector gains an opt-in cubic
   kernel and opt-in 8-bit blending that default to the old behaviour).
 
+- **ExportRaster / ImportRaster tasks.** One `ExportRaster` task writes the active
+  elevation or orthomosaic in any supported format (GeoTIFF, COG, GeoPackage,
+  MBTiles, KMZ, XYZ/TMS tiles, ASC, BIL, contours, PNG/JPEG/BMP), with a target
+  CRS, cell size, region window, boundary clip, split-in-blocks, world file, KML
+  overlay, palette and tile zoom levels; the format is inferred from the path
+  extension when `format` is empty. `ImportRaster` reads a GeoTIFF or COG back
+  into a new chunk asset. New tasks only: ExportDem and ExportOrthomosaic keep
+  their schemas and outputs unchanged.
+
+- **Basemap under the 2-D views (opt-in).** View > Basemap draws a map beneath the georeferenced
+  orthomosaic, reprojected from Web Mercator into the chunk's CRS. The layer is off by default
+  and makes no network request until it is turned on; the setting is remembered. Providers come
+  from a built-in list (OpenStreetMap the only bundled entry, with its attribution and a polite
+  User-Agent), at most two requests run at once, responses are cached on disk under the
+  application cache directory with a size cap and the HTTP cache headers are honoured. A provider
+  that does not answer shows an "unavailable" chip; the GUI thread is never blocked on the
+  network.
+- **Matching graph: force-directed layout.** The matching-graph dialog now draws the cameras as a
+  deterministic force-directed layout (fixed seed, 200 iterations, edge weight = match count) with
+  click-through selection, alongside the existing edge table and component list.
+
+- **Ortho tab: tiled orthomosaic view, seamline editor and DEM edit tools.** A new central
+  "Ortho" tab shows the active chunk's orthomosaic as a tiled, level-of-detail 2-D view: tiles
+  are decoded on a worker pool and a placeholder is drawn until one arrives, so panning and
+  zooming never block, and the DEM (when present) shows as a grey ramp beneath the ortho's
+  transparent cells. The seamline editor draws the `seamlines` shape layer over the view and
+  moves a vertex as one undoable command (undo restores the exact vertex); "Update orthomosaic"
+  runs the existing `UpdateOrthomosaic` task. The DEM tools draw a polygon and run the existing
+  `DemFill` (constant / plane / interpolated), `DemErase` and `DemClipToPolygon` edits, each an
+  undoable command that restores the previous raster. The tab is opened from View > Orthomosaic
+  View; the default startup layout and every existing output are unchanged.
+- **Ortho tab: the view loads the raster only while its tab is shown and frees it when hidden.**
+  A job that ends with the Ortho tab in the background no longer duplicates a multi-gigabyte
+  orthomosaic; the next time the tab is shown it reloads from the active chunk.
+
+- **Raster calculator, transform raster dialog and DEM measurement tools.** Tools > Raster
+  Calculator... opens an expression editor over the active orthomosaic's bands (B1..B8) with
+  vegetation-index presets (NDVI, GNDVI, NDRE, EVI, SAVI) that fill the expression and the band
+  selectors, a live preview on a window of at most 1024 px computed off the GUI thread from a
+  downsampled copy of the bands, a palette choice, a min/max readout, and inline parse errors
+  with the character position; Apply runs the `TransformRaster` task with the chosen transform
+  (index, pseudocolour or false colour). Tools > Transform Raster... exposes the same task's
+  parameters as a form with a source-asset selector. The Ortho tab gains Profile and Volume
+  measurement tools: Profile samples the active DEM along a drawn polyline at the DEM's cell
+  size and shows distance vs height with length and height range; Volume integrates the DEM
+  against a constant or best-fit base plane and shows cut/fill/area. Both save the gesture as a
+  shape with its attributes as one undoable command. The `TransformRaster` task gains opt-in
+  band-transform parameters (`transform`, `expression`, `index_name`, `band_map`, `palette`,
+  `reverse_palette`, `min_value`, `max_value`, `nir_band`, `red_band`, `green_band`); the
+  default `none` leaves every existing output byte-identical. The default startup layout and
+  every existing output are unchanged.
+
+- **Tiled raster and photo views with a bounded tile cache.** The Ortho and Photo tabs now
+  read through a shared level-of-detail tile cache (256 px tiles, least-recently-used, 512 MB
+  byte budget) instead of holding a full-resolution copy of the orthomosaic, DEM or photo. The
+  tiles are cut from the document inside the read lock on a worker thread, so no raster copy
+  and no chunk pointer ever leaves the lock; the view keeps only the cache and an overview of
+  at most 2048 px for the zoomed-out state. A frame larger than the GPU's maximum texture size
+  therefore tiles correctly, which is the default path rather than a fallback.
+- **Ortho tab: DEM hillshade, pointer readouts and zoom shortcuts.** The DEM can be drawn as a
+  grey ramp or a hillshade; the status strip shows the world coordinate under the pointer and
+  the pixel value there (the DEM height, or the ortho's RGB); sampling is nearest at 1:1 and
+  above and linear below; F fits, 1 is 1:1, and plus/minus zoom in and out.
+- **Photo tab: display rotation, mask overlay toggle, marker crosshairs and pick point.** The
+  photo can be turned by 0/90/180/270 degrees, the mask overlay toggles, the marker flags carry
+  their labels, and `pickPoint` returns the full-resolution pixel under the pointer and the 3-D
+  point it reprojects to (the marker's estimated position on a flag, else the ray through the
+  pixel intersected with the DEM height or the marker plane). The same zoom shortcuts apply.
+
+- **Multispectral texture pages.** `BuildTexture` gains
+  `texture_type="multispectral"`, which bakes one page group per spectral band
+  instead of a single colour page. The bands are named in `texture_bands` (up to
+  8) and reuse the base band's UV layout and per-face view selection, so every
+  band's page covers the same faces and the pages stack texel for texel. Page
+  ids are `band * page_count + page`. `band_palettes` optionally colours each
+  band's grey page through a named ramp. `ExportTexture` writes a multispectral
+  model as `<stem>_b<band>_<page>.<ext>`. The bands are streamed one group at a
+  time under the memory budget, so only one band's photographs are resident.
+  An ordinary diffuse bake is unchanged and byte-identical.
+
+- **Multiband orthomosaic and 16-bit raster export.** `BuildOrthomosaic` gains
+  `multiband` (default off). When the source cameras are multiband TIFFs it
+  rectifies every band with the same geometry, seam labels and blend weights as
+  the 8-bit display mosaic and stores the result as 16-bit bands on the
+  orthomosaic (`Orthomosaic.band_count` in Python). `ExportRaster` gains `bands`
+  (`display` keeps the current output, `all` writes a multi-band 16-bit
+  GeoTIFF) and `split_bands` (one `<stem>_b1.tif` per band). The `index`,
+  `pseudocolour` and `falsecolour` transforms read the 16-bit bands when
+  present. Ordinary RGB/grey projects are unchanged: no bands are stored and
+  the default export is byte-identical.
+
+- **Pansharpening and prescription maps.** `PansharpenOrthomosaic` fuses a
+  multiband multispectral GeoTIFF with a panchromatic band (a second GeoTIFF,
+  or the chunk's orthomosaic reduced to grey) by Brovey, Gram-Schmidt or PCA,
+  with optional phase-correlation co-alignment and a configurable blur for the
+  simulated low-resolution pan. The fused stack is written as a multiband
+  float32 GeoTIFF. A QNR quality metric (D_lambda, D_s) measures the fusion.
+  `GeneratePrescriptionMap` evaluates a vegetation index (a built-in preset or
+  a calculator expression) over a multiband GeoTIFF, splits it into management
+  zones by quantile or explicit breaks, writes a palette-coloured zone raster,
+  and adds the zone outlines to the chunk's "prescription" shape layer with
+  `zone` and `mean_index` attributes. Exposed in Python as
+  `pansharpen_orthomosaic` / `pansharpenOrthomosaic` and
+  `generate_prescription_map` / `generatePrescriptionMap`. Both are new tasks;
+  no existing output changes.
+
+- **Python raster tools.** `Orthomosaic.coverage_area` (and `coverageArea`)
+  reports the area of the cells a camera observed; `Orthomosaic.camera(x, y)`
+  returns the camera whose seam patch covers a ground point; and
+  `Orthomosaic.render_preview(max_side=512)` (and `renderPreview`) returns a
+  box-averaged RGBA preview as `(width, height, bytes)` with the long side
+  capped at 512, without a NumPy dependency. `Elevation` gains the read-only
+  `edited` / `edited_cells` edit-mask views and `palette` / `palettes`.
+- **Python task shortcuts.** Every DEM, ortho and raster task now has a
+  `Chunk` shortcut with a snake_case name and a camelCase twin: `demFill` /
+  `dem_fill`, `demErase` / `dem_erase`, `demClipToPolygon` /
+  `dem_clip_to_polygon`, `demUpdate` / `dem_update`, `demMerge` / `dem_merge`,
+  `exportRaster` / `export_raster`, `importRaster` / `import_raster`, plus the
+  snake_case twins of `buildDem`, `exportDem`, `transformRaster`,
+  `buildOrthomosaic` and `exportOrthomosaic`. `Chunk.addShape` /
+  `add_shape` and `setShapeVertices` / `set_shape_vertices` add and nudge
+  vector features (seam constraints) as undoable edits.
+
+- **Python raster transforms and the primary channel.** A `RasterTransform`
+  value type mirrors the engine's transform (type, expression, index name, band
+  map, range, palette, false-colour bands) with repr, equality and a text
+  round-trip. `Chunk.raster_transform` (and `rasterTransform`) stores the
+  chunk's default transform in chunk meta through the undoable Set Chunk
+  Metadata command; `ExportRaster` and `TransformRaster` use it when their own
+  `transform` parameter is left empty, and an index/pseudocolour transform
+  turns an elevation export into an 8-bit image. `Camera.primary_channel` (and
+  `primaryChannel`) reports the stored sample a camera decodes from (0 when
+  unset). With no transform set, every output is byte-identical.
+
+- **Raster calculator, vegetation indices and multiband TIFF ingest.** A small
+  expression language (`B1`..`B8`, `+ - * / ^`, `min max abs sqrt log exp clamp
+  ndvi`) evaluated per cell over float planes, with parse errors that name the
+  character position. Built-in indices NDVI, GNDVI, NDRE, EVI and SAVI (the EVI
+  and SAVI constants are inputs). A multiband TIFF reader for 1-8 chunky bands
+  at 8/16/32-bit, and opt-in raster transforms (`index`, `pseudocolour`,
+  `falsecolour`) over it. A linear grey-panel DN -> reflectance map with an
+  optional sun-sensor ratio. New `AddPhotos` parameter `primary_channel`
+  (default 0) selects which band of a multiband TIFF feeds the 8-bit pipeline.
+  Exposed in Python as `raster_calculator`, `raster_index`, `raster_indices`,
+  `raster_index_expression`, `raster_index_bands` and `panel_calibration`. All
+  defaults are unchanged: existing ortho/DEM outputs and the 8-bit photo path
+  are byte-identical.
+
 ### Fixed
 
 - **Texturing: natural blending memory.** Natural blending no longer keeps a
   full page and weight pyramid per camera in memory, so peak memory no longer
   grows with the number of cameras. The output is byte-for-byte unchanged.
+
+- **GeoTIFF header reader: 1-8 bands.** `read_geotiff_info` now reports the
+  grid, band count and CRS of a 2-band (or any 1-8 band) raster instead of
+  rejecting it, so a pansharpened or prescription output records the source
+  frame. The pixel readers keep their existing 1/3/4 (8-bit) and 1-8 (16-bit)
+  rules, so their behaviour is unchanged.
 
 ## [0.6.0]
 
