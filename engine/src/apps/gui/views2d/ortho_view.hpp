@@ -167,6 +167,12 @@ public:
     /// The basemap layer drawn under the ortho. Off by default; the view only fetches tiles when
     /// the layer is enabled and the chunk is georeferenced.
     BasemapLayer* basemap() const { return basemap_; }
+    /// Builds the basemap tile source when the layer is first enabled.
+    using BasemapSourceFactory = std::function<std::unique_ptr<BasemapTileSource>()>;
+    /// Test hook: when set, the view builds its basemap source from this factory instead of the
+    /// network source, so a test never opens a socket or touches the real cache directory. Pass
+    /// an empty function to restore the production behaviour.
+    static void set_basemap_source_factory(BasemapSourceFactory factory);
     /// Turn the basemap on or off. Enabling it builds the projection from the chunk CRS and the
     /// ortho grid; a local frame leaves it unavailable.
     void set_basemap_enabled(bool enabled);
@@ -224,6 +230,10 @@ private:
     QRectF raster_rect() const;
     /// Rebuild the basemap projection from the current grid and the active chunk's CRS.
     void rebuild_basemap_projection();
+    /// The tile zoom the current view zoom asks for, clamped to the provider's range.
+    int basemap_zoom_for_view() const;
+    /// Rebuild the projection when the view zoom has crossed into a different tile zoom level.
+    void update_basemap_zoom();
     /// Draw the DEM, the overview or the tiles (the raster layers above the basemap).
     void paint_raster(QPainter* painter, const QRectF& rect);
     /// Draw the basemap attribution and the "unavailable" chip last, in device coordinates.

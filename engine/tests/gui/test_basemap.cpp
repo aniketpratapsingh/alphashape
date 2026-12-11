@@ -255,7 +255,11 @@ TEST_F(GuiTest, BasemapOffByDefaultAndPersists) {
     EXPECT_FALSE(basemap_action->isChecked());
     EXPECT_FALSE(app().preferences().basemap_enabled);
 
-    // Toggling it on stores the setting; a rebuilt window reads it back.
+    // Toggling it on stores the setting; a rebuilt window reads it back. A fake source factory
+    // keeps the toggle from constructing the real network source or touching the real cache dir.
+    OrthoView::set_basemap_source_factory([]() {
+        return std::make_unique<MemoryBasemapSource>(synthetic_tile);
+    });
     basemap_action->setChecked(true);
     EXPECT_TRUE(app().preferences().basemap_enabled);
     rebuild();
@@ -263,6 +267,7 @@ TEST_F(GuiTest, BasemapOffByDefaultAndPersists) {
     ASSERT_NE(again, nullptr);
     EXPECT_TRUE(again->isChecked());
     EXPECT_TRUE(app().preferences().basemap_enabled);
+    OrthoView::set_basemap_source_factory(OrthoView::BasemapSourceFactory());
 }
 
 #if defined(ALPHASHAPE_USE_PROJ)
