@@ -412,6 +412,21 @@ TEST(Multispectral, ValuesMatchSourceBand) {
 }
 
 // ---------------------------------------------------------------------------
+// Rejected combinations
+// ---------------------------------------------------------------------------
+
+TEST(Multispectral, OcclusionTextureRejected) {
+    // The multispectral path returns before the occlusion bake, so asking for
+    // both would silently drop the occlusion map. It must be a clear error.
+    BandScene scene;
+    scene.run("BuildUV", uv_extra());
+    std::vector<std::pair<std::string, ParamValue>> extra =
+        texture_extra("multispectral", true);
+    extra.emplace_back("use_occlusion_texture", ParamValue{true});
+    EXPECT_THROW(scene.run("BuildTexture", extra), ValueError);
+}
+
+// ---------------------------------------------------------------------------
 // Export: one TIFF per band
 // ---------------------------------------------------------------------------
 

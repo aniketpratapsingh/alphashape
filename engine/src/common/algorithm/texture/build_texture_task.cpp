@@ -158,6 +158,11 @@ ResolvedOptions resolve_options(const Params& params) {
                          "texture_type \"multispectral\"");
     }
     resolved.use_occlusion_texture = params.get_bool("use_occlusion_texture");
+    if (resolved.use_occlusion_texture &&
+        resolved.texture_type == texturing::TextureType::Multispectral) {
+        throw ValueError("BuildTexture: use_occlusion_texture is not supported with "
+                         "texture_type \"multispectral\"");
+    }
     const std::int64_t rays = params.get_int("occlusion_rays");
     if (rays < 1 || rays > 4096) {
         throw ValueError("BuildTexture: occlusion_rays must be between 1 and 4096");
