@@ -91,7 +91,9 @@ std::vector<Image> bake_multispectral_pages(const Mesh& mesh,
 /// The estimated resident bytes of one band's decoded views, so a caller can
 /// check the plan against the memory budget before decoding. `view_count` is the
 /// number of enabled cameras and `pixels` the full-resolution pixel count of one
-/// photograph.
+/// photograph. The estimate includes the transient raw multiband decode buffer
+/// of the largest view (up to 4 samples of 2 bytes per pixel), which is resident
+/// while a band plane is extracted, on top of the per-view band planes.
 std::uint64_t band_group_bytes(std::size_t view_count, std::uint64_t pixels);
 
 }  // namespace alphashape::texturing

@@ -186,7 +186,13 @@ std::vector<Image> bake_multispectral_pages(const Mesh& mesh,
 std::uint64_t band_group_bytes(std::size_t view_count, std::uint64_t pixels) {
     // One 8-bit grey plane per view, plus a small per-view bookkeeping term.
     constexpr std::uint64_t kPerViewOverhead = 4096;
-    return static_cast<std::uint64_t>(view_count) * (pixels + kPerViewOverhead);
+    // Decoding a band reads the whole multiband file into a raw buffer before
+    // the channel is extracted (tiff_codec read_raw_pixels), so the largest
+    // view's raw decode is transiently resident on top of the band planes. A
+    // source is at most 4 samples of 2 bytes per pixel.
+    constexpr std::uint64_t kMaxRawBytesPerPixel = 4 * 2;
+    return static_cast<std::uint64_t>(view_count) * (pixels + kPerViewOverhead) +
+           pixels * kMaxRawBytesPerPixel;
 }
 
 }  // namespace alphashape::texturing
