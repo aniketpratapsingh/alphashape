@@ -176,11 +176,13 @@ TEST(DemTiled, OnMatchesOff) {
 
     elevation::DemOptions off_options = base_options();
     off_options.out_of_core = "off";
+    off_options.tgv_options.max_iterations = 40;  // the comparison is the pipeline, not convergence
     const Elevation off_dem = elevation::build_dem(scene.chunk(), off_options);
 
     elevation::DemOptions on_options = base_options();
     on_options.out_of_core = "on";
     on_options.out_of_core_tile = kTile;
+    on_options.tgv_options.max_iterations = 40;
     const Elevation on_dem = elevation::build_dem(scene.chunk(), on_options);
     ASSERT_TRUE(on_dem.store_backed());
 
