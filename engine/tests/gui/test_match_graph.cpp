@@ -90,9 +90,9 @@ TEST(MatchGraph, EdgeWeightsMatchPairCounts) {
         EXPECT_EQ(link.a, layout.position_of(link.camera_a));
         EXPECT_EQ(link.b, layout.position_of(link.camera_b));
     }
-    EXPECT_EQ(weights[{0, 1}], 5U);
-    EXPECT_EQ(weights[{1, 2}], 3U);
-    EXPECT_EQ(weights[{2, 3}], 9U);
+    EXPECT_EQ((weights[{0, 1}]), 5U);
+    EXPECT_EQ((weights[{1, 2}]), 3U);
+    EXPECT_EQ((weights[{2, 3}]), 9U);
 }
 
 TEST(MatchGraph, DialogDrawsLayoutAndSelectsOnClick) {

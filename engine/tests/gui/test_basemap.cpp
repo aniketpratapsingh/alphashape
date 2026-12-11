@@ -81,7 +81,7 @@ TEST(Basemap, StretchedImageProvider) {
 
     // The grid's own Web Mercator extent, in metres.
     constexpr double kHalfExtent = 20037508.342789244;
-    const auto world_of_metres = [kHalfExtent](double mx, double my) {
+    const auto world_of_metres = [](double mx, double my) {
         return QPointF((mx + kHalfExtent) / (2.0 * kHalfExtent), 0.5 - my / (2.0 * kHalfExtent));
     };
     // Sample points across the grid; each must land within one cell of the direct formula.
