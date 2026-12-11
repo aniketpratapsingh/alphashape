@@ -425,8 +425,34 @@ void BasemapLayer::set_timeout_ms(int ms) { timeout_ms_ = std::max(1, ms); }
 
 void BasemapLayer::clear() {
     tiles_.clear();
+    lru_.clear();
+    lru_index_.clear();
     pending_.clear();
     set_unavailable(false);
+}
+
+void BasemapLayer::set_cache_capacity(std::size_t tiles) {
+    cache_capacity_ = std::max<std::size_t>(1, tiles);
+    evict();
+}
+
+void BasemapLayer::touch(const Key& key) {
+    const auto index = lru_index_.find(key);
+    if (index == lru_index_.end()) {
+        return;
+    }
+    lru_.erase(index->second);
+    lru_.push_front(key);
+    index->second = lru_.begin();
+}
+
+void BasemapLayer::evict() {
+    while (tiles_.size() > cache_capacity_ && !lru_.empty()) {
+        const Key key = lru_.back();
+        lru_.pop_back();
+        lru_index_.erase(key);
+        tiles_.erase(key);
+    }
 }
 
 std::size_t BasemapLayer::KeyHash::operator()(const Key& key) const {
@@ -445,13 +471,18 @@ QImage BasemapLayer::tile(int z, int x, int y) {
     const Key key{z, x, y};
     auto found = tiles_.find(key);
     if (found != tiles_.end()) {
+        touch(key);
         return found->second;
     }
     request(z, x, y);
     // A synchronous source (the memory source) has already stored the tile by now; the network
     // source has not, and the view repaints when tile_ready() arrives.
     found = tiles_.find(key);
-    return found != tiles_.end() ? found->second : QImage();
+    if (found != tiles_.end()) {
+        touch(key);
+        return found->second;
+    }
+    return QImage();
 }
 
 void BasemapLayer::request(int z, int x, int y) {
@@ -478,6 +509,9 @@ void BasemapLayer::on_fetched(const Key& key, bool ok, const QImage& tile, const
     }
     if (ok && !tile.isNull()) {
         tiles_[key] = tile;
+        lru_.push_front(key);
+        lru_index_[key] = lru_.begin();
+        evict();
         set_unavailable(false);
         Q_EMIT tile_ready();
     } else {

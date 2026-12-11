@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <list>
 #include <memory>
 #include <optional>
 #include <unordered_map>
@@ -219,6 +220,12 @@ public:
 
     /// The tile image if it is cached, else a null image; a miss queues a fetch.
     QImage tile(int z, int x, int y);
+    /// The most tiles the in-memory cache holds (512 by default). Inserting past the cap evicts
+    /// the least-recently-used tile. A test lowers it to exercise eviction.
+    void set_cache_capacity(std::size_t tiles);
+    std::size_t cache_capacity() const { return cache_capacity_; }
+    /// The number of tiles currently held in memory.
+    std::size_t cached_tiles() const { return tiles_.size(); }
     /// True when no fetch is queued or running.
     bool is_idle() const;
     /// Block until every queued fetch has been applied (or `timeout_ms` passes). Test hook.
@@ -257,13 +264,20 @@ private:
     void request(int z, int x, int y);
     void on_fetched(const Key& key, bool ok, const QImage& tile, const QString& error);
     void set_unavailable(bool unavailable);
+    /// Move `key` to the front of the LRU list (most recently used).
+    void touch(const Key& key);
+    /// Evict the least-recently-used tiles until the cache is within its capacity.
+    void evict();
 
     BasemapProvider provider_;
     std::unique_ptr<BasemapTileSource> source_;
     bool enabled_ = false;
     int timeout_ms_ = 5000;
     bool unavailable_ = false;
+    std::size_t cache_capacity_ = 512;
     std::unordered_map<Key, QImage, KeyHash> tiles_;
+    std::list<Key> lru_;  ///< front = most recently used
+    std::unordered_map<Key, std::list<Key>::iterator, KeyHash> lru_index_;
     std::unordered_map<Key, bool, KeyHash> pending_;
 };
 

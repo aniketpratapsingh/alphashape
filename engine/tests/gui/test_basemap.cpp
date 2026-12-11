@@ -142,6 +142,35 @@ TEST(Basemap, OfflineShowsUnavailable) {
     EXPECT_GT(raw->requests(), 0);
 }
 
+TEST(Basemap, CacheIsBoundedByLru) {
+    // The in-memory tile cache is capped by count: inserting past the cap evicts the
+    // least-recently-used tile, so a long pan cannot grow it without bound.
+    auto source = std::make_unique<MemoryBasemapSource>(synthetic_tile);
+    MemoryBasemapSource* raw = source.get();
+    BasemapLayer layer;
+    layer.set_source(std::move(source));
+    layer.set_cache_capacity(4);
+    layer.set_enabled(true);
+
+    // Insert eight distinct tiles; the cache must stay at the cap.
+    for (int i = 0; i < 8; ++i) {
+        EXPECT_FALSE(layer.tile(18, i, 0).isNull());
+    }
+    EXPECT_EQ(layer.cached_tiles(), 4U);
+
+    // Touch tile 4 (the oldest survivor) so it becomes most-recently-used, then insert one more.
+    // The eviction must drop tile 5, not tile 4. A cached hit makes no request; a miss does.
+    EXPECT_FALSE(layer.tile(18, 4, 0).isNull());
+    EXPECT_FALSE(layer.tile(18, 8, 0).isNull());
+    EXPECT_EQ(layer.cached_tiles(), 4U);
+
+    const int before = raw->requests();
+    EXPECT_FALSE(layer.tile(18, 4, 0).isNull());  // still cached: no request
+    EXPECT_EQ(raw->requests(), before);
+    EXPECT_FALSE(layer.tile(18, 5, 0).isNull());  // evicted: refetched
+    EXPECT_EQ(raw->requests(), before + 1);
+}
+
 TEST(Basemap, DisabledMakesNoRequest) {
     // The default state: a disabled layer holds no tiles and never asks the source for one.
     auto source = std::make_unique<MemoryBasemapSource>(synthetic_tile);
