@@ -478,32 +478,83 @@ TEST(Multispectral, ExportPerBand) {
 // Default path stays byte-identical
 // ---------------------------------------------------------------------------
 
+/// The diffuse bake exactly as BuildTexture ran it before the multispectral
+/// path existed: decode every enabled camera, select the per-face views, then
+/// bake each page with the default BakeOptions. This is the reference the
+/// default task output is compared against.
+std::vector<Image> reference_diffuse_bake(const Document& document, const Chunk& chunk,
+                                          const Mesh& mesh, int texture_size) {
+    std::vector<Image> images;
+    std::vector<texturing::TexView> views;
+    for (const Camera& camera : chunk.cameras()) {
+        if (!camera.enabled) continue;
+        images.push_back(load_camera_image(document, chunk, camera));
+        texturing::TexView view;
+        view.camera_id = camera.id;
+        view.image = nullptr;
+        view.calibration = sensor_pipeline_calibration(effective_sensor(chunk, camera));
+        view.R = camera.pose.block<3, 3>(0, 0);
+        view.t = camera.pose.block<3, 1>(0, 3);
+        views.push_back(std::move(view));
+    }
+    for (std::size_t i = 0; i < views.size(); ++i) {
+        views[i].image = &images[i];
+    }
+    const texturing::FaceViews face_views =
+        texturing::select_face_views(mesh, views, texturing::FaceViewOptions{});
+    const texturing::BakeOptions options;  // defaults, as the task resolves them
+    const int page_total = texturing::mesh_page_count(mesh);
+    std::vector<Image> pages;
+    if (page_total <= 1) {
+        pages.push_back(texturing::bake_texture(mesh, views, face_views, texture_size, options));
+        return pages;
+    }
+    for (int page = 0; page < page_total; ++page) {
+        Mesh sub;
+        sub.vertices = mesh.vertices;
+        sub.uvs = mesh.uvs;
+        texturing::FaceViews sub_views;
+        for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
+            if (mesh.uv_page[f] != page) continue;
+            sub.faces.push_back(mesh.faces[f]);
+            sub.uv_faces.push_back(mesh.uv_faces[f]);
+            sub_views.best.push_back(face_views.best[f]);
+            sub_views.visible.push_back(face_views.visible[f]);
+        }
+        pages.push_back(texturing::bake_texture(sub, views, sub_views, texture_size, options));
+    }
+    return pages;
+}
+
 TEST(Multispectral, SingleBandUnchanged) {
-    // Bake the same scene twice through the ordinary diffuse path and compare
-    // the page bytes. The multispectral code must not touch the default bake.
-    BandScene a(/*multiband_source=*/false);
-    a.run("BuildUV", uv_extra());
-    a.run("BuildTexture", texture_extra("diffuse", false));
-    const std::vector<Image> first = a.chunk->model_textures();
+    // Prove the default path is untouched: run BuildTexture with DEFAULT params
+    // only (no color_correction / fill_holes overrides), then compare the
+    // produced pages byte-for-byte against the pre-existing diffuse bake entry
+    // point (bake_texture) called directly on the same scene.
+    BandScene scene(/*multiband_source=*/false);
+    scene.run("BuildUV", uv_extra());
+    const Mesh mesh = scene.chunk->model();
+    const int texture_size = 256;  // the only override; every other param default
+    scene.run("BuildTexture", {{"texture_size", ParamValue{std::int64_t{texture_size}}}});
+    const std::vector<Image> first = scene.chunk->model_textures();
     ASSERT_GE(first.size(), 1U);
 
-    // Re-bake the same document: the default path is deterministic, so the
-    // pages come back byte-identical.
-    a.run("BuildUV", uv_extra());
-    a.run("BuildTexture", texture_extra("diffuse", false));
-    const std::vector<Image> second = a.chunk->model_textures();
+    // Compare against the pre-existing diffuse bake entry point (bake_texture)
+    // called directly on the same scene -- the code path BuildTexture ran before
+    // the multispectral path existed.
+    const std::vector<Image> second =
+        reference_diffuse_bake(scene.document, *scene.chunk, mesh, texture_size);
     ASSERT_EQ(second.size(), first.size());
     for (std::size_t i = 0; i < first.size(); ++i) {
         ASSERT_EQ(first[i].size_bytes(), second[i].size_bytes());
-        EXPECT_EQ(std::memcmp(first[i].data(), second[i].data(), first[i].size_bytes()), 0);
+        EXPECT_EQ(std::memcmp(first[i].data(), second[i].data(), first[i].size_bytes()), 0)
+            << "page " << i << " differs from the direct diffuse bake";
     }
 
-    // The new parameters carry empty defaults, so an ordinary run records them
-    // as empty lists; the baked pages are what must stay identical, and they do
-    // (compared above). The project round-trips unchanged.
-    const std::string project = (a.dir / "proj.psx").string();
-    a.document.set_path(project);
-    ProjectIO::save(a.document, project);
+    // The project round-trips the pages unchanged.
+    const std::string project = (scene.dir / "proj.psx").string();
+    scene.document.set_path(project);
+    ProjectIO::save(scene.document, project);
     auto reloaded = ProjectIO::load(project);
     ASSERT_NE(reloaded->active_chunk(), nullptr);
     const std::vector<Image>& loaded = reloaded->active_chunk()->model_textures();
