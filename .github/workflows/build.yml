@@ -708,6 +708,13 @@ jobs:
           $runtimePython = Join-Path $runtime 'python.exe'
           if (-not (Test-Path -LiteralPath $runtimePython)) { throw "no python.exe under $runtime" }
           & $runtimePython -c "import sys; print('packaging with Python ' + sys.version.split()[0])"
+          # Release builds check out older tags whose fetch script needs unzip, which some
+          # Windows images lack.
+          bash -c 'command -v unzip >/dev/null'
+          if ($LASTEXITCODE -ne 0) {
+            choco install unzip --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'installing unzip failed' }
+          }
           bash packaging/fetch-onnxruntime.sh windows "$env:RUNNER_TEMP/ort-pkg"
           if ($LASTEXITCODE -ne 0) { throw 'fetching ONNX Runtime failed' }
           $ort = (Join-Path $env:RUNNER_TEMP 'ort-pkg/onnxruntime.dll') -replace '\\', '/'
