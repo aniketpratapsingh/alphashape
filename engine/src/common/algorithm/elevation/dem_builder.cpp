@@ -1754,6 +1754,118 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         const double median_confidence =
             median_measured_confidence(confidence_flat, observed, repaired_only_cells);
         const int overlap = std::max(0, std::min(tile / 2, options.tgv_overlap));
+        // Two-level scheme: solve a coarse version of the WHOLE grid first (a
+        // confidence-weighted block average at most about one tile in size), so
+        // each window's refine starts from the global low-frequency shape a
+        // single tile cannot see. Without this a per-window solve drifts from
+        // the whole-grid solve on the low frequencies (the test measured ~2% of
+        // cells outside 1e-2 of the range). This mirrors the tiled solver's own
+        // coarse solve, but reads the store instead of a whole-grid buffer.
+        int coarse_scale = std::max((grid.width + tile - 1) / tile,
+                                    (grid.height + tile - 1) / tile);
+        while (coarse_scale > 1 &&
+               (grid.width / coarse_scale < 2 || grid.height / coarse_scale < 2)) {
+            --coarse_scale;
+        }
+        std::vector<float> coarse_u;
+        int coarse_w = 0;
+        int coarse_h = 0;
+        if (coarse_scale >= 2) {
+            coarse_w = (grid.width + coarse_scale - 1) / coarse_scale;
+            coarse_h = (grid.height + coarse_scale - 1) / coarse_scale;
+            std::vector<float> cf(static_cast<std::size_t>(coarse_w) *
+                                      static_cast<std::size_t>(coarse_h),
+                                  0.0F);
+            std::vector<float> cc(cf.size(), 0.0F);
+            // Accumulate the coarse data term from the store, tile by tile.
+            for (int ty = 0; ty < tile_rows; ++ty) {
+                for (int tx = 0; tx < tile_cols; ++tx) {
+                    const int tw = store.tile_width(tx);
+                    const int th = store.tile_height(ty);
+                    const int x0 = tx * tile;
+                    const int y0 = ty * tile;
+                    std::vector<float> tile_data(static_cast<std::size_t>(tw) *
+                                                 static_cast<std::size_t>(th));
+                    store.read_tile(tx, ty, tile_data.data());
+                    for (int y = 0; y < th; ++y) {
+                        for (int x = 0; x < tw; ++x) {
+                            const std::size_t ti =
+                                static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                                static_cast<std::size_t>(x);
+                            if (!std::isfinite(tile_data[ti])) {
+                                continue;
+                            }
+                            const int gx = x0 + x;
+                            const int gy = y0 + y;
+                            const std::size_t gi =
+                                static_cast<std::size_t>(gy) *
+                                    static_cast<std::size_t>(grid.width) +
+                                static_cast<std::size_t>(gx);
+                            float w = 0.0F;
+                            if (observed[gi] != 0U && repaired_only_cells[gi] == 0U) {
+                                w = confidence_flat[gi];
+                                if (median_confidence > 0.0) {
+                                    w = static_cast<float>(static_cast<double>(w) /
+                                                           median_confidence);
+                                    w = std::min(std::max(w, 0.0F), 4.0F);
+                                }
+                            } else if (repaired_only_cells[gi] != 0U) {
+                                w = kRepairedCellWeightCap;
+                            } else {
+                                w = 1.0F;
+                            }
+                            const int cx = gx / coarse_scale;
+                            const int cy = gy / coarse_scale;
+                            const std::size_t ci =
+                                static_cast<std::size_t>(cy) *
+                                    static_cast<std::size_t>(coarse_w) +
+                                static_cast<std::size_t>(cx);
+                            cf[ci] += w * static_cast<float>(static_cast<double>(tile_data[ti]) /
+                                                             cell_size);
+                            cc[ci] += w;
+                        }
+                    }
+                }
+            }
+            // Normalise the coarse data term to a weighted mean per coarse cell.
+            for (std::size_t i = 0; i < cf.size(); ++i) {
+                if (cc[i] > 0.0F) {
+                    cf[i] /= cc[i];
+                }
+            }
+            TgvOptions coarse_options = options.tgv_options;
+            tgv2_denoise(coarse_w, coarse_h, cf, cc, coarse_u, coarse_options);
+        }
+        // Bilinear sample of the coarse solution at a fine cell, in fine-cell
+        // height units (the coarse solve is in coarse-cell units, so multiply by
+        // the scale). Returns NaN when there is no coarse field.
+        const auto coarse_sample = [&](int gx, int gy) -> float {
+            if (coarse_u.empty()) {
+                return std::numeric_limits<float>::quiet_NaN();
+            }
+            const double s = static_cast<double>(coarse_scale);
+            const double cu = (static_cast<double>(gx) + 0.5) / s - 0.5;
+            const double cv = (static_cast<double>(gy) + 0.5) / s - 0.5;
+            const int c0 = static_cast<int>(std::floor(cu));
+            const int r0 = static_cast<int>(std::floor(cv));
+            const double fx = cu - static_cast<double>(c0);
+            const double fy = cv - static_cast<double>(r0);
+            double acc = 0.0;
+            double wsum = 0.0;
+            for (int dy = 0; dy < 2; ++dy) {
+                for (int dx = 0; dx < 2; ++dx) {
+                    const int cc2 = std::clamp(c0 + dx, 0, coarse_w - 1);
+                    const int rr2 = std::clamp(r0 + dy, 0, coarse_h - 1);
+                    const double w = (dx == 0 ? 1.0 - fx : fx) * (dy == 0 ? 1.0 - fy : fy);
+                    acc += w * static_cast<double>(
+                                   coarse_u[static_cast<std::size_t>(rr2) *
+                                                static_cast<std::size_t>(coarse_w) +
+                                            static_cast<std::size_t>(cc2)]);
+                    wsum += w;
+                }
+            }
+            return wsum > 0.0 ? static_cast<float>(acc / wsum * s) : 0.0F;
+        };
         for (int ty = 0; ty < tile_rows; ++ty) {
             for (int tx = 0; tx < tile_cols; ++tx) {
                 const int tw = store.tile_width(tx);
@@ -1804,6 +1916,26 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                         }
                         weights[hi] = w;
                         any_weight = any_weight || w > 0.0F;
+                    }
+                }
+                // Seed the unobserved cells from the coarse whole-grid solution:
+                // the low-frequency shape a single tile cannot see. Observed
+                // cells keep their own data as the warm start (the convex problem
+                // then reaches the same minimum as the whole-grid solve).
+                if (!coarse_u.empty()) {
+                    for (int y = 0; y < hh; ++y) {
+                        for (int x = 0; x < hw; ++x) {
+                            const std::size_t hi =
+                                static_cast<std::size_t>(y) * static_cast<std::size_t>(hw) +
+                                static_cast<std::size_t>(x);
+                            if (weights[hi] > 0.0F) {
+                                continue;  // observed / interpolated: keep its data
+                            }
+                            const float seed = coarse_sample(hx0 + x, hy0 + y);
+                            if (std::isfinite(seed)) {
+                                u[hi] = static_cast<float>(static_cast<double>(seed) / cell_size);
+                            }
+                        }
                     }
                 }
                 if (any_weight) {
