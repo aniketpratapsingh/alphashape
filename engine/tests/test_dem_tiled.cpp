@@ -59,6 +59,55 @@ void add_lattice(Chunk& chunk, double extent, double spacing) {
     }
 }
 
+/// A cloud with the features the store path must reproduce: a few holes smaller
+/// than a tile, one hole larger than a tile, an irregular non-convex outline
+/// (so extrapolated cells exist beyond the measured hull), and a per-point
+/// confidence that varies across the block. `extent` is the square side in
+/// plane units, `spacing` the lattice step, `tile` the store tile edge (so the
+/// large hole can be sized relative to it).
+void add_feature_cloud(Chunk& chunk, double extent, double spacing, int tile) {
+    PointCloud& cloud = chunk.point_cloud();
+    const double large_hole = 1.6 * static_cast<double>(tile) * spacing;  // > one tile
+    const double small_hole = 0.4 * static_cast<double>(tile) * spacing;  // < one tile
+    const double cx = 0.5 * extent;
+    const double cy = 0.5 * extent;
+    for (double x = 0.0; x <= extent + 1e-9; x += spacing) {
+        for (double y = 0.0; y <= extent + 1e-9; y += spacing) {
+            // Irregular non-convex outline: cut a wedge out of one corner and a
+            // notch out of one edge, so the measured hull is not the full square
+            // and the fill carries surface past it.
+            if (x < 0.25 * extent && y < 0.25 * extent) {
+                continue;  // corner wedge
+            }
+            if (x > 0.6 * extent && x < 0.8 * extent && y > 0.9 * extent) {
+                continue;  // edge notch
+            }
+            // A few small holes (each smaller than a tile).
+            const double dxs = x - 0.3 * extent;
+            const double dys = y - 0.7 * extent;
+            if (dxs * dxs + dys * dys < small_hole * small_hole) {
+                continue;
+            }
+            const double dxs2 = x - 0.7 * extent;
+            const double dys2 = y - 0.3 * extent;
+            if (dxs2 * dxs2 + dys2 * dys2 < small_hole * small_hole) {
+                continue;
+            }
+            // One hole larger than a tile.
+            const double dxl = x - cx;
+            const double dyl = y - cy;
+            if (dxl * dxl + dyl * dyl < large_hole * large_hole) {
+                continue;
+            }
+            cloud.points.emplace_back(x, y, surface_height(x, y));
+            // Varying per-point confidence: a smooth ramp across the block, so
+            // the median-1 normalisation matters.
+            cloud.confidence.push_back(
+                static_cast<float>(0.5 + 1.5 * (x / extent) + 0.5 * (y / extent)));
+        }
+    }
+}
+
 elevation::DemOptions base_options() {
     elevation::DemOptions options;
     options.source = "point_cloud";
@@ -115,10 +164,15 @@ TEST(DemTiled, AutoKeepsSmallInMemory) {
 }
 
 TEST(DemTiled, OnMatchesOff) {
-    // A 1-2k^2 grid built both ways: the store-backed path is a close
-    // approximation. Compare on the cells both paths mark valid.
+    // A ~1.2k^2 grid built both ways on a cloud with small holes, one hole
+    // larger than a tile, an irregular non-convex outline and varying
+    // confidence. The store-backed path must reproduce the in-memory product:
+    // the same valid/nodata coverage, the same support mask, and heights within
+    // 1e-3 of the range on >= 99.9% of cells (the >tile hole gets its own
+    // looser bound, since it is filled from the coarse overview grid).
     Scene scene;
-    add_lattice(scene.chunk(), 300.0, 0.5);
+    constexpr int kTile = 128;
+    add_feature_cloud(scene.chunk(), 1200.0, 1.0, kTile);
 
     elevation::DemOptions off_options = base_options();
     off_options.out_of_core = "off";
@@ -126,7 +180,7 @@ TEST(DemTiled, OnMatchesOff) {
 
     elevation::DemOptions on_options = base_options();
     on_options.out_of_core = "on";
-    on_options.out_of_core_tile = 256;
+    on_options.out_of_core_tile = kTile;
     const Elevation on_dem = elevation::build_dem(scene.chunk(), on_options);
     ASSERT_TRUE(on_dem.store_backed());
 
@@ -149,19 +203,50 @@ TEST(DemTiled, OnMatchesOff) {
     const double range = hi - lo;
     ASSERT_GT(range, 0.0);
 
+    // The >tile hole: a disc of radius 1.6*tile*spacing around the centre. Cells
+    // inside it are the ones the coarse fill handles, so they get a looser bound.
+    const double large_hole = 1.6 * static_cast<double>(kTile) * 1.0;
+    const Eigen::Vector2d centre = off_dem.raster.grid.pixel_center(w / 2, h / 2);
+
     std::size_t compared = 0;
     std::size_t within = 0;
+    std::size_t coverage_mismatch = 0;
+    std::size_t support_mismatch = 0;
+    std::size_t large_hole_cells = 0;
+    std::size_t large_hole_within = 0;
     double worst = 0.0;
+    double worst_large = 0.0;
     for (std::size_t i = 0; i < count; ++i) {
         const float a = off_dem.raster.data[i];
         const float b = on_values[i];
         const bool a_valid = std::isfinite(a) && a != off_dem.nodata;
         const bool b_valid = std::isfinite(b) && b != on_dem.nodata;
+        if (a_valid != b_valid) {
+            ++coverage_mismatch;
+        }
+        // Support mask: both empty means "all supported".
+        const std::uint8_t sa = off_dem.support.empty() ? std::uint8_t{1} : off_dem.support[i];
+        const std::uint8_t sb = on_dem.support.empty() ? std::uint8_t{1} : on_dem.support[i];
+        if (sa != sb) {
+            ++support_mismatch;
+        }
         if (!a_valid || !b_valid) {
             continue;
         }
         ++compared;
+        const int col = static_cast<int>(i % static_cast<std::size_t>(w));
+        const int row = static_cast<int>(i / static_cast<std::size_t>(w));
+        const Eigen::Vector2d p = off_dem.raster.grid.pixel_center(col, row);
+        const bool in_large_hole = (p - centre).norm() < large_hole;
         const double diff = std::fabs(static_cast<double>(a) - static_cast<double>(b));
+        if (in_large_hole) {
+            ++large_hole_cells;
+            worst_large = std::max(worst_large, diff);
+            if (diff <= 1e-2 * range) {
+                ++large_hole_within;
+            }
+            continue;
+        }
         worst = std::max(worst, diff);
         if (diff <= 1e-3 * range) {
             ++within;
@@ -169,9 +254,88 @@ TEST(DemTiled, OnMatchesOff) {
     }
     ASSERT_GT(compared, 0U);
     const double fraction = static_cast<double>(within) / static_cast<double>(compared);
+    const double coverage_fraction =
+        static_cast<double>(coverage_mismatch) / static_cast<double>(count);
+    const double support_fraction =
+        static_cast<double>(support_mismatch) / static_cast<double>(count);
+    const double large_fraction =
+        large_hole_cells > 0
+            ? static_cast<double>(large_hole_within) / static_cast<double>(large_hole_cells)
+            : 1.0;
     std::cout << "[ measured ] DemTiled.OnMatchesOff: " << compared << " cells compared, "
-              << fraction * 100.0 << "% within 1e-3 of the range, worst " << worst << "\n";
+              << fraction * 100.0 << "% within 1e-3 of the range, worst " << worst
+              << "; coverage mismatch " << coverage_fraction * 100.0 << "%, support mismatch "
+              << support_fraction * 100.0 << "%; large-hole " << large_hole_cells
+              << " cells, " << large_fraction * 100.0 << "% within 1e-2, worst "
+              << worst_large << "\n";
+    EXPECT_LE(coverage_fraction, 0.001) << "valid/nodata coverage differs on too many cells";
+    EXPECT_LE(support_fraction, 0.001) << "support mask differs on too many cells";
     EXPECT_GE(fraction, 0.999) << "store-backed and in-memory differ on too many cells";
+    EXPECT_GE(large_fraction, 0.99) << "the >tile hole differs from the in-memory fill";
+}
+
+TEST(DemTiled, OnMatchesOffCellSpreadMax) {
+    // cell_spread_max must apply on the store path: a cloud with a wide cell
+    // (two heights far apart in one cell) takes the maximum and is flagged, the
+    // same as the in-memory path.
+    Scene scene;
+    PointCloud& cloud = scene.chunk().point_cloud();
+    // A lattice, plus a second point in a few cells at a much higher height.
+    for (double x = 0.0; x <= 40.0 + 1e-9; x += 0.5) {
+        for (double y = 0.0; y <= 40.0 + 1e-9; y += 0.5) {
+            cloud.points.emplace_back(x, y, surface_height(x, y));
+        }
+    }
+    // A tall spike in a handful of cells (a roof edge): two points in the same
+    // cell, 5 m apart, so the spread rule fires.
+    for (int k = 0; k < 6; ++k) {
+        const double x = 10.0 + 0.5 * static_cast<double>(k);
+        const double y = 20.0;
+        cloud.points.emplace_back(x, y, surface_height(x, y) + 5.0);
+    }
+
+    std::vector<std::uint8_t> off_flags;
+    elevation::DemOptions off_options = base_options();
+    off_options.out_of_core = "off";
+    off_options.cell_spread_max = 1.0;
+    off_options.spread_flags = &off_flags;
+    const Elevation off_dem = elevation::build_dem(scene.chunk(), off_options);
+
+    std::vector<std::uint8_t> on_flags;
+    elevation::DemOptions on_options = base_options();
+    on_options.out_of_core = "on";
+    on_options.out_of_core_tile = 64;
+    on_options.cell_spread_max = 1.0;
+    on_options.spread_flags = &on_flags;
+    const Elevation on_dem = elevation::build_dem(scene.chunk(), on_options);
+    ASSERT_TRUE(on_dem.store_backed());
+
+    ASSERT_EQ(off_flags.size(), on_flags.size());
+    std::size_t flagged = 0;
+    std::size_t mismatch = 0;
+    for (std::size_t i = 0; i < off_flags.size(); ++i) {
+        flagged += off_flags[i] != 0U ? 1U : 0U;
+        if (off_flags[i] != on_flags[i]) {
+            ++mismatch;
+        }
+    }
+    std::cout << "[ measured ] DemTiled.OnMatchesOffCellSpreadMax: " << flagged
+              << " flagged cells, " << mismatch << " flag mismatches\n";
+    EXPECT_GT(flagged, 0U) << "the spread rule never fired";
+    EXPECT_EQ(mismatch, 0U) << "the store path flagged different cells";
+}
+
+TEST(DemTiled, AutoFallsBackForRefineEdges) {
+    // refine_edges is a whole-grid operator, so "auto" must keep the in-memory
+    // path (which applies it) rather than silently dropping it on the store path.
+    Scene scene;
+    add_lattice(scene.chunk(), 40.0, 0.5);
+
+    elevation::DemOptions options = base_options();
+    options.out_of_core = "auto";
+    options.refine_edges = true;
+    const Elevation dem = elevation::build_dem(scene.chunk(), options);
+    EXPECT_FALSE(dem.store_backed()) << "auto must fall back to in-memory for refine_edges";
 }
 
 TEST(DemTiled, MemoryBounded4k) {

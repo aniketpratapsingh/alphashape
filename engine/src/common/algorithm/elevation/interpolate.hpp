@@ -37,6 +37,16 @@ struct NearestSites {
 NearestSites nearest_sites(int width, int height,
                            const std::vector<std::uint8_t>& valid);
 
+/// One byte per cell: 1 for an invalid cell that is NOT reachable from the
+/// raster border by a 4-connected walk over invalid cells (an interior hole
+/// cell), 0 otherwise. This is exactly the fillable set `interior_only` uses
+/// when no region is given, exposed so a caller that fills in windows can
+/// compute the global region once and hand each window its slice. Throws
+/// ValueError on non-positive dimensions or a mask whose size does not equal
+/// width*height.
+std::vector<std::uint8_t> interior_hole_region(int width, int height,
+                                               const std::vector<std::uint8_t>& valid);
+
 /// Hole-filling methods.
 enum class HoleFill {
     /// Nearest valid cell's value (Voronoi / piecewise-constant).
