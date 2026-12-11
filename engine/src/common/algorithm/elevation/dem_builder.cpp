@@ -1004,8 +1004,6 @@ Elevation build_dem_out_of_core(const DemOptions& options,
                                 const std::vector<std::uint8_t>& keep_cells,
                                 const std::string& source_label,
                                 const std::function<void(double)>& tick) {
-    const std::size_t count =
-        static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height);
     const int tile = std::max(16, std::min(4096, options.out_of_core_tile));
 
     // The store lives in a ScratchDir owned by the returned Elevation, so its

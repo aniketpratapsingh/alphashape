@@ -1963,7 +1963,6 @@ GeoTiffInfo read_geotiff_float_streaming(const std::string& path,
     if (!info.is_float || info.channels != 1) {
         throw ProjectIOError("'" + path + "': float GeoTIFF must be a single-band float raster");
     }
-    const RasterGrid grid = info.grid;
 
     if (layout.tiled) {
         const tmsize_t tile_size = TIFFTileSize(tif);
