@@ -17,6 +17,7 @@
 
 #include "apps/gui/crash_handler.hpp"
 #include "apps/gui/translations.hpp"
+#include "base/io/scratch_dir.hpp"
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
 #include "common/io/project_io.hpp"
@@ -264,6 +265,9 @@ void GuiApp::open_document(const std::string& path) {
     }
     // A failed load releases the lock with the temporary (WP-11.9).
     std::shared_ptr<Document> loaded = ProjectIO::load(path);
+    // Sweep this project's scratch trees from processes that are gone. The
+    // parent is not created here, so a project without scratch stays untouched.
+    (void)purge_stale_scratch(project_scratch_parent(platform::path_from_utf8(path)));
     project_lock_ = std::move(acquired);
     opened_read_only_ = read_only;
     undo_stack_.clear();

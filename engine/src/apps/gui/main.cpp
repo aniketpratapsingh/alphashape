@@ -23,6 +23,7 @@
 #include "apps/gui/crash_handler.hpp"
 #include "apps/gui/docks/console_pane.hpp"
 #include "apps/gui/main_window.hpp"
+#include "base/io/scratch_dir.hpp"
 #include "base/platform/console.hpp"
 #include "base/platform/env.hpp"
 #include "base/utils/log.hpp"
@@ -137,6 +138,9 @@ int main(int argc, char** argv) {
     if (options.log_level) {
         Log::set_level(*options.log_level);
     }
+    // Sweep scratch trees left behind by processes that are gone. Cheap and
+    // best-effort: a failure here must never stop the application starting.
+    (void)purge_stale_scratch(system_scratch_parent());
     // One switch for both spellings: the checker reads this variable, so the
     // command-line flag and ALPHASHAPE_NO_UPDATE_CHECK=1 take the same path.
     if (options.no_update_check) {
