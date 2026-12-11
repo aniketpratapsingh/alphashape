@@ -1,6 +1,7 @@
 #include "common/io/project_io.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -19,6 +20,12 @@ namespace alphashape {
 namespace fs = std::filesystem;
 
 namespace {
+
+/// The process-wide streaming threshold. A single product at or above this
+/// encoded size is streamed through a scratch file on save and load. It is a
+/// plain atomic so a test can lower it without threading a parameter through
+/// every caller; the default keeps ordinary projects on the in-memory path.
+std::atomic<std::uint64_t> g_stream_threshold{std::uint64_t(256) << 20};
 
 constexpr const char* kManifestMagic = "alphashape-project";
 constexpr const char* kFilesKey = "files=";
@@ -148,6 +155,7 @@ void ProjectIO::save(const Document& document, const std::string& path,
         context.scratch_dir = cache_dir;
     }
     context.absolute_paths = absolute_paths;
+    context.stream_threshold = g_stream_threshold.load();
 
     if (single_file) {
         // One archive carrying exactly what project.zip carries: doc.xml plus
@@ -277,6 +285,7 @@ std::shared_ptr<Document> ProjectIO::load(const std::string& path, ReadReport* r
     IoContext context;
     context.project_dir = project_directory(project);
     context.scratch_dir = project_cache_directory(path);
+    context.stream_threshold = g_stream_threshold.load();
     ZipFileReader reader(platform::path_to_utf8(zip_path));
     auto document = read_document(reader, report, context);
     document->set_path(path);
@@ -291,6 +300,14 @@ std::shared_ptr<Document> ProjectIO::load(const std::string& path, ReadReport* r
                                }),
                 items.end());
     return document;
+}
+
+void ProjectIO::set_stream_threshold(std::uint64_t bytes) {
+    g_stream_threshold.store(bytes);
+}
+
+std::uint64_t ProjectIO::stream_threshold() {
+    return g_stream_threshold.load();
 }
 
 }  // namespace alphashape

@@ -340,6 +340,10 @@ bool ZipArchive::contains(const std::string& name) const {
     return false;
 }
 
+std::uint64_t ZipArchive::entry_size(const std::string& name) const {
+    return static_cast<std::uint64_t>(get(name).size());
+}
+
 const std::vector<std::uint8_t>& ZipArchive::get(const std::string& name) const {
     for (const auto& entry : entries_) {
         if (entry.name == name) {
@@ -1238,6 +1242,10 @@ bool ZipFileReader::contains(const std::string& name) const {
         }
     }
     return false;
+}
+
+std::uint64_t ZipFileReader::entry_size(const std::string& name) const {
+    return find(name).uncompressed;
 }
 
 const ZipFileReader::Entry& ZipFileReader::find(const std::string& name) const {
