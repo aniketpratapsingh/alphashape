@@ -278,14 +278,14 @@ std::size_t DepthMapStore::CacheKeyHash::operator()(const CacheKey& k) const noe
 DepthMapStore DepthMapStore::create(const fs::path& root,
                                     const std::vector<DepthMapInfo>& infos,
                                     core::MemoryBudget* budget) {
-    for (const DepthMapInfo& info : infos) {
-        if (info.width < 0 || info.height < 0) {
+    for (const DepthMapInfo& mi : infos) {
+        if (mi.width < 0 || mi.height < 0) {
             throw ValueError("depth map store: negative map dimensions");
         }
-        if (!is_power_of_two(info.downscale)) {
+        if (!is_power_of_two(mi.downscale)) {
             throw ValueError("depth map store: downscale is not a power of two");
         }
-        if (info.tile_size <= 0) {
+        if (mi.tile_size <= 0) {
             throw ValueError("depth map store: tile size must be positive");
         }
     }
@@ -298,9 +298,9 @@ DepthMapStore DepthMapStore::create(const fs::path& root,
     DepthMapStore store;
     store.root_ = root;
     store.infos_ = infos;
-    for (DepthMapInfo& info : store.infos_) {
-        info.tile_cols = tile_cols_for(info.width, info.tile_size);
-        info.tile_rows = tile_rows_for(info.height, info.tile_size);
+    for (DepthMapInfo& mi : store.infos_) {
+        mi.tile_cols = tile_cols_for(mi.width, mi.tile_size);
+        mi.tile_rows = tile_rows_for(mi.height, mi.tile_size);
     }
     if (budget != nullptr) {
         store.cache_permit_ = budget->reserve(store.cache_cap_bytes_);
@@ -388,9 +388,9 @@ const DepthMapInfo* DepthMapStore::info(std::int32_t camera_id) const {
 }
 
 const DepthMapInfo* DepthMapStore::find_info(std::int32_t camera_id) const {
-    for (const DepthMapInfo& info : infos_) {
-        if (info.camera_id == camera_id) {
-            return &info;
+    for (const DepthMapInfo& mi : infos_) {
+        if (mi.camera_id == camera_id) {
+            return &mi;
         }
     }
     return nullptr;
@@ -401,12 +401,12 @@ fs::path DepthMapStore::tile_path(std::int32_t camera_id, int tx, int ty) const 
            (std::to_string(ty) + "_" + std::to_string(tx) + ".dmt");
 }
 
-int DepthMapStore::tile_width(const DepthMapInfo& info, int tx) const {
+int DepthMapStore::tile_width(const DepthMapInfo& mi, int tx) const {
     const int x0 = tx * info.tile_size;
     return std::min(info.tile_size, info.width - x0);
 }
 
-int DepthMapStore::tile_height(const DepthMapInfo& info, int ty) const {
+int DepthMapStore::tile_height(const DepthMapInfo& mi, int ty) const {
     const int y0 = ty * info.tile_size;
     return std::min(info.tile_size, info.height - y0);
 }
@@ -415,15 +415,15 @@ int DepthMapStore::tile_height(const DepthMapInfo& info, int ty) const {
 
 void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
                                const DepthTile& tile) {
-    const DepthMapInfo* info = find_info(camera_id);
-    if (info == nullptr) {
+    const DepthMapInfo* mi = find_info(camera_id);
+    if (mi == nullptr) {
         throw ValueError("depth map store: no map for camera " + std::to_string(camera_id));
     }
-    if (tx < 0 || ty < 0 || tx >= info->tile_cols || ty >= info->tile_rows) {
+    if (tx < 0 || ty < 0 || tx >= mi->tile_cols || ty >= mi->tile_rows) {
         throw ValueError("depth map store: tile index out of range");
     }
-    const int tw = tile_width(*info, tx);
-    const int th = tile_height(*info, ty);
+    const int tw = tile_width(*mi, tx);
+    const int th = tile_height(*mi, ty);
     if (tile.width != tw || tile.height != th) {
         throw ValueError("depth map store: tile dimensions do not match the map");
     }
@@ -431,8 +431,8 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
     if (tile.depth.size() != pixels) {
         throw ValueError("depth map store: tile depth size does not match its geometry");
     }
-    const bool has_normals = info->has_normals;
-    const bool has_confidence = info->has_confidence;
+    const bool has_normals = mi->has_normals;
+    const bool has_confidence = mi->has_confidence;
     if (has_normals && tile.normals.size() != pixels * 3U) {
         throw ValueError("depth map store: tile normals size does not match its geometry");
     }
@@ -500,9 +500,9 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
     }
 }
 
-std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& info, int tx,
+std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& mi, int tx,
                                                           int ty) const {
-    const fs::path path = tile_path(info.camera_id, tx, ty);
+    const fs::path path = tile_path(mi.camera_id, tx, ty);
     std::error_code ec;
     if (!fs::exists(path, ec)) {
         return nullptr;
@@ -523,7 +523,7 @@ std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& in
     if (file_tx != tx || file_ty != ty) {
         throw ProjectIOError("depth map store: tile index mismatch in " + path.string());
     }
-    if (tw != tile_width(info, tx) || th != tile_height(info, ty)) {
+    if (tw != tile_width(mi, tx) || th != tile_height(mi, ty)) {
         throw ProjectIOError("depth map store: tile geometry mismatch in " + path.string());
     }
     const std::size_t pixels = static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
@@ -567,14 +567,14 @@ std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& in
 }
 
 bool DepthMapStore::read_tile(std::int32_t camera_id, int tx, int ty, DepthTile& out) const {
-    const DepthMapInfo* info = find_info(camera_id);
-    if (info == nullptr) {
+    const DepthMapInfo* mi = find_info(camera_id);
+    if (mi == nullptr) {
         throw ValueError("depth map store: no map for camera " + std::to_string(camera_id));
     }
-    if (tx < 0 || ty < 0 || tx >= info->tile_cols || ty >= info->tile_rows) {
+    if (tx < 0 || ty < 0 || tx >= mi->tile_cols || ty >= mi->tile_rows) {
         throw ValueError("depth map store: tile index out of range");
     }
-    const std::shared_ptr<const DepthTile> tile = load_tile(*info, tx, ty);
+    const std::shared_ptr<const DepthTile> tile = load_tile(*mi, tx, ty);
     if (tile == nullptr) {
         return false;
     }
@@ -609,30 +609,30 @@ void DepthMapStore::set_band_resident_hook(std::function<void(int)> hook) {
 
 void DepthMapStore::foreach_band(std::int32_t camera_id, int rows_of_tiles_resident,
                                  const BandVisitor& fn) const {
-    const DepthMapInfo* info = find_info(camera_id);
-    if (info == nullptr) {
+    const DepthMapInfo* mi = find_info(camera_id);
+    if (mi == nullptr) {
         throw ValueError("depth map store: no map for camera " + std::to_string(camera_id));
     }
     if (rows_of_tiles_resident <= 0) {
         throw ValueError("depth map store: band size must be positive");
     }
-    for (int ty = 0; ty < info->tile_rows; ++ty) {
+    for (int ty = 0; ty < mi->tile_rows; ++ty) {
         std::vector<DepthTile> row;
-        row.reserve(static_cast<std::size_t>(info->tile_cols));
-        for (int tx = 0; tx < info->tile_cols; ++tx) {
+        row.reserve(static_cast<std::size_t>(mi->tile_cols));
+        for (int tx = 0; tx < mi->tile_cols; ++tx) {
             DepthTile tile;
             if (!read_tile(camera_id, tx, ty, tile)) {
                 // A missing tile reads as an all-sentinel tile so the band
                 // geometry stays rectangular.
-                tile.width = tile_width(*info, tx);
-                tile.height = tile_height(*info, ty);
+                tile.width = tile_width(*mi, tx);
+                tile.height = tile_height(*mi, ty);
                 tile.depth.assign(static_cast<std::size_t>(tile.width) *
                                       static_cast<std::size_t>(tile.height),
                                   -1.0F);
-                if (info->has_normals) {
+                if (mi->has_normals) {
                     tile.normals.assign(tile.depth.size() * 3U, 0.0F);
                 }
-                if (info->has_confidence) {
+                if (mi->has_confidence) {
                     tile.confidence.assign(tile.depth.size(), 0.0F);
                 }
             }
@@ -648,15 +648,15 @@ void DepthMapStore::foreach_band(std::int32_t camera_id, int rows_of_tiles_resid
 // -- point query -----------------------------------------------------------
 
 float DepthMapStore::depth_at(std::int32_t camera_id, int x, int y) const {
-    const DepthMapInfo* info = find_info(camera_id);
-    if (info == nullptr) {
+    const DepthMapInfo* mi = find_info(camera_id);
+    if (mi == nullptr) {
         throw ValueError("depth map store: no map for camera " + std::to_string(camera_id));
     }
-    if (x < 0 || y < 0 || x >= info->width || y >= info->height) {
+    if (x < 0 || y < 0 || x >= mi->width || y >= mi->height) {
         return -1.0F;
     }
-    const int tx = x / info->tile_size;
-    const int ty = y / info->tile_size;
+    const int tx = x / mi->tile_size;
+    const int ty = y / mi->tile_size;
     const CacheKey key{camera_id, tx, ty};
 
     std::shared_ptr<const DepthTile> tile;
@@ -669,7 +669,7 @@ float DepthMapStore::depth_at(std::int32_t camera_id, int x, int y) const {
         }
     }
     if (tile == nullptr) {
-        tile = load_tile(*info, tx, ty);
+        tile = load_tile(*mi, tx, ty);
         if (tile == nullptr) {
             return -1.0F;
         }
@@ -689,8 +689,8 @@ float DepthMapStore::depth_at(std::int32_t camera_id, int x, int y) const {
             evict_locked();
         }
     }
-    const int lx = x - tx * info->tile_size;
-    const int ly = y - ty * info->tile_size;
+    const int lx = x - tx * mi->tile_size;
+    const int ly = y - ty * mi->tile_size;
     const std::size_t index =
         static_cast<std::size_t>(ly) * static_cast<std::size_t>(tile->width) +
         static_cast<std::size_t>(lx);

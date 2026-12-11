@@ -157,9 +157,9 @@ private:
 
     const DepthMapInfo* find_info(std::int32_t camera_id) const;
     std::filesystem::path tile_path(std::int32_t camera_id, int tx, int ty) const;
-    int tile_width(const DepthMapInfo& info, int tx) const;
-    int tile_height(const DepthMapInfo& info, int ty) const;
-    std::shared_ptr<const DepthTile> load_tile(const DepthMapInfo& info, int tx, int ty) const;
+    int tile_width(const DepthMapInfo& mi, int tx) const;
+    int tile_height(const DepthMapInfo& mi, int ty) const;
+    std::shared_ptr<const DepthTile> load_tile(const DepthMapInfo& mi, int tx, int ty) const;
     void evict_locked() const;
     void write_manifest() const;
 

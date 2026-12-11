@@ -49,9 +49,9 @@ public:
     const std::vector<DepthMapInfo>& maps() const override { return infos_; }
 
     const DepthMapInfo* info(std::int32_t camera_id) const override {
-        for (const DepthMapInfo& info : infos_) {
-            if (info.camera_id == camera_id) {
-                return &info;
+        for (const DepthMapInfo& mi : infos_) {
+            if (mi.camera_id == camera_id) {
+                return &mi;
             }
         }
         return nullptr;
@@ -129,8 +129,8 @@ public:
     }
 
     DepthTile read_band(std::int32_t camera_id, int row0, int rows) const override {
-        const DepthMapInfo* info = store_.info(camera_id);
-        if (info == nullptr) {
+        const DepthMapInfo* mi = store_.info(camera_id);
+        if (mi == nullptr) {
             throw ValueError("depth map reader: no map for camera " +
                              std::to_string(camera_id));
         }
@@ -138,33 +138,33 @@ public:
         if (row0 < 0) {
             row0 = 0;
         }
-        if (row0 >= info->height || rows <= 0) {
+        if (row0 >= mi->height || rows <= 0) {
             return tile;
         }
-        const int y1 = std::min(info->height, row0 + rows);
+        const int y1 = std::min(mi->height, row0 + rows);
         const int band_rows = y1 - row0;
-        const std::size_t width = static_cast<std::size_t>(info->width);
+        const std::size_t width = static_cast<std::size_t>(mi->width);
         const std::size_t pixels = width * static_cast<std::size_t>(band_rows);
-        tile.width = info->width;
+        tile.width = mi->width;
         tile.height = band_rows;
         tile.depth.assign(pixels, -1.0F);
-        if (info->has_normals) {
+        if (mi->has_normals) {
             tile.normals.assign(pixels * 3U, 0.0F);
         }
-        if (info->has_confidence) {
+        if (mi->has_confidence) {
             tile.confidence.assign(pixels, 0.0F);
         }
         // Copy each overlapping tile's rows into the band.
-        const int ty0 = row0 / info->tile_size;
-        const int ty1 = (y1 - 1) / info->tile_size;
+        const int ty0 = row0 / mi->tile_size;
+        const int ty1 = (y1 - 1) / mi->tile_size;
         for (int ty = ty0; ty <= ty1; ++ty) {
-            for (int tx = 0; tx < info->tile_cols; ++tx) {
+            for (int tx = 0; tx < mi->tile_cols; ++tx) {
                 DepthTile src;
                 if (!store_.read_tile(camera_id, tx, ty, src)) {
                     continue;
                 }
-                const int tile_y0 = ty * info->tile_size;
-                const int tile_x0 = tx * info->tile_size;
+                const int tile_y0 = ty * mi->tile_size;
+                const int tile_x0 = tx * mi->tile_size;
                 for (int ly = 0; ly < src.height; ++ly) {
                     const int gy = tile_y0 + ly;
                     if (gy < row0 || gy >= y1) {
