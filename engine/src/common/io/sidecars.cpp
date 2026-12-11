@@ -629,7 +629,9 @@ std::vector<std::uint8_t> encode_depth_map_store(const DepthMapStore& store) {
         }
         const std::vector<std::uint8_t> body = read_store_file(tile);
         put_u32(out, static_cast<std::uint32_t>(rel.size()));
-        out.insert(out.end(), rel.begin(), rel.end());
+        for (const char c : rel) {
+            out.push_back(static_cast<std::uint8_t>(c));
+        }
         put_u32(out, static_cast<std::uint32_t>(body.size()));
         out.insert(out.end(), body.begin(), body.end());
     }
