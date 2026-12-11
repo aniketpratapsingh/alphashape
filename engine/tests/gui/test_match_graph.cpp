@@ -44,6 +44,19 @@ match::MatchGraph chain(int count, std::size_t matches) {
     return match::MatchGraph::build(pairs, ids);
 }
 
+/// A block of `count` cameras in a star: camera 0 is joined to every other camera.
+match::MatchGraph star(int count, std::size_t matches) {
+    std::vector<PairMatches> pairs;
+    std::vector<std::int32_t> ids;
+    for (int i = 0; i < count; ++i) {
+        ids.push_back(i);
+        if (i > 0) {
+            pairs.push_back(pair(0, i, matches));
+        }
+    }
+    return match::MatchGraph::build(pairs, ids);
+}
+
 }  // namespace
 
 TEST(MatchGraph, LayoutIsDeterministic) {
@@ -65,8 +78,9 @@ TEST(MatchGraph, LayoutIsDeterministic) {
         EXPECT_GE(node.position.y(), 0.0);
         EXPECT_LE(node.position.y(), 1.0);
     }
-    // A different graph lays out differently (the seed is fixed, the input is not).
-    const MatchGraphLayout other = MatchGraphLayout::compute(chain(12, 7));
+    // A different topology lays out differently (the seed is fixed, the input is not). A chain
+    // and a star over the same cameras have different edges, so their positions must differ.
+    const MatchGraphLayout other = MatchGraphLayout::compute(star(12, 40));
     bool differs = false;
     for (std::size_t i = 0; i < first.nodes().size(); ++i) {
         if (first.nodes()[i].position != other.nodes()[i].position) {
