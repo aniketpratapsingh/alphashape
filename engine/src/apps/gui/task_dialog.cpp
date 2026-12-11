@@ -175,11 +175,6 @@ std::string list_text(const std::vector<std::string>& items) {
 /// directory), so there the field stays optional.
 bool is_required(const ParamSpec& spec) {
     if (is_unset(spec.default_value)) {
-        // A parameter that is only needed for one mode of the task says so in
-        // its doc ("leave unset"); the dialog then leaves it optional.
-        if (spec.doc.find("leave unset") != std::string::npos) {
-            return false;
-        }
         return true;
     }
     if (spec.type != ParamType::String) {
@@ -761,13 +756,6 @@ Params TaskDialog::params() const {
         result.declare(field.spec);
     }
     for (const Field& field : fields_) {
-        // A parameter with no default that was never set stays unset, so the
-        // task sees "not provided" rather than an empty value it would have to
-        // reject. A set or edited one is read as usual.
-        if (!field.dirty && !field.touched &&
-            std::holds_alternative<std::monostate>(field.spec.default_value)) {
-            continue;
-        }
         result.set(field.spec.name, read(field));
     }
     return result;
@@ -785,7 +773,6 @@ void TaskDialog::reset_to_defaults() {
 void TaskDialog::set_value(const std::string& param, const ParamValue& value) {
     if (Field* field = find(param)) {
         load(*field, value);
-        field->touched = true;
         sync_preset();
         refresh_estimate();
     }

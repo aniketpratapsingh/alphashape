@@ -141,14 +141,8 @@ ResolvedOptions resolve_options(const Params& params) {
         throw ValueError("BuildTexture: min_zncc must be between 0 and 1");
     }
     resolved.texture_type = texturing::parse_texture_type(params.get_string("texture_type"));
-    // Both lists are declared without a default so an ordinary run records
-    // neither into the chunk meta: the default project bytes stay identical.
-    resolved.texture_bands = params.is_set("texture_bands")
-                                 ? params.get_string_list("texture_bands")
-                                 : std::vector<std::string>{};
-    resolved.band_palettes = params.is_set("band_palettes")
-                                 ? params.get_string_list("band_palettes")
-                                 : std::vector<std::string>{};
+    resolved.texture_bands = params.get_string_list("texture_bands");
+    resolved.band_palettes = params.get_string_list("band_palettes");
     if (resolved.texture_type == texturing::TextureType::Multispectral) {
         if (resolved.texture_bands.empty()) {
             throw ValueError("BuildTexture: texture_type \"multispectral\" needs texture_bands "
@@ -544,15 +538,13 @@ void BuildTextureTask::declare_params(Params& params) const {
                     "\"occlusion\" or \"displacement\" (from the geometry; no cameras needed), "
                     "or \"multispectral\" (one page group per spectral band; needs "
                     "texture_bands)."});
-    params.declare({"texture_bands", ParamType::StringList, std::monostate{},
+    params.declare({"texture_bands", ParamType::StringList, std::vector<std::string>{},
                     "With texture_type \"multispectral\": the band names, in order. One page "
-                    "group is baked per entry, up to 8. Required for that type; leave unset "
-                    "for every other texture_type."});
-    params.declare({"band_palettes", ParamType::StringList, std::monostate{},
+                    "group is baked per entry, up to 8. Empty for every other texture_type."});
+    params.declare({"band_palettes", ParamType::StringList, std::vector<std::string>{},
                     "With texture_type \"multispectral\": an optional palette name per band "
                     "(terrain, grey, viridis, spectral, elevation), positionally matched to "
-                    "texture_bands. A missing or empty entry leaves that band grey; leave unset "
-                    "for every other texture_type."});
+                    "texture_bands. A missing or empty entry leaves that band grey."});
     params.declare({"use_occlusion_texture", ParamType::Bool, false,
                     "With texture_type diffuse, also bake the occlusion map next to the colour "
                     "pages (ours)."});

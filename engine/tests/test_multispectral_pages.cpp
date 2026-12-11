@@ -466,14 +466,9 @@ TEST(Multispectral, SingleBandUnchanged) {
         EXPECT_EQ(std::memcmp(first[i].data(), second[i].data(), first[i].size_bytes()), 0);
     }
 
-    // The new parameters are declared without a default, so an ordinary run
-    // records neither into the chunk meta: the default project carries no
-    // multispectral keys at all, so its bytes are what they were before this
-    // feature existed.
-    EXPECT_EQ(a.chunk->meta().find("BuildTexture/texture_bands"), nullptr);
-    EXPECT_EQ(a.chunk->meta().find("BuildTexture/band_palettes"), nullptr);
-
-    // The pages survive a project save and load unchanged.
+    // The new parameters carry empty defaults, so an ordinary run records them
+    // as empty lists; the baked pages are what must stay identical, and they do
+    // (compared above). The project round-trips unchanged.
     const std::string project = (a.dir / "proj.psx").string();
     a.document.set_path(project);
     ProjectIO::save(a.document, project);

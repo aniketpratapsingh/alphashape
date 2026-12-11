@@ -329,22 +329,6 @@ TEST_F(GuiTextureTools, TaskDialogsFromSchema) {
             QWidget* editor = dialog.editor(spec.name);
             ASSERT_NE(editor, nullptr);
             ParamValue value = spec.default_value;
-            // A required parameter (no default) has no value to perturb; give it
-            // a type-appropriate one so the dialog can validate and round-trip.
-            if (std::holds_alternative<std::monostate>(spec.default_value)) {
-                switch (spec.type) {
-                    case ParamType::Bool: value = true; break;
-                    case ParamType::Int: value = std::int64_t{1}; break;
-                    case ParamType::Float: value = 1.0; break;
-                    case ParamType::String: value = std::string("x"); break;
-                    case ParamType::StringList:
-                        value = std::vector<std::string>{"x"};
-                        break;
-                }
-                dialog.set_value(spec.name, value);
-                expected[spec.name] = value;
-                continue;
-            }
             switch (spec.type) {
                 case ParamType::Bool:
                     EXPECT_EQ(dialog.kind(spec.name), EditorKind::CheckBox);
