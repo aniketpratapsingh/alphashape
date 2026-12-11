@@ -10,9 +10,8 @@
 //
 // Two implementations back it: an in-memory adapter over the chunk's vector
 // (zero copies: read_band() copies only the rows it is asked for) and a
-// store-backed adapter over a DepthMapStore. for_chunk() returns the in-memory
-// one today, because the chunk has no store yet; a later change switches it
-// once the chunk can hold a store.
+// store-backed adapter over a DepthMapStore. for_chunk() returns the
+// store-backed one when the chunk carries a store, otherwise the in-memory one.
 
 #include <cstdint>
 #include <memory>
@@ -41,13 +40,23 @@ public:
     /// Depth at depth-map pixel (x, y), or -1.0f when outside the map.
     virtual float depth_at(std::int32_t camera_id, int x, int y) const = 0;
 
-    /// The in-memory adapter over a chunk's active depth-map set. The chunk is
-    /// borrowed and must outlive the reader.
+    /// One whole map, assembled from the set. Bounded: a single map is held,
+    /// never the whole set. Consumers whose inner loop is parallel over rows
+    /// (and so cannot read a band per row) use this one map at a time.
+    virtual DepthMap read_map(std::int32_t camera_id) const = 0;
+
+    /// The adapter over a chunk's active depth-map set: the store-backed one
+    /// when the chunk carries a store, otherwise the in-memory one. The chunk
+    /// (and its store) is borrowed and must outlive the reader.
     static std::unique_ptr<DepthMapReader> for_chunk(const Chunk& chunk);
 
     /// The in-memory adapter over a bare vector of maps (tests, callers that
     /// hold maps outside a chunk). The vector is borrowed.
     static std::unique_ptr<DepthMapReader> for_maps(const std::vector<DepthMap>& maps);
+
+    /// The in-memory adapter over one map (a caller that holds a single map,
+    /// e.g. a fusion input). The map is borrowed.
+    static std::unique_ptr<DepthMapReader> for_map(const DepthMap& map);
 
     /// The store-backed adapter. The store is borrowed and must outlive the
     /// reader.

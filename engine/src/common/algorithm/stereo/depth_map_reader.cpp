@@ -121,6 +121,15 @@ public:
         return map->depths[index];
     }
 
+    DepthMap read_map(std::int32_t camera_id) const override {
+        const DepthMap* map = find_map(maps_, camera_id);
+        if (map == nullptr) {
+            throw ValueError("depth map reader: no map for camera " +
+                             std::to_string(camera_id));
+        }
+        return *map;
+    }
+
 private:
     const std::vector<DepthMap>& maps_;
     std::vector<DepthMapInfo> infos_;
@@ -212,6 +221,68 @@ public:
         return store_.depth_at(camera_id, x, y);
     }
 
+    DepthMap read_map(std::int32_t camera_id) const override {
+        const DepthMapInfo* mi = store_.info(camera_id);
+        if (mi == nullptr) {
+            throw ValueError("depth map reader: no map for camera " +
+                             std::to_string(camera_id));
+        }
+        DepthMap map;
+        map.camera_id = mi->camera_id;
+        map.width = mi->width;
+        map.height = mi->height;
+        map.downscale = mi->downscale;
+        map.filter_mode = mi->filter_mode;
+        map.alignment_fingerprint = mi->alignment_fingerprint;
+        const std::size_t pixels =
+            static_cast<std::size_t>(mi->width) * static_cast<std::size_t>(mi->height);
+        map.depths.assign(pixels, -1.0F);
+        if (mi->has_normals) {
+            map.normals.assign(pixels * 3U, 0.0F);
+        }
+        if (mi->has_confidence) {
+            map.confidence.assign(pixels, 0.0F);
+        }
+        if (mi->has_flags) {
+            map.flags.assign(pixels, 0U);
+        }
+        // Assemble from the tiles, row-major, exactly as read_band() would.
+        for (int ty = 0; ty < mi->tile_rows; ++ty) {
+            for (int tx = 0; tx < mi->tile_cols; ++tx) {
+                DepthTile src;
+                if (!store_.read_tile(camera_id, tx, ty, src)) {
+                    continue;
+                }
+                const int tile_y0 = ty * mi->tile_size;
+                const int tile_x0 = tx * mi->tile_size;
+                for (int ly = 0; ly < src.height; ++ly) {
+                    const std::size_t dst_row =
+                        static_cast<std::size_t>(tile_y0 + ly) *
+                        static_cast<std::size_t>(mi->width);
+                    const std::size_t src_row =
+                        static_cast<std::size_t>(ly) * static_cast<std::size_t>(src.width);
+                    for (int lx = 0; lx < src.width; ++lx) {
+                        const std::size_t dst = dst_row + static_cast<std::size_t>(tile_x0 + lx);
+                        const std::size_t s = src_row + static_cast<std::size_t>(lx);
+                        map.depths[dst] = src.depth[s];
+                        if (!src.normals.empty()) {
+                            map.normals[dst * 3U + 0U] = src.normals[s * 3U + 0U];
+                            map.normals[dst * 3U + 1U] = src.normals[s * 3U + 1U];
+                            map.normals[dst * 3U + 2U] = src.normals[s * 3U + 2U];
+                        }
+                        if (!src.confidence.empty()) {
+                            map.confidence[dst] = src.confidence[s];
+                        }
+                        if (!src.flags.empty()) {
+                            map.flags[dst] = src.flags[s];
+                        }
+                    }
+                }
+            }
+        }
+        return map;
+    }
+
 private:
     const DepthMapStore& store_;
 };
@@ -219,11 +290,19 @@ private:
 }  // namespace
 
 std::unique_ptr<DepthMapReader> DepthMapReader::for_chunk(const Chunk& chunk) {
+    if (const std::shared_ptr<const DepthMapStore>& store = chunk.depth_map_store();
+        store != nullptr) {
+        return std::make_unique<StoreDepthMapReader>(*store);
+    }
     return std::make_unique<MemoryDepthMapReader>(chunk.depth_maps());
 }
 
 std::unique_ptr<DepthMapReader> DepthMapReader::for_maps(const std::vector<DepthMap>& maps) {
     return std::make_unique<MemoryDepthMapReader>(maps);
+}
+
+std::unique_ptr<DepthMapReader> DepthMapReader::for_map(const DepthMap& map) {
+    return std::make_unique<MemoryDepthMapReader>(std::vector<DepthMap>{map});
 }
 
 std::unique_ptr<DepthMapReader> DepthMapReader::for_store(const DepthMapStore& store) {
