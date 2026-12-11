@@ -4,9 +4,9 @@
 //
 // The basemap is OFF by default and makes no network request until the user turns it on
 // (View > Basemap). When it is on, the layer fetches Web Mercator (EPSG:3857) tiles from a
-// provider described by data (basemap_providers.json), reprojects them into the chunk's CRS and
-// draws them beneath the orthomosaic. The only bundled provider is OpenStreetMap, with its
-// attribution and a polite User-Agent naming the application and its version.
+// provider in the built-in provider list, reprojects them into the chunk's CRS and draws them
+// beneath the orthomosaic. The only bundled provider is OpenStreetMap, with its attribution and
+// a polite User-Agent naming the application and its version.
 //
 // Privacy and politeness. Nothing is fetched while the layer is disabled. When enabled, at most
 // two requests are in flight at once, the responses are cached on disk under the application's
@@ -60,11 +60,10 @@ struct BasemapProvider {
     QString tile_url(int z, int x, int y) const;
 };
 
-/// The provider list: the bundled JSON, and a parser a test can feed its own.
+/// The provider list: the built-in entries, and a parser a test can feed its own document.
 class BasemapProviders {
 public:
-    /// The providers embedded in the binary (basemap_providers.json). OpenStreetMap is the only
-    /// bundled entry.
+    /// The providers built into the binary. OpenStreetMap is the only bundled entry.
     static std::vector<BasemapProvider> bundled();
     /// Parse a providers document. On a malformed document returns empty and, when `error` is
     /// given, sets it to a short reason.
