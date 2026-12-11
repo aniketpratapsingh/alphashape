@@ -442,7 +442,7 @@ void BasemapLayer::clear() {
 }
 
 void BasemapLayer::set_cache_capacity(std::size_t tiles) {
-    cache_capacity_ = std::max<std::size_t>(1, tiles);
+    cache_capacity_ = std::max<std::size_t>(std::size_t{1}, tiles);
     evict();
 }
 
@@ -527,6 +527,11 @@ void BasemapLayer::on_fetched(const Key& key, std::uint64_t generation, bool ok,
     }
     if (ok && !tile.isNull()) {
         tiles_[key] = tile;
+        // Insert at the front of the LRU list, replacing any stale entry for the same key.
+        const auto existing = lru_index_.find(key);
+        if (existing != lru_index_.end()) {
+            lru_.erase(existing->second);
+        }
         lru_.push_front(key);
         lru_index_[key] = lru_.begin();
         evict();
