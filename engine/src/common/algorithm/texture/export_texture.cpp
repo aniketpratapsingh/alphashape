@@ -88,6 +88,16 @@ std::vector<std::pair<int, std::string>> multispectral_export_paths(
         throw ValueError("page " + std::to_string(page) + " is out of range (the model has " +
                          std::to_string(total) + " pages)");
     }
+    // UDIM tiles run 1001..1100, so at most kMaxTexturePages pages can be named
+    // that way. A multispectral layout multiplies the page count by the band
+    // count, which can exceed the tile range; refuse rather than emit tile
+    // numbers past 1100.
+    if (save_udim && total > kMaxTexturePages) {
+        throw ValueError("save_udim cannot name " + std::to_string(total) +
+                         " multispectral pages: UDIM tiles cover at most " +
+                         std::to_string(kMaxTexturePages) +
+                         " pages; export without save_udim or use fewer bands/pages");
+    }
     const std::string ext = output_format_extension(format);
     const std::filesystem::path fs_path(path);
     const std::string stem =

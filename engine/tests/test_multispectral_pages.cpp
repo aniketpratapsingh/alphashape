@@ -32,6 +32,7 @@
 #include "base/utils/error.hpp"
 #include "common/algorithm/texture/bake.hpp"
 #include "common/algorithm/texture/build_texture_task.hpp"
+#include "common/algorithm/texture/export_texture.hpp"
 #include "common/algorithm/texture/face_views.hpp"
 #include "common/algorithm/texture/multispectral.hpp"
 #include "common/algorithm/texture/page_layout.hpp"
@@ -414,6 +415,22 @@ TEST(Multispectral, ValuesMatchSourceBand) {
 // ---------------------------------------------------------------------------
 // Rejected combinations
 // ---------------------------------------------------------------------------
+
+TEST(Multispectral, UdmiOverflowRejected) {
+    // UDIM tiles cover 1001..1100, so at most 100 pages can be named that way.
+    // 8 bands x 100 pages = 800 pages cannot; the export must refuse rather
+    // than emit tile numbers past 1100.
+    EXPECT_THROW(texturing::multispectral_export_paths(
+                     "ms.tif", OutputFormat::Tiff, -1, texturing::kMaxTextureBands,
+                     texturing::kMaxTexturePages, /*save_udim=*/true),
+                 ValueError);
+    // A layout that fits the tile range still names every page.
+    const auto files = texturing::multispectral_export_paths(
+        "ms.tif", OutputFormat::Tiff, -1, 2, 3, /*save_udim=*/true);
+    ASSERT_EQ(files.size(), 6U);
+    EXPECT_EQ(files.front().second, "ms.1001.tif");
+    EXPECT_EQ(files.back().second, "ms.1006.tif");
+}
 
 TEST(Multispectral, OcclusionTextureRejected) {
     // The multispectral path returns before the occlusion bake, so asking for
