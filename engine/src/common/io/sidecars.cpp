@@ -1328,6 +1328,8 @@ Elevation decode_elevation_file_streaming(const std::string& path,
     elevation.nodata = info.nodata.has_value() ? static_cast<float>(*info.nodata) : -32767.0F;
     return elevation;
 }
+
+std::vector<std::uint8_t> encode_orthomosaic(const Orthomosaic& ortho,
                                              const std::string& scratch_dir) {
     ScopedScratchFile scratch("ortho", scratch_dir);
     write_orthomosaic_geotiff(ortho, scratch.path());
