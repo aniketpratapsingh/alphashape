@@ -16,7 +16,7 @@
 
 #include <gtest/gtest.h>
 
-#include "base/platform/process.hpp"
+#include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
 #include "model/raster/geo_raster.hpp"
 #include "model/raster/tile_codec.hpp"
