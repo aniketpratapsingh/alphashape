@@ -2,6 +2,7 @@ find_package(GTest REQUIRED)
 
 add_executable(alphashape_tests
     test_platform.cpp
+    test_scratch_dir.cpp
     test_params.cpp
     test_registry.cpp
     test_undo_stack.cpp
