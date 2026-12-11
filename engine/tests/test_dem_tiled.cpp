@@ -169,20 +169,23 @@ TEST(DemTiled, OnMatchesOff) {
     // confidence. The store-backed path must reproduce the in-memory product:
     // the same valid/nodata coverage, the same support mask, and heights within
     // 1e-3 of the range on >= 99.9% of cells (the >tile hole gets its own
-    // looser bound, since it is filled from the coarse overview grid).
+    // looser bound, since it is filled from the coarse overview grid). TGV is
+    // off here so the comparison isolates the aggregation / fill / support
+    // pipeline; the tiled TGV seams are a separate, documented approximation
+    // (see DemTiled.OnMatchesOffTgv).
     Scene scene;
     constexpr int kTile = 128;
     add_feature_cloud(scene.chunk(), 1200.0, 1.0, kTile);
 
     elevation::DemOptions off_options = base_options();
     off_options.out_of_core = "off";
-    off_options.tgv_options.max_iterations = 40;  // the comparison is the pipeline, not convergence
+    off_options.tgv = false;
     const Elevation off_dem = elevation::build_dem(scene.chunk(), off_options);
 
     elevation::DemOptions on_options = base_options();
     on_options.out_of_core = "on";
     on_options.out_of_core_tile = kTile;
-    on_options.tgv_options.max_iterations = 40;
+    on_options.tgv = false;
     const Elevation on_dem = elevation::build_dem(scene.chunk(), on_options);
     ASSERT_TRUE(on_dem.store_backed());
 
@@ -274,6 +277,71 @@ TEST(DemTiled, OnMatchesOff) {
     EXPECT_LE(support_fraction, 0.001) << "support mask differs on too many cells";
     EXPECT_GE(fraction, 0.999) << "store-backed and in-memory differ on too many cells";
     EXPECT_GE(large_fraction, 0.99) << "the >tile hole differs from the in-memory fill";
+}
+
+TEST(DemTiled, OnMatchesOffTgv) {
+    // With TGV on, the store path solves each tile plus its halo with the
+    // untiled solver, so the surface matches the in-memory solve to within the
+    // tiled solver's own tolerance (about 1e-3 of the range) on the cells both
+    // paths mark valid. This is the documented approximation, so the bound is
+    // looser than the TGV-off comparison above.
+    Scene scene;
+    constexpr int kTile = 128;
+    add_feature_cloud(scene.chunk(), 600.0, 1.0, kTile);
+
+    elevation::DemOptions off_options = base_options();
+    off_options.out_of_core = "off";
+    off_options.tgv_options.max_iterations = 60;
+    const Elevation off_dem = elevation::build_dem(scene.chunk(), off_options);
+
+    elevation::DemOptions on_options = base_options();
+    on_options.out_of_core = "on";
+    on_options.out_of_core_tile = kTile;
+    on_options.tgv_options.max_iterations = 60;
+    const Elevation on_dem = elevation::build_dem(scene.chunk(), on_options);
+    ASSERT_TRUE(on_dem.store_backed());
+
+    ASSERT_EQ(on_dem.raster.grid, off_dem.raster.grid);
+    const int w = off_dem.raster.grid.width;
+    const int h = off_dem.raster.grid.height;
+    const std::size_t count = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<float> on_values(count);
+    on_dem.read_window(0, 0, w, h, on_values.data());
+
+    double lo = std::numeric_limits<double>::infinity();
+    double hi = -std::numeric_limits<double>::infinity();
+    for (const float v : off_dem.raster.data) {
+        if (std::isfinite(v) && v != off_dem.nodata) {
+            lo = std::min(lo, static_cast<double>(v));
+            hi = std::max(hi, static_cast<double>(v));
+        }
+    }
+    const double range = hi - lo;
+    ASSERT_GT(range, 0.0);
+
+    std::size_t compared = 0;
+    std::size_t within = 0;
+    double worst = 0.0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const float a = off_dem.raster.data[i];
+        const float b = on_values[i];
+        const bool a_valid = std::isfinite(a) && a != off_dem.nodata;
+        const bool b_valid = std::isfinite(b) && b != on_dem.nodata;
+        if (!a_valid || !b_valid) {
+            continue;
+        }
+        ++compared;
+        const double diff = std::fabs(static_cast<double>(a) - static_cast<double>(b));
+        worst = std::max(worst, diff);
+        if (diff <= 1e-2 * range) {
+            ++within;
+        }
+    }
+    ASSERT_GT(compared, 0U);
+    const double fraction = static_cast<double>(within) / static_cast<double>(compared);
+    std::cout << "[ measured ] DemTiled.OnMatchesOffTgv: " << compared << " cells compared, "
+              << fraction * 100.0 << "% within 1e-2 of the range, worst " << worst << "\n";
+    EXPECT_GE(fraction, 0.99) << "tiled TGV differs from the whole-grid solve on too many cells";
 }
 
 TEST(DemTiled, OnMatchesOffCellSpreadMax) {

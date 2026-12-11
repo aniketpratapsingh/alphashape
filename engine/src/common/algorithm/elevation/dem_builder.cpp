@@ -1267,10 +1267,13 @@ void fill_large_holes(TiledRasterStore<float>& store, const RasterGrid& grid,
         }
     }
     fill_holes(coarse_w, coarse_h, coarse, coarse_valid, coarse_options);
-    // Upsample: every fine cell that is still nodata takes the bilinear value of
-    // the filled coarse grid (nodata-aware), so a large hole gets the coarse
-    // surface the whole grid's data implies. Only nodata cells are written, so
-    // the per-tile fill's values are never disturbed.
+    // Upsample: every fine cell that is still nodata AND fillable takes the
+    // bilinear value of the filled coarse grid (nodata-aware), so a large hole
+    // gets the coarse surface the whole grid's data implies. Only nodata cells
+    // are written, so the per-tile fill's values are never disturbed, and the
+    // same fill region gates the upsample as the per-tile pass: a cell outside
+    // the region (the nodata rim, a corner wedge) stays nodata exactly as the
+    // in-memory path leaves it.
     for (int ty = 0; ty < store.tile_rows(); ++ty) {
         for (int tx = 0; tx < store.tile_cols(); ++tx) {
             const int tw = store.tile_width(tx);
@@ -1291,6 +1294,15 @@ void fill_large_holes(TiledRasterStore<float>& store, const RasterGrid& grid,
                     }
                     const int gx = x0 + x;
                     const int gy = y0 + y;
+                    if (!global_region.empty()) {
+                        const std::size_t gi =
+                            static_cast<std::size_t>(gy) *
+                                static_cast<std::size_t>(grid.width) +
+                            static_cast<std::size_t>(gx);
+                        if (global_region[gi] == 0U) {
+                            continue;  // outside the fill region: stays nodata
+                        }
+                    }
                     // Coarse pixel coordinates (centre-aligned).
                     const double cu = (static_cast<double>(gx) + 0.5) /
                                           static_cast<double>(block) -
@@ -1742,10 +1754,6 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         const double median_confidence =
             median_measured_confidence(confidence_flat, observed, repaired_only_cells);
         const int overlap = std::max(0, std::min(tile / 2, options.tgv_overlap));
-        TgvTileOptions tiles;
-        tiles.tile = tile;
-        tiles.overlap = overlap;
-        tiles.coarse_solve = false;  // the store path seeds each tile from its data
         for (int ty = 0; ty < tile_rows; ++ty) {
             for (int tx = 0; tx < tile_cols; ++tx) {
                 const int tw = store.tile_width(tx);
@@ -1799,8 +1807,13 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                     }
                 }
                 if (any_weight) {
+                    // Solve the window (one tile plus its halo) with the UNTILED
+                    // solver: the window is already the tile, so re-tiling it
+                    // would nest a second set of seams inside the first. The
+                    // halo gives the core the boundary context the whole-grid
+                    // solve would see, so the core matches it closely.
                     TgvOptions tgv_options = options.tgv_options;
-                    tgv2_denoise_tiled(hw, hh, f, weights, u, tgv_options, tiles);
+                    tgv2_denoise(hw, hh, f, weights, u, tgv_options);
                 }
                 std::vector<float> tile_data(static_cast<std::size_t>(tw) * static_cast<std::size_t>(th));
                 for (int y = 0; y < th; ++y) {
