@@ -26,6 +26,9 @@ std::vector<DepthMapInfo> infos_for(const std::vector<DepthMap>& maps) {
         info.tile_rows = map.height <= 0 ? 0 : (map.height + info.tile_size - 1) / info.tile_size;
         info.has_normals = !map.normals.empty();
         info.has_confidence = !map.confidence.empty();
+        info.has_flags = !map.flags.empty();
+        info.filter_mode = map.filter_mode;
+        info.alignment_fingerprint = map.alignment_fingerprint;
         infos.push_back(info);
     }
     return infos;
@@ -94,6 +97,12 @@ public:
                       map->confidence.begin() + static_cast<std::ptrdiff_t>(src0 + pixels),
                       tile.confidence.begin());
         }
+        if (!map->flags.empty()) {
+            tile.flags.resize(pixels);
+            std::copy(map->flags.begin() + static_cast<std::ptrdiff_t>(src0),
+                      map->flags.begin() + static_cast<std::ptrdiff_t>(src0 + pixels),
+                      tile.flags.begin());
+        }
         return tile;
     }
 
@@ -154,6 +163,9 @@ public:
         if (mi->has_confidence) {
             tile.confidence.assign(pixels, 0.0F);
         }
+        if (mi->has_flags) {
+            tile.flags.assign(pixels, 0U);
+        }
         // Copy each overlapping tile's rows into the band.
         const int ty0 = row0 / mi->tile_size;
         const int ty1 = (y1 - 1) / mi->tile_size;
@@ -185,6 +197,9 @@ public:
                         }
                         if (!src.confidence.empty()) {
                             tile.confidence[dst] = src.confidence[s];
+                        }
+                        if (!src.flags.empty()) {
+                            tile.flags[dst] = src.flags[s];
                         }
                     }
                 }

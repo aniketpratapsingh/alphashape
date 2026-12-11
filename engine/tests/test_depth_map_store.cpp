@@ -29,6 +29,7 @@
 #include "image/image.hpp"
 #include "image/io/image_io.hpp"
 #include "image/io/write_formats.hpp"
+#include "image/operators/downsample.hpp"
 
 namespace alphashape {
 namespace {
@@ -94,8 +95,9 @@ private:
     std::uint32_t state_;
 };
 
-/// A deterministic tile of the given geometry, with normals and confidence.
-DepthTile make_tile(int w, int h, int seed, bool normals, bool confidence) {
+/// A deterministic tile of the given geometry, with normals, confidence and
+/// flags.
+DepthTile make_tile(int w, int h, int seed, bool normals, bool confidence, bool flags) {
     DepthTile tile;
     tile.width = w;
     tile.height = h;
@@ -106,6 +108,9 @@ DepthTile make_tile(int w, int h, int seed, bool normals, bool confidence) {
     }
     if (confidence) {
         tile.confidence.resize(pixels);
+    }
+    if (flags) {
+        tile.flags.resize(pixels);
     }
     TestRng rng(static_cast<std::uint32_t>(seed) + 1U);
     for (std::size_t i = 0; i < pixels; ++i) {
@@ -118,11 +123,15 @@ DepthTile make_tile(int w, int h, int seed, bool normals, bool confidence) {
         if (confidence) {
             tile.confidence[i] = rng.uniform_float();
         }
+        if (flags) {
+            tile.flags[i] = static_cast<std::uint8_t>(rng.uniform_byte() & 0x01);
+        }
     }
     return tile;
 }
 
-DepthMapInfo make_info(std::int32_t camera_id, int w, int h, bool normals, bool confidence) {
+DepthMapInfo make_info(std::int32_t camera_id, int w, int h, bool normals, bool confidence,
+                       bool flags = false) {
     DepthMapInfo info;
     info.camera_id = camera_id;
     info.width = w;
@@ -133,6 +142,7 @@ DepthMapInfo make_info(std::int32_t camera_id, int w, int h, bool normals, bool 
     info.tile_rows = (h + info.tile_size - 1) / info.tile_size;
     info.has_normals = normals;
     info.has_confidence = confidence;
+    info.has_flags = flags;
     info.revision = 1;
     return info;
 }
@@ -140,15 +150,15 @@ DepthMapInfo make_info(std::int32_t camera_id, int w, int h, bool normals, bool 
 /// Build a store with one camera whose map is 600x520 (so it has edge tiles in
 /// both directions) and write every tile.
 DepthMapStore build_store(const fs::path& root, std::int32_t camera_id, int w, int h,
-                          bool normals, bool confidence) {
-    const DepthMapInfo info = make_info(camera_id, w, h, normals, confidence);
+                          bool normals, bool confidence, bool flags = false) {
+    const DepthMapInfo info = make_info(camera_id, w, h, normals, confidence, flags);
     DepthMapStore store = DepthMapStore::create(root, {info});
     for (int ty = 0; ty < info.tile_rows; ++ty) {
         for (int tx = 0; tx < info.tile_cols; ++tx) {
             const int tw = std::min(info.tile_size, w - tx * info.tile_size);
             const int th = std::min(info.tile_size, h - ty * info.tile_size);
             store.write_tile(camera_id, tx, ty,
-                             make_tile(tw, th, tx * 1000 + ty, normals, confidence));
+                             make_tile(tw, th, tx * 1000 + ty, normals, confidence, flags));
         }
     }
     return store;
@@ -161,21 +171,38 @@ DepthMapStore build_store(const fs::path& root, std::int32_t camera_id, int w, i
 TEST_F(DepthStoreTest, RoundTrip) {
     const int w = 600;
     const int h = 520;
-    DepthMapStore store = build_store(path("store"), 7, w, h, true, true);
+    // A fingerprint above 2^53 catches any precision loss in the manifest.
+    const std::uint64_t fingerprint = 0xFFFFFFFFFFFFF001ULL;
+    DepthMapInfo info = make_info(7, w, h, true, true, true);
+    info.filter_mode = 2;
+    info.alignment_fingerprint = fingerprint;
+    DepthMapStore store = DepthMapStore::create(path("store"), {info});
+    for (int ty = 0; ty < info.tile_rows; ++ty) {
+        for (int tx = 0; tx < info.tile_cols; ++tx) {
+            const int tw = std::min(info.tile_size, w - tx * info.tile_size);
+            const int th = std::min(info.tile_size, h - ty * info.tile_size);
+            store.write_tile(7, tx, ty, make_tile(tw, th, tx * 1000 + ty, true, true, true));
+        }
+    }
     ASSERT_EQ(store.maps().size(), 1U);
-    const DepthMapInfo* info = store.info(7);
-    ASSERT_NE(info, nullptr);
-    EXPECT_EQ(info->tile_cols, 2);
-    EXPECT_EQ(info->tile_rows, 2);
+    const DepthMapInfo* created = store.info(7);
+    ASSERT_NE(created, nullptr);
+    EXPECT_EQ(created->tile_cols, 2);
+    EXPECT_EQ(created->tile_rows, 2);
 
-    // Re-open from disk and compare every tile exactly.
+    // Re-open from disk and compare every tile and the per-map metadata.
     DepthMapStore reopened = DepthMapStore::open(path("store"));
     ASSERT_EQ(reopened.maps().size(), 1U);
-    for (int ty = 0; ty < info->tile_rows; ++ty) {
-        for (int tx = 0; tx < info->tile_cols; ++tx) {
-            const int tw = std::min(info->tile_size, w - tx * info->tile_size);
-            const int th = std::min(info->tile_size, h - ty * info->tile_size);
-            const DepthTile expected = make_tile(tw, th, tx * 1000 + ty, true, true);
+    const DepthMapInfo* info2 = reopened.info(7);
+    ASSERT_NE(info2, nullptr);
+    EXPECT_TRUE(info2->has_flags);
+    EXPECT_EQ(info2->filter_mode, 2);
+    EXPECT_EQ(info2->alignment_fingerprint, fingerprint);
+    for (int ty = 0; ty < info2->tile_rows; ++ty) {
+        for (int tx = 0; tx < info2->tile_cols; ++tx) {
+            const int tw = std::min(info2->tile_size, w - tx * info2->tile_size);
+            const int th = std::min(info2->tile_size, h - ty * info2->tile_size);
+            const DepthTile expected = make_tile(tw, th, tx * 1000 + ty, true, true, true);
             DepthTile got;
             ASSERT_TRUE(reopened.read_tile(7, tx, ty, got));
             EXPECT_EQ(got.width, tw);
@@ -183,6 +210,7 @@ TEST_F(DepthStoreTest, RoundTrip) {
             ASSERT_EQ(got.depth.size(), expected.depth.size());
             ASSERT_EQ(got.normals.size(), expected.normals.size());
             ASSERT_EQ(got.confidence.size(), expected.confidence.size());
+            ASSERT_EQ(got.flags.size(), expected.flags.size());
             for (std::size_t i = 0; i < expected.depth.size(); ++i) {
                 EXPECT_EQ(got.depth[i], expected.depth[i]) << "depth " << i;
             }
@@ -192,8 +220,24 @@ TEST_F(DepthStoreTest, RoundTrip) {
             for (std::size_t i = 0; i < expected.confidence.size(); ++i) {
                 EXPECT_EQ(got.confidence[i], expected.confidence[i]) << "conf " << i;
             }
+            for (std::size_t i = 0; i < expected.flags.size(); ++i) {
+                EXPECT_EQ(got.flags[i], expected.flags[i]) << "flag " << i;
+            }
         }
     }
+}
+
+TEST_F(DepthStoreTest, EmptyFlagsRoundTripAsEmpty) {
+    // A map with no flags must reopen with has_flags == false and tiles whose
+    // flags vector is empty, not a zero-filled one.
+    DepthMapStore store = build_store(path("store"), 9, 600, 520, false, false, false);
+    DepthMapStore reopened = DepthMapStore::open(path("store"));
+    const DepthMapInfo* info = reopened.info(9);
+    ASSERT_NE(info, nullptr);
+    EXPECT_FALSE(info->has_flags);
+    DepthTile tile;
+    ASSERT_TRUE(reopened.read_tile(9, 0, 0, tile));
+    EXPECT_TRUE(tile.flags.empty());
 }
 
 TEST_F(DepthStoreTest, AbsentTileReadsFalse) {
@@ -234,29 +278,52 @@ TEST_F(DepthStoreTest, CorruptTileThrows) {
 // ---------------------------------------------------------------------------
 
 TEST_F(DepthStoreTest, ForEachBandBounded) {
+    // A map whose tile_rows is not a multiple of 3, so the last band is short.
+    // 600x1600 with 512-pixel tiles gives 2 columns and 4 rows.
     const int w = 600;
-    const int h = 520;
+    const int h = 1600;
     DepthMapStore store = build_store(path("store"), 2, w, h, false, false);
     const DepthMapInfo* info = store.info(2);
     ASSERT_NE(info, nullptr);
+    ASSERT_EQ(info->tile_cols, 2);
+    ASSERT_EQ(info->tile_rows, 4);
 
-    int max_resident = 0;
-    store.set_band_resident_hook([&](int resident) {
-        max_resident = std::max(max_resident, resident);
-    });
-    int bands = 0;
-    store.foreach_band(2, 1, [&](int ty, const std::vector<DepthTile>& row) {
-        ++bands;
-        EXPECT_EQ(static_cast<int>(row.size()), info->tile_cols);
-        for (int tx = 0; tx < info->tile_cols; ++tx) {
-            const int expected_w = std::min(info->tile_size, w - tx * info->tile_size);
-            EXPECT_EQ(row[static_cast<std::size_t>(tx)].width, expected_w);
+    for (const int rows : {1, 2, 3}) {
+        int peak = 0;
+        store.set_band_resident_hook([&](int resident) {
+            peak = std::max(peak, resident);
+        });
+        std::vector<int> visits(static_cast<std::size_t>(info->tile_rows) *
+                                    static_cast<std::size_t>(info->tile_cols),
+                                0);
+        int bands = 0;
+        store.foreach_band(2, rows, [&](int ty0, const std::vector<DepthTile>& band) {
+            ++bands;
+            const int band_rows = std::min(rows, info->tile_rows - ty0);
+            EXPECT_EQ(static_cast<int>(band.size()), band_rows * info->tile_cols);
+            for (int r = 0; r < band_rows; ++r) {
+                for (int tx = 0; tx < info->tile_cols; ++tx) {
+                    const std::size_t idx =
+                        static_cast<std::size_t>(r) * static_cast<std::size_t>(info->tile_cols) +
+                        static_cast<std::size_t>(tx);
+                    const int expected_w = std::min(info->tile_size, w - tx * info->tile_size);
+                    EXPECT_EQ(band[idx].width, expected_w);
+                    ++visits[static_cast<std::size_t>(ty0 + r) *
+                                 static_cast<std::size_t>(info->tile_cols) +
+                             static_cast<std::size_t>(tx)];
+                }
+            }
+        });
+        // Every tile visited exactly once.
+        for (const int v : visits) {
+            EXPECT_EQ(v, 1);
         }
-        (void)ty;
-    });
-    EXPECT_EQ(bands, info->tile_rows);
-    // A band of one tile-row holds at most tile_cols tiles.
-    EXPECT_LE(max_resident, info->tile_cols);
+        // The band count is ceil(tile_rows / rows).
+        EXPECT_EQ(bands, (info->tile_rows + rows - 1) / rows);
+        // The hook's peak is the largest band: min(rows, remaining) * tile_cols.
+        const int expected_peak = std::min(rows, info->tile_rows) * info->tile_cols;
+        EXPECT_EQ(peak, expected_peak) << "rows=" << rows;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -276,7 +343,7 @@ TEST_F(DepthStoreTest, DepthAtMatchesTiles) {
             const int ty = y / info->tile_size;
             const int tw = std::min(info->tile_size, w - tx * info->tile_size);
             const int th = std::min(info->tile_size, h - ty * info->tile_size);
-            const DepthTile tile = make_tile(tw, th, tx * 1000 + ty, false, false);
+            const DepthTile tile = make_tile(tw, th, tx * 1000 + ty, false, false, false);
             const int lx = x - tx * info->tile_size;
             const int ly = y - ty * info->tile_size;
             const float expected =
@@ -297,7 +364,18 @@ TEST_F(DepthStoreTest, DepthAtMatchesTiles) {
 TEST_F(DepthStoreTest, AdapterEquivalence) {
     const int w = 600;
     const int h = 520;
-    DepthMapStore store = build_store(path("store"), 5, w, h, true, true);
+    const std::uint64_t fingerprint = 0xFFFFFFFFFFFFF001ULL;
+    DepthMapInfo info = make_info(5, w, h, true, true, true);
+    info.filter_mode = 3;
+    info.alignment_fingerprint = fingerprint;
+    DepthMapStore store = DepthMapStore::create(path("store"), {info});
+    for (int ty = 0; ty < info.tile_rows; ++ty) {
+        for (int tx = 0; tx < info.tile_cols; ++tx) {
+            const int tw = std::min(info.tile_size, w - tx * info.tile_size);
+            const int th = std::min(info.tile_size, h - ty * info.tile_size);
+            store.write_tile(5, tx, ty, make_tile(tw, th, tx * 1000 + ty, true, true, true));
+        }
+    }
 
     // Build the same maps in memory.
     std::vector<DepthMap> maps;
@@ -306,19 +384,22 @@ TEST_F(DepthStoreTest, AdapterEquivalence) {
     map.width = w;
     map.height = h;
     map.downscale = 2;
+    map.filter_mode = 3;
+    map.alignment_fingerprint = fingerprint;
     map.depths.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
     map.normals.resize(map.depths.size() * 3U);
     map.confidence.resize(map.depths.size());
-    const DepthMapInfo* info = store.info(5);
-    for (int ty = 0; ty < info->tile_rows; ++ty) {
-        for (int tx = 0; tx < info->tile_cols; ++tx) {
-            const int tw = std::min(info->tile_size, w - tx * info->tile_size);
-            const int th = std::min(info->tile_size, h - ty * info->tile_size);
-            const DepthTile tile = make_tile(tw, th, tx * 1000 + ty, true, true);
+    map.flags.resize(map.depths.size());
+    const DepthMapInfo* created = store.info(5);
+    for (int ty = 0; ty < created->tile_rows; ++ty) {
+        for (int tx = 0; tx < created->tile_cols; ++tx) {
+            const int tw = std::min(created->tile_size, w - tx * created->tile_size);
+            const int th = std::min(created->tile_size, h - ty * created->tile_size);
+            const DepthTile tile = make_tile(tw, th, tx * 1000 + ty, true, true, true);
             for (int ly = 0; ly < th; ++ly) {
                 for (int lx = 0; lx < tw; ++lx) {
-                    const int gx = tx * info->tile_size + lx;
-                    const int gy = ty * info->tile_size + ly;
+                    const int gx = tx * created->tile_size + lx;
+                    const int gy = ty * created->tile_size + ly;
                     const std::size_t dst =
                         static_cast<std::size_t>(gy) * static_cast<std::size_t>(w) +
                         static_cast<std::size_t>(gx);
@@ -330,6 +411,7 @@ TEST_F(DepthStoreTest, AdapterEquivalence) {
                     map.normals[dst * 3U + 1U] = tile.normals[src * 3U + 1U];
                     map.normals[dst * 3U + 2U] = tile.normals[src * 3U + 2U];
                     map.confidence[dst] = tile.confidence[src];
+                    map.flags[dst] = tile.flags[src];
                 }
             }
         }
@@ -339,6 +421,17 @@ TEST_F(DepthStoreTest, AdapterEquivalence) {
     const std::unique_ptr<DepthMapReader> mem = DepthMapReader::for_maps(maps);
     const std::unique_ptr<DepthMapReader> disk = DepthMapReader::for_store(store);
     ASSERT_EQ(mem->maps().size(), disk->maps().size());
+
+    // The per-map metadata agrees across both adapters.
+    const DepthMapInfo* mem_info = mem->info(5);
+    const DepthMapInfo* disk_info = disk->info(5);
+    ASSERT_NE(mem_info, nullptr);
+    ASSERT_NE(disk_info, nullptr);
+    EXPECT_TRUE(mem_info->has_flags);
+    EXPECT_TRUE(disk_info->has_flags);
+    EXPECT_EQ(mem_info->filter_mode, disk_info->filter_mode);
+    EXPECT_EQ(mem_info->alignment_fingerprint, disk_info->alignment_fingerprint);
+    EXPECT_EQ(disk_info->alignment_fingerprint, fingerprint);
 
     // Bands over the whole map must be identical.
     for (int row0 = 0; row0 < h; row0 += 100) {
@@ -358,6 +451,10 @@ TEST_F(DepthStoreTest, AdapterEquivalence) {
         for (std::size_t i = 0; i < a.confidence.size(); ++i) {
             EXPECT_EQ(a.confidence[i], b.confidence[i]) << "band " << row0 << " conf " << i;
         }
+        ASSERT_EQ(a.flags.size(), b.flags.size());
+        for (std::size_t i = 0; i < a.flags.size(); ++i) {
+            EXPECT_EQ(a.flags[i], b.flags[i]) << "band " << row0 << " flag " << i;
+        }
     }
     // Point queries agree.
     for (int y = 0; y < h; y += 29) {
@@ -366,6 +463,33 @@ TEST_F(DepthStoreTest, AdapterEquivalence) {
                 << "at " << x << "," << y;
         }
     }
+}
+
+TEST_F(DepthStoreTest, AdapterEquivalenceEmptyFlags) {
+    // A map with no flags: both adapters report has_flags == false and bands
+    // carry an empty flags vector.
+    const int w = 600;
+    const int h = 520;
+    DepthMapStore store = build_store(path("store"), 6, w, h, false, false, false);
+    std::vector<DepthMap> maps;
+    DepthMap map;
+    map.camera_id = 6;
+    map.width = w;
+    map.height = h;
+    map.downscale = 2;
+    map.depths.assign(static_cast<std::size_t>(w) * static_cast<std::size_t>(h), 1.0F);
+    maps.push_back(std::move(map));
+
+    const std::unique_ptr<DepthMapReader> mem = DepthMapReader::for_maps(maps);
+    const std::unique_ptr<DepthMapReader> disk = DepthMapReader::for_store(store);
+    ASSERT_NE(mem->info(6), nullptr);
+    ASSERT_NE(disk->info(6), nullptr);
+    EXPECT_FALSE(mem->info(6)->has_flags);
+    EXPECT_FALSE(disk->info(6)->has_flags);
+    const DepthTile a = mem->read_band(6, 0, 10);
+    const DepthTile b = disk->read_band(6, 0, 10);
+    EXPECT_TRUE(a.flags.empty());
+    EXPECT_TRUE(b.flags.empty());
 }
 
 // ---------------------------------------------------------------------------
@@ -403,7 +527,7 @@ TEST_F(DepthStoreTest, ProjectRoundTrip) {
     EXPECT_TRUE(info->has_confidence);
 
     // The reloaded store's tiles match the originals.
-    const DepthTile expected = make_tile(512, 512, 0, true, true);
+    const DepthTile expected = make_tile(512, 512, 0, true, true, false);
     DepthTile tile;
     ASSERT_TRUE(got.depth_map_store()->read_tile(0, 0, 0, tile));
     ASSERT_EQ(tile.depth.size(), expected.depth.size());
@@ -490,8 +614,9 @@ void expect_images_equal(const Image& a, const Image& b) {
 }
 
 /// Reference box downsample for any factor >= 1: floor geometry, mean rounded
-/// half away from zero. This is the arithmetic read_image_downscaled must
-/// reproduce, and it matches downsample_box(Image) for power-of-two factors.
+/// half away from zero. Used only for factor 3, which the production
+/// downsample_box(Image) rejects (it requires a power of two); for factors 1,
+/// 2 and 4 the test compares against the production function directly.
 Image reference_box_downsample(const Image& src, int factor) {
     const int out_w = src.width() / factor;
     const int out_h = src.height() / factor;
@@ -537,18 +662,35 @@ TEST_F(DepthStoreTest, DownscaleMatchesTwoStep) {
     write_image_file(jpg_grey, grey, nullptr, OutputFormat::Jpeg, WriteOptions{});
     write_image_file(jpg_rgb, rgb, nullptr, OutputFormat::Jpeg, WriteOptions{});
 
-    for (const int factor : {1, 2, 3, 4}) {
-        // PNG grey and RGB.
+    // Factors 1, 2 and 4 compare against the PRODUCTION downsample_box(Image).
+    // Factor 3 is not a power of two, so downsample_box rejects it; only there
+    // does the test fall back to its own reference implementation.
+    for (const int factor : {1, 2, 4}) {
+        expect_images_equal(read_image_downscaled(png_grey, factor),
+                            downsample_box(read_image(png_grey), factor));
+        expect_images_equal(read_image_downscaled(png_rgb, factor),
+                            downsample_box(read_image(png_rgb), factor));
+        expect_images_equal(read_image_downscaled(tif_grey, factor),
+                            downsample_box(read_image(tif_grey), factor));
+        expect_images_equal(read_image_downscaled(tif_rgb, factor),
+                            downsample_box(read_image(tif_rgb), factor));
+        expect_images_equal(read_image_downscaled(jpg_grey, factor),
+                            downsample_box(read_image(jpg_grey), factor));
+        expect_images_equal(read_image_downscaled(jpg_rgb, factor),
+                            downsample_box(read_image(jpg_rgb), factor));
+    }
+    // Factor 3: production rejects it, so compare against the test-local
+    // reference (same arithmetic, any factor).
+    {
+        const int factor = 3;
         expect_images_equal(read_image_downscaled(png_grey, factor),
                             reference_box_downsample(read_image(png_grey), factor));
         expect_images_equal(read_image_downscaled(png_rgb, factor),
                             reference_box_downsample(read_image(png_rgb), factor));
-        // TIFF grey and RGB.
         expect_images_equal(read_image_downscaled(tif_grey, factor),
                             reference_box_downsample(read_image(tif_grey), factor));
         expect_images_equal(read_image_downscaled(tif_rgb, factor),
                             reference_box_downsample(read_image(tif_rgb), factor));
-        // JPEG grey and RGB (lossy, but both paths decode the same file).
         expect_images_equal(read_image_downscaled(jpg_grey, factor),
                             reference_box_downsample(read_image(jpg_grey), factor));
         expect_images_equal(read_image_downscaled(jpg_rgb, factor),
@@ -584,6 +726,99 @@ TEST_F(DepthStoreTest, DownscalePeakBounded) {
     std::cout << "[downscale-rss] growth=" << growth << " bytes" << std::endl;
     EXPECT_LE(growth, 40ULL * 1024ULL * 1024ULL)
         << "RSS grew by " << growth << " bytes during the downscaled decode";
+}
+
+// ---------------------------------------------------------------------------
+// Luminance downscaled decode matches to_luminance() then downsample_box
+// ---------------------------------------------------------------------------
+
+namespace {
+
+void expect_float_images_equal(const FloatImage& a, const FloatImage& b) {
+    ASSERT_EQ(a.width(), b.width());
+    ASSERT_EQ(a.height(), b.height());
+    for (int y = 0; y < a.height(); ++y) {
+        for (int x = 0; x < a.width(); ++x) {
+            // Bit-exact: the streaming path must reproduce the two-step
+            // arithmetic exactly, not approximately.
+            EXPECT_EQ(a.at(x, y), b.at(x, y)) << "at " << x << "," << y;
+        }
+    }
+}
+
+}  // namespace
+
+TEST_F(DepthStoreTest, LuminanceDownscaleMatchesTwoStep) {
+    const int w = 37;
+    const int h = 29;
+    const Image grey = make_test_image(w, h, 1, 21);
+    const Image rgb = make_test_image(w, h, 3, 22);
+
+    const std::string png_grey = path("lgrey.png").string();
+    const std::string png_rgb = path("lrgb.png").string();
+    write_png(png_grey, grey);
+    write_png(png_rgb, rgb);
+
+    const std::string tif_grey = path("lgrey.tif").string();
+    const std::string tif_rgb = path("lrgb.tif").string();
+    write_image_file(tif_grey, grey, nullptr, OutputFormat::Tiff, WriteOptions{});
+    write_image_file(tif_rgb, rgb, nullptr, OutputFormat::Tiff, WriteOptions{});
+
+    const std::string jpg_grey = path("lgrey.jpg").string();
+    const std::string jpg_rgb = path("lrgb.jpg").string();
+    write_image_file(jpg_grey, grey, nullptr, OutputFormat::Jpeg, WriteOptions{});
+    write_image_file(jpg_rgb, rgb, nullptr, OutputFormat::Jpeg, WriteOptions{});
+
+    for (const int factor : {1, 2, 4}) {
+        expect_float_images_equal(
+            read_luminance_downscaled(png_grey, factor),
+            downsample_box(read_image(png_grey).to_luminance(), factor));
+        expect_float_images_equal(
+            read_luminance_downscaled(png_rgb, factor),
+            downsample_box(read_image(png_rgb).to_luminance(), factor));
+        expect_float_images_equal(
+            read_luminance_downscaled(tif_grey, factor),
+            downsample_box(read_image(tif_grey).to_luminance(), factor));
+        expect_float_images_equal(
+            read_luminance_downscaled(tif_rgb, factor),
+            downsample_box(read_image(tif_rgb).to_luminance(), factor));
+        expect_float_images_equal(
+            read_luminance_downscaled(jpg_grey, factor),
+            downsample_box(read_image(jpg_grey).to_luminance(), factor));
+        expect_float_images_equal(
+            read_luminance_downscaled(jpg_rgb, factor),
+            downsample_box(read_image(jpg_rgb).to_luminance(), factor));
+    }
+}
+
+TEST_F(DepthStoreTest, LuminanceDownscalePeakBounded) {
+    // A 6000x4000 PNG at factor 4. The streaming path holds about `factor` rows
+    // of the source, not the whole 24 MB frame; the RSS growth during the call
+    // must stay well under 40 MiB.
+    const int w = 6000;
+    const int h = 4000;
+    Image big(w, h, 1);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            big.at(x, y) = static_cast<std::uint8_t>((x * 7 + y * 13) % 256);
+        }
+    }
+    const std::string png = path("lbig.png").string();
+    write_png(png, big);
+    big = Image();  // release the source frame before measuring
+
+    const std::uint64_t before = current_rss();
+    if (before == 0) {
+        GTEST_SKIP() << "RSS is not readable on this platform";
+    }
+    const FloatImage out = read_luminance_downscaled(png, 4);
+    const std::uint64_t after = current_rss();
+    ASSERT_EQ(out.width(), w / 4);
+    ASSERT_EQ(out.height(), h / 4);
+    const std::uint64_t growth = after > before ? after - before : 0;
+    std::cout << "[luminance-rss] growth=" << growth << " bytes" << std::endl;
+    EXPECT_LE(growth, 40ULL * 1024ULL * 1024ULL)
+        << "RSS grew by " << growth << " bytes during the luminance decode";
 }
 
 }  // namespace

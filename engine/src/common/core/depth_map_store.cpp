@@ -20,8 +20,9 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr std::size_t kHeaderBytes = 20;
-constexpr char kMagic[4] = {'D', 'M', 'T', '1'};
+constexpr char kMagic[4] = {'D', 'M', 'T', '2'};
 constexpr const char* kManifestName = "depth_maps.json";
+constexpr int kManifestVersion = 2;
 
 static_assert(sizeof(float) == 4, "depth tiles assume 32-bit float");
 #if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__)
@@ -198,6 +199,11 @@ std::string encode_cameras(const std::vector<DepthMapInfo>& infos) {
         out += ",tile_rows=" + std::to_string(info.tile_rows);
         out += ",has_normals=" + std::to_string(info.has_normals ? 1 : 0);
         out += ",has_confidence=" + std::to_string(info.has_confidence ? 1 : 0);
+        out += ",has_flags=" + std::to_string(info.has_flags ? 1 : 0);
+        out += ",filter_mode=" + std::to_string(info.filter_mode);
+        // Decimal string: a u64 above 2^53 would lose precision as a JSON
+        // number, and the manifest is a flat string map anyway.
+        out += ",alignment_fingerprint=" + std::to_string(info.alignment_fingerprint);
         out += ",revision=" + std::to_string(info.revision);
     }
     return out;
@@ -228,6 +234,20 @@ std::vector<DepthMapInfo> decode_cameras(const std::string& text) {
                 throw ProjectIOError("depth map store: camera field '" + key + "' is not an integer");
             }
         };
+        // The fingerprint is a full 64-bit unsigned value; stoll would reject
+        // anything above INT64_MAX, so parse it unsigned.
+        const auto get_u64 = [&](const std::string& key) -> std::uint64_t {
+            const auto it = kv.find(key);
+            if (it == kv.end()) {
+                throw ProjectIOError("depth map store: camera record missing '" + key + "'");
+            }
+            try {
+                return std::stoull(it->second);
+            } catch (const std::exception&) {
+                throw ProjectIOError("depth map store: camera field '" + key +
+                                     "' is not an unsigned integer");
+            }
+        };
         DepthMapInfo info;
         info.camera_id = static_cast<std::int32_t>(get("camera_id"));
         info.width = static_cast<int>(get("width"));
@@ -238,6 +258,9 @@ std::vector<DepthMapInfo> decode_cameras(const std::string& text) {
         info.tile_rows = static_cast<int>(get("tile_rows"));
         info.has_normals = get("has_normals") != 0;
         info.has_confidence = get("has_confidence") != 0;
+        info.has_flags = get("has_flags") != 0;
+        info.filter_mode = static_cast<int>(get("filter_mode"));
+        info.alignment_fingerprint = get_u64("alignment_fingerprint");
         info.revision = get("revision");
         out.push_back(info);
     }
@@ -324,7 +347,7 @@ DepthMapStore DepthMapStore::open(const fs::path& root, core::MemoryBudget* budg
     if (manifest_get(m, "format") != "depth-map-store") {
         throw ProjectIOError("depth map store: unrecognised manifest format");
     }
-    if (manifest_int(m, "version") != 1) {
+    if (manifest_int(m, "version") != kManifestVersion) {
         throw ProjectIOError("depth map store: unsupported manifest version");
     }
     DepthMapStore store;
@@ -437,14 +460,19 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
     }
     const bool has_normals = mi->has_normals;
     const bool has_confidence = mi->has_confidence;
+    const bool has_flags = mi->has_flags;
     if (has_normals && tile.normals.size() != pixels * 3U) {
         throw ValueError("depth map store: tile normals size does not match its geometry");
     }
     if (has_confidence && tile.confidence.size() != pixels) {
         throw ValueError("depth map store: tile confidence size does not match its geometry");
     }
+    if (has_flags && tile.flags.size() != pixels) {
+        throw ValueError("depth map store: tile flags size does not match its geometry");
+    }
 
-    // Interleave depth, normals and confidence into one float buffer.
+    // Interleave depth, normals and confidence into one float buffer, then
+    // append the per-pixel flag bytes after the floats.
     std::vector<float> samples;
     samples.reserve(pixels * (1U + (has_normals ? 3U : 0U) + (has_confidence ? 1U : 0U)));
     for (std::size_t i = 0; i < pixels; ++i) {
@@ -459,15 +487,25 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
         }
     }
     const std::size_t sample_bytes = samples.size() * sizeof(float);
-    if (sample_bytes > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
+    const std::size_t flag_bytes = has_flags ? pixels : 0U;
+    const std::size_t raw_bytes = sample_bytes + flag_bytes;
+    if (raw_bytes > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
         throw ValueError("depth map store: tile payload too large");
     }
 
-    uLongf out_len = compressBound(static_cast<uLong>(sample_bytes));
+    std::vector<std::uint8_t> raw(raw_bytes);
+    if (sample_bytes != 0U) {
+        std::memcpy(raw.data(), samples.data(), sample_bytes);
+    }
+    if (flag_bytes != 0U) {
+        std::memcpy(raw.data() + sample_bytes, tile.flags.data(), flag_bytes);
+    }
+
+    uLongf out_len = compressBound(static_cast<uLong>(raw_bytes));
     std::vector<std::uint8_t> payload(static_cast<std::size_t>(out_len));
     const int rc = compress2(payload.data(), &out_len,
-                             reinterpret_cast<const Bytef*>(samples.data()),
-                             static_cast<uLong>(sample_bytes), Z_DEFAULT_COMPRESSION);
+                             reinterpret_cast<const Bytef*>(raw.data()),
+                             static_cast<uLong>(raw_bytes), Z_DEFAULT_COMPRESSION);
     if (rc != Z_OK) {
         throw ProjectIOError("depth map store: compression failed");
     }
@@ -482,7 +520,8 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
     put_u16(p + 8, static_cast<std::uint16_t>(th));
     put_u32(p + 10, static_cast<std::uint32_t>(tx));
     put_u32(p + 14, static_cast<std::uint32_t>(ty));
-    put_u16(p + 18, static_cast<std::uint16_t>(0));  // reserved
+    p[18] = static_cast<std::uint8_t>(has_flags ? 1U : 0U);
+    p[19] = 0;  // reserved
     if (!payload.empty()) {
         std::memcpy(p + kHeaderBytes, payload.data(), payload.size());
     }
@@ -520,6 +559,7 @@ std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& mi
     }
     const bool has_normals = bytes[4] != 0;
     const bool has_confidence = bytes[5] != 0;
+    const bool has_flags = bytes[18] != 0;
     const int tw = static_cast<int>(get_u16(bytes.data() + 6));
     const int th = static_cast<int>(get_u16(bytes.data() + 8));
     const int file_tx = get_i32(bytes.data() + 10);
@@ -530,17 +570,26 @@ std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& mi
     if (tw != tile_width(mi, tx) || th != tile_height(mi, ty)) {
         throw ProjectIOError("depth map store: tile geometry mismatch in " + path.string());
     }
+    // The channel bits must agree with the manifest: a tile written under a
+    // different map layout is a corrupt store, not a tile to reinterpret.
+    if (has_normals != mi.has_normals || has_confidence != mi.has_confidence ||
+        has_flags != mi.has_flags) {
+        throw ProjectIOError("depth map store: tile channel layout does not match the "
+                             "manifest in " + path.string());
+    }
     const std::size_t pixels = static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
     const std::size_t floats_per_pixel =
         1U + (has_normals ? 3U : 0U) + (has_confidence ? 1U : 0U);
     const std::size_t expected_floats = pixels * floats_per_pixel;
-    const std::size_t expected_bytes = expected_floats * sizeof(float);
+    const std::size_t sample_bytes = expected_floats * sizeof(float);
+    const std::size_t flag_bytes = has_flags ? pixels : 0U;
+    const std::size_t expected_bytes = sample_bytes + flag_bytes;
 
-    // Decompress straight into a float buffer so the samples are naturally
-    // aligned and no cast-align is needed to read them.
-    std::vector<float> samples(expected_floats);
+    // Decompress into a byte buffer: the float samples come first (naturally
+    // aligned at the buffer start) and the flag bytes follow.
+    std::vector<std::uint8_t> raw(expected_bytes);
     uLongf out_len = static_cast<uLongf>(expected_bytes);
-    const int rc = uncompress(reinterpret_cast<Bytef*>(samples.data()), &out_len,
+    const int rc = uncompress(raw.data(), &out_len,
                               bytes.data() + kHeaderBytes,
                               static_cast<uLong>(bytes.size() - kHeaderBytes));
     if (rc != Z_OK || static_cast<std::size_t>(out_len) != expected_bytes) {
@@ -557,6 +606,15 @@ std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& mi
     if (has_confidence) {
         tile->confidence.resize(pixels);
     }
+    if (has_flags) {
+        tile->flags.resize(pixels);
+    }
+    // Copy the float samples out of the byte buffer rather than aliasing it, so
+    // the read is well-defined regardless of the buffer's alignment.
+    std::vector<float> samples(expected_floats);
+    if (sample_bytes != 0U) {
+        std::memcpy(samples.data(), raw.data(), sample_bytes);
+    }
     const float* src = samples.data();
     for (std::size_t i = 0; i < pixels; ++i) {
         std::size_t k = i * floats_per_pixel;
@@ -569,6 +627,9 @@ std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& mi
         if (has_confidence) {
             tile->confidence[i] = src[k++];
         }
+    }
+    if (has_flags) {
+        std::memcpy(tile->flags.data(), raw.data() + sample_bytes, flag_bytes);
     }
     return tile;
 }
@@ -623,32 +684,39 @@ void DepthMapStore::foreach_band(std::int32_t camera_id, int rows_of_tiles_resid
     if (rows_of_tiles_resident <= 0) {
         throw ValueError("depth map store: band size must be positive");
     }
-    for (int ty = 0; ty < mi->tile_rows; ++ty) {
-        std::vector<DepthTile> row;
-        row.reserve(static_cast<std::size_t>(mi->tile_cols));
-        for (int tx = 0; tx < mi->tile_cols; ++tx) {
-            DepthTile tile;
-            if (!read_tile(camera_id, tx, ty, tile)) {
-                // A missing tile reads as an all-sentinel tile so the band
-                // geometry stays rectangular.
-                tile.width = tile_width(*mi, tx);
-                tile.height = tile_height(*mi, ty);
-                tile.depth.assign(static_cast<std::size_t>(tile.width) *
-                                      static_cast<std::size_t>(tile.height),
-                                  -1.0F);
-                if (mi->has_normals) {
-                    tile.normals.assign(tile.depth.size() * 3U, 0.0F);
+    for (int ty0 = 0; ty0 < mi->tile_rows; ty0 += rows_of_tiles_resident) {
+        const int ty1 = std::min(mi->tile_rows, ty0 + rows_of_tiles_resident);
+        std::vector<DepthTile> band;
+        band.reserve(static_cast<std::size_t>(ty1 - ty0) *
+                     static_cast<std::size_t>(mi->tile_cols));
+        for (int ty = ty0; ty < ty1; ++ty) {
+            for (int tx = 0; tx < mi->tile_cols; ++tx) {
+                DepthTile tile;
+                if (!read_tile(camera_id, tx, ty, tile)) {
+                    // A missing tile reads as an all-sentinel tile so the band
+                    // geometry stays rectangular.
+                    tile.width = tile_width(*mi, tx);
+                    tile.height = tile_height(*mi, ty);
+                    tile.depth.assign(static_cast<std::size_t>(tile.width) *
+                                          static_cast<std::size_t>(tile.height),
+                                      -1.0F);
+                    if (mi->has_normals) {
+                        tile.normals.assign(tile.depth.size() * 3U, 0.0F);
+                    }
+                    if (mi->has_confidence) {
+                        tile.confidence.assign(tile.depth.size(), 0.0F);
+                    }
+                    if (mi->has_flags) {
+                        tile.flags.assign(tile.depth.size(), 0U);
+                    }
                 }
-                if (mi->has_confidence) {
-                    tile.confidence.assign(tile.depth.size(), 0.0F);
-                }
+                band.push_back(std::move(tile));
             }
-            row.push_back(std::move(tile));
         }
         if (band_hook_) {
-            band_hook_(static_cast<int>(row.size()));
+            band_hook_(static_cast<int>(band.size()));
         }
-        fn(ty, row);
+        fn(ty0, band);
     }
 }
 
@@ -683,7 +751,8 @@ float DepthMapStore::depth_at(std::int32_t camera_id, int x, int y) const {
         const std::uint64_t bytes =
             static_cast<std::uint64_t>(tile->depth.size() + tile->normals.size() +
                                        tile->confidence.size()) *
-            sizeof(float);
+                sizeof(float) +
+            static_cast<std::uint64_t>(tile->flags.size());
         std::lock_guard<std::mutex> lock(cache_mutex_);
         const auto existing = cache_.find(key);
         if (existing != cache_.end()) {
@@ -713,7 +782,7 @@ void DepthMapStore::write_manifest() const {
     std::ostringstream ss;
     ss << "{\n";
     ss << "  \"format\": \"depth-map-store\",\n";
-    ss << "  \"version\": \"1\",\n";
+    ss << "  \"version\": \"" << kManifestVersion << "\",\n";
     ss << "  \"cameras\": \"" << json_escape(encode_cameras(infos_)) << "\"\n";
     ss << "}\n";
     const std::string text = ss.str();

@@ -325,6 +325,84 @@ private:
     std::vector<int> sums_;
 };
 
+/// Accumulates `factor` full-resolution rows of luminance and emits one
+/// downsampled row per completed block. The arithmetic is exactly
+/// downsample_box(FloatImage, factor): each output pixel is the double sum of
+/// the factor x factor block's float luminance values (dy outer, dx inner),
+/// multiplied by 1/(factor*factor) and cast to float. The trailing strip of
+/// fewer than `factor` rows/columns is dropped (floor geometry).
+class LuminanceRowAccumulator {
+public:
+    LuminanceRowAccumulator(int width, int channels, int factor, FloatImage& out)
+        : channels_(channels),
+          factor_(factor),
+          out_(out),
+          out_w_(width / factor),
+          inv_(1.0 / (static_cast<double>(factor) * static_cast<double>(factor))),
+          sums_(static_cast<std::size_t>(out_w_), 0.0) {}
+
+    void add_row(const std::uint8_t* row) {
+        const int block_y = row_index_ / factor_;
+        const int dy = row_index_ % factor_;
+        ++row_index_;
+        if (block_y >= out_.height()) {
+            return;  // trailing strip: dropped
+        }
+        // Accumulate directly into the per-output-pixel double, in dy-outer /
+        // dx-inner order, so the summation order matches downsample_box's
+        // single-accumulator loop bit for bit.
+        for (int ox = 0; ox < out_w_; ++ox) {
+            const int x0 = ox * factor_;
+            double& sum = sums_[static_cast<std::size_t>(ox)];
+            for (int dx = 0; dx < factor_; ++dx) {
+                const std::uint8_t* pixel =
+                    row + static_cast<std::size_t>(x0 + dx) *
+                              static_cast<std::size_t>(channels_);
+                sum += static_cast<double>(Image::pixel_luminance(pixel, channels_));
+            }
+        }
+        if (dy == factor_ - 1) {
+            for (int ox = 0; ox < out_w_; ++ox) {
+                out_.at(ox, block_y) =
+                    static_cast<float>(sums_[static_cast<std::size_t>(ox)] * inv_);
+                sums_[static_cast<std::size_t>(ox)] = 0.0;
+            }
+        }
+    }
+
+private:
+    int channels_;
+    int factor_;
+    FloatImage& out_;
+    int out_w_;
+    double inv_;
+    int row_index_ = 0;
+    std::vector<double> sums_;
+};
+
+/// Box downsample of a luminance image for any factor >= 1, matching
+/// downsample_box(FloatImage) for power-of-two factors. Used only by the
+/// fallback path of read_luminance_downscaled, where the factor may not be a
+/// power of two.
+FloatImage box_downsample_luminance_any(const FloatImage& src, int factor) {
+    const int out_w = src.width() / factor;
+    const int out_h = src.height() / factor;
+    FloatImage out(out_w, out_h);
+    const double inv = 1.0 / (static_cast<double>(factor) * static_cast<double>(factor));
+    for (int oy = 0; oy < out_h; ++oy) {
+        for (int ox = 0; ox < out_w; ++ox) {
+            double sum = 0.0;
+            for (int dy = 0; dy < factor; ++dy) {
+                for (int dx = 0; dx < factor; ++dx) {
+                    sum += static_cast<double>(src.at(ox * factor + dx, oy * factor + dy));
+                }
+            }
+            out.at(ox, oy) = static_cast<float>(sum * inv);
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 Image read_image_downscaled(const std::string& path, int factor) {
@@ -386,6 +464,87 @@ Image read_image_downscaled(const std::string& path, int factor) {
     }
     Image out(out_w, out_h, info.channels);
     BoxRowAccumulator acc(info.width, info.channels, factor, out);
+    const image_detail::RowSink sink =
+        [&acc](int /*y*/, const std::uint8_t* row, int /*width*/, int /*channels*/) {
+            acc.add_row(row);
+        };
+    switch (format) {
+        case ImageFormat::Png:
+            image_detail::png_decode_rows(bytes.data(), bytes.size(), sink);
+            break;
+        case ImageFormat::Jpeg:
+            image_detail::jpeg_decode_rows(bytes.data(), bytes.size(), sink);
+            break;
+        case ImageFormat::Tiff:
+            image_detail::tiff_decode_rows(path, sink);
+            break;
+        case ImageFormat::Pnm:
+        case ImageFormat::Unknown:
+            break;
+    }
+    return out;
+}
+
+FloatImage read_luminance_downscaled(const std::string& path, int factor) {
+    if (factor < 1) {
+        throw ValueError("read_luminance_downscaled: factor must be >= 1");
+    }
+    const std::vector<std::uint8_t> bytes = image_detail::read_file_bytes(path);
+    const ImageFormat format = detect_from_bytes(bytes);
+
+    // factor 1 is a plain decode plus to_luminance(); the streaming path would
+    // only add overhead.
+    if (factor == 1) {
+        switch (format) {
+            case ImageFormat::Png:
+                return image_detail::png_decode(bytes.data(), bytes.size()).to_luminance();
+            case ImageFormat::Jpeg:
+                return image_detail::jpeg_decode(bytes.data(), bytes.size()).to_luminance();
+            case ImageFormat::Tiff:
+                return image_detail::tiff_decode(path).to_luminance();
+            case ImageFormat::Pnm:
+                return read_pnm(path).to_luminance();
+            case ImageFormat::Unknown:
+                break;
+        }
+        throw ProjectIOError("'" + path + "': unrecognised image format");
+    }
+
+    // The streaming decoders need the full-resolution geometry up front to size
+    // the output. A header probe is cheap and never decodes pixels.
+    ImageInfo info;
+    switch (format) {
+        case ImageFormat::Png:
+            info = image_detail::png_info(bytes.data(), bytes.size());
+            break;
+        case ImageFormat::Jpeg:
+            info = image_detail::jpeg_info(bytes.data(), bytes.size());
+            break;
+        case ImageFormat::Tiff:
+            info = image_detail::tiff_info(path);
+            break;
+        case ImageFormat::Pnm:
+        case ImageFormat::Unknown:
+            break;
+    }
+    if (format == ImageFormat::Pnm || format == ImageFormat::Unknown) {
+        // Unsupported for streaming: fall back to the two-step path.
+        Image full;
+        if (format == ImageFormat::Pnm) {
+            full = read_pnm(path);
+        } else {
+            throw ProjectIOError("'" + path + "': unrecognised image format");
+        }
+        return box_downsample_luminance_any(full.to_luminance(), factor);
+    }
+
+    const int out_w = info.width / factor;
+    const int out_h = info.height / factor;
+    if (out_w <= 0 || out_h <= 0) {
+        throw ValueError("read_luminance_downscaled: factor is larger than the image");
+    }
+    FloatImage out(out_w, out_h);
+    LuminanceRowAccumulator acc(info.width, info.channels, factor, out);
     const image_detail::RowSink sink =
         [&acc](int /*y*/, const std::uint8_t* row, int /*width*/, int /*channels*/) {
             acc.add_row(row);

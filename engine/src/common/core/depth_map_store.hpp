@@ -13,10 +13,11 @@
 //   <root>/depth_maps.json          manifest (tile size, per-camera geometry)
 //   <root>/<camera_id>/<ty>_<tx>.dmt   one compressed tile
 //
-// A tile file is a small versioned header (own magic "DMT1") followed by a
+// A tile file is a small versioned header (own magic "DMT2") followed by a
 // zlib stream of interleaved little-endian float32 samples: depth, then the
 // three normal components when the map carries normals, then confidence when
-// it carries confidence. Edge tiles are smaller than the nominal tile size.
+// it carries confidence, then one provenance byte per pixel when the map
+// carries flags. Edge tiles are smaller than the nominal tile size.
 //
 // Memory: depth_at() decodes tiles through an LRU cache bounded by a byte cap
 // (64 MiB by default). foreach_band() bounds the number of decoded tiles it
@@ -59,17 +60,31 @@ struct DepthMapInfo {
     int tile_rows = 0;
     bool has_normals = false;
     bool has_confidence = false;
+    /// True when the map carries per-pixel provenance bytes. An empty flags
+    /// vector in the source map means "every valid pixel was measured"; that
+    /// state round-trips as has_flags == false, not as a zero-filled vector.
+    bool has_flags = false;
+    /// The cross-view filter the map has been through: -1 when unfiltered,
+    /// otherwise the filter mode's enumerator. Carried so a later run can tell
+    /// whether a map needs filtering again.
+    int filter_mode = -1;
+    /// Hash of everything the map was derived from (pose, calibration,
+    /// neighbourhood, settings). 0 means "unknown". Stored in the manifest as a
+    /// decimal string so no JSON-number precision is lost.
+    std::uint64_t alignment_fingerprint = 0;
     std::int64_t revision = 0;
 };
 
 /// One decoded tile. `depth` is width*height; `normals` is 3*width*height when
-/// present (else empty); `confidence` is width*height when present (else empty).
+/// present (else empty); `confidence` is width*height when present (else empty);
+/// `flags` is width*height when present (else empty).
 struct DepthTile {
     int width = 0;
     int height = 0;
     std::vector<float> depth;
     std::vector<float> normals;
     std::vector<float> confidence;
+    std::vector<std::uint8_t> flags;
 };
 
 class DepthMapStore {
@@ -117,9 +132,13 @@ public:
 
     /// Visit every tile of `camera_id` in row-major order, holding at most
     /// `rows_of_tiles_resident` tile-rows (each `tile_cols` tiles) decoded at
-    /// once. `fn` is called once per tile-row with the row's tiles. Throws
-    /// ValueError for an unknown camera or a non-positive band size.
-    using BandVisitor = std::function<void(int ty, const std::vector<DepthTile>& row)>;
+    /// once. `fn` is called once per band with the band's tiles, row-major
+    /// within the band; the last band may hold fewer than
+    /// `rows_of_tiles_resident` rows. `ty` is the band's first tile-row index.
+    /// No more than `rows_of_tiles_resident * tile_cols` tiles are resident
+    /// when `fn` runs. Throws ValueError for an unknown camera or a
+    /// non-positive band size.
+    using BandVisitor = std::function<void(int ty, const std::vector<DepthTile>& band)>;
     void foreach_band(std::int32_t camera_id, int rows_of_tiles_resident,
                       const BandVisitor& fn) const;
 
@@ -137,7 +156,8 @@ public:
     std::uint64_t cache_bytes() const;
 
     /// Install a hook called after each band is loaded in foreach_band(), with
-    /// the number of tiles resident for that band. Test-only observation seam.
+    /// the number of tiles resident for that band (band rows * tile_cols).
+    /// Test-only observation seam.
     void set_band_resident_hook(std::function<void(int)> hook);
 
 private:

@@ -58,21 +58,25 @@ std::uint8_t Image::at(int x, int y, int c) const { return data_[index(x, y, c)]
 
 FloatImage Image::to_luminance() const {
     FloatImage out(width_, height_);
-    constexpr float kScale = 1.0F / 255.0F;
     for (int y = 0; y < height_; ++y) {
         for (int x = 0; x < width_; ++x) {
-            float value = 0.0F;
-            if (channels_ == 1) {
-                value = static_cast<float>(at(x, y));
-            } else {
-                value = 0.2126F * static_cast<float>(at(x, y, 0)) +
-                        0.7152F * static_cast<float>(at(x, y, 1)) +
-                        0.0722F * static_cast<float>(at(x, y, 2));
-            }
-            out.at(x, y) = value * kScale;
+            out.at(x, y) = pixel_luminance(&data_[index(x, y, 0)], channels_);
         }
     }
     return out;
+}
+
+float Image::pixel_luminance(const std::uint8_t* pixel, int channels) {
+    constexpr float kScale = 1.0F / 255.0F;
+    float value = 0.0F;
+    if (channels == 1) {
+        value = static_cast<float>(pixel[0]);
+    } else {
+        value = 0.2126F * static_cast<float>(pixel[0]) +
+                0.7152F * static_cast<float>(pixel[1]) +
+                0.0722F * static_cast<float>(pixel[2]);
+    }
+    return value * kScale;
 }
 
 }  // namespace alphashape
