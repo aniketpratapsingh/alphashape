@@ -185,9 +185,9 @@ public:
 private:
     bool valid_ = false;
     int zoom_ = 0;
-    // The affine world -> cell map and its inverse, fitted from the grid's corners.
-    double m00_ = 0.0, m01_ = 0.0, m10_ = 0.0, m11_ = 0.0, bx_ = 0.0, by_ = 0.0;
-    double i00_ = 0.0, i01_ = 0.0, i10_ = 0.0, i11_ = 0.0, ibx_ = 0.0, iby_ = 0.0;
+    // The axis-aligned world -> cell map and its inverse, fitted from the grid's corners.
+    double m00_ = 0.0, m11_ = 0.0, bx_ = 0.0, by_ = 0.0;
+    double i00_ = 0.0, i11_ = 0.0, ibx_ = 0.0, iby_ = 0.0;
 };
 
 /// The basemap layer: the provider, the tile source, the in-memory tile cache and the
