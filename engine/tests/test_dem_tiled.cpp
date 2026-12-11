@@ -238,7 +238,6 @@ TEST(DemTiled, OnMatchesOff) {
         if (!a_valid || !b_valid) {
             continue;
         }
-        ++compared;
         const int col = static_cast<int>(i % static_cast<std::size_t>(w));
         const int row = static_cast<int>(i / static_cast<std::size_t>(w));
         const Eigen::Vector2d p = off_dem.raster.grid.pixel_center(col, row);
@@ -252,6 +251,7 @@ TEST(DemTiled, OnMatchesOff) {
             }
             continue;
         }
+        ++compared;
         worst = std::max(worst, diff);
         if (diff <= 1e-3 * range) {
             ++within;
