@@ -150,7 +150,12 @@ TEST(Budget, ProcessMemoryPositive) {
     const core::MemoryStats stats = core::process_memory();
     // RSS is always positive for a running process on every supported platform.
     EXPECT_GT(stats.rss_bytes, 0U);
-    EXPECT_GE(stats.peak_rss_bytes, stats.rss_bytes);
+    EXPECT_GT(stats.peak_rss_bytes, 0U);
+    // Peak and current are read at slightly different instants and at different
+    // granularities (getrusage reports KB, statm reports pages), so the peak can
+    // trail the current figure by a page or two. Allow a small tolerance rather
+    // than demanding peak >= current exactly.
+    EXPECT_GE(stats.peak_rss_bytes + kMb, stats.rss_bytes);
 }
 
 TEST(Budget, GlobalDefaultFromEnv) {
