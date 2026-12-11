@@ -133,9 +133,10 @@ BudgetPermit MemoryBudget::reserve(std::uint64_t bytes, const Progress& progress
         // Wake at least every kPollInterval to re-check cancellation, and
         // sooner when a release notifies us.
         const auto now = std::chrono::steady_clock::now();
-        const auto until_deadline = deadline - now;
-        const auto wait_for = std::min<std::chrono::steady_clock::duration>(
-            until_deadline, kPollInterval);
+        auto wait_for = deadline - now;
+        if (wait_for > kPollInterval) {
+            wait_for = kPollInterval;
+        }
         cv_.wait_for(lock, wait_for);
     }
 }

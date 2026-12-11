@@ -66,9 +66,10 @@ void RssSampler::stop() {
     if (stop_.exchange(true, std::memory_order_acq_rel)) {
         return;  // already stopped
     }
+    // Take the lock before notifying so a worker that has just evaluated its
+    // predicate but not yet entered wait_for cannot miss the wake-up.
     {
         const std::lock_guard<std::mutex> lock(mutex_);
-        // Nothing to mutate; the notify below wakes the worker out of wait_for.
     }
     cv_.notify_all();
     if (thread_.joinable()) {
