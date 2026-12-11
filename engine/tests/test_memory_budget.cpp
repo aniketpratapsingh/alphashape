@@ -197,7 +197,7 @@ TEST(Budget, ReserveCost) {
         static_cast<double>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count()) /
         static_cast<double>(kIterations);
-    std::cout << "[ reserve-cost ] " << ns_per_op << " ns/op over " << kIterations
+    std::cout << "[reserve-cost] " << ns_per_op << " ns/op over " << kIterations
               << " reserve/release pairs\n";
     RecordProperty("reserve_ns_per_op", static_cast<int>(ns_per_op));
 #if !defined(ALPHASHAPE_SANITIZED_BUILD)
