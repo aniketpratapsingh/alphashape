@@ -221,8 +221,7 @@ TEST_F(TempDir, Zip64LargeEntry) {
     const auto elapsed = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - start);
     RecordProperty("zip64_seconds", elapsed.count());
-    RecordProperty("zip64_rss_growth_bytes",
-                   static_cast<std::uint64_t>(peak - baseline));
+    RecordProperty("zip64_rss_growth_bytes", static_cast<double>(peak - baseline));
 
     // The writer's own buffers are the only large allocation; the entry itself
     // is never materialised. 64 MiB of growth is generous for the 8 MiB chunk
@@ -280,8 +279,7 @@ TEST_F(TempDir, StreamingSaveBounded) {
     std::uint64_t peak = baseline;
     ProjectIO::save(document, psx);
     peak = std::max(peak, platform::current_resident_set_bytes());
-    RecordProperty("save_rss_growth_bytes",
-                   static_cast<std::uint64_t>(peak - baseline));
+    RecordProperty("save_rss_growth_bytes", static_cast<double>(peak - baseline));
     // The product is already in RAM; the save must not add a second full copy.
     EXPECT_LE(peak - baseline, std::uint64_t(200) << 20);
 
