@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -580,6 +581,7 @@ TEST_F(DepthStoreTest, DownscalePeakBounded) {
     ASSERT_EQ(out.width(), w / 4);
     ASSERT_EQ(out.height(), h / 4);
     const std::uint64_t growth = after > before ? after - before : 0;
+    std::cout << "[downscale-rss] growth=" << growth << " bytes" << std::endl;
     EXPECT_LE(growth, 40ULL * 1024ULL * 1024ULL)
         << "RSS grew by " << growth << " bytes during the downscaled decode";
 }
