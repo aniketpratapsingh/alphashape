@@ -62,9 +62,9 @@ std::int32_t get_i32(const std::uint8_t* p) {
 std::size_t tile_element_size(TileDType dtype) {
     switch (dtype) {
         case TileDType::Float32:
-            return 4;
+            return sizeof(float);
         case TileDType::UInt8:
-            return 1;
+            return sizeof(std::uint8_t);
     }
     throw ProjectIOError("tile: unknown dtype");
 }
@@ -157,7 +157,7 @@ TileHeader decode_tile(const std::uint8_t* data, std::size_t size,
         throw ProjectIOError("tile: inflated size too large");
     }
 
-    samples.assign(expected, 0);
+    samples.assign(expected, std::uint8_t{0});
     uLongf out_len = static_cast<uLongf>(expected);
     const int rc = uncompress(samples.data(), &out_len, data + kHeaderBytes,
                               static_cast<uLong>(header.payload_bytes));

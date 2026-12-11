@@ -2,8 +2,10 @@
 // nodata-aware sampling, overviews, manifest, corruption and memory bounds.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -268,8 +270,12 @@ TEST_F(TiledRasterTest, OverviewsHalve) {
     const fs::path ovr_tile = path("ovr") / "L1" / "0" / "0.binz";
     std::ifstream f(ovr_tile, std::ios::binary);
     ASSERT_TRUE(f.good());
-    std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(f)),
-                                    std::istreambuf_iterator<char>());
+    f.seekg(0, std::ios::end);
+    const std::streamoff n = f.tellg();
+    f.seekg(0, std::ios::beg);
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(n));
+    f.read(reinterpret_cast<char*>(bytes.data()), n);
+    ASSERT_TRUE(f.good());
     std::vector<std::uint8_t> samples;
     const TileHeader header = decode_tile(bytes.data(), bytes.size(), samples);
     EXPECT_EQ(header.level, 1);

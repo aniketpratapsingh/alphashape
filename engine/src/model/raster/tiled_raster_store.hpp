@@ -31,6 +31,7 @@
 // Only float and std::uint8_t are supported; any other sample type is rejected
 // at compile time.
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -40,6 +41,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "model/raster/geo_raster.hpp"

@@ -754,7 +754,10 @@ void TiledRasterStore<T>::write_manifest() const {
     out << "}\n";
 
     const std::string text = out.str();
-    const std::vector<std::uint8_t> bytes(text.begin(), text.end());
+    std::vector<std::uint8_t> bytes(text.size());
+    if (!text.empty()) {
+        std::memcpy(bytes.data(), text.data(), text.size());
+    }
     write_file_bytes(root_ / "tiles.json", bytes);
 }
 
