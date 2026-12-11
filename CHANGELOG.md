@@ -267,7 +267,7 @@ All notable changes to alphashape are recorded here. The format follows
   frame. The pixel readers keep their existing 1/3/4 (8-bit) and 1-8 (16-bit)
   rules, so their behaviour is unchanged.
 
-## [0.6.0]
+## [0.6.0] - 2026-12-11
 
 ### Added
 
@@ -440,7 +440,7 @@ All notable changes to alphashape are recorded here. The format follows
 
 - **BuildPointCloud fusion no longer back-projects every depth map before merging.** Depth maps are back-projected in ordered batches (two per worker thread), each merged into the voxel grid in input order and freed before the next, so peak sample memory no longer scales with the number of maps (it ran out of memory on a 214-photo block even with `point_colors=false`). The automatic voxel size is the same median footprint, now taken from the depth buffers in a compact first pass. The fused cloud is byte-identical and independent of thread count.
 
-## [0.5.0]
+## [0.5.0] - 2026-12-11
 
 ### Added
 
@@ -2196,6 +2196,7 @@ without one), and there is no georeferencing, marker editing or tiled-model outp
   0.5th-99.5th percentile core is now clipped to that core plus 3%; an ordinary,
   outlier-free sample set keeps exactly the grid it always had.
 
+[0.6.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.4.0
 [0.3.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.3.0
