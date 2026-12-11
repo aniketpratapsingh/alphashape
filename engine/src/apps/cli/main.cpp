@@ -25,6 +25,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/io/scratch_dir.hpp"
 #include "base/platform/console.hpp"
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
@@ -362,6 +363,10 @@ int run_project(const std::string& project, const std::string& task_name,
     const alphashape::TaskEntry& entry = registry.require(task_name);  // throws if unknown
 
     auto document = alphashape::ProjectIO::load(project);
+    // Sweep this project's scratch trees from processes that are gone. The
+    // parent is not created here, so a project without scratch stays untouched.
+    (void)alphashape::purge_stale_scratch(
+        alphashape::project_scratch_parent(alphashape::platform::path_from_utf8(project)));
     alphashape::Params params = alphashape::make_params(entry);
     // Hold the schema copy: parse below borrows ParamSpec pointers from it.
     const std::vector<alphashape::ParamSpec> specs = entry.schema.specs();
@@ -518,6 +523,9 @@ int main(int argc, char** argv) {
     alphashape::platform::set_binary_mode(stdout);
     alphashape::platform::set_binary_mode(stderr);
     alphashape::platform::setup_console_utf8();
+    // Sweep scratch trees left behind by processes that are gone. Best-effort:
+    // a failure here must never stop the command from running.
+    (void)alphashape::purge_stale_scratch(alphashape::system_scratch_parent());
     try {
         const Options opts = parse_args(argc, argv);
         if (!opts.python_path.empty()) {

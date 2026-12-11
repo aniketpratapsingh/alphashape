@@ -10,6 +10,7 @@ add_library(alphashape_base STATIC
     utils/error.cpp
     utils/http.cpp
     io/zip.cpp
+    io/scratch_dir.cpp
     io/geotiff_tags.cpp
     io/pdf.cpp
     algorithm/predicates.cpp
