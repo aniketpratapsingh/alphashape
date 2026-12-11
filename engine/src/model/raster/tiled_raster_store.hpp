@@ -103,8 +103,8 @@ public:
     static TiledRasterStore open(const std::filesystem::path& root,
                                  std::shared_ptr<TileMemoryGate> gate = nullptr);
 
-    TiledRasterStore(TiledRasterStore&&) noexcept = default;
-    TiledRasterStore& operator=(TiledRasterStore&&) noexcept = default;
+    TiledRasterStore(TiledRasterStore&& other) noexcept;
+    TiledRasterStore& operator=(TiledRasterStore&& other) noexcept;
     TiledRasterStore(const TiledRasterStore&) = delete;
     TiledRasterStore& operator=(const TiledRasterStore&) = delete;
 
@@ -190,7 +190,7 @@ private:
     /// outside the level or holds nodata.
     bool level_pixel(int level, int c, int r, int ch, T nodata, T& out) const;
     void write_tile_at(int level, int tx, int ty, const T* data);
-    void evict_locked();
+    void evict_locked() const;
     void write_manifest() const;
     static T default_nodata();
 

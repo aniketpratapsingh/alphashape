@@ -217,6 +217,43 @@ void write_file_bytes(const fs::path& p, const std::vector<std::uint8_t>& b) {
 }  // namespace
 
 template <typename T>
+TiledRasterStore<T>::TiledRasterStore(TiledRasterStore&& other) noexcept
+    : grid_(other.grid_),
+      channels_(other.channels_),
+      tile_size_(other.tile_size_),
+      compression_(other.compression_),
+      memory_cache_bytes_(other.memory_cache_bytes_),
+      root_(std::move(other.root_)),
+      source_(std::move(other.source_)),
+      level_dims_(std::move(other.level_dims_)),
+      gate_(std::move(other.gate_)),
+      lru_(std::move(other.lru_)),
+      cache_(std::move(other.cache_)),
+      cache_bytes_(other.cache_bytes_) {
+    other.cache_bytes_ = 0;
+}
+
+template <typename T>
+TiledRasterStore<T>& TiledRasterStore<T>::operator=(TiledRasterStore&& other) noexcept {
+    if (this != &other) {
+        grid_ = other.grid_;
+        channels_ = other.channels_;
+        tile_size_ = other.tile_size_;
+        compression_ = other.compression_;
+        memory_cache_bytes_ = other.memory_cache_bytes_;
+        root_ = std::move(other.root_);
+        source_ = std::move(other.source_);
+        level_dims_ = std::move(other.level_dims_);
+        gate_ = std::move(other.gate_);
+        lru_ = std::move(other.lru_);
+        cache_ = std::move(other.cache_);
+        cache_bytes_ = other.cache_bytes_;
+        other.cache_bytes_ = 0;
+    }
+    return *this;
+}
+
+template <typename T>
 std::size_t TiledRasterStore<T>::CacheKeyHash::operator()(const CacheKey& k) const noexcept {
     std::size_t h = std::hash<int>{}(k.level);
     h ^= std::hash<int>{}(k.tx) + static_cast<std::size_t>(0x9e3779b9U) + (h << 6) + (h >> 2);
@@ -442,7 +479,7 @@ std::shared_ptr<const std::vector<T>> TiledRasterStore<T>::load_tile(int level, 
 }
 
 template <typename T>
-void TiledRasterStore<T>::evict_locked() {
+void TiledRasterStore<T>::evict_locked() const {
     while (cache_bytes_ > memory_cache_bytes_ && cache_.size() > 1) {
         const CacheKey victim = lru_.back();
         lru_.pop_back();

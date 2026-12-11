@@ -91,9 +91,10 @@ TEST_F(TiledRasterTest, RoundTripTile) {
 
     std::vector<float> tile(512 * 512);
     std::mt19937 rng(1234);
-    std::uniform_real_distribution<float> dist(-1000.0F, 1000.0F);
     for (float& v : tile) {
-        v = dist(rng);
+        // A portable draw: the low 24 bits scaled into [-1000, 1000].
+        const std::uint32_t bits = rng() & 0xFFFFFFU;
+        v = static_cast<float>(static_cast<double>(bits) / 16777215.0 * 2000.0 - 1000.0);
     }
     store.write_tile(0, 0, tile.data());
 
