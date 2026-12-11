@@ -1,0 +1,338 @@
+// Streaming zip writer, Zip64, and the streaming project save/load path.
+//
+// The zip layer already streams entries to disk and emits Zip64 when a field
+// overflows; these tests pin the properties the streaming save relies on:
+// a streamed archive is byte-identical to the in-memory one for the same
+// entries, a >4 GiB entry round-trips with bounded memory, a 70 000-entry
+// archive uses the Zip64 end records, and a project whose product crosses the
+// streaming threshold saves and reloads with bounded memory growth.
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "base/io/zip.hpp"
+#include "base/platform/env.hpp"
+#include "base/platform/memory.hpp"
+#include "base/platform/temp.hpp"
+#include "base/utils/error.hpp"
+#include "common/core/document.hpp"
+#include "common/io/project_io.hpp"
+#include "common/io/sidecars.hpp"
+#include "model/mesh/mesh.hpp"
+#include "model/mesh/point_cloud.hpp"
+
+namespace alphashape {
+namespace {
+
+namespace fs = std::filesystem;
+
+/// A unique scratch directory under the system temp dir, removed on teardown.
+/// The pid disambiguates processes (ctest -jN runs each test in its own).
+class TempDir : public ::testing::Test {
+protected:
+    void SetUp() override {
+        const auto base = fs::temp_directory_path() /
+                          ("alphashape_zipstream_" + std::to_string(platform::process_id()) +
+                           "_" + std::to_string(::testing::UnitTest::GetInstance()->random_seed()));
+        dir_ = base.string() + "_" + std::to_string(counter_++);
+        std::error_code ec;
+        fs::remove_all(dir_, ec);
+        fs::create_directories(dir_, ec);
+        ASSERT_FALSE(ec) << ec.message();
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(dir_, ec);
+    }
+    std::string path(const std::string& name) const { return (fs::path(dir_) / name).string(); }
+
+    static int counter_;
+    std::string dir_;
+};
+int TempDir::counter_ = 0;
+
+std::vector<std::uint8_t> read_file_bytes(const std::string& path) {
+    std::ifstream in(platform::path_from_utf8(path), std::ios::binary);
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), {});
+}
+
+void write_file_bytes(const std::string& path, const std::vector<std::uint8_t>& bytes) {
+    std::ofstream out(platform::path_from_utf8(path), std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()),
+              static_cast<std::streamsize>(bytes.size()));
+}
+
+/// A deterministic byte source: byte i is (i * 31 + 7) & 0xFF. Cheap to
+/// generate and incompressible enough that deflate does not shrink it away.
+std::uint8_t pattern_byte(std::uint64_t i) {
+    return static_cast<std::uint8_t>((i * 31U + 7U) & 0xFFU);
+}
+
+/// Free space in bytes on the filesystem holding `path`, or 0 when it cannot be
+/// queried (the caller then skips a test that needs room).
+std::uint64_t free_bytes(const std::string& path) {
+    std::error_code ec;
+    const auto info = fs::space(platform::path_from_utf8(path), ec);
+    if (ec) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(info.available);
+}
+
+/// True when `unzip` is on PATH (used to validate a Zip64 archive with an
+/// independent implementation).
+bool have_unzip() {
+    const char* path_env = std::getenv("PATH");
+    if (path_env == nullptr) {
+        return false;
+    }
+    std::string path(path_env);
+    std::size_t start = 0;
+    while (start <= path.size()) {
+        const std::size_t end = path.find(':', start);
+        const std::string dir = path.substr(start, end == std::string::npos ? std::string::npos
+                                                                           : end - start);
+        if (!dir.empty()) {
+            std::error_code ec;
+            if (fs::exists(fs::path(dir) / "unzip", ec)) {
+                return true;
+            }
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
+/// A small document with one point cloud of `count` points, so a save exercises
+/// the dense-product path. The points are deterministic.
+Document build_cloud_document(std::size_t count) {
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("cloud");
+    document.set_active_chunk_id(chunk.id());
+    PointCloud& cloud = chunk.point_cloud();
+    cloud.points.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const double d = static_cast<double>(i);
+        cloud.points.emplace_back(d, d * 0.5, d * 0.25);
+    }
+    return document;
+}
+
+}  // namespace
+
+/// The same entries written through the in-memory writer and the streaming
+/// writer produce identical bytes. This is the hard rule: a small project must
+/// not change on disk just because the writer streams.
+TEST_F(TempDir, ByteIdenticalToInMemory) {
+    std::vector<std::pair<std::string, std::vector<std::uint8_t>>> entries;
+    entries.emplace_back("doc.xml", std::vector<std::uint8_t>{'<', 'a', '/', '>'});
+    std::vector<std::uint8_t> text(5000);
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        text[i] = static_cast<std::uint8_t>('a' + (i % 26));
+    }
+    entries.emplace_back("text.txt", text);
+    std::vector<std::uint8_t> noise(200000);
+    for (std::size_t i = 0; i < noise.size(); ++i) {
+        noise[i] = pattern_byte(i);
+    }
+    entries.emplace_back("noise.bin", noise);
+
+    ZipArchive archive;
+    for (const auto& [name, data] : entries) {
+        archive.add(name, data);
+    }
+    const std::vector<std::uint8_t> in_memory = archive.serialise();
+
+    const std::string streamed_path = path("streamed.zip");
+    {
+        ZipStreamWriter writer(streamed_path);
+        for (const auto& [name, data] : entries) {
+            writer.add(name, data);
+        }
+        writer.finish();
+    }
+    const std::vector<std::uint8_t> streamed = read_file_bytes(streamed_path);
+    EXPECT_EQ(streamed, in_memory);
+}
+
+/// A streamed entry reads back with the right content and CRC through the lazy
+/// reader.
+TEST_F(TempDir, ReadBackAfterStream) {
+    const std::string zip_path = path("readback.zip");
+    std::vector<std::uint8_t> data(300000);
+    for (std::size_t i = 0; i < data.size(); ++i) {
+        data[i] = pattern_byte(i);
+    }
+    {
+        ZipStreamWriter writer(zip_path);
+        writer.add("payload", data);
+        writer.finish();
+    }
+    const ZipFileReader reader(zip_path);
+    EXPECT_EQ(reader.entry_size("payload"), data.size());
+    EXPECT_EQ(reader.read("payload"), data);
+}
+
+/// A 4.5 GiB entry written from a cheap deterministic producer round-trips with
+/// bounded memory: the writer never holds the entry whole, and the reader
+/// streams it back checking the size and CRC. Heavy lane; skips when the temp
+/// dir has less than 12 GiB free.
+TEST_F(TempDir, Zip64LargeEntry) {
+    constexpr std::uint64_t kSize = std::uint64_t(4.5 * 1024.0 * 1024.0 * 1024.0);
+    if (free_bytes(dir_) < (std::uint64_t(12) << 30)) {
+        GTEST_SKIP() << "temp dir has less than 12 GiB free";
+    }
+    const std::string zip_path = path("large.zip");
+
+    const std::uint64_t baseline = platform::current_resident_set_bytes();
+    std::uint64_t peak = baseline;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        ZipStreamWriter writer(zip_path);
+        writer.add_stream("huge", [n = std::uint64_t{0}](std::uint8_t* buf,
+                                                         std::size_t cap) mutable {
+            if (n >= kSize) {
+                return std::size_t{0};
+            }
+            const std::size_t take = static_cast<std::size_t>(
+                std::min<std::uint64_t>(cap, kSize - n));
+            for (std::size_t i = 0; i < take; ++i) {
+                buf[i] = pattern_byte(n + i);
+            }
+            n += take;
+            return take;
+        });
+        writer.finish();
+        peak = std::max(peak, platform::current_resident_set_bytes());
+    }
+    const auto elapsed = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - start);
+    RecordProperty("zip64_seconds", elapsed.count());
+    RecordProperty("zip64_rss_growth_bytes",
+                   static_cast<std::uint64_t>(peak - baseline));
+
+    // The writer's own buffers are the only large allocation; the entry itself
+    // is never materialised. 64 MiB of growth is generous for the 8 MiB chunk
+    // plus the 256 KiB deflate output plus zlib's window.
+    EXPECT_LE(peak - baseline, std::uint64_t(64) << 20);
+
+    // Read the size and CRC back by streaming, without holding the entry.
+    const ZipFileReader reader(zip_path);
+    EXPECT_EQ(reader.entry_size("huge"), kSize);
+    std::uint64_t seen = 0;
+    reader.for_each_chunk("huge", [&seen](const std::uint8_t* p, std::size_t n) {
+        for (std::size_t i = 0; i < n; ++i) {
+            ASSERT_EQ(p[i], pattern_byte(seen + i));
+        }
+        seen += n;
+    });
+    EXPECT_EQ(seen, kSize);
+}
+
+/// 70 000 tiny entries push the entry count past the classic 16-bit field, so
+/// the writer emits the Zip64 end records; the archive round-trips.
+TEST_F(TempDir, Zip64EntryCount) {
+    constexpr std::size_t kCount = 70000;
+    const std::string zip_path = path("many.zip");
+    {
+        ZipStreamWriter writer(zip_path);
+        for (std::size_t i = 0; i < kCount; ++i) {
+            writer.add("e" + std::to_string(i), std::to_string(i));
+        }
+        writer.finish();
+    }
+    const ZipFileReader reader(zip_path);
+    EXPECT_EQ(reader.names().size(), kCount);
+    EXPECT_EQ(reader.read_text("e0"), std::string("0"));
+    EXPECT_EQ(reader.read_text("e69999"), std::string("69999"));
+    // The in-memory parser walks the same Zip64 end records.
+    const ZipArchive parsed = ZipArchive::parse(read_file_bytes(zip_path));
+    EXPECT_EQ(parsed.entries().size(), kCount);
+    EXPECT_EQ(parsed.get_text("e12345"), std::string("12345"));
+}
+
+/// A project with a product above the streaming threshold saves and reloads
+/// with bounded memory growth, and the reloaded product matches. Heavy lane.
+TEST_F(TempDir, StreamingSaveBounded) {
+    // ~600 MiB of point cloud: 25M points at 24 bytes each.
+    constexpr std::size_t kPoints = 25U * 1000U * 1000U;
+    Document document = build_cloud_document(kPoints);
+    const std::string psx = path("big.psx");
+
+    // Lower the threshold so the product streams, then restore it.
+    const std::uint64_t saved = ProjectIO::stream_threshold();
+    ProjectIO::set_stream_threshold(std::uint64_t(64) << 20);
+
+    const std::uint64_t baseline = platform::current_resident_set_bytes();
+    std::uint64_t peak = baseline;
+    ProjectIO::save(document, psx);
+    peak = std::max(peak, platform::current_resident_set_bytes());
+    RecordProperty("save_rss_growth_bytes",
+                   static_cast<std::uint64_t>(peak - baseline));
+    // The product is already in RAM; the save must not add a second full copy.
+    EXPECT_LE(peak - baseline, std::uint64_t(200) << 20);
+
+    std::shared_ptr<Document> loaded = ProjectIO::load(psx);
+    ProjectIO::set_stream_threshold(saved);
+
+    ASSERT_EQ(loaded->workspace().chunks().size(), 1U);
+    const PointCloud& got = loaded->workspace().chunks().front()->point_cloud();
+    ASSERT_EQ(got.points.size(), kPoints);
+    EXPECT_EQ(got.points.front(), document.workspace().chunks().front()->point_cloud().points.front());
+    EXPECT_EQ(got.points.back(), document.workspace().chunks().front()->point_cloud().points.back());
+}
+
+/// A small project saved with the streaming threshold at its default and with
+/// it forced to zero (always in memory) produces identical bytes: the streaming
+/// path is opt-in by size and changes nothing below the threshold.
+TEST_F(TempDir, SmallProjectUnchanged) {
+    Document document = build_cloud_document(1000);
+    const std::string a = path("default.psx");
+    const std::string b = path("inmemory.psx");
+
+    const std::uint64_t saved = ProjectIO::stream_threshold();
+    ProjectIO::save(document, a);
+    ProjectIO::set_stream_threshold(0);
+    ProjectIO::save(document, b);
+    ProjectIO::set_stream_threshold(saved);
+
+    // The .psx manifest names the .files directory, which differs by path, so
+    // compare the archives the manifests point at.
+    const std::string zip_a = path("default.files/project.zip");
+    const std::string zip_b = path("inmemory.files/project.zip");
+    EXPECT_EQ(read_file_bytes(zip_a), read_file_bytes(zip_b));
+}
+
+/// A Zip64 archive validates with the system `unzip -t` when it is available.
+TEST_F(TempDir, Zip64ValidatesWithUnzip) {
+    if (!have_unzip()) {
+        GTEST_SKIP() << "unzip is not on PATH";
+    }
+    const std::string zip_path = path("validate.zip");
+    {
+        ZipWriteOptions options;
+        options.force_zip64 = true;
+        ZipStreamWriter writer(zip_path, options);
+        writer.add("a.txt", std::string("hello"));
+        writer.add("b.bin", std::vector<std::uint8_t>(1000, 0x5A));
+        writer.finish();
+    }
+    const std::string cmd = "unzip -t '" + zip_path + "' > /dev/null 2>&1";
+    const int rc = std::system(cmd.c_str());
+    EXPECT_EQ(rc, 0) << "unzip -t rejected the Zip64 archive";
+}
+
+}  // namespace alphashape
