@@ -224,6 +224,10 @@ private:
     QRectF raster_rect() const;
     /// Rebuild the basemap projection from the current grid and the active chunk's CRS.
     void rebuild_basemap_projection();
+    /// Draw the DEM, the overview or the tiles (the raster layers above the basemap).
+    void paint_raster(QPainter* painter, const QRectF& rect);
+    /// Draw the basemap attribution and the "unavailable" chip last, in device coordinates.
+    void paint_basemap_overlay(QPainter* painter);
     void report(const QString& title, const QString& message);
     void emit_readout(const QPoint& view_pos);
 

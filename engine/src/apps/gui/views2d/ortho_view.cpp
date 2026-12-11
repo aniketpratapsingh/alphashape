@@ -734,22 +734,35 @@ void OrthoView::drawBackground(QPainter* painter, const QRectF& rect) {
     // The basemap is the bottom layer: it shows through wherever the ortho is transparent.
     if (basemap_ != nullptr && basemap_->enabled()) {
         basemap_->draw(painter, basemap_projection_, rect);
-        // The attribution and the "unavailable" chip sit in the viewport's top-left corner, in
-        // viewport coordinates, so they stay put while the map pans.
-        painter->save();
-        painter->resetTransform();
-        painter->setPen(QColor(230, 230, 230));
-        const QString attribution = basemap_->provider().attribution;
-        if (!attribution.isEmpty()) {
-            painter->drawText(QPointF(8.0, 18.0), attribution);
-        }
-        const QString chip = basemap_chip_text();
-        if (!chip.isEmpty()) {
-            painter->setPen(QColor(255, 180, 120));
-            painter->drawText(QPointF(8.0, 36.0), chip);
-        }
-        painter->restore();
     }
+    paint_raster(painter, rect);
+    // The attribution and the "unavailable" chip are painted last, in device coordinates, so the
+    // DEM, the overview and the tiles never cover them.
+    paint_basemap_overlay(painter);
+}
+
+void OrthoView::paint_basemap_overlay(QPainter* painter) {
+    if (basemap_ == nullptr || !basemap_->enabled()) {
+        return;
+    }
+    // The attribution and the "unavailable" chip sit in the viewport's top-left corner, in
+    // viewport coordinates, so they stay put while the map pans.
+    painter->save();
+    painter->resetTransform();
+    painter->setPen(QColor(230, 230, 230));
+    const QString attribution = basemap_->provider().attribution;
+    if (!attribution.isEmpty()) {
+        painter->drawText(QPointF(8.0, 18.0), attribution);
+    }
+    const QString chip = basemap_chip_text();
+    if (!chip.isEmpty()) {
+        painter->setPen(QColor(255, 180, 120));
+        painter->drawText(QPointF(8.0, 36.0), chip);
+    }
+    painter->restore();
+}
+
+void OrthoView::paint_raster(QPainter* painter, const QRectF& rect) {
     // The DEM is drawn next, so the ortho's transparent (nodata) cells show the height under
     // them.
     const QImage& dem = hillshade_ ? dem_hillshade_ : dem_image_;
