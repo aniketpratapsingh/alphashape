@@ -1166,15 +1166,13 @@ namespace {
 /// so a large interior hole is filled from the whole grid's nearest data rather
 /// than from a tile's rim.
 ///
-/// `store` is the fine height store (read and written in place); `observed` is
-/// the whole-grid measured mask; `global_interior` is the interior-hole region
-/// (empty when the caller is not using the interior-only rule); `fill_options`
-/// carries the method and max distance. `levels` is the number of overview
-/// levels to build (>= 1). The coarse grid is at most one tile in each
-/// dimension, so its buffers are bounded by one tile.
+/// `store` is the fine height store (read and written in place); `global_region`
+/// is the fill region (empty when the caller is not using the interior-only
+/// rule); `fill_options` carries the method and max distance. `levels` is the
+/// number of overview levels to build (>= 1). The coarse grid is at most one
+/// tile in each dimension, so its buffers are bounded by one tile.
 void fill_large_holes(TiledRasterStore<float>& store, const RasterGrid& grid,
-                      const std::vector<std::uint8_t>& observed,
-                      const std::vector<std::uint8_t>& global_interior,
+                      const std::vector<std::uint8_t>& global_region,
                       const HoleFillOptions& fill_options, int levels) {
     if (levels < 1) {
         return;
@@ -1234,7 +1232,12 @@ void fill_large_holes(TiledRasterStore<float>& store, const RasterGrid& grid,
         coarse_valid[i] = std::isfinite(coarse[i]) ? std::uint8_t{1} : std::uint8_t{0};
     }
     HoleFillOptions coarse_options = fill_options;
-    if (!global_interior.empty()) {
+    // max_distance is in fine cells; the coarse grid's cells are `block` times
+    // larger, so the same physical distance is max_distance / block coarse cells.
+    if (std::isfinite(coarse_options.max_distance)) {
+        coarse_options.max_distance /= static_cast<double>(block);
+    }
+    if (!global_region.empty()) {
         coarse_options.interior_only = false;
         coarse_options.region.assign(coarse.size(), 0U);
         for (int cy = 0; cy < coarse_h; ++cy) {
@@ -1250,7 +1253,7 @@ void fill_large_holes(TiledRasterStore<float>& store, const RasterGrid& grid,
                             static_cast<std::size_t>(fy0 + y) *
                                 static_cast<std::size_t>(grid.width) +
                             static_cast<std::size_t>(fx0 + x);
-                        if (global_interior[gi] != 0U) {
+                        if (global_region[gi] != 0U) {
                             any = true;
                             break;
                         }
@@ -1347,7 +1350,7 @@ namespace {
 /// `samples` / `model` are the collected plane-frame inputs; `grid` is the
 /// resolved output grid; `keep` is the region / boundary selection (inactive =
 /// keep all). `frame` supplies the CRS and the metres-per-plane-unit scale.
-Elevation build_dem_out_of_core(const DemOptions& options,
+Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                                 const SurfaceFrame& frame, const RasterGrid& grid,
                                 std::vector<PlaneSample>& samples,
                                 const ModelSamples& model,
@@ -1404,13 +1407,14 @@ Elevation build_dem_out_of_core(const DemOptions& options,
                   });
         // The tile boundaries: a single scan of the sorted array.
         std::size_t cursor = 0;
-        for (int t = 0; t < tile_count; ++t) {
-            while (cursor < samples.size() && tile_of(samples[cursor]) < t) {
+        for (std::size_t t = 0; t < tile_count; ++t) {
+            while (cursor < samples.size() &&
+                   tile_of(samples[cursor]) < static_cast<int>(t)) {
                 ++cursor;
             }
-            tile_start[static_cast<std::size_t>(t)] = cursor;
+            tile_start[t] = cursor;
         }
-        tile_start[static_cast<std::size_t>(tile_count)] = samples.size();
+        tile_start[tile_count] = samples.size();
     }
 
     // The confidence store: one float per cell, the fused data weight. Written
@@ -1539,14 +1543,88 @@ Elevation build_dem_out_of_core(const DemOptions& options,
                 fill_options.max_distance = options.max_fill_distance / cell_metres;
             }
         }
-        // The global interior-hole region (only for interpolation == "enabled",
-        // where the in-memory path uses the interior-only rule). It is the
-        // whole-grid statement of "inside the survey" and replaces the per-tile
-        // border test, so a hole that reaches the raster border is still filled
-        // when it is interior to the whole grid.
-        std::vector<std::uint8_t> global_interior;
+        // The fill region for interpolation == "enabled": the union of the
+        // cameras' ground footprints when cameras exist (the in-memory rule),
+        // else the whole-grid interior-hole region. Either way it is a
+        // whole-grid statement of "inside the survey", computed once and handed
+        // to each tile's window as its slice, so a cell near a tile edge is
+        // classified exactly as the in-memory path classifies it.
+        std::vector<std::uint8_t> global_region;
         if (options.interpolation == "enabled") {
-            global_interior = interior_hole_region(grid.width, grid.height, observed);
+            // The observed surface's median height is the starting plane each
+            // footprint border ray is intersected with; the ray then refines
+            // onto the terrain. Read the observed heights from the store.
+            std::vector<double> observed_heights;
+            observed_heights.reserve(observed.size());
+            for (int ty = 0; ty < tile_rows; ++ty) {
+                for (int tx = 0; tx < tile_cols; ++tx) {
+                    const int tw = store.tile_width(tx);
+                    const int th = store.tile_height(ty);
+                    const int x0 = tx * tile;
+                    const int y0 = ty * tile;
+                    std::vector<float> tile_data(static_cast<std::size_t>(tw) *
+                                                 static_cast<std::size_t>(th));
+                    store.read_tile(tx, ty, tile_data.data());
+                    for (int y = 0; y < th; ++y) {
+                        for (int x = 0; x < tw; ++x) {
+                            const std::size_t gi =
+                                static_cast<std::size_t>(y0 + y) *
+                                    static_cast<std::size_t>(grid.width) +
+                                static_cast<std::size_t>(x0 + x);
+                            if (observed[gi] != 0U) {
+                                observed_heights.push_back(
+                                    static_cast<double>(tile_data[static_cast<std::size_t>(y) *
+                                                                      static_cast<std::size_t>(tw) +
+                                                                  static_cast<std::size_t>(x)]));
+                            }
+                        }
+                    }
+                }
+            }
+            const double ground_plane_z =
+                observed_heights.empty() ? std::numeric_limits<double>::quiet_NaN()
+                                         : median_of(observed_heights);
+            // Nearest-neighbour lookup of the observed surface, so each footprint
+            // border ray lands on the terrain it actually sees. Reads the store.
+            const SurfaceHeightFn surface_height =
+                [&grid, &store, &observed](double x, double y) -> double {
+                const Eigen::Vector2d p = grid.to_pixel(x, y);
+                const int col = static_cast<int>(std::floor(p.x()));
+                const int row = static_cast<int>(std::floor(p.y()));
+                if (!grid.contains_pixel(col, row)) {
+                    return std::numeric_limits<double>::quiet_NaN();
+                }
+                const std::size_t index =
+                    static_cast<std::size_t>(row) * static_cast<std::size_t>(grid.width) +
+                    static_cast<std::size_t>(col);
+                if (observed[index] == 0U) {
+                    return std::numeric_limits<double>::quiet_NaN();
+                }
+                return static_cast<double>(
+                    store.sample(grid.pixel_center(col, row).x(),
+                                 grid.pixel_center(col, row).y(),
+                                 std::numeric_limits<float>::quiet_NaN()));
+            };
+            const Eigen::Vector2d mid = grid.pixel_center(grid.width / 2, grid.height / 2);
+            const double ground_local_z =
+                std::isfinite(ground_plane_z)
+                    ? frame.to_local(Eigen::Vector3d(mid.x(), mid.y(), ground_plane_z)).z()
+                    : ground_plane_z;
+            FootprintRegion footprint =
+                build_footprint_region(chunk, frame, grid, ground_local_z, surface_height);
+            if (footprint.any) {
+                global_region = std::move(footprint.cells);
+            } else {
+                const bool has_cameras = std::any_of(
+                    chunk.cameras().begin(), chunk.cameras().end(),
+                    [](const Camera& camera) { return camera.enabled; });
+                if (has_cameras) {
+                    log(LogLevel::Warn)
+                        << "BuildDem: no camera ground footprint could be computed; falling "
+                           "back to interior-only hole filling";
+                }
+                global_region = interior_hole_region(grid.width, grid.height, observed);
+            }
         }
         for (int ty = 0; ty < tile_rows; ++ty) {
             for (int tx = 0; tx < tile_cols; ++tx) {
@@ -1568,7 +1646,7 @@ Elevation build_dem_out_of_core(const DemOptions& options,
                     valid[i] = std::isfinite(window[i]) ? std::uint8_t{1} : std::uint8_t{0};
                 }
                 HoleFillOptions window_options = fill_options;
-                if (!global_interior.empty()) {
+                if (!global_region.empty()) {
                     // Hand the window its slice of the global interior region;
                     // the region is the authority, so interior_only is off.
                     window_options.interior_only = false;
@@ -1582,7 +1660,7 @@ Elevation build_dem_out_of_core(const DemOptions& options,
                             window_options.region[static_cast<std::size_t>(y) *
                                                       static_cast<std::size_t>(hw) +
                                                   static_cast<std::size_t>(x)] =
-                                global_interior[gi];
+                                global_region[gi];
                         }
                     }
                 }
@@ -1610,7 +1688,7 @@ Elevation build_dem_out_of_core(const DemOptions& options,
         // upsample the result back into the still-nodata cells.
         const int levels = std::max(1, static_cast<int>(std::ceil(
                                            std::log2(static_cast<double>(std::max(tile, 1))))));
-        fill_large_holes(store, grid, observed, global_interior, fill_options, levels);
+        fill_large_holes(store, grid, global_region, fill_options, levels);
     }
     tick(0.7);
 
@@ -2145,7 +2223,7 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         keep.region = options.region;
         keep.clip_to_boundary = options.clip_to_boundary;
         keep.rings = boundary_rings;
-        return build_dem_out_of_core(options, frame, grid, samples, model, keep,
+        return build_dem_out_of_core(chunk, options, frame, grid, samples, model, keep,
                                      source_label, tick);
     }
 
