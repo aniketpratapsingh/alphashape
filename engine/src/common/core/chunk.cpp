@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "common/core/frame.hpp"
 #include "model/camera/film_geometry.hpp"
 
@@ -526,6 +527,75 @@ Elevation& Chunk::elevation() {
 const Elevation& Chunk::elevation() const {
     const ElevationAsset* slot = find_slot(elevations_, active_elevation_id_);
     return slot == nullptr || !slot->data ? empty_elevation() : *slot->data;
+}
+
+void Elevation::read_window(int x0, int y0, int w, int h, float* out) const {
+    if (w <= 0 || h <= 0) {
+        throw ValueError("elevation: window must be positive");
+    }
+    if (out == nullptr) {
+        throw ValueError("elevation: null window buffer");
+    }
+    if (store != nullptr) {
+        store->read_window(x0, y0, w, h, nodata, out);
+        return;
+    }
+    // In-memory: copy the requested rectangle, filling outside the grid with
+    // nodata so the two paths agree.
+    const int gw = raster.grid.width;
+    const int gh = raster.grid.height;
+    std::fill(out, out + static_cast<std::size_t>(w) * static_cast<std::size_t>(h), nodata);
+    for (int y = 0; y < h; ++y) {
+        const int gy = y0 + y;
+        if (gy < 0 || gy >= gh) {
+            continue;
+        }
+        for (int x = 0; x < w; ++x) {
+            const int gx = x0 + x;
+            if (gx < 0 || gx >= gw) {
+                continue;
+            }
+            out[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+                static_cast<std::size_t>(x)] =
+                raster.data[static_cast<std::size_t>(gy) * static_cast<std::size_t>(gw) +
+                            static_cast<std::size_t>(gx)];
+        }
+    }
+}
+
+GeoRaster<float> Elevation::materialise() const {
+    if (store == nullptr) {
+        return raster;
+    }
+    GeoRaster<float> out;
+    out.grid = raster.grid;
+    out.channels = 1;
+    const std::size_t count =
+        static_cast<std::size_t>(raster.grid.width) * static_cast<std::size_t>(raster.grid.height);
+    if (Log::enabled(LogLevel::Warn)) {
+        log(LogLevel::Warn) << "Elevation: materialising a store-backed DEM of " << raster.grid.width
+                            << "x" << raster.grid.height << " cells (" << count * sizeof(float)
+                            << " bytes) into memory; a windowed read would avoid this";
+    }
+    out.data.resize(count);
+    store->read_window(0, 0, raster.grid.width, raster.grid.height, nodata, out.data.data());
+    return out;
+}
+
+bool Elevation::operator==(const Elevation& other) const {
+    if (!(raster.grid == other.raster.grid) || raster.channels != other.raster.channels ||
+        !(crs == other.crs) || nodata != other.nodata || source != other.source ||
+        interpolation != other.interpolation || support != other.support ||
+        edited != other.edited) {
+        return false;
+    }
+    // Compare the heights. A store-backed DEM is materialised for the
+    // comparison; two DEMs are equal when their grids and heights match,
+    // regardless of whether one is store-backed.
+    if (store == nullptr && other.store == nullptr) {
+        return raster.data == other.raster.data;
+    }
+    return materialise().data == other.materialise().data;
 }
 
 Orthomosaic& Chunk::orthomosaic() {
