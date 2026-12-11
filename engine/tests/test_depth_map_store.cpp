@@ -66,7 +66,7 @@ std::uint64_t current_rss() { return platform::current_resident_set_bytes(); }
 
 std::vector<std::uint8_t> read_file(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
-    std::vector<char> raw(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    std::vector<char> raw{std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};
     std::vector<std::uint8_t> out(raw.size());
     for (std::size_t i = 0; i < raw.size(); ++i) {
         out[i] = static_cast<std::uint8_t>(raw[i]);
