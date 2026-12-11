@@ -9,6 +9,7 @@ add_library(alphashape_base STATIC
     utils/log.cpp
     utils/error.cpp
     utils/http.cpp
+    utils/rss_sampler.cpp
     io/zip.cpp
     io/scratch_dir.cpp
     io/geotiff_tags.cpp

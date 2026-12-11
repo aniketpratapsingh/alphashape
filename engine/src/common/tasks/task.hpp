@@ -84,6 +84,11 @@ public:
 
     /// Does the work. Throws on failure.
     virtual void apply(Document& document, Params& params, const Progress& progress) = 0;
+
+    /// True when the task reserves memory from core::current_budget() before
+    /// large allocations. Purely informational: the runner publishes the budget
+    /// to every task regardless, so a task that ignores this still runs.
+    virtual bool budget_aware() const { return false; }
 };
 
 }  // namespace alphashape
