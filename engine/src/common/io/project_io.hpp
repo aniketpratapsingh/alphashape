@@ -19,6 +19,7 @@
 // memory on load, which is the same bound the in-memory ZipArchive already
 // implies.
 
+#include <cstdint>
 #include <memory>
 #include <string>
 
@@ -45,6 +46,14 @@ struct ProjectIO {
     /// (including photographs that could not be found).
     static std::shared_ptr<Document> load(const std::string& path,
                                           ReadReport* report = nullptr);
+
+    /// The encoded size at which a single dense product (depth-map set, point
+    /// cloud, mesh) is streamed through a scratch file instead of being built
+    /// as one in-memory vector, on both save and load. Defaults to 256 MiB;
+    /// zero forces the in-memory path for every product. Tests lower it to
+    /// exercise the streaming path on a small product.
+    static void set_stream_threshold(std::uint64_t bytes);
+    static std::uint64_t stream_threshold();
 };
 
 }  // namespace alphashape

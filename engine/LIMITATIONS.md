@@ -1138,14 +1138,19 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
 
 M11 is complete and green; the following are the knowingly partial parts.
 
-- **The project archive is held in memory.** `ZipArchive` keeps the whole
-  archive and its inflated entries in RAM, so opening a project costs the
-  archive plus the decoded document in memory. The container itself is no longer
-  size-limited: the writer emits Zip64 (PKWARE APPNOTE 4.5.3) when an entry, the
-  central directory or the entry count overflows the classic 32/16-bit fields,
-  and the reader accepts both layouts, so a project with depth maps past 4 GiB
-  saves and loads. The zlib calls are chunked, so a single entry larger than
-  4 GiB compresses and decompresses correctly.
+- **The project archive is streamed, not held whole.** The writer streams each
+  entry straight to disk and the reader parses only the central directory and
+  inflates one entry at a time, so a save or load never holds the whole archive
+  in RAM. A dense product (depth-map set, point cloud or mesh) whose encoded
+  size reaches 256 MiB is written to a scratch file and streamed into the
+  archive, and extracted the same way on load, so it is never held as a second
+  full-size copy beside the product itself; smaller products take the in-memory
+  path. The container is not size-limited: the writer emits Zip64 (PKWARE
+  APPNOTE 4.5.3) when an entry, the central directory or the entry count
+  overflows the classic 32/16-bit fields, and the reader accepts both layouts,
+  so a project with depth maps past 4 GiB saves and loads. The zlib calls are
+  chunked, so a single entry larger than 4 GiB compresses and decompresses
+  correctly.
 - **Shapes are stored in our own container, not a GIS file.** Features, layers
   and groups live in the chunk sidecar with the other containers; there is no
   GeoPackage export yet, so vector data cannot be handed to GIS tools without

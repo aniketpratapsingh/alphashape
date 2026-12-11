@@ -36,6 +36,7 @@
 // missing version or one newer than Document::kFormatVersion raises
 // ProjectIOError.
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
@@ -75,6 +76,12 @@ struct IoContext {
     std::string scratch_dir;
     /// Store frame paths as absolute even when a relative form is possible.
     bool absolute_paths = false;
+    /// A dense product (depth-map set, point cloud, mesh) whose encoded size
+    /// reaches this many bytes is written to a scratch file and streamed into
+    /// the archive instead of being encoded to one in-memory vector. Below it
+    /// the product takes the in-memory path, so a small project's bytes and
+    /// peak memory are unchanged. Zero disables streaming (always in memory).
+    std::uint64_t stream_threshold = std::uint64_t(256) << 20;  // 256 MiB
 };
 
 /// Write doc.xml and every binary sidecar into `sink`.

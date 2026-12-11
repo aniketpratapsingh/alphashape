@@ -839,6 +839,297 @@ Mesh decode_mesh(const std::vector<std::uint8_t>& in) {
 }
 
 // ---------------------------------------------------------------------------
+// Streaming forms of the dense products.
+//
+// The vector encoders above build the whole entry in memory. A save that wants
+// to stream a large product to disk instead needs the same bytes written
+// straight to a file, and the size up front so it can decide whether streaming
+// is worth it. The size estimators mirror the encoders' layout exactly; the
+// writers emit the same bytes the encoders return, so a streamed entry and an
+// in-memory entry are byte-identical for the same product.
+// ---------------------------------------------------------------------------
+namespace {
+
+/// A small buffered writer over a file, so the streaming encoders below never
+/// build the whole entry as one vector. The buffer is flushed on every full
+/// block and by close(); a short write throws.
+class FileSink {
+public:
+    explicit FileSink(const std::string& path)
+        : out_(platform::path_from_utf8(path), std::ios::binary | std::ios::trunc),
+          path_(path) {
+        if (!out_) {
+            throw ProjectIOError("cannot write '" + path + "'");
+        }
+        buffer_.reserve(kBlock);
+    }
+    ~FileSink() = default;
+    FileSink(const FileSink&) = delete;
+    FileSink& operator=(const FileSink&) = delete;
+
+    void put(const void* data, std::size_t size) {
+        const auto* p = static_cast<const std::uint8_t*>(data);
+        while (size > 0) {
+            const std::size_t room = kBlock - buffer_.size();
+            const std::size_t take = std::min(room, size);
+            buffer_.insert(buffer_.end(), p, p + take);
+            p += take;
+            size -= take;
+            if (buffer_.size() == kBlock) {
+                flush();
+            }
+        }
+    }
+    void put_u8(std::uint8_t v) { put(&v, 1); }
+    void put_u32(std::uint32_t v) {
+        std::uint8_t b[4];
+        for (unsigned i = 0; i < 4; ++i) {
+            b[i] = static_cast<std::uint8_t>((v >> (8U * i)) & 0xFFU);
+        }
+        put(b, 4);
+    }
+    void put_i32(std::int32_t v) { put_u32(static_cast<std::uint32_t>(v)); }
+    void put_u64(std::uint64_t v) {
+        std::uint8_t b[8];
+        for (unsigned i = 0; i < 8; ++i) {
+            b[i] = static_cast<std::uint8_t>((v >> (8U * i)) & 0xFFU);
+        }
+        put(b, 8);
+    }
+    void put_f32(float f) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &f, sizeof bits);
+        put_u32(bits);
+    }
+    void put_f64(double d) {
+        std::uint64_t bits = 0;
+        std::memcpy(&bits, &d, sizeof bits);
+        put_u64(bits);
+    }
+    void flush() {
+        if (!buffer_.empty()) {
+            out_.write(reinterpret_cast<const char*>(buffer_.data()),
+                       static_cast<std::streamsize>(buffer_.size()));
+            if (!out_) {
+                throw ProjectIOError("short write to '" + path_ + "'");
+            }
+            buffer_.clear();
+        }
+    }
+    void close() {
+        flush();
+        out_.flush();
+        if (!out_) {
+            throw ProjectIOError("short write to '" + path_ + "'");
+        }
+    }
+
+private:
+    static constexpr std::size_t kBlock = std::size_t(1) << 20;  // 1 MiB
+    std::ofstream out_;
+    std::string path_;
+    std::vector<std::uint8_t> buffer_;
+};
+
+/// Read a whole file written by one of the streaming encoders. The decoder
+/// needs the bytes contiguous, so this is the one place a streamed product is
+/// materialised again; it is the load side, where the decoded product is built
+/// from it anyway.
+std::vector<std::uint8_t> read_streamed_file(const std::string& path) {
+    std::ifstream in(platform::path_from_utf8(path), std::ios::binary);
+    if (!in) {
+        throw ProjectIOError("cannot read '" + path + "'");
+    }
+    return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), {});
+}
+
+}  // namespace
+
+std::uint64_t encoded_depth_maps_size(const std::vector<DepthMap>& maps) {
+    std::uint64_t size = 4U + 4U;  // magic + count
+    for (const DepthMap& map : maps) {
+        size += 28U;  // fingerprint, camera, width, height, downscale, 4 flags
+        const std::uint64_t pixels = static_cast<std::uint64_t>(map.depths.size());
+        size += pixels * 4U;
+        if (!map.normals.empty()) {
+            size += pixels * 3U * 4U;
+        }
+        if (!map.confidence.empty()) {
+            size += pixels * 4U;
+        }
+        if (!map.flags.empty()) {
+            size += pixels;
+        }
+    }
+    return size;
+}
+
+void write_depth_maps_file(const std::vector<DepthMap>& maps, const std::string& path) {
+    FileSink out(path);
+    out.put(kDepthMapsMagic3, 4);
+    out.put_u32(static_cast<std::uint32_t>(maps.size()));
+    for (const DepthMap& map : maps) {
+        const bool has_normals = !map.normals.empty();
+        const bool has_confidence = !map.confidence.empty();
+        const bool has_flags = !map.flags.empty();
+        out.put_u64(map.alignment_fingerprint);
+        out.put_i32(map.camera_id);
+        out.put_i32(map.width);
+        out.put_i32(map.height);
+        out.put_i32(map.downscale);
+        out.put_u8(has_normals ? 1U : 0U);
+        out.put_u8(has_confidence ? 1U : 0U);
+        out.put_u8(static_cast<std::uint8_t>(map.filter_mode < 0 ? 255 : map.filter_mode));
+        out.put_u8(has_flags ? 1U : 0U);
+        for (const float d : map.depths) out.put_f32(d);
+        if (has_normals) {
+            for (const float n : map.normals) out.put_f32(n);
+        }
+        if (has_confidence) {
+            for (const float c : map.confidence) out.put_f32(c);
+        }
+        if (has_flags) {
+            out.put(map.flags.data(), map.flags.size());
+        }
+    }
+    out.close();
+}
+
+std::uint64_t encoded_point_cloud_size(const PointCloud& cloud) {
+    std::uint64_t size = 4U + 4U + 1U;  // magic + count + flags
+    const std::uint64_t count = cloud.points.size();
+    size += count * 24U;  // 3 f64 positions
+    if (!cloud.normals.empty()) size += count * 3U * 4U;
+    if (!cloud.colours.empty()) size += count * 3U;
+    if (!cloud.confidence.empty()) size += count * 4U;
+    if (!cloud.classes.empty()) size += count;
+    if (!cloud.selected.empty()) size += count;
+    if (!cloud.source_camera.empty()) size += count * 4U;
+    return size;
+}
+
+void write_point_cloud_file(const PointCloud& cloud, const std::string& path) {
+    const bool apc2 = !cloud.classes.empty() || !cloud.selected.empty() ||
+                      !cloud.source_camera.empty();
+    if (apc2) {
+        alphashape::cloud::validate_attributes(cloud);
+    }
+    FileSink out(path);
+    out.put(apc2 ? kPointCloudMagic2 : kPointCloudMagic, 4);
+    out.put_u32(static_cast<std::uint32_t>(cloud.points.size()));
+    std::uint8_t flags = 0;
+    if (!cloud.normals.empty()) flags |= kCloudHasNormals;
+    if (!cloud.colours.empty()) flags |= kCloudHasColours;
+    if (!cloud.confidence.empty()) flags |= kCloudHasConfidence;
+    if (!cloud.classes.empty()) flags |= kCloudHasClasses;
+    if (!cloud.selected.empty()) flags |= kCloudHasSelected;
+    if (!cloud.source_camera.empty()) flags |= kCloudHasSourceCamera;
+    out.put_u8(flags);
+    for (const Eigen::Vector3d& p : cloud.points) {
+        out.put_f64(p.x());
+        out.put_f64(p.y());
+        out.put_f64(p.z());
+    }
+    if (!cloud.normals.empty()) {
+        for (const Eigen::Vector3f& n : cloud.normals) {
+            out.put_f32(n.x());
+            out.put_f32(n.y());
+            out.put_f32(n.z());
+        }
+    }
+    if (!cloud.colours.empty()) {
+        out.put(cloud.colours.data(), cloud.colours.size());
+    }
+    if (!cloud.confidence.empty()) {
+        for (const float c : cloud.confidence) out.put_f32(c);
+    }
+    if (!cloud.classes.empty()) {
+        out.put(cloud.classes.data(), cloud.classes.size());
+    }
+    if (!cloud.selected.empty()) {
+        for (const std::uint8_t s : cloud.selected) out.put_u8(s != 0 ? 1U : 0U);
+    }
+    if (!cloud.source_camera.empty()) {
+        for (const std::int32_t c : cloud.source_camera) out.put_i32(c);
+    }
+    out.close();
+}
+
+std::uint64_t encoded_mesh_size(const Mesh& mesh) {
+    std::uint64_t size = 4U + 4U + 4U + 1U;  // magic + vertex count + face count + flags
+    const std::uint64_t vertices = mesh.vertices.size();
+    const std::uint64_t faces = mesh.faces.size();
+    size += vertices * 24U;  // 3 f64 positions
+    size += faces * 12U;     // 3 i32 indices
+    if (!mesh.uvs.empty()) size += 4U + static_cast<std::uint64_t>(mesh.uvs.size()) * 8U;
+    if (!mesh.colours.empty()) size += vertices * 3U;
+    if (!mesh.confidence.empty()) size += vertices * 4U;
+    if (!mesh.uv_faces.empty()) size += static_cast<std::uint64_t>(mesh.uv_faces.size()) * 12U;
+    if (!mesh.uv_page.empty()) size += static_cast<std::uint64_t>(mesh.uv_page.size()) * 4U;
+    return size;
+}
+
+void write_mesh_file(const Mesh& mesh, const std::string& path) {
+    FileSink out(path);
+    out.put(kMeshMagic2, 4);
+    out.put_u32(static_cast<std::uint32_t>(mesh.vertices.size()));
+    out.put_u32(static_cast<std::uint32_t>(mesh.faces.size()));
+    std::uint8_t flags = 0;
+    if (!mesh.uvs.empty()) flags |= kMeshHasUvs;
+    if (!mesh.colours.empty()) flags |= kMeshHasColours;
+    if (!mesh.confidence.empty()) flags |= kMeshHasConfidence;
+    if (!mesh.uv_faces.empty()) flags |= kMeshHasUvFaces;
+    if (!mesh.uv_page.empty()) flags |= kMeshHasUvPage;
+    out.put_u8(flags);
+    for (const Eigen::Vector3d& v : mesh.vertices) {
+        out.put_f64(v.x());
+        out.put_f64(v.y());
+        out.put_f64(v.z());
+    }
+    for (const Eigen::Vector3i& f : mesh.faces) {
+        out.put_i32(f.x());
+        out.put_i32(f.y());
+        out.put_i32(f.z());
+    }
+    if (!mesh.uvs.empty()) {
+        out.put_u32(static_cast<std::uint32_t>(mesh.uvs.size()));
+        for (const Eigen::Vector2f& uv : mesh.uvs) {
+            out.put_f32(uv.x());
+            out.put_f32(uv.y());
+        }
+    }
+    if (!mesh.colours.empty()) {
+        out.put(mesh.colours.data(), mesh.colours.size());
+    }
+    if (!mesh.confidence.empty()) {
+        for (const float c : mesh.confidence) out.put_f32(c);
+    }
+    if (!mesh.uv_faces.empty()) {
+        for (const Eigen::Vector3i& uv : mesh.uv_faces) {
+            out.put_i32(uv.x());
+            out.put_i32(uv.y());
+            out.put_i32(uv.z());
+        }
+    }
+    if (!mesh.uv_page.empty()) {
+        for (const std::int32_t page : mesh.uv_page) out.put_i32(page);
+    }
+    out.close();
+}
+
+std::vector<DepthMap> decode_depth_maps_file(const std::string& path) {
+    return decode_depth_maps(read_streamed_file(path));
+}
+
+PointCloud decode_point_cloud_file(const std::string& path) {
+    return decode_point_cloud(read_streamed_file(path));
+}
+
+Mesh decode_mesh_file(const std::string& path) {
+    return decode_mesh(read_streamed_file(path));
+}
+
+// ---------------------------------------------------------------------------
 // DEM and orthomosaic.
 //
 // The rasters are GeoTIFF byte streams. GeoTIFF is a file-based codec, so the
