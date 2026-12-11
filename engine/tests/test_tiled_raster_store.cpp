@@ -189,16 +189,19 @@ TEST_F(TiledRasterTest, SampleBilinear) {
             EXPECT_NEAR(got, want, 1e-3F);
         }
     }
-    // Between centres: within 0.5 % of the analytic ramp.
-    for (int r = 0; r < 120; r += 13) {
-        for (int c = 0; c < 120; c += 11) {
+    // Between centres: bilinear reproduces a linear ramp exactly, so the value
+    // at a continuous pixel position (u, v) is u + 2v, where u = col_f - 0.5.
+    // Stay off the first row/column: there the four-neighbour stencil reaches
+    // outside the grid and the nodata renormalisation is no longer linear.
+    for (int r = 2; r < 120; r += 13) {
+        for (int c = 2; c < 120; c += 11) {
             const double fx = 0.3;
             const double fy = 0.6;
             const double x = store.grid().origin_x + (static_cast<double>(c) + fx) * 0.5;
             const double y = store.grid().origin_y - (static_cast<double>(r) + fy) * 0.5;
             const float got = store.sample(x, y, nodata);
-            const double want = (static_cast<double>(c) + fx) +
-                                2.0 * (static_cast<double>(r) + fy);
+            const Eigen::Vector2d pf = store.grid().to_pixel(x, y);
+            const double want = (pf.x() - 0.5) + 2.0 * (pf.y() - 0.5);
             EXPECT_LE(std::abs(static_cast<double>(got) - want),
                       0.005 * std::abs(want) + 1e-3);
         }
@@ -218,10 +221,11 @@ TEST_F(TiledRasterTest, SampleNodataAware) {
     tile[5 * 16 + 5] = nodata;
     store.write_tile(0, 0, tile.data());
 
-    // A point whose four neighbours include the nodata pixel: the result is the
-    // weighted mean of the three valid ones, all 10, so 10.
-    const double x = store.grid().origin_x + 5.5 * 0.5;
-    const double y = store.grid().origin_y - 5.5 * 0.5;
+    // A point between (5,5) and its neighbours: the four-neighbour stencil
+    // includes the nodata pixel, so the result is the weighted mean of the
+    // three valid ones, all 10, so 10.
+    const double x = store.grid().origin_x + 6.0 * 0.5;
+    const double y = store.grid().origin_y - 6.0 * 0.5;
     const float got = store.sample(x, y, nodata);
     EXPECT_FALSE(std::isnan(got));
     EXPECT_NEAR(got, 10.0F, 1e-4F);
