@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "common/core/assets.hpp"
+#include "common/core/depth_map_store.hpp"
 #include "common/core/groups.hpp"
 #include "common/core/marker.hpp"
 #include "common/core/mask.hpp"
@@ -400,6 +401,17 @@ public:
     std::int32_t active_depth_maps_id() const { return active_depth_maps_id_; }
     void set_active_depth_maps_id(std::int32_t id) { active_depth_maps_id_ = id; }
 
+    /// A store-backed depth-map set, when the active set was loaded from a
+    /// store rather than the in-memory sidecar. Null for the ordinary in-memory
+    /// path. A store-backed set keeps its maps on disk; depth_maps() stays
+    /// empty for it, and consumers that can stream should prefer the store.
+    const std::shared_ptr<const DepthMapStore>& depth_map_store() const {
+        return depth_map_store_;
+    }
+    void set_depth_map_store(std::shared_ptr<const DepthMapStore> store) {
+        depth_map_store_ = std::move(store);
+    }
+
     std::vector<ElevationAsset>& elevations() { return elevations_; }
     const std::vector<ElevationAsset>& elevations() const { return elevations_; }
     std::int32_t active_elevation_id() const { return active_elevation_id_; }
@@ -637,6 +649,10 @@ private:
     std::int32_t active_model_id_ = -1;
     std::vector<DepthMapsAsset> depth_map_sets_;
     std::int32_t active_depth_maps_id_ = -1;
+    /// Store-backed depth maps, when the active set was loaded from a store.
+    /// Shared so a chunk copy shares the (read-only) store rather than copying
+    /// its directory. Null on the ordinary in-memory path.
+    std::shared_ptr<const DepthMapStore> depth_map_store_;
     std::vector<ElevationAsset> elevations_;
     std::int32_t active_elevation_id_ = -1;
     std::vector<OrthomosaicAsset> orthomosaics_;

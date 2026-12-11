@@ -1,0 +1,734 @@
+#include "common/core/depth_map_store.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <sstream>
+#include <utility>
+
+#include <zlib.h>
+
+#include "base/utils/error.hpp"
+
+namespace alphashape {
+
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr std::size_t kHeaderBytes = 20;
+constexpr char kMagic[4] = {'D', 'M', 'T', '1'};
+constexpr const char* kManifestName = "depth_maps.json";
+
+static_assert(sizeof(float) == 4, "depth tiles assume 32-bit float");
+#if defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__)
+static_assert(__BYTE_ORDER__ != __ORDER_BIG_ENDIAN__,
+              "depth map store assumes a little-endian host");
+#endif
+
+void put_u16(std::uint8_t* p, std::uint16_t v) {
+    p[0] = static_cast<std::uint8_t>(v & 0xFFU);
+    p[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFU);
+}
+
+void put_u32(std::uint8_t* p, std::uint32_t v) {
+    p[0] = static_cast<std::uint8_t>(v & 0xFFU);
+    p[1] = static_cast<std::uint8_t>((v >> 8) & 0xFFU);
+    p[2] = static_cast<std::uint8_t>((v >> 16) & 0xFFU);
+    p[3] = static_cast<std::uint8_t>((v >> 24) & 0xFFU);
+}
+
+std::uint16_t get_u16(const std::uint8_t* p) {
+    return static_cast<std::uint16_t>(static_cast<std::uint16_t>(p[0]) |
+                                      (static_cast<std::uint16_t>(p[1]) << 8));
+}
+
+std::uint32_t get_u32(const std::uint8_t* p) {
+    return static_cast<std::uint32_t>(p[0]) |
+           (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) |
+           (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+std::int32_t get_i32(const std::uint8_t* p) {
+    const std::uint32_t u = get_u32(p);
+    std::int32_t v = 0;
+    std::memcpy(&v, &u, sizeof(v));
+    return v;
+}
+
+bool is_power_of_two(int v) { return v >= 1 && (v & (v - 1)) == 0; }
+
+int tile_cols_for(int width, int tile_size) {
+    return width <= 0 ? 0 : (width + tile_size - 1) / tile_size;
+}
+int tile_rows_for(int height, int tile_size) {
+    return height <= 0 ? 0 : (height + tile_size - 1) / tile_size;
+}
+
+// -- manifest --------------------------------------------------------------
+//
+// A flat JSON object of string values, one line per key, so a reader can parse
+// it without a JSON library. The per-camera records are encoded as a single
+// "cameras" string of ";"-separated "k=v,k=v" groups.
+
+std::string json_escape(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (const char c : s) {
+        if (c == '"' || c == '\\') {
+            out.push_back('\\');
+        }
+        out.push_back(c);
+    }
+    return out;
+}
+
+std::map<std::string, std::string> parse_flat_json(const std::string& s) {
+    std::map<std::string, std::string> out;
+    std::size_t i = 0;
+    const auto skip = [&]() {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' ||
+                                s[i] == '\t' || s[i] == ',')) {
+            ++i;
+        }
+    };
+    const auto expect = [&](char c) {
+        skip();
+        if (i >= s.size() || s[i] != c) {
+            throw ProjectIOError("depth map store: malformed manifest");
+        }
+        ++i;
+    };
+    const auto parse_string = [&]() -> std::string {
+        skip();
+        if (i >= s.size() || s[i] != '"') {
+            throw ProjectIOError("depth map store: malformed manifest string");
+        }
+        ++i;
+        std::string v;
+        while (i < s.size() && s[i] != '"') {
+            char c = s[i++];
+            if (c == '\\') {
+                if (i >= s.size()) {
+                    throw ProjectIOError("depth map store: truncated manifest escape");
+                }
+                c = s[i++];
+            }
+            v.push_back(c);
+        }
+        if (i >= s.size()) {
+            throw ProjectIOError("depth map store: unterminated manifest string");
+        }
+        ++i;
+        return v;
+    };
+    expect('{');
+    skip();
+    if (i < s.size() && s[i] == '}') {
+        ++i;
+        return out;
+    }
+    while (true) {
+        const std::string key = parse_string();
+        expect(':');
+        const std::string value = parse_string();
+        out[key] = value;
+        skip();
+        if (i < s.size() && s[i] == ',') {
+            ++i;
+            continue;
+        }
+        expect('}');
+        break;
+    }
+    return out;
+}
+
+std::string manifest_get(const std::map<std::string, std::string>& m,
+                         const std::string& key) {
+    const auto it = m.find(key);
+    if (it == m.end()) {
+        throw ProjectIOError("depth map store: manifest missing key '" + key + "'");
+    }
+    return it->second;
+}
+
+long long manifest_int(const std::map<std::string, std::string>& m,
+                       const std::string& key) {
+    const std::string v = manifest_get(m, key);
+    try {
+        return std::stoll(v);
+    } catch (const std::exception&) {
+        throw ProjectIOError("depth map store: manifest key '" + key + "' is not an integer");
+    }
+}
+
+std::vector<std::string> split(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (const char c : s) {
+        if (c == sep) {
+            out.push_back(cur);
+            cur.clear();
+        } else {
+            cur.push_back(c);
+        }
+    }
+    out.push_back(cur);
+    return out;
+}
+
+std::string encode_cameras(const std::vector<DepthMapInfo>& infos) {
+    std::string out;
+    for (std::size_t i = 0; i < infos.size(); ++i) {
+        const DepthMapInfo& info = infos[i];
+        if (i != 0) {
+            out.push_back(';');
+        }
+        out += "camera_id=" + std::to_string(info.camera_id);
+        out += ",width=" + std::to_string(info.width);
+        out += ",height=" + std::to_string(info.height);
+        out += ",downscale=" + std::to_string(info.downscale);
+        out += ",tile_size=" + std::to_string(info.tile_size);
+        out += ",tile_cols=" + std::to_string(info.tile_cols);
+        out += ",tile_rows=" + std::to_string(info.tile_rows);
+        out += ",has_normals=" + std::to_string(info.has_normals ? 1 : 0);
+        out += ",has_confidence=" + std::to_string(info.has_confidence ? 1 : 0);
+        out += ",revision=" + std::to_string(info.revision);
+    }
+    return out;
+}
+
+std::vector<DepthMapInfo> decode_cameras(const std::string& text) {
+    std::vector<DepthMapInfo> out;
+    if (text.empty()) {
+        return out;
+    }
+    for (const std::string& group : split(text, ';')) {
+        std::map<std::string, std::string> kv;
+        for (const std::string& pair : split(group, ',')) {
+            const std::size_t eq = pair.find('=');
+            if (eq == std::string::npos) {
+                throw ProjectIOError("depth map store: malformed camera record");
+            }
+            kv[pair.substr(0, eq)] = pair.substr(eq + 1);
+        }
+        const auto get = [&](const std::string& key) -> long long {
+            const auto it = kv.find(key);
+            if (it == kv.end()) {
+                throw ProjectIOError("depth map store: camera record missing '" + key + "'");
+            }
+            try {
+                return std::stoll(it->second);
+            } catch (const std::exception&) {
+                throw ProjectIOError("depth map store: camera field '" + key + "' is not an integer");
+            }
+        };
+        DepthMapInfo info;
+        info.camera_id = static_cast<std::int32_t>(get("camera_id"));
+        info.width = static_cast<int>(get("width"));
+        info.height = static_cast<int>(get("height"));
+        info.downscale = static_cast<int>(get("downscale"));
+        info.tile_size = static_cast<int>(get("tile_size"));
+        info.tile_cols = static_cast<int>(get("tile_cols"));
+        info.tile_rows = static_cast<int>(get("tile_rows"));
+        info.has_normals = get("has_normals") != 0;
+        info.has_confidence = get("has_confidence") != 0;
+        info.revision = get("revision");
+        out.push_back(info);
+    }
+    return out;
+}
+
+std::vector<std::uint8_t> read_file_bytes(const fs::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) {
+        return {};
+    }
+    f.seekg(0, std::ios::end);
+    const std::streamoff n = f.tellg();
+    if (n <= 0) {
+        return {};
+    }
+    f.seekg(0, std::ios::beg);
+    std::vector<std::uint8_t> b(static_cast<std::size_t>(n));
+    f.read(reinterpret_cast<char*>(b.data()), n);
+    if (!f) {
+        throw ProjectIOError("depth map store: cannot read " + p.string());
+    }
+    return b;
+}
+
+}  // namespace
+
+// -- cache key hash --------------------------------------------------------
+
+std::size_t DepthMapStore::CacheKeyHash::operator()(const CacheKey& k) const noexcept {
+    std::size_t h = static_cast<std::size_t>(k.camera_id) * 0x9E3779B97F4A7C15ULL;
+    h ^= static_cast<std::size_t>(k.tx) + 0x9E3779B97F4A7C15ULL + (h << 6U) + (h >> 2U);
+    h ^= static_cast<std::size_t>(k.ty) + 0x9E3779B97F4A7C15ULL + (h << 6U) + (h >> 2U);
+    return h;
+}
+
+// -- construction ----------------------------------------------------------
+
+DepthMapStore DepthMapStore::create(const fs::path& root,
+                                    const std::vector<DepthMapInfo>& infos,
+                                    core::MemoryBudget* budget) {
+    for (const DepthMapInfo& info : infos) {
+        if (info.width < 0 || info.height < 0) {
+            throw ValueError("depth map store: negative map dimensions");
+        }
+        if (!is_power_of_two(info.downscale)) {
+            throw ValueError("depth map store: downscale is not a power of two");
+        }
+        if (info.tile_size <= 0) {
+            throw ValueError("depth map store: tile size must be positive");
+        }
+    }
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    if (ec) {
+        throw ProjectIOError("depth map store: cannot create " + root.string() + ": " +
+                             ec.message());
+    }
+    DepthMapStore store;
+    store.root_ = root;
+    store.infos_ = infos;
+    for (DepthMapInfo& info : store.infos_) {
+        info.tile_cols = tile_cols_for(info.width, info.tile_size);
+        info.tile_rows = tile_rows_for(info.height, info.tile_size);
+    }
+    if (budget != nullptr) {
+        store.cache_permit_ = budget->reserve(store.cache_cap_bytes_);
+    }
+    store.write_manifest();
+    return store;
+}
+
+DepthMapStore DepthMapStore::open(const fs::path& root, core::MemoryBudget* budget) {
+    const fs::path manifest = root / kManifestName;
+    std::ifstream f(manifest, std::ios::binary);
+    if (!f) {
+        throw ProjectIOError("depth map store: no manifest at " + manifest.string());
+    }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    const auto m = parse_flat_json(ss.str());
+    if (manifest_get(m, "format") != "depth-map-store") {
+        throw ProjectIOError("depth map store: unrecognised manifest format");
+    }
+    if (manifest_int(m, "version") != 1) {
+        throw ProjectIOError("depth map store: unsupported manifest version");
+    }
+    DepthMapStore store;
+    store.root_ = root;
+    store.infos_ = decode_cameras(manifest_get(m, "cameras"));
+    if (budget != nullptr) {
+        store.cache_permit_ = budget->reserve(store.cache_cap_bytes_);
+    }
+    return store;
+}
+
+DepthMapStore DepthMapStore::open_owned(const fs::path& root, core::MemoryBudget* budget) {
+    DepthMapStore store = open(root, budget);
+    store.owns_root_ = true;
+    return store;
+}
+
+DepthMapStore::DepthMapStore(DepthMapStore&& other) noexcept
+    : root_(std::move(other.root_)),
+      infos_(std::move(other.infos_)),
+      cache_cap_bytes_(other.cache_cap_bytes_),
+      cache_permit_(std::move(other.cache_permit_)),
+      owns_root_(other.owns_root_),
+      band_hook_(std::move(other.band_hook_)),
+      lru_(std::move(other.lru_)),
+      cache_(std::move(other.cache_)),
+      cache_bytes_(other.cache_bytes_) {
+    other.cache_bytes_ = 0;
+    other.owns_root_ = false;
+}
+
+DepthMapStore& DepthMapStore::operator=(DepthMapStore&& other) noexcept {
+    if (this != &other) {
+        if (owns_root_) {
+            std::error_code ec;
+            fs::remove_all(root_, ec);
+        }
+        root_ = std::move(other.root_);
+        infos_ = std::move(other.infos_);
+        cache_cap_bytes_ = other.cache_cap_bytes_;
+        cache_permit_ = std::move(other.cache_permit_);
+        owns_root_ = other.owns_root_;
+        band_hook_ = std::move(other.band_hook_);
+        lru_ = std::move(other.lru_);
+        cache_ = std::move(other.cache_);
+        cache_bytes_ = other.cache_bytes_;
+        other.cache_bytes_ = 0;
+        other.owns_root_ = false;
+    }
+    return *this;
+}
+
+DepthMapStore::~DepthMapStore() {
+    if (owns_root_) {
+        std::error_code ec;
+        fs::remove_all(root_, ec);
+    }
+}
+
+// -- geometry --------------------------------------------------------------
+
+const DepthMapInfo* DepthMapStore::info(std::int32_t camera_id) const {
+    return find_info(camera_id);
+}
+
+const DepthMapInfo* DepthMapStore::find_info(std::int32_t camera_id) const {
+    for (const DepthMapInfo& info : infos_) {
+        if (info.camera_id == camera_id) {
+            return &info;
+        }
+    }
+    return nullptr;
+}
+
+fs::path DepthMapStore::tile_path(std::int32_t camera_id, int tx, int ty) const {
+    return root_ / std::to_string(camera_id) /
+           (std::to_string(ty) + "_" + std::to_string(tx) + ".dmt");
+}
+
+int DepthMapStore::tile_width(const DepthMapInfo& info, int tx) const {
+    const int x0 = tx * info.tile_size;
+    return std::min(info.tile_size, info.width - x0);
+}
+
+int DepthMapStore::tile_height(const DepthMapInfo& info, int ty) const {
+    const int y0 = ty * info.tile_size;
+    return std::min(info.tile_size, info.height - y0);
+}
+
+// -- tile IO ---------------------------------------------------------------
+
+void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
+                               const DepthTile& tile) {
+    const DepthMapInfo* info = find_info(camera_id);
+    if (info == nullptr) {
+        throw ValueError("depth map store: no map for camera " + std::to_string(camera_id));
+    }
+    if (tx < 0 || ty < 0 || tx >= info->tile_cols || ty >= info->tile_rows) {
+        throw ValueError("depth map store: tile index out of range");
+    }
+    const int tw = tile_width(*info, tx);
+    const int th = tile_height(*info, ty);
+    if (tile.width != tw || tile.height != th) {
+        throw ValueError("depth map store: tile dimensions do not match the map");
+    }
+    const std::size_t pixels = static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
+    if (tile.depth.size() != pixels) {
+        throw ValueError("depth map store: tile depth size does not match its geometry");
+    }
+    const bool has_normals = info->has_normals;
+    const bool has_confidence = info->has_confidence;
+    if (has_normals && tile.normals.size() != pixels * 3U) {
+        throw ValueError("depth map store: tile normals size does not match its geometry");
+    }
+    if (has_confidence && tile.confidence.size() != pixels) {
+        throw ValueError("depth map store: tile confidence size does not match its geometry");
+    }
+
+    // Interleave depth, normals and confidence into one float buffer.
+    std::vector<float> samples;
+    samples.reserve(pixels * (1U + (has_normals ? 3U : 0U) + (has_confidence ? 1U : 0U)));
+    for (std::size_t i = 0; i < pixels; ++i) {
+        samples.push_back(tile.depth[i]);
+        if (has_normals) {
+            samples.push_back(tile.normals[i * 3U + 0U]);
+            samples.push_back(tile.normals[i * 3U + 1U]);
+            samples.push_back(tile.normals[i * 3U + 2U]);
+        }
+        if (has_confidence) {
+            samples.push_back(tile.confidence[i]);
+        }
+    }
+    const std::size_t sample_bytes = samples.size() * sizeof(float);
+    if (sample_bytes > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max())) {
+        throw ValueError("depth map store: tile payload too large");
+    }
+
+    uLongf out_len = compressBound(static_cast<uLong>(sample_bytes));
+    std::vector<std::uint8_t> payload(static_cast<std::size_t>(out_len));
+    const int rc = compress2(payload.data(), &out_len,
+                             reinterpret_cast<const Bytef*>(samples.data()),
+                             static_cast<uLong>(sample_bytes), Z_DEFAULT_COMPRESSION);
+    if (rc != Z_OK) {
+        throw ProjectIOError("depth map store: compression failed");
+    }
+    payload.resize(static_cast<std::size_t>(out_len));
+
+    std::vector<std::uint8_t> out(kHeaderBytes + payload.size());
+    std::uint8_t* p = out.data();
+    std::memcpy(p, kMagic, sizeof(kMagic));
+    p[4] = static_cast<std::uint8_t>(has_normals ? 1U : 0U);
+    p[5] = static_cast<std::uint8_t>(has_confidence ? 1U : 0U);
+    put_u16(p + 6, static_cast<std::uint16_t>(tw));
+    put_u16(p + 8, static_cast<std::uint16_t>(th));
+    put_u32(p + 10, static_cast<std::uint32_t>(tx));
+    put_u32(p + 14, static_cast<std::uint32_t>(ty));
+    put_u16(p + 18, static_cast<std::uint16_t>(0));  // reserved
+    if (!payload.empty()) {
+        std::memcpy(p + kHeaderBytes, payload.data(), payload.size());
+    }
+
+    const fs::path path = tile_path(camera_id, tx, ty);
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    if (ec) {
+        throw ProjectIOError("depth map store: cannot create " + path.parent_path().string());
+    }
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) {
+        throw ProjectIOError("depth map store: cannot write " + path.string());
+    }
+    f.write(reinterpret_cast<const char*>(out.data()),
+            static_cast<std::streamsize>(out.size()));
+    if (!f) {
+        throw ProjectIOError("depth map store: failed writing " + path.string());
+    }
+}
+
+std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& info, int tx,
+                                                          int ty) const {
+    const fs::path path = tile_path(info.camera_id, tx, ty);
+    std::error_code ec;
+    if (!fs::exists(path, ec)) {
+        return nullptr;
+    }
+    const std::vector<std::uint8_t> bytes = read_file_bytes(path);
+    if (bytes.size() < kHeaderBytes) {
+        throw ProjectIOError("depth map store: truncated tile " + path.string());
+    }
+    if (std::memcmp(bytes.data(), kMagic, sizeof(kMagic)) != 0) {
+        throw ProjectIOError("depth map store: bad tile magic in " + path.string());
+    }
+    const bool has_normals = bytes[4] != 0;
+    const bool has_confidence = bytes[5] != 0;
+    const int tw = static_cast<int>(get_u16(bytes.data() + 6));
+    const int th = static_cast<int>(get_u16(bytes.data() + 8));
+    const int file_tx = get_i32(bytes.data() + 10);
+    const int file_ty = get_i32(bytes.data() + 14);
+    if (file_tx != tx || file_ty != ty) {
+        throw ProjectIOError("depth map store: tile index mismatch in " + path.string());
+    }
+    if (tw != tile_width(info, tx) || th != tile_height(info, ty)) {
+        throw ProjectIOError("depth map store: tile geometry mismatch in " + path.string());
+    }
+    const std::size_t pixels = static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
+    const std::size_t floats_per_pixel =
+        1U + (has_normals ? 3U : 0U) + (has_confidence ? 1U : 0U);
+    const std::size_t expected_bytes = pixels * floats_per_pixel * sizeof(float);
+
+    std::vector<std::uint8_t> samples(expected_bytes);
+    uLongf out_len = static_cast<uLongf>(expected_bytes);
+    const int rc = uncompress(samples.data(), &out_len,
+                              bytes.data() + kHeaderBytes,
+                              static_cast<uLong>(bytes.size() - kHeaderBytes));
+    if (rc != Z_OK || static_cast<std::size_t>(out_len) != expected_bytes) {
+        throw ProjectIOError("depth map store: corrupt tile payload in " + path.string());
+    }
+
+    auto tile = std::make_shared<DepthTile>();
+    tile->width = tw;
+    tile->height = th;
+    tile->depth.resize(pixels);
+    if (has_normals) {
+        tile->normals.resize(pixels * 3U);
+    }
+    if (has_confidence) {
+        tile->confidence.resize(pixels);
+    }
+    const float* src = reinterpret_cast<const float*>(samples.data());
+    for (std::size_t i = 0; i < pixels; ++i) {
+        std::size_t k = i * floats_per_pixel;
+        tile->depth[i] = src[k++];
+        if (has_normals) {
+            tile->normals[i * 3U + 0U] = src[k++];
+            tile->normals[i * 3U + 1U] = src[k++];
+            tile->normals[i * 3U + 2U] = src[k++];
+        }
+        if (has_confidence) {
+            tile->confidence[i] = src[k++];
+        }
+    }
+    return tile;
+}
+
+bool DepthMapStore::read_tile(std::int32_t camera_id, int tx, int ty, DepthTile& out) const {
+    const DepthMapInfo* info = find_info(camera_id);
+    if (info == nullptr) {
+        throw ValueError("depth map store: no map for camera " + std::to_string(camera_id));
+    }
+    if (tx < 0 || ty < 0 || tx >= info->tile_cols || ty >= info->tile_rows) {
+        throw ValueError("depth map store: tile index out of range");
+    }
+    const std::shared_ptr<const DepthTile> tile = load_tile(*info, tx, ty);
+    if (tile == nullptr) {
+        return false;
+    }
+    out = *tile;
+    return true;
+}
+
+// -- cache -----------------------------------------------------------------
+
+void DepthMapStore::evict_locked() const {
+    while (cache_bytes_ > cache_cap_bytes_ && !lru_.empty()) {
+        const CacheKey key = lru_.back();
+        lru_.pop_back();
+        const auto it = cache_.find(key);
+        if (it != cache_.end()) {
+            cache_bytes_ -= it->second.bytes;
+            cache_.erase(it);
+        }
+    }
+}
+
+std::uint64_t DepthMapStore::cache_bytes() const {
+    std::lock_guard<std::mutex> lock(cache_mutex_);
+    return cache_bytes_;
+}
+
+void DepthMapStore::set_band_resident_hook(std::function<void(int)> hook) {
+    band_hook_ = std::move(hook);
+}
+
+// -- band iteration --------------------------------------------------------
+
+void DepthMapStore::foreach_band(std::int32_t camera_id, int rows_of_tiles_resident,
+                                 const BandVisitor& fn) const {
+    const DepthMapInfo* info = find_info(camera_id);
+    if (info == nullptr) {
+        throw ValueError("depth map store: no map for camera " + std::to_string(camera_id));
+    }
+    if (rows_of_tiles_resident <= 0) {
+        throw ValueError("depth map store: band size must be positive");
+    }
+    for (int ty = 0; ty < info->tile_rows; ++ty) {
+        std::vector<DepthTile> row;
+        row.reserve(static_cast<std::size_t>(info->tile_cols));
+        for (int tx = 0; tx < info->tile_cols; ++tx) {
+            DepthTile tile;
+            if (!read_tile(camera_id, tx, ty, tile)) {
+                // A missing tile reads as an all-sentinel tile so the band
+                // geometry stays rectangular.
+                tile.width = tile_width(*info, tx);
+                tile.height = tile_height(*info, ty);
+                tile.depth.assign(static_cast<std::size_t>(tile.width) *
+                                      static_cast<std::size_t>(tile.height),
+                                  -1.0F);
+                if (info->has_normals) {
+                    tile.normals.assign(tile.depth.size() * 3U, 0.0F);
+                }
+                if (info->has_confidence) {
+                    tile.confidence.assign(tile.depth.size(), 0.0F);
+                }
+            }
+            row.push_back(std::move(tile));
+        }
+        if (band_hook_) {
+            band_hook_(static_cast<int>(row.size()));
+        }
+        fn(ty, row);
+    }
+}
+
+// -- point query -----------------------------------------------------------
+
+float DepthMapStore::depth_at(std::int32_t camera_id, int x, int y) const {
+    const DepthMapInfo* info = find_info(camera_id);
+    if (info == nullptr) {
+        throw ValueError("depth map store: no map for camera " + std::to_string(camera_id));
+    }
+    if (x < 0 || y < 0 || x >= info->width || y >= info->height) {
+        return -1.0F;
+    }
+    const int tx = x / info->tile_size;
+    const int ty = y / info->tile_size;
+    const CacheKey key{camera_id, tx, ty};
+
+    std::shared_ptr<const DepthTile> tile;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+        const auto it = cache_.find(key);
+        if (it != cache_.end()) {
+            lru_.splice(lru_.begin(), lru_, it->second.lru);
+            tile = it->second.tile;
+        }
+    }
+    if (tile == nullptr) {
+        tile = load_tile(*info, tx, ty);
+        if (tile == nullptr) {
+            return -1.0F;
+        }
+        const std::uint64_t bytes =
+            static_cast<std::uint64_t>(tile->depth.size() + tile->normals.size() +
+                                       tile->confidence.size()) *
+            sizeof(float);
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+        const auto existing = cache_.find(key);
+        if (existing != cache_.end()) {
+            lru_.splice(lru_.begin(), lru_, existing->second.lru);
+            tile = existing->second.tile;
+        } else {
+            lru_.push_front(key);
+            cache_[key] = CacheEntry{tile, bytes, lru_.begin()};
+            cache_bytes_ += bytes;
+            evict_locked();
+        }
+    }
+    const int lx = x - tx * info->tile_size;
+    const int ly = y - ty * info->tile_size;
+    const std::size_t index =
+        static_cast<std::size_t>(ly) * static_cast<std::size_t>(tile->width) +
+        static_cast<std::size_t>(lx);
+    if (index >= tile->depth.size()) {
+        return -1.0F;
+    }
+    return tile->depth[index];
+}
+
+// -- manifest --------------------------------------------------------------
+
+void DepthMapStore::write_manifest() const {
+    std::ostringstream ss;
+    ss << "{\n";
+    ss << "  \"format\": \"depth-map-store\",\n";
+    ss << "  \"version\": \"1\",\n";
+    ss << "  \"cameras\": \"" << json_escape(encode_cameras(infos_)) << "\"\n";
+    ss << "}\n";
+    const std::string text = ss.str();
+    const fs::path path = root_ / kManifestName;
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) {
+        throw ProjectIOError("depth map store: cannot write " + path.string());
+    }
+    f.write(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!f) {
+        throw ProjectIOError("depth map store: failed writing " + path.string());
+    }
+}
+
+void DepthMapStore::flush() {
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+        cache_.clear();
+        lru_.clear();
+        cache_bytes_ = 0;
+    }
+    write_manifest();
+}
+
+}  // namespace alphashape

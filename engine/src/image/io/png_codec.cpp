@@ -344,4 +344,83 @@ std::vector<std::uint8_t> png_encode(const Image& image) {
     return png_encode_raw(image.width(), image.height(), image.channels(), image.data());
 }
 
+namespace {
+
+/// Streaming decode: reads one row at a time and converts it to 8-bit grey or
+/// RGB, handing it to the sink. The conversion mirrors png_decode_impl exactly
+/// (alpha dropped, palette expanded, 16-bit rounded) so a caller that
+/// accumulates rows sees the same pixels a full decode would produce.
+ImageInfo png_decode_rows_impl(const std::uint8_t* data, std::size_t size,
+                               const RowSink& sink) {
+    const std::unique_ptr<PngState> state(new PngState());
+    create_structs(*state);
+    if (setjmp(png_jmpbuf(state->png)) != 0) {
+        throw ProjectIOError("PNG: malformed file");
+    }
+    read_header_and_transform(*state, data, size);
+
+    const png_uint_32 width = png_get_image_width(state->png, state->info);
+    const png_uint_32 height = png_get_image_height(state->png, state->info);
+    const png_byte colour_type = png_get_color_type(state->png, state->info);
+    const bool sixteen = png_get_bit_depth(state->png, state->info) == 16;
+    check_decodable(width, height, 8, "PNG");
+    if (colour_type != PNG_COLOR_TYPE_GRAY && colour_type != PNG_COLOR_TYPE_GRAY_ALPHA &&
+        colour_type != PNG_COLOR_TYPE_RGB && colour_type != PNG_COLOR_TYPE_RGB_ALPHA) {
+        throw ProjectIOError("PNG: unsupported colour type");
+    }
+    const bool grey =
+        colour_type == PNG_COLOR_TYPE_GRAY || colour_type == PNG_COLOR_TYPE_GRAY_ALPHA;
+    const int out_components = grey ? 1 : 3;
+    const int src_components = static_cast<int>(png_get_channels(state->png, state->info));
+    const int sample_bytes = sixteen ? 2 : 1;
+    const int row_bytes = static_cast<int>(png_get_rowbytes(state->png, state->info));
+    if (src_components < out_components) {
+        throw ProjectIOError("PNG: source has fewer channels than the destination");
+    }
+
+    // One row buffer plus one converted row, both members of the heap state so
+    // a longjmp cannot skip their destructors.
+    std::vector<png_byte>& row = state->buffer;
+    row.resize(static_cast<std::size_t>(row_bytes));
+    std::vector<std::uint8_t> converted(static_cast<std::size_t>(width) *
+                                        static_cast<std::size_t>(out_components));
+    for (png_uint_32 y = 0; y < height; ++y) {
+        png_read_row(state->png, row.data(), nullptr);
+        for (png_uint_32 x = 0; x < width; ++x) {
+            for (int c = 0; c < out_components; ++c) {
+                const std::size_t offset =
+                    (static_cast<std::size_t>(x) * static_cast<std::size_t>(src_components) +
+                     static_cast<std::size_t>(c)) *
+                    static_cast<std::size_t>(sample_bytes);
+                std::uint32_t value = 0;
+                if (sixteen) {
+                    value = (static_cast<std::uint32_t>(row[offset]) << 8) |
+                            static_cast<std::uint32_t>(row[offset + 1]);
+                    value = (value * 255U + 32767U) / 65535U;
+                } else {
+                    value = row[offset];
+                }
+                converted[static_cast<std::size_t>(x) * static_cast<std::size_t>(out_components) +
+                          static_cast<std::size_t>(c)] = static_cast<std::uint8_t>(value);
+            }
+        }
+        sink(static_cast<int>(y), converted.data(), static_cast<int>(width), out_components);
+    }
+    png_read_end(state->png, nullptr);
+
+    ImageInfo info;
+    info.format = ImageFormat::Png;
+    info.width = static_cast<int>(width);
+    info.height = static_cast<int>(height);
+    info.channels = out_components;
+    info.bit_depth = sixteen ? 16 : 8;
+    return info;
+}
+
+}  // namespace
+
+ImageInfo png_decode_rows(const std::uint8_t* data, std::size_t size, const RowSink& sink) {
+    return png_decode_rows_impl(data, size, sink);
+}
+
 }  // namespace alphashape::image_detail

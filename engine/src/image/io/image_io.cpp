@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <cstddef>
 #include <filesystem>
@@ -233,6 +234,151 @@ void write_png(const std::string& path, const Image& image) {
     if (written != bytes.size() || close_result != 0) {
         throw ProjectIOError("write_png: failed to write '" + path + "'");
     }
+}
+
+namespace {
+
+/// Accumulates `factor` full-resolution rows and emits one downsampled row per
+/// completed block, using the same mean-and-round arithmetic as
+/// downsample_box(Image, factor): each output pixel is the mean of the
+/// factor x factor block, rounded half away from zero, and the trailing strip
+/// of fewer than `factor` rows/columns is dropped (floor geometry).
+class BoxRowAccumulator {
+public:
+    BoxRowAccumulator(int width, int channels, int factor, Image& out)
+        : channels_(channels),
+          factor_(factor),
+          out_(out),
+          out_w_(width / factor),
+          inv_(1.0 / (static_cast<double>(factor) * static_cast<double>(factor))),
+          sums_(static_cast<std::size_t>(out_w_) * static_cast<std::size_t>(channels), 0) {}
+
+    void add_row(const std::uint8_t* row) {
+        const int block_y = row_index_ / factor_;
+        const int dy = row_index_ % factor_;
+        ++row_index_;
+        if (block_y >= out_.height()) {
+            return;  // trailing strip: dropped
+        }
+        for (int ox = 0; ox < out_w_; ++ox) {
+            const int x0 = ox * factor_;
+            for (int c = 0; c < channels_; ++c) {
+                int sum = 0;
+                for (int dx = 0; dx < factor_; ++dx) {
+                    sum += row[static_cast<std::size_t>(x0 + dx) *
+                                   static_cast<std::size_t>(channels_) +
+                               static_cast<std::size_t>(c)];
+                }
+                sums_[static_cast<std::size_t>(ox) * static_cast<std::size_t>(channels_) +
+                      static_cast<std::size_t>(c)] += sum;
+            }
+        }
+        if (dy == factor_ - 1) {
+            for (int ox = 0; ox < out_w_; ++ox) {
+                for (int c = 0; c < channels_; ++c) {
+                    const std::size_t idx =
+                        static_cast<std::size_t>(ox) * static_cast<std::size_t>(channels_) +
+                        static_cast<std::size_t>(c);
+                    // Identical to downsample_box(Image): round half away from
+                    // zero on the double mean.
+                    out_.at(ox, block_y, c) =
+                        static_cast<std::uint8_t>(std::lround(sums_[idx] * inv_));
+                    sums_[idx] = 0;
+                }
+            }
+        }
+    }
+
+private:
+    int channels_;
+    int factor_;
+    Image& out_;
+    int out_w_;
+    double inv_;
+    int row_index_ = 0;
+    std::vector<int> sums_;
+};
+
+}  // namespace
+
+Image read_image_downscaled(const std::string& path, int factor) {
+    if (factor < 1 || (factor & (factor - 1)) != 0) {
+        throw ValueError("read_image_downscaled: factor must be a power of two >= 1");
+    }
+    const std::vector<std::uint8_t> bytes = image_detail::read_file_bytes(path);
+    const ImageFormat format = detect_from_bytes(bytes);
+
+    // factor 1 is a plain decode; the streaming path would only add overhead.
+    if (factor == 1) {
+        switch (format) {
+            case ImageFormat::Png:
+                return image_detail::png_decode(bytes.data(), bytes.size());
+            case ImageFormat::Jpeg:
+                return image_detail::jpeg_decode(bytes.data(), bytes.size());
+            case ImageFormat::Tiff:
+                return image_detail::tiff_decode(path);
+            case ImageFormat::Pnm:
+                return read_pnm(path);
+            case ImageFormat::Unknown:
+                break;
+        }
+        throw ProjectIOError("'" + path + "': unrecognised image format");
+    }
+
+    // The streaming decoders need the full-resolution geometry up front to size
+    // the output. A header probe is cheap and never decodes pixels.
+    ImageInfo info;
+    switch (format) {
+        case ImageFormat::Png:
+            info = image_detail::png_info(bytes.data(), bytes.size());
+            break;
+        case ImageFormat::Jpeg:
+            info = image_detail::jpeg_info(bytes.data(), bytes.size());
+            break;
+        case ImageFormat::Tiff:
+            info = image_detail::tiff_info(path);
+            break;
+        case ImageFormat::Pnm:
+        case ImageFormat::Unknown:
+            break;
+    }
+    if (format == ImageFormat::Pnm || format == ImageFormat::Unknown) {
+        // Unsupported for streaming: fall back to the two-step path.
+        Image full;
+        if (format == ImageFormat::Pnm) {
+            full = read_pnm(path);
+        } else {
+            throw ProjectIOError("'" + path + "': unrecognised image format");
+        }
+        return box_downsample(full, factor);
+    }
+
+    const int out_w = info.width / factor;
+    const int out_h = info.height / factor;
+    if (out_w <= 0 || out_h <= 0) {
+        throw ValueError("read_image_downscaled: factor is larger than the image");
+    }
+    Image out(out_w, out_h, info.channels);
+    BoxRowAccumulator acc(info.width, info.channels, factor, out);
+    const image_detail::RowSink sink =
+        [&acc](int /*y*/, const std::uint8_t* row, int /*width*/, int /*channels*/) {
+            acc.add_row(row);
+        };
+    switch (format) {
+        case ImageFormat::Png:
+            image_detail::png_decode_rows(bytes.data(), bytes.size(), sink);
+            break;
+        case ImageFormat::Jpeg:
+            image_detail::jpeg_decode_rows(bytes.data(), bytes.size(), sink);
+            break;
+        case ImageFormat::Tiff:
+            image_detail::tiff_decode_rows(path, sink);
+            break;
+        case ImageFormat::Pnm:
+        case ImageFormat::Unknown:
+            break;
+    }
+    return out;
 }
 
 }  // namespace alphashape

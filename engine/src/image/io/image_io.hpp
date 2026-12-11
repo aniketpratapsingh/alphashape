@@ -98,6 +98,17 @@ struct ScaledImage {
 /// decoded dimensions are ceil(width/denom) x ceil(height/denom).
 ScaledImage read_image_scaled(const std::string& path, int denom);
 
+/// Decode `path` and box-downsample it by `factor` in one pass, producing
+/// exactly what read_image() followed by downsample_box(Image, factor) produces
+/// (floor geometry, mean rounded half away from zero), but without holding the
+/// full-resolution frame where the codec allows it: PNG accumulates `factor`
+/// rows at a time, TIFF reads strip by strip, and JPEG decodes at full
+/// resolution row by row (libjpeg's DCT scaling is not a box filter, so it is
+/// not used). PNM and any unsupported layout fall back to the two-step path.
+/// `factor` must be a power of two >= 1. Peak extra memory is about `factor`
+/// rows of the source, not the whole image.
+Image read_image_downscaled(const std::string& path, int factor);
+
 /// ---------------------------------------------------------------------------
 /// Encode contract
 /// ---------------------------------------------------------------------------

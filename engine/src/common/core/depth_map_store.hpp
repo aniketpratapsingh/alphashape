@@ -1,0 +1,182 @@
+#pragma once
+
+// On-disk storage for a set of depth maps.
+//
+// A depth-map set can be large: one float per pixel per camera, plus optional
+// normals and confidence. Holding every map of a big block in RAM at once is
+// what the in-memory container does today; this store instead splits each map
+// into square tiles, compresses each tile and writes it to its own file, so a
+// consumer can stream a map tile by tile and never hold the whole set.
+//
+// Layout on disk:
+//
+//   <root>/depth_maps.json          manifest (tile size, per-camera geometry)
+//   <root>/<camera_id>/<ty>_<tx>.dmt   one compressed tile
+//
+// A tile file is a small versioned header (own magic "DMT1") followed by a
+// zlib stream of interleaved little-endian float32 samples: depth, then the
+// three normal components when the map carries normals, then confidence when
+// it carries confidence. Edge tiles are smaller than the nominal tile size.
+//
+// Memory: depth_at() decodes tiles through an LRU cache bounded by a byte cap
+// (64 MiB by default). foreach_band() bounds the number of decoded tiles it
+// holds at once to `rows_of_tiles_resident * tile_cols`, so a full pass over a
+// set larger than RAM is possible.
+//
+// Thread-safety: read_tile(), depth_at() and foreach_band() may be called
+// concurrently from many threads; the decoded-tile cache is internally
+// synchronised. write_tile() is single-writer: do not write the same tile from
+// two threads at once, and do not write while another thread reads the same
+// tile. flush() is exclusive.
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <list>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "common/core/memory_budget.hpp"
+
+namespace alphashape {
+
+/// Geometry and flags for one camera's map in a store. `tile_cols` and
+/// `tile_rows` are derived from width/height and tile_size at create() time and
+/// recorded in the manifest so open() reconstructs them without recomputing.
+struct DepthMapInfo {
+    std::int32_t camera_id = -1;
+    int width = 0;
+    int height = 0;
+    int downscale = 1;
+    int tile_size = 512;
+    int tile_cols = 0;
+    int tile_rows = 0;
+    bool has_normals = false;
+    bool has_confidence = false;
+    std::int64_t revision = 0;
+};
+
+/// One decoded tile. `depth` is width*height; `normals` is 3*width*height when
+/// present (else empty); `confidence` is width*height when present (else empty).
+struct DepthTile {
+    int width = 0;
+    int height = 0;
+    std::vector<float> depth;
+    std::vector<float> normals;
+    std::vector<float> confidence;
+};
+
+class DepthMapStore {
+public:
+    /// Create a new store under `root` (created if missing) for the given maps.
+    /// The manifest is written immediately; tiles are written by write_tile().
+    /// When `budget` is non-null the decoded-tile cache cap is reserved from it
+    /// for the store's lifetime. Throws ValueError for invalid geometry and
+    /// ProjectIOError when the directory cannot be created.
+    static DepthMapStore create(const std::filesystem::path& root,
+                                const std::vector<DepthMapInfo>& infos,
+                                core::MemoryBudget* budget = nullptr);
+
+    /// Open an existing store from its manifest. Throws ProjectIOError when the
+    /// manifest is missing or malformed.
+    static DepthMapStore open(const std::filesystem::path& root,
+                              core::MemoryBudget* budget = nullptr);
+
+    /// As open(), but the store takes ownership of `root`: its destructor
+    /// removes the directory tree. Used when a store is materialised from a
+    /// project archive into a temporary directory.
+    static DepthMapStore open_owned(const std::filesystem::path& root,
+                                    core::MemoryBudget* budget = nullptr);
+
+    DepthMapStore(DepthMapStore&& other) noexcept;
+    DepthMapStore& operator=(DepthMapStore&& other) noexcept;
+    DepthMapStore(const DepthMapStore&) = delete;
+    DepthMapStore& operator=(const DepthMapStore&) = delete;
+    ~DepthMapStore();
+
+    /// The maps this store holds, in manifest order.
+    const std::vector<DepthMapInfo>& maps() const { return infos_; }
+
+    /// The info for `camera_id`, or nullptr when the store has no map for it.
+    const DepthMapInfo* info(std::int32_t camera_id) const;
+
+    /// Write one tile. `tile` must match the tile's pixel dimensions (edge
+    /// tiles are smaller). Throws ValueError for a mismatched size or an
+    /// unknown camera, ProjectIOError when the file cannot be written.
+    void write_tile(std::int32_t camera_id, int tx, int ty, const DepthTile& tile);
+
+    /// Read one tile into `out`. Returns false (leaving `out` untouched) when
+    /// the tile was never written. Throws ProjectIOError on a corrupt file.
+    bool read_tile(std::int32_t camera_id, int tx, int ty, DepthTile& out) const;
+
+    /// Visit every tile of `camera_id` in row-major order, holding at most
+    /// `rows_of_tiles_resident` tile-rows (each `tile_cols` tiles) decoded at
+    /// once. `fn` is called once per tile-row with the row's tiles. Throws
+    /// ValueError for an unknown camera or a non-positive band size.
+    using BandVisitor = std::function<void(int ty, const std::vector<DepthTile>& row)>;
+    void foreach_band(std::int32_t camera_id, int rows_of_tiles_resident,
+                      const BandVisitor& fn) const;
+
+    /// Depth at depth-map pixel (x, y) of `camera_id`, through the LRU cache.
+    /// Returns -1.0f (the "no depth" sentinel) when the pixel is outside the
+    /// map or its tile was never written.
+    float depth_at(std::int32_t camera_id, int x, int y) const;
+
+    /// Drop the decoded-tile cache and rewrite the manifest.
+    void flush();
+
+    const std::filesystem::path& root() const { return root_; }
+
+    /// Bytes currently held by the decoded-tile cache (for tests and probes).
+    std::uint64_t cache_bytes() const;
+
+    /// Install a hook called after each band is loaded in foreach_band(), with
+    /// the number of tiles resident for that band. Test-only observation seam.
+    void set_band_resident_hook(std::function<void(int)> hook);
+
+private:
+    DepthMapStore() = default;
+
+    struct CacheKey {
+        std::int32_t camera_id = -1;
+        int tx = 0;
+        int ty = 0;
+        bool operator==(const CacheKey&) const = default;
+    };
+    struct CacheKeyHash {
+        std::size_t operator()(const CacheKey& k) const noexcept;
+    };
+    struct CacheEntry {
+        std::shared_ptr<const DepthTile> tile;
+        std::uint64_t bytes = 0;
+        std::list<CacheKey>::iterator lru;
+    };
+
+    const DepthMapInfo* find_info(std::int32_t camera_id) const;
+    std::filesystem::path tile_path(std::int32_t camera_id, int tx, int ty) const;
+    int tile_width(const DepthMapInfo& info, int tx) const;
+    int tile_height(const DepthMapInfo& info, int ty) const;
+    std::shared_ptr<const DepthTile> load_tile(const DepthMapInfo& info, int tx, int ty) const;
+    void evict_locked() const;
+    void write_manifest() const;
+
+    std::filesystem::path root_;
+    std::vector<DepthMapInfo> infos_;
+    std::uint64_t cache_cap_bytes_ = 64ULL * 1024ULL * 1024ULL;
+    /// The cache cap is reserved from this budget for the store's lifetime; the
+    /// permit releases the bytes when the store is destroyed.
+    core::BudgetPermit cache_permit_;
+    /// True when the destructor should remove root_ (open_owned()).
+    bool owns_root_ = false;
+    std::function<void(int)> band_hook_;
+
+    mutable std::mutex cache_mutex_;
+    mutable std::list<CacheKey> lru_;
+    mutable std::unordered_map<CacheKey, CacheEntry, CacheKeyHash> cache_;
+    mutable std::uint64_t cache_bytes_ = 0;
+};
+
+}  // namespace alphashape

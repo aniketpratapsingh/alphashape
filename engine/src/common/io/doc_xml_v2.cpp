@@ -14,8 +14,10 @@
 // its identity across a round-trip.
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -24,6 +26,7 @@
 #include <vector>
 
 #include "base/io/zip.hpp"
+#include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/sensor_film.hpp"
@@ -733,7 +736,7 @@ void write_tie_points(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
 }
 
 void write_depth_map_sets(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
-    if (chunk.depth_map_sets().empty()) {
+    if (chunk.depth_map_sets().empty() && chunk.depth_map_store() == nullptr) {
         return;
     }
     XmlNode& container = add_child(node, "depth_map_sets");
@@ -749,6 +752,16 @@ void write_depth_map_sets(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
             set_attr(e, "count", std::to_string(asset.data->size()));
             set_attr(e, "path", entry);
         }
+    }
+    // A store-backed set is written as one entry holding the store's manifest
+    // and every tile. It is a separate element so the in-memory path above is
+    // byte-identical when no store is present.
+    if (chunk.depth_map_store() != nullptr) {
+        XmlNode& e = add_child(container, "depth_map_store");
+        const std::string entry = chunk_prefix(chunk) + "/depth_maps/store.bin";
+        sink.add(entry, sidecar::encode_depth_map_store(*chunk.depth_map_store()));
+        set_attr(e, "path", entry);
+        set_attr(e, "count", std::to_string(chunk.depth_map_store()->maps().size()));
     }
 }
 
@@ -1836,6 +1849,29 @@ void read_depth_map_sets(const XmlNode& node, Chunk& chunk, const ZipSource& sou
         return;
     }
     for (const XmlNode& e : container->children) {
+        if (e.name == "depth_map_store") {
+            warn_unknown_attrs(e, {"path", "count"}, report);
+            const std::string path = require_attr(e, "path");
+            std::error_code ec;
+            const std::filesystem::path base = std::filesystem::temp_directory_path(ec);
+            if (ec) {
+                throw ProjectIOError("no temporary directory for a depth-map store");
+            }
+            static std::atomic<unsigned> store_counter{0};
+            const std::filesystem::path root =
+                base / ("alphashape_depth_store_" + std::to_string(platform::process_id()) +
+                        "_" + std::to_string(store_counter.fetch_add(1)));
+            std::filesystem::remove_all(root, ec);
+            DepthMapStore store =
+                sidecar::decode_depth_map_store(require_entry(source, path), root);
+            if (store.maps().size() !=
+                static_cast<std::size_t>(parse_ll(require_attr(e, "count")))) {
+                throw ProjectIOError("depth map store count mismatch in doc.xml");
+            }
+            chunk.set_depth_map_store(
+                std::make_shared<const DepthMapStore>(std::move(store)));
+            continue;
+        }
         warn_unknown_attrs(e,
                            {"id", "label", "group", "enabled", "active", "count",
                             "path"},

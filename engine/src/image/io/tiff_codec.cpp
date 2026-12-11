@@ -385,4 +385,157 @@ Image tiff_decode_channel(const std::string& path, int channel) {
     return tiff_decode_impl(path, nullptr, channel);
 }
 
+namespace {
+
+/// Convert one raw row (in the file's native sample width) to 8-bit grey or
+/// RGB, matching tiff_decode_impl's conversion exactly. `palette` is null for
+/// non-palette files.
+void convert_tiff_row(const std::uint8_t* row, const TiffLayout& layout, bool sixteen,
+                      const std::uint16_t* palette_r, const std::uint16_t* palette_g,
+                      const std::uint16_t* palette_b, std::uint8_t* out) {
+    const std::size_t sample_bytes = layout.bits_per_sample / 8;
+    const std::size_t pixel_bytes =
+        static_cast<std::size_t>(layout.samples_per_pixel) * sample_bytes;
+    const int out_components = layout.model == TiffLayout::Model::Grey ? 1 : 3;
+    const bool invert = layout.photometric == PHOTOMETRIC_MINISWHITE;
+    const std::uint32_t palette_entries = 1U << layout.bits_per_sample;
+    for (std::uint32_t x = 0; x < layout.width; ++x) {
+        const std::uint8_t* pixel = row + static_cast<std::size_t>(x) * pixel_bytes;
+        const auto sample = [&](int c) {
+            return load_sample(pixel + static_cast<std::size_t>(c) * sample_bytes, sixteen);
+        };
+        std::uint16_t values[3] = {0, 0, 0};
+        if (layout.model == TiffLayout::Model::Palette) {
+            const std::uint16_t index = sample(0);
+            if (index >= palette_entries) {
+                throw ProjectIOError("TIFF: palette index out of range");
+            }
+            values[0] = static_cast<std::uint16_t>(palette_r[index] >> 8);
+            values[1] = static_cast<std::uint16_t>(palette_g[index] >> 8);
+            values[2] = static_cast<std::uint16_t>(palette_b[index] >> 8);
+        } else {
+            for (int c = 0; c < out_components; ++c) {
+                values[c] = sample(c);
+            }
+        }
+        for (int c = 0; c < out_components; ++c) {
+            std::uint32_t value = values[c];
+            if (invert) {
+                value = sixteen ? (65535U - value) : (255U - value);
+            }
+            if (sixteen && layout.model != TiffLayout::Model::Palette) {
+                value = (value * 255U + 32767U) / 65535U;
+            }
+            out[static_cast<std::size_t>(x) * static_cast<std::size_t>(out_components) +
+                static_cast<std::size_t>(c)] = static_cast<std::uint8_t>(value);
+        }
+    }
+}
+
+}  // namespace
+
+ImageInfo tiff_decode_rows(const std::string& path, const RowSink& sink) {
+    TiffOpener opener;
+    TIFF* tif = opener.open(path);
+    struct Close {
+        TIFF* t;
+        ~Close() { TIFFClose(t); }
+    } close{tif};
+
+    const TiffLayout layout = read_layout(tif, path);
+    const bool sixteen = layout.bits_per_sample == 16;
+    const std::size_t sample_bytes = layout.bits_per_sample / 8;
+    const std::size_t pixel_bytes =
+        static_cast<std::size_t>(layout.samples_per_pixel) * sample_bytes;
+    const std::size_t row_stride = static_cast<std::size_t>(layout.width) * pixel_bytes;
+    const int out_components = layout.model == TiffLayout::Model::Grey ? 1 : 3;
+
+    const std::uint16_t* palette_r = nullptr;
+    const std::uint16_t* palette_g = nullptr;
+    const std::uint16_t* palette_b = nullptr;
+    if (layout.model == TiffLayout::Model::Palette) {
+        std::uint16_t* r = nullptr;
+        std::uint16_t* g = nullptr;
+        std::uint16_t* b = nullptr;
+        if (TIFFGetFieldDefaulted(tif, TIFFTAG_COLORMAP, &r, &g, &b) == 0 || r == nullptr) {
+            throw ProjectIOError("'" + path + "': palette TIFF has no colour map");
+        }
+        palette_r = r;
+        palette_g = g;
+        palette_b = b;
+    }
+
+    std::vector<std::uint8_t> converted(static_cast<std::size_t>(layout.width) *
+                                        static_cast<std::size_t>(out_components));
+
+    if (TIFFIsTiled(tif) != 0) {
+        std::uint32_t tile_width = 0;
+        std::uint32_t tile_height = 0;
+        TIFFGetField(tif, TIFFTAG_TILEWIDTH, &tile_width);
+        TIFFGetField(tif, TIFFTAG_TILELENGTH, &tile_height);
+        if (tile_width == 0 || tile_height == 0) {
+            throw ProjectIOError("'" + path + "': tiled TIFF with zero tile size");
+        }
+        const tmsize_t tile_size = TIFFTileSize(tif);
+        const tmsize_t tile_row = TIFFTileRowSize(tif);
+        if (tile_size <= 0 || tile_row <= 0) {
+            throw ProjectIOError("'" + path + "': tiled TIFF with unusable tile size");
+        }
+        std::vector<std::uint8_t> tile(static_cast<std::size_t>(tile_size));
+        // A full-width row assembled from the tiles of one tile-row band.
+        std::vector<std::uint8_t> row(row_stride);
+        for (std::uint32_t y = 0; y < layout.height; y += tile_height) {
+            const std::uint32_t band_h = std::min(tile_height, layout.height - y);
+            for (std::uint32_t ty = 0; ty < band_h; ++ty) {
+                std::fill(row.begin(), row.end(), 0);
+                for (std::uint32_t x = 0; x < layout.width; x += tile_width) {
+                    if (TIFFReadTile(tif, tile.data(), x, y, 0, 0) < 0) {
+                        throw ProjectIOError("'" + path + "': failed to read a tile");
+                    }
+                    const std::uint32_t copy_w = std::min(tile_width, layout.width - x);
+                    const std::size_t copy_bytes =
+                        static_cast<std::size_t>(copy_w) * pixel_bytes;
+                    if (copy_bytes > static_cast<std::size_t>(tile_row)) {
+                        throw ProjectIOError("'" + path +
+                                             "': tile row is smaller than its pixels");
+                    }
+                    const std::uint8_t* src =
+                        tile.data() + static_cast<std::size_t>(ty) *
+                                          static_cast<std::size_t>(tile_row);
+                    std::memcpy(row.data() + static_cast<std::size_t>(x) * pixel_bytes, src,
+                                copy_bytes);
+                }
+                convert_tiff_row(row.data(), layout, sixteen, palette_r, palette_g, palette_b,
+                                 converted.data());
+                sink(static_cast<int>(y + ty), converted.data(), static_cast<int>(layout.width),
+                     out_components);
+            }
+        }
+    } else {
+        const tmsize_t scanline = TIFFScanlineSize(tif);
+        if (scanline <= 0 || static_cast<std::size_t>(scanline) < row_stride) {
+            throw ProjectIOError("'" + path + "': unusable scanline size");
+        }
+        std::vector<std::uint8_t> row(static_cast<std::size_t>(scanline));
+        for (std::uint32_t y = 0; y < layout.height; ++y) {
+            if (TIFFReadScanline(tif, row.data(), y, 0) < 0) {
+                throw ProjectIOError("'" + path + "': failed to read scanline " +
+                                     std::to_string(y));
+            }
+            convert_tiff_row(row.data(), layout, sixteen, palette_r, palette_g, palette_b,
+                             converted.data());
+            sink(static_cast<int>(y), converted.data(), static_cast<int>(layout.width),
+                 out_components);
+        }
+    }
+
+    ImageInfo info;
+    info.format = ImageFormat::Tiff;
+    info.width = static_cast<int>(layout.width);
+    info.height = static_cast<int>(layout.height);
+    info.channels = out_components;
+    info.bit_depth = static_cast<int>(layout.bits_per_sample);
+    return info;
+}
+
 }  // namespace alphashape::image_detail
