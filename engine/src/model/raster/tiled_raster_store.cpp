@@ -198,9 +198,19 @@ std::vector<std::uint8_t> read_file_bytes(const fs::path& p) {
     return b;
 }
 
-void write_file_bytes(const fs::path& p, const std::vector<std::uint8_t>& b) {
+/// Write `b` to `p`, creating the parent directory first. When `dir_mutex` is
+/// non-null the create_directories() call is made under it, so several threads
+/// writing tiles into the same directory do not race on the mkdir; the file
+/// write itself is never serialised.
+void write_file_bytes(const fs::path& p, const std::vector<std::uint8_t>& b,
+                      std::mutex* dir_mutex = nullptr) {
     std::error_code ec;
-    fs::create_directories(p.parent_path(), ec);
+    if (dir_mutex != nullptr) {
+        std::lock_guard<std::mutex> lock(*dir_mutex);
+        fs::create_directories(p.parent_path(), ec);
+    } else {
+        fs::create_directories(p.parent_path(), ec);
+    }
     if (ec) {
         throw ProjectIOError("tile store: cannot create " + p.parent_path().string());
     }
@@ -508,7 +518,7 @@ void TiledRasterStore<T>::write_tile_at(int level, int tx, int ty, const T* data
                                      static_cast<std::size_t>(channels_) * sizeof(T);
     const std::vector<std::uint8_t> encoded =
         encode_tile(header, data, sample_bytes, compression_);
-    write_file_bytes(tile_path(level, tx, ty), encoded);
+    write_file_bytes(tile_path(level, tx, ty), encoded, &dir_mutex_);
 }
 
 template <typename T>

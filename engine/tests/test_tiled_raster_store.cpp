@@ -2,16 +2,20 @@
 // nodata-aware sampling, overviews, manifest, corruption and memory bounds.
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -393,41 +397,172 @@ TEST_F(TiledRasterTest, WriteThroughput) {
     opt.compression = 6;  // the default level
     auto store = TiledRasterStore<float>::create(opt);
 
+    const int cols = store.tile_cols();
+    const int rows = store.tile_rows();
+    const int total = cols * rows;
+
     // A terrain-like surface (smooth relief plus centimetre-scale noise) so the
-    // deflate cost is representative of a real elevation model, not a repeat pattern.
-    std::vector<float> tile(512 * 512);
+    // deflate cost is representative of a real elevation model, not a repeat
+    // pattern. Every tile is filled up front into its own buffer (64 tiles of
+    // 1 MiB), so the timed loop measures only the parallel encode-and-write.
+    std::vector<std::vector<float>> buffers(static_cast<std::size_t>(total));
     std::uint32_t lcg = 12345U;
-    const auto fill = [&](int tx, int ty) {
-        for (int y = 0; y < 512; ++y) {
-            for (int x = 0; x < 512; ++x) {
-                const double gx = static_cast<double>(tx * 512 + x);
-                const double gy = static_cast<double>(ty * 512 + y);
-                lcg = lcg * 1664525U + 1013904223U;
-                const double noise = static_cast<double>(lcg >> 8) / 16777216.0 - 0.5;
-                const double z = 100.0 + 12.0 * std::sin(gx * 0.004) * std::cos(gy * 0.003) +
-                                 0.05 * noise;
-                tile[static_cast<std::size_t>(y) * 512U + static_cast<std::size_t>(x)] =
-                    static_cast<float>(z);
+    for (int ty = 0; ty < rows; ++ty) {
+        for (int tx = 0; tx < cols; ++tx) {
+            std::vector<float>& tile = buffers[static_cast<std::size_t>(ty * cols + tx)];
+            tile.resize(512 * 512);
+            for (int y = 0; y < 512; ++y) {
+                for (int x = 0; x < 512; ++x) {
+                    const double gx = static_cast<double>(tx * 512 + x);
+                    const double gy = static_cast<double>(ty * 512 + y);
+                    lcg = lcg * 1664525U + 1013904223U;
+                    const double noise = static_cast<double>(lcg >> 8) / 16777216.0 - 0.5;
+                    const double z = 100.0 + 12.0 * std::sin(gx * 0.004) * std::cos(gy * 0.003) +
+                                     0.05 * noise;
+                    tile[static_cast<std::size_t>(y) * 512U + static_cast<std::size_t>(x)] =
+                        static_cast<float>(z);
+                }
+            }
+        }
+    }
+
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned threads = std::min(4U, std::max(1U, hw));
+
+    // Each worker claims the next tile index atomically and writes it; the
+    // store's write_tile() is safe for distinct tiles from several threads.
+    std::atomic<int> next{0};
+    std::atomic<bool> failed{false};
+    std::exception_ptr error;
+    std::mutex error_mutex;
+    const auto worker = [&]() {
+        try {
+            for (;;) {
+                const int index = next.fetch_add(1);
+                if (index >= total) {
+                    return;
+                }
+                const int tx = index % cols;
+                const int ty = index / cols;
+                store.write_tile(tx, ty, buffers[static_cast<std::size_t>(index)].data());
+            }
+        } catch (...) {
+            failed.store(true);
+            std::lock_guard<std::mutex> lock(error_mutex);
+            if (!error) {
+                error = std::current_exception();
             }
         }
     };
 
-    double seconds = 0.0;
-    for (int ty = 0; ty < store.tile_rows(); ++ty) {
-        for (int tx = 0; tx < store.tile_cols(); ++tx) {
-            fill(tx, ty);
-            const auto start = std::chrono::steady_clock::now();
-            store.write_tile(tx, ty, tile.data());
-            seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
-                           .count();
-        }
+    const auto start = std::chrono::steady_clock::now();
+    std::vector<std::thread> pool;
+    pool.reserve(threads);
+    for (unsigned i = 0; i < threads; ++i) {
+        pool.emplace_back(worker);
     }
-    std::cout << "WriteThroughput: " << seconds << " s for 16 M float cells\n";
+    for (std::thread& t : pool) {
+        t.join();
+    }
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    if (error) {
+        std::rethrow_exception(error);
+    }
+    ASSERT_FALSE(failed.load());
+
+    std::cout << "WriteThroughput: " << seconds << " s for 16 M float cells on " << threads
+              << " thread(s)\n";
     RecordProperty("seconds", seconds);
+    RecordProperty("threads", static_cast<int>(threads));
 
 #if !defined(ALPHASHAPE_SANITIZED_BUILD)
-    EXPECT_LE(seconds, 6.0);
+    // The design target is <= 3 s on four cores; a machine with fewer cores
+    // cannot reach it, so it gets the old serial bound instead.
+    const double bound = hw >= 4U ? 3.0 : 6.0;
+    EXPECT_LE(seconds, bound);
 #endif
+}
+
+TEST_F(TiledRasterTest, ConcurrentWritesDistinctTiles) {
+    TiledRasterOptions<float> opt;
+    opt.tile_size = 64;
+    opt.grid = make_grid(512, 512);  // 8 x 8 tiles
+    opt.root = path("concurrent");
+    opt.compression = 6;
+    auto store = TiledRasterStore<float>::create(opt);
+
+    const int cols = store.tile_cols();
+    const int rows = store.tile_rows();
+    const int total = cols * rows;
+    ASSERT_EQ(total, 64);
+
+    // A distinct, tile-dependent pattern per tile so a cross-wired write shows up.
+    const auto value = [](int tx, int ty, int x, int y) {
+        return static_cast<float>(tx * 1000 + ty * 100 + x * 2 + y);
+    };
+    std::vector<std::vector<float>> buffers(static_cast<std::size_t>(total));
+    for (int ty = 0; ty < rows; ++ty) {
+        for (int tx = 0; tx < cols; ++tx) {
+            std::vector<float>& tile = buffers[static_cast<std::size_t>(ty * cols + tx)];
+            tile.resize(static_cast<std::size_t>(64) * 64);
+            for (int y = 0; y < 64; ++y) {
+                for (int x = 0; x < 64; ++x) {
+                    tile[static_cast<std::size_t>(y) * 64U + static_cast<std::size_t>(x)] =
+                        value(tx, ty, x, y);
+                }
+            }
+        }
+    }
+
+    const unsigned threads = std::min(8U, std::max(1U, std::thread::hardware_concurrency()));
+    std::atomic<int> next{0};
+    std::exception_ptr error;
+    std::mutex error_mutex;
+    const auto worker = [&]() {
+        try {
+            for (;;) {
+                const int index = next.fetch_add(1);
+                if (index >= total) {
+                    return;
+                }
+                store.write_tile(index % cols, index / cols,
+                                 buffers[static_cast<std::size_t>(index)].data());
+            }
+        } catch (...) {
+            std::lock_guard<std::mutex> lock(error_mutex);
+            if (!error) {
+                error = std::current_exception();
+            }
+        }
+    };
+    std::vector<std::thread> pool;
+    pool.reserve(threads);
+    for (unsigned i = 0; i < threads; ++i) {
+        pool.emplace_back(worker);
+    }
+    for (std::thread& t : pool) {
+        t.join();
+    }
+    if (error) {
+        std::rethrow_exception(error);
+    }
+
+    // Every tile reads back exactly what its writer put there.
+    for (int ty = 0; ty < rows; ++ty) {
+        for (int tx = 0; tx < cols; ++tx) {
+            std::vector<float> back(static_cast<std::size_t>(64) * 64, -1.0F);
+            ASSERT_TRUE(store.read_tile(tx, ty, back.data())) << "tile " << tx << "," << ty;
+            for (int y = 0; y < 64; ++y) {
+                for (int x = 0; x < 64; ++x) {
+                    const std::size_t i =
+                        static_cast<std::size_t>(y) * 64U + static_cast<std::size_t>(x);
+                    ASSERT_EQ(back[i], value(tx, ty, x, y))
+                        << "tile " << tx << "," << ty << " pixel " << x << "," << y;
+                }
+            }
+        }
+    }
 }
 
 }  // namespace

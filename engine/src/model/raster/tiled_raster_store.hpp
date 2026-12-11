@@ -24,9 +24,14 @@
 // RAM is possible.
 //
 // Thread-safety: read_tile() and sample() may be called concurrently from many
-// threads; the decoded-tile cache is internally synchronised. Writes
-// (write_tile(), build_overviews()) are single-writer: do not call them while
-// another thread reads or writes the same store.
+// threads; the decoded-tile cache is internally synchronised. write_tile() may
+// also be called concurrently from several threads as long as each call targets
+// a *different* tile: the encode/deflate and the file write run outside any
+// store-wide lock, and only the decoded-tile cache and the per-directory
+// creation are touched under a mutex. Writing the same tile from two threads at
+// once is unsupported (the two file writes would race). build_overviews() and
+// flush() remain exclusive: they mutate the level table and the manifest, so do
+// not run them while any other thread reads or writes the store.
 //
 // Only float and std::uint8_t are supported; any other sample type is rejected
 // at compile time.
@@ -203,6 +208,11 @@ private:
     std::string source_;
     std::vector<std::pair<int, int>> level_dims_;  // (width, height) per level
     std::shared_ptr<TileMemoryGate> gate_;
+
+    /// Serialises creation of a tile's parent directory. Held only for the
+    /// create_directories() call, never across the encode or the file write, so
+    /// concurrent writes to distinct tiles still overlap.
+    mutable std::mutex dir_mutex_;
 
     mutable std::mutex cache_mutex_;
     mutable std::list<CacheKey> lru_;
