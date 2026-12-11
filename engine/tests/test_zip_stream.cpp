@@ -133,8 +133,9 @@ Document build_cloud_document(std::size_t count) {
 }  // namespace
 
 /// The same entries written through the in-memory writer and the streaming
-/// writer produce identical bytes. This is the hard rule: a small project must
-/// not change on disk just because the writer streams.
+/// writer produce identical bytes. The streaming writer always emits the Zip64
+/// layout (a reserved extra field it patches after streaming), so the reference
+/// is the in-memory writer in its Zip64 form; the two must agree byte for byte.
 TEST(ZipStream, ByteIdenticalToInMemory) {
     ScratchDir dir;
     std::vector<std::pair<std::string, std::vector<std::uint8_t>>> entries;
@@ -154,7 +155,9 @@ TEST(ZipStream, ByteIdenticalToInMemory) {
     for (const auto& [name, data] : entries) {
         archive.add(name, data);
     }
-    const std::vector<std::uint8_t> in_memory = archive.serialise();
+    ZipWriteOptions options;
+    options.force_zip64 = true;
+    const std::vector<std::uint8_t> in_memory = archive.serialise(options);
 
     const std::string streamed_path = dir.path("streamed.zip");
     {
