@@ -677,7 +677,7 @@ void OrthoView::rebuild_basemap_projection() {
     // and the view draws no basemap.
     const CRS crs = app_.read_document([](const Document& document) {
         const Chunk* chunk = document.active_chunk();
-        return chunk == nullptr ? CRS{} : chunk->crs;
+        return chunk == nullptr ? CRS{} : chunk->crs();
     });
     // Pick a zoom whose tiles are roughly one screen pixel per cell at the current zoom, clamped
     // to the provider's range.

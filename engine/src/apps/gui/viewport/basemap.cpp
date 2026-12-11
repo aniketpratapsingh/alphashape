@@ -266,8 +266,8 @@ void BasemapNetworkSource::cancel() {
     }
     queue_.clear();
     // In-flight replies are aborted; their finished handler runs the callback.
-    for (QObject* child : network_->findChildren<QNetworkReply*>()) {
-        child->abort();
+    for (QNetworkReply* reply : network_->findChildren<QNetworkReply*>()) {
+        reply->abort();
     }
 }
 
