@@ -189,4 +189,53 @@ Image jpeg_decode(const std::uint8_t* data, std::size_t size) {
     return jpeg_decode_scaled(data, size, 1);
 }
 
+ImageInfo jpeg_decode_rows(const std::uint8_t* data, std::size_t size, const RowSink& sink) {
+    const std::unique_ptr<JpegState> state(new JpegState());
+    if (setjmp(state->err.jump) != 0) {
+        throw ProjectIOError("JPEG: " + std::string(state->err.message));
+    }
+    create_and_read_header(*state, data, size);
+
+    jpeg_decompress_struct& cinfo = state->cinfo;
+    const bool grey = cinfo.jpeg_color_space == JCS_GRAYSCALE;
+    cinfo.out_color_space = grey ? JCS_GRAYSCALE : JCS_RGB;
+    // No DCT scaling: its output is not a box filter, so a caller that wants a
+    // box downsample must see every full-resolution row.
+    jpeg_start_decompress(&cinfo);
+
+    const int width = static_cast<int>(cinfo.output_width);
+    const int height = static_cast<int>(cinfo.output_height);
+    const int components = static_cast<int>(cinfo.output_components);
+    if (components != (grey ? 1 : 3)) {
+        throw ProjectIOError("JPEG: unexpected output component count");
+    }
+    check_decodable(static_cast<std::uint64_t>(width), static_cast<std::uint64_t>(height),
+                    static_cast<std::uint64_t>(components), "JPEG");
+
+    const std::size_t row_stride =
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(components);
+    std::vector<std::uint8_t>& row = state->pixels;
+    row.resize(row_stride);
+    while (cinfo.output_scanline < cinfo.output_height) {
+        const int y = static_cast<int>(cinfo.output_scanline);
+        JSAMPROW rows[1] = {row.data()};
+        if (jpeg_read_scanlines(&cinfo, rows, 1) != 1) {
+            throw ProjectIOError("JPEG: truncated scanline data");
+        }
+        sink(y, row.data(), width, components);
+    }
+    jpeg_finish_decompress(&cinfo);
+    if (state->err.corruptions > 0) {
+        throw ProjectIOError("JPEG: corrupt or truncated data");
+    }
+
+    ImageInfo info;
+    info.format = ImageFormat::Jpeg;
+    info.width = width;
+    info.height = height;
+    info.channels = components;
+    info.bit_depth = 8;
+    return info;
+}
+
 }  // namespace alphashape::image_detail

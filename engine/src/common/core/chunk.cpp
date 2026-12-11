@@ -134,6 +134,7 @@ void Chunk::copy_from(const Chunk& other) {
     active_model_id_ = other.active_model_id_;
     depth_map_sets_ = clone_slots(other.depth_map_sets_);
     active_depth_maps_id_ = other.active_depth_maps_id_;
+    depth_map_store_ = other.depth_map_store_;
     elevations_ = clone_slots(other.elevations_);
     active_elevation_id_ = other.active_elevation_id_;
     orthomosaics_ = clone_slots(other.orthomosaics_);

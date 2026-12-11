@@ -63,6 +63,12 @@ public:
     /// Luminance in [0, 1]. Colour uses Rec. 709 weights.
     FloatImage to_luminance() const;
 
+    /// Luminance in [0, 1] of one interleaved 8-bit pixel of `channels` (1 or
+    /// 3), using the same Rec. 709 float arithmetic as to_luminance(). Exposed
+    /// so a streaming decode can convert row by row and stay bit-identical to
+    /// to_luminance() followed by a box downsample.
+    static float pixel_luminance(const std::uint8_t* pixel, int channels);
+
 private:
     std::size_t index(int x, int y, int c) const;
     int width_ = 0;
