@@ -735,7 +735,8 @@ void write_tie_points(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
     }
 }
 
-void write_depth_map_sets(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
+void write_depth_map_sets(const Chunk& chunk, XmlNode& node, ZipSink& sink,
+                          const IoContext& context) {
     if (chunk.depth_map_sets().empty() && chunk.depth_map_store() == nullptr) {
         return;
     }
@@ -748,7 +749,18 @@ void write_depth_map_sets(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
         }
         if (asset.data != nullptr && !asset.data->empty()) {
             const std::string entry = depth_maps_entry(chunk, asset.id);
-            sink.add(entry, sidecar::encode_depth_maps(*asset.data));
+            // A large set is written to a scratch file and streamed, so the
+            // encoded copy is never alive beside the product itself. Below the
+            // threshold the in-memory encoder runs, so a small project's bytes
+            // and peak memory are unchanged.
+            if (context.stream_threshold != 0 &&
+                sidecar::encoded_depth_maps_size(*asset.data) >= context.stream_threshold) {
+                sidecar::ScopedScratchFile scratch("depth_maps", context.scratch_dir);
+                sidecar::write_depth_maps_file(*asset.data, scratch.path());
+                sink.add_file(entry, scratch.path(), /*store_only=*/false);
+            } else {
+                sink.add(entry, sidecar::encode_depth_maps(*asset.data));
+            }
             set_attr(e, "count", std::to_string(asset.data->size()));
             set_attr(e, "path", entry);
         }
@@ -765,7 +777,8 @@ void write_depth_map_sets(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
     }
 }
 
-void write_point_clouds(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
+void write_point_clouds(const Chunk& chunk, XmlNode& node, ZipSink& sink,
+                        const IoContext& context) {
     if (chunk.point_clouds().empty()) {
         return;
     }
@@ -778,7 +791,14 @@ void write_point_clouds(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
         }
         if (asset.data != nullptr && !asset.data->points.empty()) {
             const std::string entry = point_cloud_entry(chunk, asset.id);
-            sink.add(entry, sidecar::encode_point_cloud(*asset.data));
+            if (context.stream_threshold != 0 &&
+                sidecar::encoded_point_cloud_size(*asset.data) >= context.stream_threshold) {
+                sidecar::ScopedScratchFile scratch("point_cloud", context.scratch_dir);
+                sidecar::write_point_cloud_file(*asset.data, scratch.path());
+                sink.add_file(entry, scratch.path(), /*store_only=*/false);
+            } else {
+                sink.add(entry, sidecar::encode_point_cloud(*asset.data));
+            }
             set_attr(e, "count", std::to_string(asset.data->points.size()));
             set_attr(e, "hasPointColors", asset.data->colours.empty() ? "false" : "true");
             set_attr(e, "hasPointNormals", asset.data->normals.empty() ? "false" : "true");
@@ -789,7 +809,8 @@ void write_point_clouds(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
     }
 }
 
-void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
+void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink,
+                  const IoContext& context) {
     if (chunk.models().empty() && chunk.model_groups().empty()) {
         return;
     }
@@ -806,7 +827,14 @@ void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
         if (asset.data != nullptr && !asset.data->empty()) {
             const Mesh& mesh = *asset.data;
             const std::string entry = mesh_entry(chunk, asset.id);
-            sink.add(entry, sidecar::encode_mesh(mesh));
+            if (context.stream_threshold != 0 &&
+                sidecar::encoded_mesh_size(mesh) >= context.stream_threshold) {
+                sidecar::ScopedScratchFile scratch("mesh", context.scratch_dir);
+                sidecar::write_mesh_file(mesh, scratch.path());
+                sink.add_file(entry, scratch.path(), /*store_only=*/false);
+            } else {
+                sink.add(entry, sidecar::encode_mesh(mesh));
+            }
             set_attr(e, "faceCount", std::to_string(mesh.faces.size()));
             set_attr(e, "vertexCount", std::to_string(mesh.vertices.size()));
             set_attr(e, "hasVertexColors", mesh.colours.empty() ? "false" : "true");
@@ -1211,9 +1239,9 @@ void write_chunk(const Chunk& chunk, XmlNode& parent, ZipSink& sink,
     write_scalebars(chunk, node);
     write_tie_points(chunk, node, sink);
     write_masks(chunk, node, sink);
-    write_depth_map_sets(chunk, node, sink);
-    write_point_clouds(chunk, node, sink);
-    write_models(chunk, node, sink);
+    write_depth_map_sets(chunk, node, sink, context);
+    write_point_clouds(chunk, node, sink, context);
+    write_models(chunk, node, sink, context);
     write_tiled_models(chunk, node, sink);
     write_elevations(chunk, node, sink, context);
     write_orthomosaics(chunk, node, sink, context);
@@ -1843,7 +1871,7 @@ void read_masks(const XmlNode& node, Chunk& chunk, const ZipSource& source,
 // -- assets ----------------------------------------------------------------
 
 void read_depth_map_sets(const XmlNode& node, Chunk& chunk, const ZipSource& source,
-                         ReadReport* report) {
+                         ReadReport* report, const IoContext& context) {
     const XmlNode* container = find_child(node, "depth_map_sets");
     if (container == nullptr) {
         return;
@@ -1879,7 +1907,17 @@ void read_depth_map_sets(const XmlNode& node, Chunk& chunk, const ZipSource& sou
         DepthMapsAsset slot;
         read_slot_identity(e, slot);
         if (const std::string* path = find_attr(e, "path")) {
-            *slot.data = sidecar::decode_depth_maps(require_entry(source, *path));
+            // A large entry is inflated straight to a scratch file and decoded
+            // from it, so the encoded bytes are never held as one buffer beside
+            // the decoded product. Below the threshold the in-memory path runs.
+            if (context.stream_threshold != 0 &&
+                source.entry_size(*path) >= context.stream_threshold) {
+                sidecar::ScopedScratchFile scratch("depth_maps_read", context.scratch_dir);
+                source.extract_to_file(*path, scratch.path());
+                *slot.data = sidecar::decode_depth_maps_file(scratch.path());
+            } else {
+                *slot.data = sidecar::decode_depth_maps(require_entry(source, *path));
+            }
             if (slot.data->size() !=
                 static_cast<std::size_t>(parse_ll(require_attr(e, "count")))) {
                 throw ProjectIOError("depth map count mismatch in doc.xml");
@@ -1894,7 +1932,7 @@ void read_depth_map_sets(const XmlNode& node, Chunk& chunk, const ZipSource& sou
 }
 
 void read_point_clouds(const XmlNode& node, Chunk& chunk, const ZipSource& source,
-                       ReadReport* report) {
+                       ReadReport* report, const IoContext& context) {
     const XmlNode* container = find_child(node, "dense_clouds");
     if (container == nullptr) {
         return;
@@ -1908,7 +1946,14 @@ void read_point_clouds(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
         PointCloudAsset slot;
         read_slot_identity(e, slot);
         if (const std::string* path = find_attr(e, "path")) {
-            *slot.data = sidecar::decode_point_cloud(require_entry(source, *path));
+            if (context.stream_threshold != 0 &&
+                source.entry_size(*path) >= context.stream_threshold) {
+                sidecar::ScopedScratchFile scratch("point_cloud_read", context.scratch_dir);
+                source.extract_to_file(*path, scratch.path());
+                *slot.data = sidecar::decode_point_cloud_file(scratch.path());
+            } else {
+                *slot.data = sidecar::decode_point_cloud(require_entry(source, *path));
+            }
             if (slot.data->points.size() !=
                 static_cast<std::size_t>(parse_ll(require_attr(e, "count")))) {
                 throw ProjectIOError("point cloud count mismatch in doc.xml");
@@ -1923,7 +1968,7 @@ void read_point_clouds(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
 }
 
 void read_models(const XmlNode& node, Chunk& chunk, const ZipSource& source,
-                 ReadReport* report) {
+                 ReadReport* report, const IoContext& context) {
     const XmlNode* container = find_child(node, "models");
     if (container == nullptr) {
         return;
@@ -1949,7 +1994,14 @@ void read_models(const XmlNode& node, Chunk& chunk, const ZipSource& source,
             slot.source_id = parse_ll(*source_id);
         }
         if (const std::string* path = find_attr(e, "path")) {
-            *slot.data = sidecar::decode_mesh(require_entry(source, *path));
+            if (context.stream_threshold != 0 &&
+                source.entry_size(*path) >= context.stream_threshold) {
+                sidecar::ScopedScratchFile scratch("mesh_read", context.scratch_dir);
+                source.extract_to_file(*path, scratch.path());
+                *slot.data = sidecar::decode_mesh_file(scratch.path());
+            } else {
+                *slot.data = sidecar::decode_mesh(require_entry(source, *path));
+            }
             if (slot.data->faces.size() !=
                     static_cast<std::size_t>(parse_ll(require_attr(e, "faceCount"))) ||
                 slot.data->vertices.size() !=
@@ -2347,9 +2399,9 @@ void read_chunk(const XmlNode& node, Workspace& workspace, const ZipSource& sour
     docxml_detail::read_scalebars(node, chunk, report);
     docxml_detail::read_tie_points(node, chunk, source, report);
     docxml_detail::read_masks(node, chunk, source, report);
-    docxml_detail::read_depth_map_sets(node, chunk, source, report);
-    docxml_detail::read_point_clouds(node, chunk, source, report);
-    docxml_detail::read_models(node, chunk, source, report);
+    docxml_detail::read_depth_map_sets(node, chunk, source, report, context);
+    docxml_detail::read_point_clouds(node, chunk, source, report, context);
+    docxml_detail::read_models(node, chunk, source, report, context);
     docxml_detail::read_tiled_models(node, chunk, source, report);
     docxml_detail::read_elevations(node, chunk, source, report, context);
     docxml_detail::read_orthomosaics(node, chunk, source, report, context);

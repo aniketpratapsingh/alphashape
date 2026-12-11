@@ -167,6 +167,29 @@ PointCloud decode_point_cloud(const std::vector<std::uint8_t>& in);
 std::vector<std::uint8_t> encode_mesh(const Mesh& mesh);
 Mesh decode_mesh(const std::vector<std::uint8_t>& in);
 
+// -- streaming forms of the in-memory dense products ------------------------
+//
+// A depth-map set, a point cloud or a mesh is held in RAM as the product
+// itself; encoding it to a vector would add a second full-size copy. These
+// write the exact bytes the vector encoders above produce straight to a file,
+// so a save can stream the file into the archive instead of materialising the
+// encoded copy. The size estimators return that byte count without encoding,
+// so a caller can decide whether streaming is worth it before it starts.
+
+std::uint64_t encoded_depth_maps_size(const std::vector<DepthMap>& maps);
+std::uint64_t encoded_point_cloud_size(const PointCloud& cloud);
+std::uint64_t encoded_mesh_size(const Mesh& mesh);
+
+void write_depth_maps_file(const std::vector<DepthMap>& maps, const std::string& path);
+void write_point_cloud_file(const PointCloud& cloud, const std::string& path);
+void write_mesh_file(const Mesh& mesh, const std::string& path);
+
+/// Decode a product from a file written by the matching write_*_file. The file
+/// is read in chunks, so the encoded bytes are never held as one buffer.
+std::vector<DepthMap> decode_depth_maps_file(const std::string& path);
+PointCloud decode_point_cloud_file(const std::string& path);
+Mesh decode_mesh_file(const std::string& path);
+
 // -- georeferenced products -------------------------------------------------
 
 /// GeoTIFF is a file-based codec, so these four write a scratch file and read

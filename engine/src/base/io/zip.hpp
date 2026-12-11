@@ -80,6 +80,9 @@ public:
     virtual ~ZipSource() = default;
 
     virtual bool contains(const std::string& name) const = 0;
+    /// The uncompressed size of an entry, from the central directory, without
+    /// inflating it. Lets a caller decide whether to stream it to a file.
+    virtual std::uint64_t entry_size(const std::string& name) const = 0;
     /// The whole uncompressed entry. For small entries only; a big sidecar
     /// should use extract_to_file or for_each_chunk so it is never held twice.
     virtual std::vector<std::uint8_t> read(const std::string& name) const = 0;
@@ -115,6 +118,7 @@ public:
                         producer) override;
 
     bool contains(const std::string& name) const override;
+    std::uint64_t entry_size(const std::string& name) const override;
     const std::vector<std::uint8_t>& get(const std::string& name) const;
     std::string get_text(const std::string& name) const;
 
@@ -244,6 +248,7 @@ public:
     ZipFileReader& operator=(const ZipFileReader&) = delete;
 
     bool contains(const std::string& name) const override;
+    std::uint64_t entry_size(const std::string& name) const override;
     std::vector<std::uint8_t> read(const std::string& name) const override;
     std::string read_text(const std::string& name) const override;
     void extract_to_file(const std::string& name,

@@ -33,15 +33,26 @@ else
     echo "$sha256  $nupkg" | shasum -a 256 -c -
 fi
 
-listing=$(unzip -Z1 "$nupkg")
+# Some runner images (Windows Git Bash) ship no unzip; fall back to Python's zipfile.
+if command -v unzip >/dev/null 2>&1; then
+    zip_list() { unzip -Z1 "$1"; }
+    zip_cat() { unzip -p "$1" "$2"; }
+else
+    py=$(command -v python3 || command -v python || true)
+    [ -n "$py" ] || { echo "error: neither unzip nor python found" >&2; exit 1; }
+    zip_list() { "$py" -c 'import sys, zipfile; print("\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))' "$1"; }
+    zip_cat() { "$py" -c 'import sys, zipfile; sys.stdout.buffer.write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' "$1" "$2"; }
+fi
+
+listing=$(zip_list "$nupkg" | tr -d '\r')
 echo "$listing" | grep -E '^(LICENSE|ThirdPartyNotices|runtimes/.*/native/)' || true
-unzip -p "$nupkg" "$member" > "$out/$final"
+zip_cat "$nupkg" "$member" > "$out/$final"
 license=$(echo "$listing" | grep -iE '^LICENSE(\.txt|\.md)?$' | head -n 1 || true)
 notices=$(echo "$listing" | grep -iE '^ThirdPartyNotices(\.txt|\.md)?$' | head -n 1 || true)
 [ -n "$license" ] || { echo "error: no LICENSE in the nupkg" >&2; exit 1; }
-unzip -p "$nupkg" "$license" > "$out/ORT-LICENSE.txt"
+zip_cat "$nupkg" "$license" > "$out/ORT-LICENSE.txt"
 if [ -n "$notices" ]; then
-    unzip -p "$nupkg" "$notices" > "$out/ORT-ThirdPartyNotices.txt"
+    zip_cat "$nupkg" "$notices" > "$out/ORT-ThirdPartyNotices.txt"
 else
     cp "$out/ORT-LICENSE.txt" "$out/ORT-ThirdPartyNotices.txt"
 fi
