@@ -416,7 +416,7 @@ TEST(Multispectral, ValuesMatchSourceBand) {
 // Rejected combinations
 // ---------------------------------------------------------------------------
 
-TEST(Multispectral, UdmiOverflowRejected) {
+TEST(Multispectral, UdimOverflowRejected) {
     // UDIM tiles cover 1001..1100, so at most 100 pages can be named that way.
     // 8 bands x 100 pages = 800 pages cannot; the export must refuse rather
     // than emit tile numbers past 1100.
