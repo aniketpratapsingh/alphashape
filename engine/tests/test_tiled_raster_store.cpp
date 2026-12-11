@@ -565,5 +565,66 @@ TEST_F(TiledRasterTest, ConcurrentWritesDistinctTiles) {
     }
 }
 
+TEST_F(TiledRasterTest, WindowReadWrite) {
+    // A 100 x 70 grid with 32-pixel tiles: 4 x 3 tiles, the last column and row
+    // partial. A window that straddles tile borders must read and write exactly
+    // the pixels it covers and leave the rest of each touched tile intact.
+    const int w = 100;
+    const int h = 70;
+    TiledRasterOptions<float> options;
+    options.tile_size = 32;
+    options.grid = make_grid(w, h);
+    options.root = path("window");
+    TiledRasterStore<float> store = TiledRasterStore<float>::create(options);
+
+    auto value = [](int x, int y) { return static_cast<float>(x * 3 + y * 7); };
+    std::vector<float> full(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            full[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+                 static_cast<std::size_t>(x)] = value(x, y);
+        }
+    }
+    // Write the whole grid through windows of 40 x 25 (straddling tiles).
+    for (int y0 = 0; y0 < h; y0 += 25) {
+        for (int x0 = 0; x0 < w; x0 += 40) {
+            const int ww = std::min(40, w - x0);
+            const int wh = std::min(25, h - y0);
+            std::vector<float> window(static_cast<std::size_t>(ww) * static_cast<std::size_t>(wh));
+            for (int y = 0; y < wh; ++y) {
+                for (int x = 0; x < ww; ++x) {
+                    window[static_cast<std::size_t>(y) * static_cast<std::size_t>(ww) +
+                           static_cast<std::size_t>(x)] = value(x0 + x, y0 + y);
+                }
+            }
+            store.write_window(x0, y0, ww, wh, window.data());
+        }
+    }
+    // Read the whole grid back through one window and compare.
+    std::vector<float> back(full.size(), -1.0F);
+    store.read_window(0, 0, w, h, -1.0F, back.data());
+    EXPECT_EQ(back, full);
+
+    // A window that runs off the grid reads nodata outside it.
+    std::vector<float> edge(static_cast<std::size_t>(20) * static_cast<std::size_t>(20), 0.0F);
+    store.read_window(w - 10, h - 10, 20, 20, -1.0F, edge.data());
+    EXPECT_EQ(edge[0], value(w - 10, h - 10));
+    EXPECT_EQ(edge[static_cast<std::size_t>(19) * 20U + 19U], -1.0F);
+
+    // A small write into the middle of a tile preserves the rest of that tile.
+    const float patch = 12345.0F;
+    store.write_window(50, 40, 1, 1, &patch);
+    std::vector<float> after(full.size(), -1.0F);
+    store.read_window(0, 0, w, h, -1.0F, after.data());
+    EXPECT_EQ(after[static_cast<std::size_t>(40) * static_cast<std::size_t>(w) + 50U], patch);
+    EXPECT_EQ(after[static_cast<std::size_t>(40) * static_cast<std::size_t>(w) + 49U],
+              value(49, 40));
+    EXPECT_EQ(after[static_cast<std::size_t>(41) * static_cast<std::size_t>(w) + 50U],
+              value(50, 41));
+
+    EXPECT_THROW(store.read_window(0, 0, 0, 5, -1.0F, back.data()), ValueError);
+    EXPECT_THROW(store.write_window(w - 1, 0, 5, 5, full.data()), ValueError);
+}
+
 }  // namespace
 }  // namespace alphashape
