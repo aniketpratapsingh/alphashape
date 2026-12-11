@@ -268,9 +268,10 @@ std::vector<std::uint8_t> read_file_bytes(const fs::path& p) {
 // -- cache key hash --------------------------------------------------------
 
 std::size_t DepthMapStore::CacheKeyHash::operator()(const CacheKey& k) const noexcept {
-    std::size_t h = static_cast<std::size_t>(k.camera_id) * 0x9E3779B97F4A7C15ULL;
-    h ^= static_cast<std::size_t>(k.tx) + 0x9E3779B97F4A7C15ULL + (h << 6U) + (h >> 2U);
-    h ^= static_cast<std::size_t>(k.ty) + 0x9E3779B97F4A7C15ULL + (h << 6U) + (h >> 2U);
+    constexpr std::size_t kMix = static_cast<std::size_t>(0x9E3779B97F4A7C15ULL);
+    std::size_t h = static_cast<std::size_t>(k.camera_id) * kMix;
+    h ^= static_cast<std::size_t>(k.tx) + kMix + (h << 6U) + (h >> 2U);
+    h ^= static_cast<std::size_t>(k.ty) + kMix + (h << 6U) + (h >> 2U);
     return h;
 }
 
@@ -405,13 +406,13 @@ fs::path DepthMapStore::tile_path(std::int32_t camera_id, int tx, int ty) const 
 }
 
 int DepthMapStore::tile_width(const DepthMapInfo& mi, int tx) const {
-    const int x0 = tx * info.tile_size;
-    return std::min(info.tile_size, info.width - x0);
+    const int x0 = tx * mi.tile_size;
+    return std::min(mi.tile_size, mi.width - x0);
 }
 
 int DepthMapStore::tile_height(const DepthMapInfo& mi, int ty) const {
-    const int y0 = ty * info.tile_size;
-    return std::min(info.tile_size, info.height - y0);
+    const int y0 = ty * mi.tile_size;
+    return std::min(mi.tile_size, mi.height - y0);
 }
 
 // -- tile IO ---------------------------------------------------------------
