@@ -11,6 +11,7 @@
 #include <map>
 
 #include <QDialog>
+#include <QPointF>
 #include <QString>
 
 #include "apps/gui/match_graph_layout.hpp"
@@ -19,6 +20,7 @@
 class QLabel;
 class QListWidget;
 class QTableWidget;
+class QWidget;
 
 namespace alphashape::gui {
 

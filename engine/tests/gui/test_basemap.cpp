@@ -66,9 +66,9 @@ CRS mercator_crs() {
 
 #if defined(ALPHASHAPE_USE_PROJ)
 TEST(Basemap, StretchedImageProvider) {
-    // A provider whose tiles are a known pattern, drawn through the projection into an image the
-    // size of the grid. The tile boundaries must land within one pixel of where the grid's own
-    // Web Mercator coordinates put them.
+    // A provider whose tiles are a known pattern, drawn through the projection. The projection
+    // maps a Web Mercator world coordinate to an output cell; for a grid already in EPSG:3857
+    // that cell is also computable directly from the grid, so the two must agree within a pixel.
     auto source = std::make_unique<MemoryBasemapSource>(synthetic_tile);
     MemoryBasemapSource* raw = source.get();
     BasemapLayer layer;
@@ -78,18 +78,31 @@ TEST(Basemap, StretchedImageProvider) {
     const RasterGrid grid = mercator_grid();
     const BasemapProjection projection = BasemapProjection::make(grid, mercator_crs(), 18);
     ASSERT_TRUE(projection.valid());
-    // The grid is 256 m across, so at zoom 18 (a ~0.6 m tile) the whole grid sits inside one
-    // tile; the alignment check is about the tile's corner landing where the grid says.
 
-    // The grid's north-west corner in world coordinates, and the tile that contains it.
+    // The grid's own Web Mercator extent, in metres.
+    constexpr double kHalfExtent = 20037508.342789244;
+    const auto world_of_metres = [kHalfExtent](double mx, double my) {
+        return QPointF((mx + kHalfExtent) / (2.0 * kHalfExtent), 0.5 - my / (2.0 * kHalfExtent));
+    };
+    // Sample points across the grid; each must land within one cell of the direct formula.
+    for (int row = 0; row <= 4; ++row) {
+        for (int col = 0; col <= 4; ++col) {
+            const double mx = grid.origin_x + static_cast<double>(col) * grid.width / 4.0;
+            const double my = grid.origin_y - static_cast<double>(row) * grid.height / 4.0;
+            const QPointF cell = projection.world_to_cell(world_of_metres(mx, my));
+            const double expected_x = (mx - grid.origin_x) / grid.pixel_size_x;
+            const double expected_y = (grid.origin_y - my) / grid.pixel_size_y;
+            EXPECT_NEAR(cell.x(), expected_x, 1.0);
+            EXPECT_NEAR(cell.y(), expected_y, 1.0);
+        }
+    }
+
+    // The tile that contains the grid's north-west corner, and its quad in cell space.
     const QPointF nw_world = projection.cell_to_world(QPointF(0.0, 0.0));
     const int n = projection.tiles_per_side();
     const int tile_x = static_cast<int>(std::floor(nw_world.x() * static_cast<double>(n)));
     const int tile_y = static_cast<int>(std::floor(nw_world.y() * static_cast<double>(n)));
-
-    // The tile's north-west corner in cell space, from the projection.
     const std::array<QPointF, 4> quad = projection.tile_quad(tile_x, tile_y);
-    // The same corner computed independently: the tile origin in world space, mapped to a cell.
     const QPointF expected = projection.world_to_cell(
         QPointF(static_cast<double>(tile_x) / static_cast<double>(n),
                 static_cast<double>(tile_y) / static_cast<double>(n)));
@@ -107,7 +120,6 @@ TEST(Basemap, StretchedImageProvider) {
     }
     EXPECT_GT(raw->requests(), 0);
 }
-
 #endif  // ALPHASHAPE_USE_PROJ
 
 TEST(Basemap, OfflineShowsUnavailable) {

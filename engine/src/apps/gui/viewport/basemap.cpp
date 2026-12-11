@@ -17,7 +17,6 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QPainter>
-#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 

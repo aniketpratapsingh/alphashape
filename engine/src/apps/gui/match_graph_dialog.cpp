@@ -11,9 +11,11 @@
 #include <QListWidget>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPen>
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
+#include <QWidget>
 
 namespace alphashape::gui {
 
