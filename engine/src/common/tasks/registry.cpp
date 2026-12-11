@@ -1,5 +1,7 @@
 #include "common/tasks/registry.hpp"
 
+#include "common/core/memory_budget.hpp"
+
 namespace alphashape {
 
 void TaskRegistry::register_task(std::shared_ptr<AbstractTask> task, bool enabled) {
@@ -75,6 +77,11 @@ void run_task(const TaskRegistry& registry, Document& document, const std::strin
     if (entry.task->target_type() == TargetType::Chunk && chunk == nullptr) {
         throw Error("Task " + task_name + " needs an active chunk");
     }
+
+    // Publish the process-wide budget to the task for the duration of the call.
+    // The guard restores whatever was current before, so a nested run_task()
+    // unwinds to the outer budget rather than clearing it.
+    const core::ScopedCurrentBudget budget_scope(&core::MemoryBudget::global());
 
     entry.task->apply(document, params, progress);
 

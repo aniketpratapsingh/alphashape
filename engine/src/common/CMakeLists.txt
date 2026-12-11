@@ -18,6 +18,7 @@ add_library(alphashape_core STATIC
     core/frame_stats.cpp
     core/sensor_film.cpp
     core/validate.cpp
+    core/memory_budget.cpp
     tasks/registry.cpp
     tasks/params.cpp
     commands/command.cpp
