@@ -120,6 +120,21 @@ struct DemOptions {
     bool clip_to_boundary = false;
     /// Shape layer holding the boundary polygons.
     std::string boundary_layer = "boundary";
+    /// Out-of-core build: "auto" (default), "off" or "on". "auto" selects the
+    /// store-backed path only when the estimated whole-grid working set (the
+    /// DEM, its weights and the TGV state) exceeds 25% of the active memory
+    /// budget; otherwise the ordinary in-memory path runs unchanged and its
+    /// output is byte-identical. "on" forces the store-backed path (aggregation,
+    /// TGV and hole filling run tile by tile from a ScratchDir); "off" forces
+    /// the in-memory path. The store-backed path is a close approximation, not
+    /// byte-identical to the in-memory one.
+    std::string out_of_core = "auto";
+    /// Tile edge, in cells, for the store-backed path (a multiple of 16 in
+    /// [16, 4096]). Ignored when the in-memory path runs.
+    int out_of_core_tile = 512;
+    /// Project path used to place the store's ScratchDir under the project's
+    /// `.files/scratch`; empty uses the system temporary directory.
+    std::string project_path;
 };
 
 /// The smallest cell size >= `cell` for which a grid covering

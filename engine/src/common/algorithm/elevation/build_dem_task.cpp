@@ -126,6 +126,17 @@ DemOptions resolve_options(const Params& params) {
     if (options.clip_to_boundary && options.boundary_layer.empty()) {
         throw ValueError("BuildDem: clip_to_boundary needs a non-empty boundary_layer");
     }
+    options.out_of_core = params.get_string("out_of_core");
+    if (options.out_of_core != "auto" && options.out_of_core != "off" &&
+        options.out_of_core != "on") {
+        throw ValueError("BuildDem: out_of_core must be one of \"auto\", \"off\", \"on\" (got \"" +
+                         options.out_of_core + "\")");
+    }
+    const std::int64_t out_of_core_tile = params.get_int("out_of_core_tile");
+    if (out_of_core_tile < 16 || out_of_core_tile > 4096 || out_of_core_tile % 16 != 0) {
+        throw ValueError("BuildDem: out_of_core_tile must be a multiple of 16 within [16, 4096]");
+    }
+    options.out_of_core_tile = static_cast<int>(out_of_core_tile);
     return options;
 }
 
@@ -250,6 +261,19 @@ void BuildDemTask::declare_params(Params& params) const {
     params.declare({"boundary_layer", ParamType::String, std::string("boundary"),
                     "Shape layer holding the boundary polygons used by clip_to_boundary."});
 
+    ParamSpec out_of_core{"out_of_core", ParamType::String, std::string("auto"),
+                          "Build the DEM out of core when it would not fit the memory budget: "
+                          "aggregation, smoothing and hole filling run tile by tile from a "
+                          "scratch store instead of whole-grid buffers. \"auto\" (default) "
+                          "selects it only when the estimated working set exceeds 25% of the "
+                          "budget; \"off\" forces the in-memory path (byte-identical to before); "
+                          "\"on\" forces the store-backed path (a close approximation, not "
+                          "byte-identical)."};
+    out_of_core.choices = {"auto", "off", "on"};
+    params.declare(out_of_core);
+    params.declare({"out_of_core_tile", ParamType::Int, std::int64_t{512},
+                    "out_of_core: tile edge in cells (a multiple of 16 in [16, 4096])."});
+
     params.declare({"label", ParamType::String, std::string{},
                     "Label for the new elevation asset. Empty selects \"Elevation <n>\", "
                     "with the smallest unused n. Each run creates a new asset."});
@@ -271,8 +295,10 @@ void BuildDemTask::apply(Document& document, Params& params, const Progress& pro
     progress.update("initialize", 1.0);
 
     progress.update("build_dem", 0.0);
+    DemOptions resolved = options;
+    resolved.project_path = document.path();
     Elevation elevation = elevation::build_dem(
-        *chunk, options, [&](double fraction) { progress.update("build_dem", fraction); });
+        *chunk, resolved, [&](double fraction) { progress.update("build_dem", fraction); });
     progress.update("build_dem", 1.0);
 
     progress.update("finalize", 0.0);
