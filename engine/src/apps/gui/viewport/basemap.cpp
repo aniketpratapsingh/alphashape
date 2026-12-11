@@ -8,6 +8,9 @@
 #include <memory>
 #include <utility>
 
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -545,11 +548,19 @@ void BasemapLayer::set_unavailable(bool unavailable) {
 bool BasemapLayer::is_idle() const { return pending_.empty(); }
 
 bool BasemapLayer::wait_until_idle(int timeout_ms) {
-    static_cast<void>(timeout_ms);
-    // The memory source answers synchronously, so a queued fetch has already been applied by the
-    // time request() returns. The network source is asynchronous; the view repaints on
-    // tile_ready() instead of blocking.
-    return pending_.empty();
+    // Process events until every queued fetch has been applied or the timeout elapses. The
+    // memory source answers synchronously, so this returns at once; the network source delivers
+    // its replies through the event loop, which this pumps.
+    QElapsedTimer timer;
+    timer.start();
+    while (!is_idle()) {
+        if (timer.elapsed() > timeout_ms) {
+            return false;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    }
+    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    return is_idle();
 }
 
 void BasemapLayer::draw(QPainter* painter, const BasemapProjection& projection,
