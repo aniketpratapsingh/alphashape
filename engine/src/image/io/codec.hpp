@@ -98,8 +98,8 @@ ImageInfo pnm_info(const std::uint8_t* data, std::size_t size);
 /// `factor` rows at a time; TIFF reads strip by strip; JPEG decodes at full
 /// resolution row by row (libjpeg's DCT scaling is NOT a box filter, so it is
 /// not used). Anything unsupported falls back to the two-step path. `factor`
-/// must be a power of two >= 1. The output is (width/factor) x (height/factor),
-/// matching downsample_box's floor geometry.
+/// must be >= 1. The output is (width/factor) x (height/factor), matching
+/// downsample_box's floor geometry.
 Image read_image_downscaled(const std::string& path, int factor);
 
 /// A row sink for the streaming decoders. `row` points at one decoded row of

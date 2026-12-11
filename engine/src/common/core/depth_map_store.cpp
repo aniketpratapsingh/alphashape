@@ -92,7 +92,7 @@ std::map<std::string, std::string> parse_flat_json(const std::string& s) {
     std::size_t i = 0;
     const auto skip = [&]() {
         while (i < s.size() && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' ||
-                                s[i] == '\t' || s[i] == ',')) {
+                                s[i] == '\t')) {
             ++i;
         }
     };

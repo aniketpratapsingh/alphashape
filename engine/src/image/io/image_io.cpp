@@ -97,6 +97,32 @@ Image box_downsample(const Image& src, int denom) {
     return out;
 }
 
+/// Box downsample for any factor >= 1, with the same floor geometry and
+/// mean-rounded-half-away-from-zero arithmetic as downsample_box(Image). Used
+/// only by the fallback path of read_image_downscaled, where the factor may not
+/// be a power of two.
+Image box_downsample_any(const Image& src, int factor) {
+    const int out_w = src.width() / factor;
+    const int out_h = src.height() / factor;
+    const int channels = src.channels();
+    Image out(out_w, out_h, channels);
+    const double inv = 1.0 / (static_cast<double>(factor) * static_cast<double>(factor));
+    for (int oy = 0; oy < out_h; ++oy) {
+        for (int ox = 0; ox < out_w; ++ox) {
+            for (int c = 0; c < channels; ++c) {
+                double sum = 0.0;
+                for (int dy = 0; dy < factor; ++dy) {
+                    for (int dx = 0; dx < factor; ++dx) {
+                        sum += static_cast<double>(src.at(ox * factor + dx, oy * factor + dy, c));
+                    }
+                }
+                out.at(ox, oy, c) = static_cast<std::uint8_t>(std::lround(sum * inv));
+            }
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 bool has_supported_image_extension(const std::string& path) {
@@ -302,8 +328,8 @@ private:
 }  // namespace
 
 Image read_image_downscaled(const std::string& path, int factor) {
-    if (factor < 1 || (factor & (factor - 1)) != 0) {
-        throw ValueError("read_image_downscaled: factor must be a power of two >= 1");
+    if (factor < 1) {
+        throw ValueError("read_image_downscaled: factor must be >= 1");
     }
     const std::vector<std::uint8_t> bytes = image_detail::read_file_bytes(path);
     const ImageFormat format = detect_from_bytes(bytes);
@@ -350,7 +376,7 @@ Image read_image_downscaled(const std::string& path, int factor) {
         } else {
             throw ProjectIOError("'" + path + "': unrecognised image format");
         }
-        return box_downsample(full, factor);
+        return box_downsample_any(full, factor);
     }
 
     const int out_w = info.width / factor;

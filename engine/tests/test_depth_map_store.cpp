@@ -28,7 +28,6 @@
 #include "image/image.hpp"
 #include "image/io/image_io.hpp"
 #include "image/io/write_formats.hpp"
-#include "image/operators/downsample.hpp"
 
 namespace alphashape {
 namespace {
@@ -486,6 +485,30 @@ void expect_images_equal(const Image& a, const Image& b) {
     }
 }
 
+/// Reference box downsample for any factor >= 1: floor geometry, mean rounded
+/// half away from zero. This is the arithmetic read_image_downscaled must
+/// reproduce, and it matches downsample_box(Image) for power-of-two factors.
+Image reference_box_downsample(const Image& src, int factor) {
+    const int out_w = src.width() / factor;
+    const int out_h = src.height() / factor;
+    Image out(out_w, out_h, src.channels());
+    const double inv = 1.0 / (static_cast<double>(factor) * static_cast<double>(factor));
+    for (int oy = 0; oy < out_h; ++oy) {
+        for (int ox = 0; ox < out_w; ++ox) {
+            for (int c = 0; c < src.channels(); ++c) {
+                double sum = 0.0;
+                for (int dy = 0; dy < factor; ++dy) {
+                    for (int dx = 0; dx < factor; ++dx) {
+                        sum += static_cast<double>(src.at(ox * factor + dx, oy * factor + dy, c));
+                    }
+                }
+                out.at(ox, oy, c) = static_cast<std::uint8_t>(std::lround(sum * inv));
+            }
+        }
+    }
+    return out;
+}
+
 }  // namespace
 
 TEST_F(DepthStoreTest, DownscaleMatchesTwoStep) {
@@ -513,19 +536,19 @@ TEST_F(DepthStoreTest, DownscaleMatchesTwoStep) {
     for (const int factor : {1, 2, 3, 4}) {
         // PNG grey and RGB.
         expect_images_equal(read_image_downscaled(png_grey, factor),
-                            downsample_box(read_image(png_grey), factor));
+                            reference_box_downsample(read_image(png_grey), factor));
         expect_images_equal(read_image_downscaled(png_rgb, factor),
-                            downsample_box(read_image(png_rgb), factor));
+                            reference_box_downsample(read_image(png_rgb), factor));
         // TIFF grey and RGB.
         expect_images_equal(read_image_downscaled(tif_grey, factor),
-                            downsample_box(read_image(tif_grey), factor));
+                            reference_box_downsample(read_image(tif_grey), factor));
         expect_images_equal(read_image_downscaled(tif_rgb, factor),
-                            downsample_box(read_image(tif_rgb), factor));
+                            reference_box_downsample(read_image(tif_rgb), factor));
         // JPEG grey and RGB (lossy, but both paths decode the same file).
         expect_images_equal(read_image_downscaled(jpg_grey, factor),
-                            downsample_box(read_image(jpg_grey), factor));
+                            reference_box_downsample(read_image(jpg_grey), factor));
         expect_images_equal(read_image_downscaled(jpg_rgb, factor),
-                            downsample_box(read_image(jpg_rgb), factor));
+                            reference_box_downsample(read_image(jpg_rgb), factor));
     }
 }
 

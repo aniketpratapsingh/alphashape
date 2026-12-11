@@ -105,8 +105,8 @@ ScaledImage read_image_scaled(const std::string& path, int denom);
 /// rows at a time, TIFF reads strip by strip, and JPEG decodes at full
 /// resolution row by row (libjpeg's DCT scaling is not a box filter, so it is
 /// not used). PNM and any unsupported layout fall back to the two-step path.
-/// `factor` must be a power of two >= 1. Peak extra memory is about `factor`
-/// rows of the source, not the whole image.
+/// `factor` must be >= 1. Peak extra memory is about `factor` rows of the
+/// source, not the whole image.
 Image read_image_downscaled(const std::string& path, int factor);
 
 /// ---------------------------------------------------------------------------
