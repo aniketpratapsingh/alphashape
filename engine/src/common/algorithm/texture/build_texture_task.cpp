@@ -44,7 +44,6 @@
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/camera_image.hpp"
-#include "image/io/image_io.hpp"
 #include "model/camera/calibration.hpp"
 #include "model/mesh/mesh.hpp"
 #include "model/raster/band_image.hpp"
@@ -338,7 +337,7 @@ std::vector<texturing::BandView> collect_band_views(const Document& document, co
         const Camera& camera = *entry.camera;
         texturing::BandView view;
         view.camera_id = camera.id;
-        view.image = read_image_channel(entry.frame_path, band);
+        view.image = load_camera_channel(document, chunk, camera, band);
         view.calibration = sensor_pipeline_calibration(effective_sensor(chunk, camera));
         view.R = pose_R(camera.pose);
         view.t = pose_t(camera.pose);

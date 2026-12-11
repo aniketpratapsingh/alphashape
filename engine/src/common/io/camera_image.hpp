@@ -56,4 +56,11 @@ Calibration sensor_pipeline_calibration(const Sensor& sensor);
 Image load_camera_image(const Document& document, const Chunk& chunk,
                         const Camera& camera);
 
+/// Decode stored sample `channel` of the frame linked to `camera` (a multiband
+/// TIFF), then apply the same film-normalised resampling load_camera_image does.
+/// Use this instead of read_image_channel so a film camera's band plane is in
+/// the pipeline pixel frame, not the raw scan frame.
+Image load_camera_channel(const Document& document, const Chunk& chunk,
+                          const Camera& camera, int channel);
+
 }  // namespace alphashape

@@ -82,22 +82,24 @@ Calibration sensor_pipeline_calibration(const Sensor& sensor) {
     return sensor.calibration;
 }
 
-Image load_camera_image(const Document& document, const Chunk& chunk,
-                        const Camera& camera) {
-    const std::shared_ptr<Frame>* linked = nullptr;
+namespace {
+
+/// The frame path linked to `camera`, resolved against the document directory.
+std::string linked_frame_path(const Document& document, const Chunk& chunk,
+                              const Camera& camera) {
     for (const std::shared_ptr<Frame>& frame : chunk.frames()) {
         if (frame != nullptr && frame->camera_id() == camera.id) {
-            linked = &frame;
-            break;
+            return resolve_frame_path(document, frame->path()).string();
         }
     }
-    if (linked == nullptr) {
-        throw Error(camera_name(camera) + " has no linked frame");
-    }
-    const std::string frame_path = resolve_frame_path(document, (*linked)->path()).string();
-    const int channel = primary_channel_of(camera);
-    const Image scan = channel >= 0 ? read_image_channel(frame_path, channel)
-                                    : read_image(frame_path);
+    throw Error(camera_name(camera) + " has no linked frame");
+}
+
+/// Bring a decoded frame into the pipeline pixel frame: a film camera's scan is
+/// resampled into the film-normalised frame, every other camera's frame stands.
+/// Shared by the whole-image and the single-channel loaders so both apply the
+/// same film geometry.
+Image normalise_camera_frame(const Chunk& chunk, const Camera& camera, Image scan) {
     // A digital camera with no sensor (or a chunk built without sensors, as
     // some digital-only tests do) has no film geometry, so the raw frame
     // stands. A FILM camera without a usable sensor link must never fall back
@@ -129,6 +131,26 @@ Image load_camera_image(const Document& document, const Chunk& chunk,
                     "with a resolution first");
     }
     return resample_film_image(scan, *camera.film_transform, sensor->film);
+}
+
+}  // namespace
+
+Image load_camera_image(const Document& document, const Chunk& chunk,
+                        const Camera& camera) {
+    const std::string frame_path = linked_frame_path(document, chunk, camera);
+    const int channel = primary_channel_of(camera);
+    const Image scan = channel >= 0 ? read_image_channel(frame_path, channel)
+                                    : read_image(frame_path);
+    return normalise_camera_frame(chunk, camera, scan);
+}
+
+Image load_camera_channel(const Document& document, const Chunk& chunk,
+                          const Camera& camera, int channel) {
+    if (channel < 0) {
+        throw ValueError("load_camera_channel: channel must be >= 0");
+    }
+    const std::string frame_path = linked_frame_path(document, chunk, camera);
+    return normalise_camera_frame(chunk, camera, read_image_channel(frame_path, channel));
 }
 
 }  // namespace alphashape
