@@ -1380,6 +1380,10 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     store_options.grid = grid;
     store_options.root = scratch->file("dem");
     store_options.source = "BuildDem out-of-core";
+    // Bound the decoded-tile cache: the build reads each tile a few times in
+    // sequence, so a small cache (a handful of tiles) is enough and keeps the
+    // resident set well under the budget on a 4k grid.
+    store_options.memory_cache_bytes = 64ULL * 1024ULL * 1024ULL;
     auto gate = std::make_shared<core::BudgetTileGate>(core::active_budget());
     TiledRasterStore<float> store = TiledRasterStore<float>::create(store_options, gate);
 
@@ -1429,12 +1433,14 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         tile_start[tile_count] = samples.size();
     }
 
-    // The confidence store: one float per cell, the fused data weight. Written
-    // alongside the height store so the TGV pass reads both.
-    TiledRasterOptions<float> conf_options = store_options;
-    conf_options.root = scratch->file("dem-confidence");
-    conf_options.source = "BuildDem out-of-core confidence";
-    TiledRasterStore<float> conf_store = TiledRasterStore<float>::create(conf_options, gate);
+    // The per-cell fused confidence, kept whole-grid as one float per cell. It
+    // is the TGV data weight (the summed measured confidence, or the robust
+    // fused weight) and the input to the median-1 normalisation. A whole-grid
+    // float buffer is 4 bytes per cell -- a quarter of the in-memory path's
+    // nine float fields -- and avoids a second store's decoded-tile cache, which
+    // would double the resident set.
+    std::vector<float> confidence_flat(
+        static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height), 0.0F);
 
     // The measured mask (1 = a real sample landed in the cell), kept whole-grid
     // as one byte per cell: it is the input to the support mask and the TGV
@@ -1452,7 +1458,6 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
             const int y0 = ty * tile;
             std::vector<float> tile_data(static_cast<std::size_t>(tw) * static_cast<std::size_t>(th),
                                          std::numeric_limits<float>::quiet_NaN());
-            std::vector<float> tile_conf(tile_data.size(), 0.0F);
             RasterGrid sub = grid;
             sub.width = tw;
             sub.height = th;
@@ -1466,7 +1471,6 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 for (std::size_t i = 0; i < heights.size(); ++i) {
                     if (std::isfinite(heights[i])) {
                         tile_data[i] = heights[i];
-                        tile_conf[i] = 1.0F;
                         const std::size_t local_row = i / static_cast<std::size_t>(tw);
                         const std::size_t local_col = i % static_cast<std::size_t>(tw);
                         const std::size_t global_index =
@@ -1474,6 +1478,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                                 static_cast<std::size_t>(grid.width) +
                             static_cast<std::size_t>(x0) + local_col;
                         observed[global_index] = 1U;
+                        confidence_flat[global_index] = 1.0F;
                     }
                 }
             } else {
@@ -1496,7 +1501,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                         static_cast<std::size_t>(x0) + local_col;
                     tile_data[index] = fuse_cell_value(acc, options, grid.pixel_size_x,
                                                        global_index, &repaired_only, &weight);
-                    tile_conf[index] = static_cast<float>(weight);
+                    confidence_flat[global_index] = static_cast<float>(weight);
                     observed[global_index] = 1U;
                     repaired_only_cells[global_index] =
                         repaired_only ? std::uint8_t{1} : std::uint8_t{0};
@@ -1508,7 +1513,6 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 for (std::size_t i = 0; i < keep_mask.size(); ++i) {
                     if (keep_mask[i] == 0U) {
                         tile_data[i] = std::numeric_limits<float>::quiet_NaN();
-                        tile_conf[i] = 0.0F;
                         const std::size_t local_row = i / static_cast<std::size_t>(tw);
                         const std::size_t local_col = i % static_cast<std::size_t>(tw);
                         const std::size_t global_index =
@@ -1521,9 +1525,11 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 }
             }
             store.write_tile(tx, ty, tile_data.data());
-            conf_store.write_tile(tx, ty, tile_conf.data());
         }
     }
+    // The samples are no longer needed: release them so the peak resident set
+    // during the fill / TGV passes does not carry the whole sample vector.
+    std::vector<PlaneSample>().swap(samples);
     tick(0.55);
 
     // -- hole filling, per tile with a halo ----------------------------------
@@ -1726,31 +1732,8 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         // The median measured confidence, over the whole grid's measured cells.
         // The confidence store holds the fused weight per cell; the median is
         // taken over the cells the measured mask marks (repaired-only cells
-        // excluded), matching the in-memory rule.
-        std::vector<float> confidence_flat(observed.size(), 0.0F);
-        for (int ty = 0; ty < tile_rows; ++ty) {
-            for (int tx = 0; tx < tile_cols; ++tx) {
-                const int tw = store.tile_width(tx);
-                const int th = store.tile_height(ty);
-                const int x0 = tx * tile;
-                const int y0 = ty * tile;
-                std::vector<float> tile_conf(static_cast<std::size_t>(tw) *
-                                             static_cast<std::size_t>(th));
-                conf_store.read_tile(tx, ty, tile_conf.data());
-                for (int y = 0; y < th; ++y) {
-                    for (int x = 0; x < tw; ++x) {
-                        const std::size_t gi =
-                            static_cast<std::size_t>(y0 + y) *
-                                static_cast<std::size_t>(grid.width) +
-                            static_cast<std::size_t>(x0 + x);
-                        confidence_flat[gi] =
-                            tile_conf[static_cast<std::size_t>(y) *
-                                          static_cast<std::size_t>(tw) +
-                                      static_cast<std::size_t>(x)];
-                    }
-                }
-            }
-        }
+        // excluded), matching the in-memory rule. The per-cell confidence is the
+        // whole-grid buffer filled during aggregation.
         const double median_confidence =
             median_measured_confidence(confidence_flat, observed, repaired_only_cells);
         const int overlap = std::max(0, std::min(tile / 2, options.tgv_overlap));
