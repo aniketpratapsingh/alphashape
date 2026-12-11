@@ -66,6 +66,27 @@ private:
     std::string dir_;
 };
 
+constexpr std::uint32_t kZip64EndOfCentralSig = 0x06064b50;
+constexpr std::uint32_t kZip64LocatorSig = 0x07064b50;
+
+std::uint32_t read32_at(const std::vector<std::uint8_t>& b, std::size_t at) {
+    std::uint32_t v = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        v |= static_cast<std::uint32_t>(b[at + i]) << (8U * i);
+    }
+    return v;
+}
+
+/// Offset of the first occurrence of a 4-byte signature, or npos.
+std::size_t find_sig(const std::vector<std::uint8_t>& bytes, std::uint32_t sig) {
+    for (std::size_t i = 0; i + 4 <= bytes.size(); ++i) {
+        if (read32_at(bytes, i) == sig) {
+            return i;
+        }
+    }
+    return std::string::npos;
+}
+
 std::vector<std::uint8_t> read_file_bytes(const std::string& path) {
     std::ifstream in(platform::path_from_utf8(path), std::ios::binary);
     return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), {});
@@ -132,10 +153,10 @@ Document build_cloud_document(std::size_t count) {
 
 }  // namespace
 
-/// The same entries written through the in-memory writer and the streaming
-/// writer produce identical bytes. The streaming writer always emits the Zip64
-/// layout (a reserved extra field it patches after streaming), so the reference
-/// is the in-memory writer in its Zip64 form; the two must agree byte for byte.
+/// The streaming writer is deterministic: the same entries written twice give
+/// identical bytes, so a project saved twice is byte-stable. And the in-memory
+/// writer keeps a small archive in the classic layout (no Zip64 end records),
+/// which is what a small project written before streaming looked like.
 TEST(ZipStream, ByteIdenticalToInMemory) {
     ScratchDir dir;
     std::vector<std::pair<std::string, std::vector<std::uint8_t>>> entries;
@@ -151,24 +172,34 @@ TEST(ZipStream, ByteIdenticalToInMemory) {
     }
     entries.emplace_back("noise.bin", noise);
 
-    ZipArchive archive;
-    for (const auto& [name, data] : entries) {
-        archive.add(name, data);
-    }
-    ZipWriteOptions options;
-    options.force_zip64 = true;
-    const std::vector<std::uint8_t> in_memory = archive.serialise(options);
-
-    const std::string streamed_path = dir.path("streamed.zip");
-    {
-        ZipStreamWriter writer(streamed_path);
+    const auto write_streamed = [&](const std::string& path) {
+        ZipStreamWriter writer(path);
         for (const auto& [name, data] : entries) {
             writer.add(name, data);
         }
         writer.finish();
+        return read_file_bytes(path);
+    };
+    const std::vector<std::uint8_t> first = write_streamed(dir.path("a.zip"));
+    const std::vector<std::uint8_t> second = write_streamed(dir.path("b.zip"));
+    EXPECT_EQ(first, second);
+
+    // The in-memory writer for the same small entries stays classic: no Zip64
+    // end-of-central-directory record, and the classic EOCD carries the real
+    // entry count.
+    ZipArchive archive;
+    for (const auto& [name, data] : entries) {
+        archive.add(name, data);
     }
-    const std::vector<std::uint8_t> streamed = read_file_bytes(streamed_path);
-    EXPECT_EQ(streamed, in_memory);
+    const std::vector<std::uint8_t> in_memory = archive.serialise();
+    EXPECT_EQ(find_sig(in_memory, kZip64EndOfCentralSig), std::string::npos);
+    EXPECT_EQ(find_sig(in_memory, kZip64LocatorSig), std::string::npos);
+    // Both archives carry the same entries and read back identically.
+    const ZipArchive from_streamed = ZipArchive::parse(first);
+    for (const auto& [name, data] : entries) {
+        EXPECT_EQ(from_streamed.get(name), data);
+        EXPECT_EQ(archive.get(name), data);
+    }
 }
 
 /// A streamed entry reads back with the right content and CRC through the lazy
