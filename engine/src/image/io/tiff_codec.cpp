@@ -487,7 +487,7 @@ ImageInfo tiff_decode_rows(const std::string& path, const RowSink& sink) {
         for (std::uint32_t y = 0; y < layout.height; y += tile_height) {
             const std::uint32_t band_h = std::min(tile_height, layout.height - y);
             for (std::uint32_t ty = 0; ty < band_h; ++ty) {
-                std::fill(row.begin(), row.end(), 0);
+                std::fill(row.begin(), row.end(), std::uint8_t{0});
                 for (std::uint32_t x = 0; x < layout.width; x += tile_width) {
                     if (TIFFReadTile(tif, tile.data(), x, y, 0, 0) < 0) {
                         throw ProjectIOError("'" + path + "': failed to read a tile");

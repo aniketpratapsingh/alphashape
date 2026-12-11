@@ -529,11 +529,14 @@ std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& mi
     const std::size_t pixels = static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
     const std::size_t floats_per_pixel =
         1U + (has_normals ? 3U : 0U) + (has_confidence ? 1U : 0U);
-    const std::size_t expected_bytes = pixels * floats_per_pixel * sizeof(float);
+    const std::size_t expected_floats = pixels * floats_per_pixel;
+    const std::size_t expected_bytes = expected_floats * sizeof(float);
 
-    std::vector<std::uint8_t> samples(expected_bytes);
+    // Decompress straight into a float buffer so the samples are naturally
+    // aligned and no cast-align is needed to read them.
+    std::vector<float> samples(expected_floats);
     uLongf out_len = static_cast<uLongf>(expected_bytes);
-    const int rc = uncompress(samples.data(), &out_len,
+    const int rc = uncompress(reinterpret_cast<Bytef*>(samples.data()), &out_len,
                               bytes.data() + kHeaderBytes,
                               static_cast<uLong>(bytes.size() - kHeaderBytes));
     if (rc != Z_OK || static_cast<std::size_t>(out_len) != expected_bytes) {
@@ -550,7 +553,7 @@ std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& mi
     if (has_confidence) {
         tile->confidence.resize(pixels);
     }
-    const float* src = reinterpret_cast<const float*>(samples.data());
+    const float* src = samples.data();
     for (std::size_t i = 0; i < pixels; ++i) {
         std::size_t k = i * floats_per_pixel;
         tile->depth[i] = src[k++];
