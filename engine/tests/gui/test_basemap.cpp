@@ -62,6 +62,32 @@ CRS mercator_crs() {
     return crs;
 }
 
+/// A source that holds every callback until the test releases it, so a test can model a reply
+/// that arrives after the provider changed.
+class DeferredBasemapSource : public BasemapTileSource {
+public:
+    void fetch(const BasemapProvider& provider, int z, int x, int y, Callback done) override {
+        static_cast<void>(provider);
+        static_cast<void>(z);
+        static_cast<void>(x);
+        static_cast<void>(y);
+        held_.push_back(std::move(done));
+    }
+    void cancel() override {}
+
+    /// Run every held callback with a synthetic tile.
+    void release_all() {
+        std::vector<Callback> held = std::move(held_);
+        held_.clear();
+        for (Callback& done : held) {
+            done(true, synthetic_tile(18, 1, 1), QString());
+        }
+    }
+
+private:
+    std::vector<Callback> held_;
+};
+
 }  // namespace
 
 #if defined(ALPHASHAPE_USE_PROJ)
@@ -169,6 +195,30 @@ TEST(Basemap, CacheIsBoundedByLru) {
     EXPECT_EQ(raw->requests(), before);
     EXPECT_FALSE(layer.tile(18, 5, 0).isNull());  // evicted: refetched
     EXPECT_EQ(raw->requests(), before + 1);
+}
+
+TEST(Basemap, ProviderChangeDropsLateReplies) {
+    // A reply that arrives after the provider changed must be ignored: it belongs to the old
+    // provider and would otherwise be stored under the new one.
+    auto source = std::make_unique<DeferredBasemapSource>();
+    DeferredBasemapSource* raw = source.get();
+    BasemapLayer layer;
+    layer.set_source(std::move(source));
+    layer.set_enabled(true);
+
+    // Queue a fetch for the default provider; the source holds the callback.
+    EXPECT_TRUE(layer.tile(18, 1, 1).isNull());
+    EXPECT_FALSE(layer.is_idle());
+
+    // Switch providers, then let the old reply arrive. It must be dropped.
+    BasemapProvider other = layer.provider();
+    other.id = QStringLiteral("other");
+    layer.set_provider(other);
+    raw->release_all();
+
+    EXPECT_TRUE(layer.is_idle());
+    EXPECT_EQ(layer.cached_tiles(), 0U);
+    EXPECT_TRUE(layer.tile(18, 1, 1).isNull());
 }
 
 TEST(Basemap, DisabledMakesNoRequest) {

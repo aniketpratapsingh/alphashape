@@ -262,12 +262,15 @@ private:
     };
 
     void request(int z, int x, int y);
-    void on_fetched(const Key& key, bool ok, const QImage& tile, const QString& error);
+    void on_fetched(const Key& key, std::uint64_t generation, bool ok, const QImage& tile,
+                    const QString& error);
     void set_unavailable(bool unavailable);
     /// Move `key` to the front of the LRU list (most recently used).
     void touch(const Key& key);
     /// Evict the least-recently-used tiles until the cache is within its capacity.
     void evict();
+    /// Abort every outstanding fetch and bump the generation, so a late reply is dropped.
+    void cancel_outstanding();
 
     BasemapProvider provider_;
     std::unique_ptr<BasemapTileSource> source_;
@@ -275,6 +278,9 @@ private:
     int timeout_ms_ = 5000;
     bool unavailable_ = false;
     std::size_t cache_capacity_ = 512;
+    /// Bumped whenever the provider or the source changes; a reply tagged with an older
+    /// generation is stale and dropped.
+    std::uint64_t generation_ = 0;
     std::unordered_map<Key, QImage, KeyHash> tiles_;
     std::list<Key> lru_;  ///< front = most recently used
     std::unordered_map<Key, std::list<Key>::iterator, KeyHash> lru_index_;

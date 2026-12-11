@@ -395,16 +395,25 @@ BasemapLayer::BasemapLayer(QObject* parent) : QObject(parent) {
 BasemapLayer::~BasemapLayer() = default;
 
 void BasemapLayer::set_provider(const BasemapProvider& provider) {
+    // A provider change invalidates every outstanding fetch: abort them and bump the generation
+    // so a reply that still arrives is dropped rather than stored under the new provider.
+    cancel_outstanding();
     provider_ = provider;
     clear();
 }
 
 void BasemapLayer::set_source(std::unique_ptr<BasemapTileSource> source) {
+    cancel_outstanding();
+    source_ = std::move(source);
+    clear();
+}
+
+void BasemapLayer::cancel_outstanding() {
+    ++generation_;
     if (source_ != nullptr) {
         source_->cancel();
     }
-    source_ = std::move(source);
-    clear();
+    pending_.clear();
 }
 
 void BasemapLayer::set_enabled(bool enabled) {
@@ -413,10 +422,8 @@ void BasemapLayer::set_enabled(bool enabled) {
     }
     enabled_ = enabled;
     if (!enabled_) {
-        // A disabled layer holds no tiles and makes no request.
-        if (source_ != nullptr) {
-            source_->cancel();
-        }
+        // A disabled layer holds no tiles and makes no request; a late reply is dropped.
+        cancel_outstanding();
         clear();
     }
 }
@@ -494,15 +501,23 @@ void BasemapLayer::request(int z, int x, int y) {
         return;
     }
     pending_[key] = true;
-    // The source calls back on the GUI thread; the layer stores the tile and repaints.
-    source_->fetch(provider_, z, x, y, [this, key](bool ok, const QImage& tile,
-                                                   const QString& error) {
-        on_fetched(key, ok, tile, error);
+    // The source calls back on the GUI thread; the layer stores the tile and repaints. The
+    // request carries the current generation, so a reply that arrives after a provider change is
+    // dropped.
+    const std::uint64_t generation = generation_;
+    source_->fetch(provider_, z, x, y, [this, key, generation](bool ok, const QImage& tile,
+                                                              const QString& error) {
+        on_fetched(key, generation, ok, tile, error);
     });
 }
 
-void BasemapLayer::on_fetched(const Key& key, bool ok, const QImage& tile, const QString& error) {
+void BasemapLayer::on_fetched(const Key& key, std::uint64_t generation, bool ok,
+                              const QImage& tile, const QString& error) {
     static_cast<void>(error);
+    if (generation != generation_) {
+        // A late reply from a provider or source that has since been replaced: ignore it.
+        return;
+    }
     pending_.erase(key);
     if (!enabled_) {
         return;
