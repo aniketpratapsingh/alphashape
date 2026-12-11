@@ -2041,7 +2041,8 @@ void read_elevations(const XmlNode& node, Chunk& chunk, const ZipSource& source,
             // there, so the whole raster is never held as a second copy.
             sidecar::ScopedScratchFile scratch("dem_read", context.scratch_dir);
             source.extract_to_file(*path, scratch.path());
-            Elevation dem = sidecar::decode_elevation_file(scratch.path());
+            Elevation dem = sidecar::decode_elevation_file_streaming(
+                scratch.path(), context.stream_threshold, context.project_dir);
             dem.source = attr_or(e, "source_data", std::string());
             const RasterGrid& g = dem.raster.grid;
             if (g.width != parse_int(require_attr(e, "width")) ||
