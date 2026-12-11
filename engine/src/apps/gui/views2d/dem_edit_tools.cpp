@@ -104,11 +104,10 @@ std::int32_t DemEditTools::active_dem_id() const {
 }
 
 std::optional<Eigen::Vector2d> DemEditTools::cell_to_plane(const QPointF& cell) const {
-    const Orthomosaic& ortho = view_.orthomosaic();
-    if (ortho.raster.empty()) {
+    const RasterGrid& grid = view_.grid();
+    if (grid.width <= 0 || grid.height <= 0) {
         return std::nullopt;
     }
-    const RasterGrid& grid = ortho.raster.grid;
     // The ortho cell's centre in the ortho's plane frame.
     const double x = grid.origin_x + cell.x() * grid.pixel_size_x;
     const double y = grid.origin_y - cell.y() * grid.pixel_size_y;

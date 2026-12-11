@@ -27,6 +27,7 @@
 #include "apps/gui/app.hpp"
 #include "apps/gui/views2d/dem_edit_tools.hpp"
 #include "apps/gui/views2d/ortho_view.hpp"
+#include "apps/gui/views2d/tile_cache.hpp"
 #include "apps/gui/views2d/seam_editor.hpp"
 #include "common/commands/model_commands.hpp"
 #include "common/core/chunk.hpp"
@@ -121,6 +122,106 @@ TEST_F(Gui, OrthoViewLazyWhenHidden) {
     ASSERT_TRUE(view().isVisible());
     EXPECT_TRUE(view().has_loaded_raster());
     EXPECT_TRUE(view().has_orthomosaic());
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
+
+// --- RasterView (the tiled raster view's own suite) ------------------------------------------
+
+namespace {
+/// The `RasterView` suite's fixture: the shared Gui fixture (one chunk, the window's views).
+class RasterView : public Gui {};
+}  // namespace
+
+TEST_F(RasterView, DisplaysOrtho) {
+    show_window();
+    build_ortho_chunk();
+    view().set_orthomosaic(make_ortho());
+    view().set_zoom(1.0);
+    view().request_all_tiles();
+    ASSERT_TRUE(view().wait_until_idle());
+    // The fixture splits the 300x200 raster at column 150; sample a cell well inside each half.
+    const QRgb left = view().displayed_cell(10, 10);
+    EXPECT_NEAR(qRed(left), 200, 1);
+    EXPECT_NEAR(qGreen(left), 40, 1);
+    EXPECT_NEAR(qAlpha(left), 255, 1);
+    const QRgb right = view().displayed_cell(280, 10);
+    EXPECT_NEAR(qRed(right), 40, 1);
+    EXPECT_NEAR(qGreen(right), 200, 1);
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
+
+TEST_F(RasterView, HillshadeToggle) {
+    show_window();
+    build_ortho_chunk();
+    view().set_orthomosaic(make_ortho());
+    view().set_elevation(make_dem());
+    EXPECT_TRUE(view().has_elevation());
+    EXPECT_FALSE(view().hillshade());
+    view().set_hillshade(true);
+    EXPECT_TRUE(view().hillshade());
+    view().set_hillshade(false);
+    EXPECT_FALSE(view().hillshade());
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
+
+TEST_F(RasterView, WorldReadout) {
+    show_window();
+    build_ortho_chunk();
+    view().set_orthomosaic(make_ortho());
+    // The fixture grid is 1-unit cells with its origin at (0, 0), so cell (10, 20) has its
+    // centre at world (10.5, -20.5) (y decreases with row).
+    const QPointF world = view().world_at(QPointF(10.0, 20.0));
+    EXPECT_NEAR(world.x(), 10.5, 1e-9);
+    EXPECT_NEAR(world.y(), -20.5, 1e-9);
+    // The pixel readout is the DEM height at that cell: z = 0.1 * 10 + 0.2 * 20 + 5 = 10.
+    const QString readout = view().pixel_readout(QPointF(10.0, 20.0));
+    EXPECT_FALSE(readout.isEmpty());
+    EXPECT_TRUE(readout.contains(QStringLiteral("10"))) << readout.toStdString();
+    EXPECT_TRUE(warnings().empty()) << warnings().text();
+}
+
+TEST_F(RasterView, TilesBeyondMaxTexture) {
+    show_window();
+    // A synthetic 20000x20000 grey raster, generated procedurally so the test never allocates
+    // the full image: the reader cuts each tile from the pattern on demand.
+    // 80 x 256: every tile is a full 256 x 256 tile, so a byte budget of four tiles is
+    // exactly four resident tiles. (With 20000 the right/bottom edge tiles are 32-px
+    // strips, and 25 of them fit in the same byte budget.) Still beyond the 16384-px
+    // maximum texture size.
+    constexpr int kSide = 20480;
+    TileCache::Spec spec;
+    spec.grid.width = kSide;
+    spec.grid.height = kSide;
+    spec.grid.pixel_size_x = 1.0;
+    spec.grid.pixel_size_y = 1.0;
+    spec.channels = 4;
+    view().set_procedural_source(spec, [](int level, int tx, int ty) {
+        const int factor = 1 << level;
+        const int level_width = std::max(1, kSide / factor);
+        const int level_height = std::max(1, kSide / factor);
+        const int x0 = tx * TileCache::kTileSize;
+        const int y0 = ty * TileCache::kTileSize;
+        const int w = std::min(TileCache::kTileSize, level_width - x0);
+        const int h = std::min(TileCache::kTileSize, level_height - y0);
+        if (w <= 0 || h <= 0) {
+            return QImage();
+        }
+        QImage image(w, h, QImage::Format_ARGB32);
+        image.fill(qRgba(128, 128, 128, 255));
+        return image;
+    });
+    // The view holds only the cache and a bounded overview, never the full image.
+    EXPECT_LE(view().overview().width(), TileCache::kOverviewMax);
+    EXPECT_LE(view().overview().height(), TileCache::kOverviewMax);
+    // A 4-tile budget: the cache evicts beyond it, so the viewport's tiles are decoded in
+    // bounded memory.
+    view().tile_cache()->set_budget(4U * std::size_t{256} * 256U * 4U);
+    view().set_zoom(1.0);
+    view().request_all_tiles();
+    ASSERT_TRUE(view().wait_until_idle());
+    EXPECT_LE(view().tile_cache()->bytes(), view().tile_cache()->budget());
+    EXPECT_LE(view().tile_cache()->resident_tiles(), 4);
+    EXPECT_GT(view().decoded_tiles(), 4);
     EXPECT_TRUE(warnings().empty()) << warnings().text();
 }
 

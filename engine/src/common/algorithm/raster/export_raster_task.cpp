@@ -13,6 +13,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/raster/export_raster.hpp"
+#include "common/algorithm/raster/raster_transform.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 
@@ -59,6 +60,32 @@ std::vector<int> parse_band_map(const std::string& text) {
         bands.push_back(static_cast<int>(value));
     }
     return bands;
+}
+
+/// Applies a chunk's stored default transform (the text form
+/// Chunk.raster_transform writes) to the export options, when the caller left
+/// `transform` empty. With nothing stored the options are untouched, so the
+/// output stays byte-identical to the historical export.
+void apply_stored_transform(const Chunk& chunk, raster::RasterExportOptions& options) {
+    if (!options.transform.empty()) {
+        return;
+    }
+    const std::string* stored = chunk.meta().find(kMetaRasterTransform);
+    if (stored == nullptr || stored->empty()) {
+        return;
+    }
+    const RasterTransformOptions transform = parse_raster_transform_text(*stored);
+    options.transform = raster_transform_name(transform.type);
+    options.transform_expression = transform.expression;
+    options.transform_index = transform.index_name;
+    options.transform_band_map = transform.band_map;
+    options.transform_min = transform.min_value;
+    options.transform_max = transform.max_value;
+    options.transform_palette = transform.palette;
+    options.transform_reverse_palette = transform.reverse_palette;
+    options.transform_nir_band = transform.nir_band;
+    options.transform_red_band = transform.red_band;
+    options.transform_green_band = transform.green_band;
 }
 
 std::optional<std::array<double, 4>> parse_region(const std::string& text) {
@@ -382,6 +409,9 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
             throw Error("No elevation model");
         }
         options.source_nodata = asset->data->nodata;
+        // An empty `transform` falls back to the chunk's stored default, so a
+        // caller that set Chunk.raster_transform once gets it on every export.
+        apply_stored_transform(*chunk, options);
         raster::export_elevation(asset->data->raster, asset->data->crs, options);
     } else {
         const std::int32_t wanted = asset_id < 0 ? chunk->active_orthomosaic_id()
@@ -394,6 +424,7 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
         if (asset == nullptr || !asset->data || asset->data->empty()) {
             throw Error("No orthomosaic");
         }
+        apply_stored_transform(*chunk, options);
         raster::export_orthomosaic_asset(*asset->data, asset->data->crs, options);
     }
     progress.update("write", 1.0);

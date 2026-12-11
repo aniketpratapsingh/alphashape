@@ -383,6 +383,47 @@ TEST(RasterTransform, NoneIsTheSource) {
     EXPECT_EQ(index.data, source.planes.front().data);
 }
 
+TEST(RasterTransform, TextRoundTrip) {
+    // A `none` transform serialises to the empty string, which is what the
+    // chunk meta stores for "no transform", and parses back to the default.
+    RasterTransformOptions none;
+    EXPECT_TRUE(serialize_raster_transform(none).empty());
+    EXPECT_EQ(parse_raster_transform_text("").type, RasterTransformType::None);
+
+    // A fully-populated transform survives the round trip field for field.
+    RasterTransformOptions original;
+    original.type = RasterTransformType::FalseColour;
+    original.expression = "B1";
+    original.index_name = "NDVI";
+    original.band_map = {4, 1, 2};
+    original.min_value = -1.0;
+    original.max_value = 1.0;
+    original.palette = "viridis";
+    original.reverse_palette = true;
+    original.nir_band = 4;
+    original.red_band = 1;
+    original.green_band = 2;
+    const std::string text = serialize_raster_transform(original);
+    const RasterTransformOptions restored = parse_raster_transform_text(text);
+    EXPECT_EQ(restored.type, original.type);
+    EXPECT_EQ(restored.expression, original.expression);
+    EXPECT_EQ(restored.index_name, original.index_name);
+    EXPECT_EQ(restored.band_map, original.band_map);
+    EXPECT_DOUBLE_EQ(restored.min_value, original.min_value);
+    EXPECT_DOUBLE_EQ(restored.max_value, original.max_value);
+    EXPECT_EQ(restored.palette, original.palette);
+    EXPECT_EQ(restored.reverse_palette, original.reverse_palette);
+    EXPECT_EQ(restored.nir_band, original.nir_band);
+    EXPECT_EQ(restored.red_band, original.red_band);
+    EXPECT_EQ(restored.green_band, original.green_band);
+}
+
+TEST(RasterTransform, TextRejectsMalformedFields) {
+    EXPECT_THROW(parse_raster_transform_text("type=rainbow"), ValueError);
+    EXPECT_THROW(parse_raster_transform_text("no_equals_sign"), ValueError);
+    EXPECT_THROW(parse_raster_transform_text("min=not_a_number"), ValueError);
+}
+
 // ---------------------------------------------------------------------------
 // Reflectance: the linear panel map
 // ---------------------------------------------------------------------------

@@ -130,6 +130,15 @@ Chunk* Workspace::find_chunk(std::int32_t id) {
     return nullptr;
 }
 
+const Chunk* Workspace::find_chunk(std::int32_t id) const {
+    for (const auto& chunk : chunks_) {
+        if (chunk->id() == id) {
+            return chunk.get();
+        }
+    }
+    return nullptr;
+}
+
 Chunk& Workspace::add_chunk(std::string label) {
     auto chunk = std::make_shared<Chunk>(std::move(label));
     chunk->set_id(next_chunk_id_++);
