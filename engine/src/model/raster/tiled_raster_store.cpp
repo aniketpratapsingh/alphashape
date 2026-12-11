@@ -519,6 +519,18 @@ void TiledRasterStore<T>::write_tile_at(int level, int tx, int ty, const T* data
     const std::vector<std::uint8_t> encoded =
         encode_tile(header, data, sample_bytes, compression_);
     write_file_bytes(tile_path(level, tx, ty), encoded, &dir_mutex_);
+    // Drop any cached copy of this tile: a read-modify-write (write_window) or a
+    // rewrite of a tile that was already read must not serve the stale bytes.
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+        const CacheKey key{level, tx, ty};
+        const auto it = cache_.find(key);
+        if (it != cache_.end()) {
+            cache_bytes_ -= it->second.bytes;
+            lru_.erase(it->second.lru);
+            cache_.erase(it);
+        }
+    }
 }
 
 template <typename T>
