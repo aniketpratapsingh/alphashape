@@ -273,15 +273,14 @@ struct ViewSet {
     std::vector<texturing::TexView> views;   ///< one per enabled camera
 };
 
-/// The enabled cameras that have a linked frame, in camera order, with the
-/// resolved frame path. Shared by the ordinary and the multispectral view
-/// collection so both see exactly the same cameras.
+/// The enabled cameras that have a linked frame, in camera order. Shared by the
+/// ordinary and the multispectral view collection so both see exactly the same
+/// cameras.
 struct CameraFrame {
     const Camera* camera = nullptr;
-    std::string frame_path;
 };
 
-std::vector<CameraFrame> enabled_camera_frames(const Document& document, const Chunk& chunk) {
+std::vector<CameraFrame> enabled_camera_frames(const Chunk& chunk) {
     std::unordered_map<std::int32_t, const Frame*> frame_of;
     for (const auto& frame : chunk.frames()) {
         if (frame->camera_id() >= 0) {
@@ -304,15 +303,14 @@ std::vector<CameraFrame> enabled_camera_frames(const Document& document, const C
             throw ValueError("BuildTexture: camera " + std::to_string(camera.id) +
                              " has no linked frame to sample from");
         }
-        out.push_back(CameraFrame{&camera, resolve_frame_path(document, frame_it->second->path())
-                                                 .string()});
+        out.push_back(CameraFrame{&camera});
     }
     return out;
 }
 
 ViewSet collect_views(const Document& document, const Chunk& chunk) {
     ViewSet set;
-    for (const CameraFrame& entry : enabled_camera_frames(document, chunk)) {
+    for (const CameraFrame& entry : enabled_camera_frames(chunk)) {
         const Camera& camera = *entry.camera;
         set.images.push_back(load_camera_image(document, chunk, camera));
 
@@ -338,7 +336,7 @@ ViewSet collect_views(const Document& document, const Chunk& chunk) {
 std::vector<texturing::BandView> collect_band_views(const Document& document, const Chunk& chunk,
                                                     int band) {
     std::vector<texturing::BandView> views;
-    for (const CameraFrame& entry : enabled_camera_frames(document, chunk)) {
+    for (const CameraFrame& entry : enabled_camera_frames(chunk)) {
         const Camera& camera = *entry.camera;
         texturing::BandView view;
         view.camera_id = camera.id;
@@ -376,7 +374,7 @@ void apply_multispectral(Document& document, Chunk& chunk, const Mesh& mesh,
     // source (the whole-image decode rejects a band stack), and the same views
     // are then baked as band 0.
     progress.update("select_views", 0.0);
-    const std::vector<CameraFrame> cameras = enabled_camera_frames(document, chunk);
+    const std::vector<CameraFrame> cameras = enabled_camera_frames(chunk);
     if (cameras.empty()) {
         throw ValueError("BuildTexture: no enabled cameras to sample from");
     }
