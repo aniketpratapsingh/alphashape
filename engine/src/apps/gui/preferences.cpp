@@ -111,6 +111,7 @@ Preferences Preferences::load(const QSettings& settings) {
     p.cache_dir = read_string(settings, pref_keys::kCacheDir).trimmed();
     p.vulkan_validation = read_bool(settings, pref_keys::kVulkanValidation, false);
     p.python_path = read_string(settings, pref_keys::kPythonPath).trimmed();
+    p.basemap_enabled = read_bool(settings, pref_keys::kBasemapEnabled, false);
     return p;
 }
 
@@ -131,6 +132,7 @@ void Preferences::store(QSettings& settings) const {
     put(pref_keys::kCacheDir, cache_dir);
     put(pref_keys::kVulkanValidation, vulkan_validation);
     put(pref_keys::kPythonPath, python_path);
+    put(pref_keys::kBasemapEnabled, basemap_enabled);
 }
 
 bool Preferences::operator==(const Preferences& o) const {
@@ -139,7 +141,8 @@ bool Preferences::operator==(const Preferences& o) const {
            font_scale == o.font_scale && icon_size == o.icon_size &&
            swap_left_button == o.swap_left_button && terrain_bindings == o.terrain_bindings &&
            wheel_step == o.wheel_step && log_level == o.log_level && cache_dir == o.cache_dir &&
-           vulkan_validation == o.vulkan_validation && python_path == o.python_path;
+           vulkan_validation == o.vulkan_validation && python_path == o.python_path &&
+           basemap_enabled == o.basemap_enabled;
 }
 
 }  // namespace alphashape::gui

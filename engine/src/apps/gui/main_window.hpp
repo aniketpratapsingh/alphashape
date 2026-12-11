@@ -354,6 +354,8 @@ private:
     QAction* detect_fiducials_action_ = nullptr;
     QAction* print_markers_action_ = nullptr;
     QAction* match_graph_action_ = nullptr;
+    /// View > Basemap: the opt-in map layer under the 2-D views.
+    QAction* basemap_action_ = nullptr;
     QAction* reset_alignment_action_ = nullptr;
     QAction* align_selected_action_ = nullptr;
     QAction* align_by_reference_action_ = nullptr;

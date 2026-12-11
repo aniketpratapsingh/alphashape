@@ -41,6 +41,8 @@ add_executable(alphashape_gui_tests
     test_photo_view.cpp
     test_ortho_view.cpp
     test_tile_cache.cpp
+    test_basemap.cpp
+    test_match_graph.cpp
     test_preferences.cpp
     test_shortcuts.cpp
     test_help_crash.cpp

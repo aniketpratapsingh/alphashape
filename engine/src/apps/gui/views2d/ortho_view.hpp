@@ -46,6 +46,7 @@
 #include <QSize>
 #include <QString>
 
+#include "apps/gui/viewport/basemap.hpp"
 #include "apps/gui/views2d/tile_cache.hpp"
 #include "common/core/chunk.hpp"
 #include "model/raster/geo_raster.hpp"
@@ -163,6 +164,26 @@ public:
     /// The scene the seam editor and the DEM tools draw into (above the tiles).
     QGraphicsScene* scene() const { return scene_; }
 
+    /// The basemap layer drawn under the ortho. Off by default; the view only fetches tiles when
+    /// the layer is enabled and the chunk is georeferenced.
+    BasemapLayer* basemap() const { return basemap_; }
+    /// Builds the basemap tile source when the layer is first enabled.
+    using BasemapSourceFactory = std::function<std::unique_ptr<BasemapTileSource>()>;
+    /// Test hook: when set, the view builds its basemap source from this factory instead of the
+    /// network source, so a test never opens a socket or touches the real cache directory. Pass
+    /// an empty function to restore the production behaviour.
+    static void set_basemap_source_factory(BasemapSourceFactory factory);
+    /// Turn the basemap on or off. Enabling it builds the projection from the chunk CRS and the
+    /// ortho grid; a local frame leaves it unavailable.
+    void set_basemap_enabled(bool enabled);
+    bool basemap_enabled() const;
+    /// The projection the basemap draws through (invalid when the chunk is not georeferenced).
+    const BasemapProjection& basemap_projection() const { return basemap_projection_; }
+    /// True when the basemap is enabled but its last fetch failed: the view shows the chip.
+    bool basemap_unavailable() const;
+    /// The "unavailable" chip text, empty when the basemap is fine.
+    QString basemap_chip_text() const;
+
 Q_SIGNALS:
     /// The zoom or the visible cell rectangle changed (the seam editor redraws its overlay).
     void view_changed();
@@ -207,6 +228,16 @@ private:
     void request_visible_tiles();
     /// The scene rectangle of the whole raster.
     QRectF raster_rect() const;
+    /// Rebuild the basemap projection from the current grid and the active chunk's CRS.
+    void rebuild_basemap_projection();
+    /// The tile zoom the current view zoom asks for, clamped to the provider's range.
+    int basemap_zoom_for_view() const;
+    /// Rebuild the projection when the view zoom has crossed into a different tile zoom level.
+    void update_basemap_zoom();
+    /// Draw the DEM, the overview or the tiles (the raster layers above the basemap).
+    void paint_raster(QPainter* painter, const QRectF& rect);
+    /// Draw the basemap attribution and the "unavailable" chip last, in device coordinates.
+    void paint_basemap_overlay(QPainter* painter);
     void report(const QString& title, const QString& message);
     void emit_readout(const QPoint& view_pos);
 
@@ -229,6 +260,10 @@ private:
     int shown_level_ = 0;
     double zoom_ = 1.0;
     ErrorHandler error_handler_;
+
+    /// The basemap layer and the projection it draws through.
+    BasemapLayer* basemap_ = nullptr;
+    BasemapProjection basemap_projection_;
 
     /// Pan state.
     bool panning_ = false;
