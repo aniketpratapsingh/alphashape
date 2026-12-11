@@ -31,6 +31,8 @@ add_library(alphashape_model STATIC
     raster/geotiff.cpp
     raster/band_image.cpp
     raster/reproject.cpp
+    raster/tile_codec.cpp
+    raster/tiled_raster_store.cpp
     raster/writers/tile_pyramid.cpp
     raster/writers/geopackage.cpp
     raster/writers/mbtiles.cpp
