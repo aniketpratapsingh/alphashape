@@ -367,6 +367,7 @@ TEST(DemTiled, OnMatchesOffCellSpreadMax) {
     std::vector<std::uint8_t> off_flags;
     elevation::DemOptions off_options = base_options();
     off_options.out_of_core = "off";
+    off_options.tgv = false;  // the spread rule is a fusion concern, not a TGV one
     off_options.cell_spread_max = 1.0;
     off_options.spread_flags = &off_flags;
     const Elevation off_dem = elevation::build_dem(scene.chunk(), off_options);
@@ -375,6 +376,7 @@ TEST(DemTiled, OnMatchesOffCellSpreadMax) {
     elevation::DemOptions on_options = base_options();
     on_options.out_of_core = "on";
     on_options.out_of_core_tile = 64;
+    on_options.tgv = false;
     on_options.cell_spread_max = 1.0;
     on_options.spread_flags = &on_flags;
     const Elevation on_dem = elevation::build_dem(scene.chunk(), on_options);
