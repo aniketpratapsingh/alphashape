@@ -39,9 +39,12 @@
 #include <unordered_map>
 #include <vector>
 
-#include "common/core/memory_budget.hpp"
-
 namespace alphashape {
+
+namespace core {
+class MemoryBudget;
+class BudgetPermit;
+}
 
 /// Geometry and flags for one camera's map in a store. `tile_cols` and
 /// `tile_rows` are derived from width/height and tile_size at create() time and
@@ -167,8 +170,10 @@ private:
     std::vector<DepthMapInfo> infos_;
     std::uint64_t cache_cap_bytes_ = 64ULL * 1024ULL * 1024ULL;
     /// The cache cap is reserved from this budget for the store's lifetime; the
-    /// permit releases the bytes when the store is destroyed.
-    core::BudgetPermit cache_permit_;
+    /// permit releases the bytes when the store is destroyed. Held by pointer
+    /// so this header need not include memory_budget.hpp (which pulls in the
+    /// task layer and would close an include cycle through chunk.hpp).
+    std::unique_ptr<core::BudgetPermit> cache_permit_;
     /// True when the destructor should remove root_ (open_owned()).
     bool owns_root_ = false;
     std::function<void(int)> band_hook_;

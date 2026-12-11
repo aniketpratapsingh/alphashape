@@ -11,6 +11,7 @@
 #include <zlib.h>
 
 #include "base/utils/error.hpp"
+#include "common/core/memory_budget.hpp"
 
 namespace alphashape {
 
@@ -303,7 +304,8 @@ DepthMapStore DepthMapStore::create(const fs::path& root,
         mi.tile_rows = tile_rows_for(mi.height, mi.tile_size);
     }
     if (budget != nullptr) {
-        store.cache_permit_ = budget->reserve(store.cache_cap_bytes_);
+        store.cache_permit_ =
+            std::make_unique<core::BudgetPermit>(budget->reserve(store.cache_cap_bytes_));
     }
     store.write_manifest();
     return store;
@@ -328,7 +330,8 @@ DepthMapStore DepthMapStore::open(const fs::path& root, core::MemoryBudget* budg
     store.root_ = root;
     store.infos_ = decode_cameras(manifest_get(m, "cameras"));
     if (budget != nullptr) {
-        store.cache_permit_ = budget->reserve(store.cache_cap_bytes_);
+        store.cache_permit_ =
+            std::make_unique<core::BudgetPermit>(budget->reserve(store.cache_cap_bytes_));
     }
     return store;
 }

@@ -12,7 +12,6 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -71,6 +70,26 @@ std::vector<std::uint8_t> read_file(const std::string& path) {
                                      std::istreambuf_iterator<char>());
 }
 
+/// A tiny deterministic generator so the test data is identical on every
+/// platform (the standard distributions are not portable across libc++ and
+/// libstdc++). A 32-bit LCG plus a float in [-5, 5] and an int in [0, 255].
+class TestRng {
+public:
+    explicit TestRng(std::uint32_t seed) : state_(seed == 0 ? 1U : seed) {}
+    std::uint32_t next() {
+        state_ = state_ * 1664525U + 1013904223U;
+        return state_;
+    }
+    float uniform_float() {
+        const std::uint32_t bits = next() >> 8U;  // 24 bits
+        return static_cast<float>(bits) / static_cast<float>(1U << 24U) * 10.0F - 5.0F;
+    }
+    int uniform_byte() { return static_cast<int>((next() >> 16U) & 0xFFU); }
+
+private:
+    std::uint32_t state_;
+};
+
 /// A deterministic tile of the given geometry, with normals and confidence.
 DepthTile make_tile(int w, int h, int seed, bool normals, bool confidence) {
     DepthTile tile;
@@ -84,17 +103,16 @@ DepthTile make_tile(int w, int h, int seed, bool normals, bool confidence) {
     if (confidence) {
         tile.confidence.resize(pixels);
     }
-    std::mt19937 rng(static_cast<std::uint32_t>(seed));
-    std::uniform_real_distribution<float> dist(-5.0F, 5.0F);
+    TestRng rng(static_cast<std::uint32_t>(seed) + 1U);
     for (std::size_t i = 0; i < pixels; ++i) {
-        tile.depth[i] = dist(rng);
+        tile.depth[i] = rng.uniform_float();
         if (normals) {
-            tile.normals[i * 3U + 0U] = dist(rng);
-            tile.normals[i * 3U + 1U] = dist(rng);
-            tile.normals[i * 3U + 2U] = dist(rng);
+            tile.normals[i * 3U + 0U] = rng.uniform_float();
+            tile.normals[i * 3U + 1U] = rng.uniform_float();
+            tile.normals[i * 3U + 2U] = rng.uniform_float();
         }
         if (confidence) {
-            tile.confidence[i] = dist(rng);
+            tile.confidence[i] = rng.uniform_float();
         }
     }
     return tile;
@@ -440,12 +458,11 @@ namespace {
 
 Image make_test_image(int w, int h, int channels, int seed) {
     Image image(w, h, channels);
-    std::mt19937 rng(static_cast<std::uint32_t>(seed));
-    std::uniform_int_distribution<int> dist(0, 255);
+    TestRng rng(static_cast<std::uint32_t>(seed) + 1U);
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             for (int c = 0; c < channels; ++c) {
-                image.at(x, y, c) = static_cast<std::uint8_t>(dist(rng));
+                image.at(x, y, c) = static_cast<std::uint8_t>(rng.uniform_byte());
             }
         }
     }
