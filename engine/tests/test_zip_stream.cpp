@@ -66,12 +66,6 @@ std::vector<std::uint8_t> read_file_bytes(const std::string& path) {
     return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(in), {});
 }
 
-void write_file_bytes(const std::string& path, const std::vector<std::uint8_t>& bytes) {
-    std::ofstream out(platform::path_from_utf8(path), std::ios::binary | std::ios::trunc);
-    out.write(reinterpret_cast<const char*>(bytes.data()),
-              static_cast<std::streamsize>(bytes.size()));
-}
-
 /// A deterministic byte source: byte i is (i * 31 + 7) & 0xFF. Cheap to
 /// generate and incompressible enough that deflate does not shrink it away.
 std::uint8_t pattern_byte(std::uint64_t i) {
