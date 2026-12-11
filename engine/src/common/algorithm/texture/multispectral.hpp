@@ -72,22 +72,6 @@ std::vector<Image> bake_band_group(const Mesh& mesh, const std::vector<BandView>
                                    int texture_size, const BakeOptions& options,
                                    const BandPalette& palette);
 
-/// Bake every band's page group from views the caller already holds. Returns
-/// band_count * page_count pages, band-major (see multispectral_page_id). The
-/// task streams instead (bake_band_group); this overload is for callers that
-/// already have every band resident.
-///
-/// Throws ValueError when the band count is outside [1, kMaxTextureBands], when
-/// a band's view count differs from the base's, or when a band view's image
-/// size does not match its calibration.
-std::vector<Image> bake_multispectral_pages(const Mesh& mesh,
-                                           const std::vector<TexView>& base_views,
-                                           const FaceViews& face_views,
-                                           const std::vector<std::vector<BandView>>& band_views,
-                                           const std::vector<BandPalette>& palettes,
-                                           int page_count, int texture_size,
-                                           const BakeOptions& options);
-
 /// The estimated resident bytes of one band's decoded views, so a caller can
 /// check the plan against the memory budget before decoding. `view_count` is the
 /// number of enabled cameras and `pixels` the full-resolution pixel count of one

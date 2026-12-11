@@ -147,42 +147,6 @@ std::vector<Image> bake_band_group(const Mesh& mesh, const std::vector<BandView>
     return pages;
 }
 
-std::vector<Image> bake_multispectral_pages(const Mesh& mesh,
-                                           const std::vector<TexView>& base_views,
-                                           const FaceViews& face_views,
-                                           const std::vector<std::vector<BandView>>& band_views,
-                                           const std::vector<BandPalette>& palettes,
-                                           int page_count, int texture_size,
-                                           const BakeOptions& options) {
-    const int band_count = static_cast<int>(band_views.size());
-    if (band_count < 1 || band_count > kMaxTextureBands) {
-        throw ValueError("bake_multispectral_pages: band count must be between 1 and " +
-                         std::to_string(kMaxTextureBands));
-    }
-    for (int b = 0; b < band_count; ++b) {
-        if (band_views[static_cast<std::size_t>(b)].size() != base_views.size()) {
-            throw ValueError("bake_multispectral_pages: band " + std::to_string(b) + " has " +
-                             std::to_string(band_views[static_cast<std::size_t>(b)].size()) +
-                             " views, expected " + std::to_string(base_views.size()));
-        }
-    }
-
-    std::vector<Image> pages;
-    pages.reserve(static_cast<std::size_t>(band_count) * static_cast<std::size_t>(page_count));
-    for (int b = 0; b < band_count; ++b) {
-        const BandPalette palette =
-            static_cast<std::size_t>(b) < palettes.size() ? palettes[static_cast<std::size_t>(b)]
-                                                         : BandPalette{};
-        std::vector<Image> band_pages =
-            bake_band_group(mesh, band_views[static_cast<std::size_t>(b)], face_views,
-                            page_count, texture_size, options, palette);
-        for (Image& page : band_pages) {
-            pages.push_back(std::move(page));
-        }
-    }
-    return pages;
-}
-
 std::uint64_t band_group_bytes(std::size_t view_count, std::uint64_t pixels) {
     // One 8-bit grey plane per view, plus a small per-view bookkeeping term.
     constexpr std::uint64_t kPerViewOverhead = 4096;
