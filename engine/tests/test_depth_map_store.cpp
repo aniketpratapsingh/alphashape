@@ -247,8 +247,9 @@ TEST_F(DepthStoreTest, ForEachBandBounded) {
     store.foreach_band(2, 1, [&](int ty, const std::vector<DepthTile>& row) {
         ++bands;
         EXPECT_EQ(static_cast<int>(row.size()), info->tile_cols);
-        for (const DepthTile& tile : row) {
-            EXPECT_EQ(tile.width, info->tile_size);
+        for (int tx = 0; tx < info->tile_cols; ++tx) {
+            const int expected_w = std::min(info->tile_size, w - tx * info->tile_size);
+            EXPECT_EQ(row[static_cast<std::size_t>(tx)].width, expected_w);
         }
         (void)ty;
     });
@@ -441,16 +442,18 @@ TEST_F(DepthStoreTest, OldProjectUnchanged) {
     ProjectIO::save(document, first);
     ProjectIO::save(document, second);
 
-    // Two saves of the same in-memory document are byte-identical.
-    const std::vector<std::uint8_t> a = read_file(first);
-    const std::vector<std::uint8_t> b = read_file(second);
+    // The .psx manifest embeds the project's own filename, so compare the
+    // project.zip payloads, which are what the format guarantees byte-stable.
+    const std::vector<std::uint8_t> a = read_file(path("a.files/project.zip").string());
+    const std::vector<std::uint8_t> b = read_file(path("b.files/project.zip").string());
+    EXPECT_FALSE(a.empty());
     EXPECT_EQ(a, b);
 
     // A load/save round-trip of the in-memory path is also byte-identical.
     std::shared_ptr<Document> loaded = ProjectIO::load(first);
     const std::string third = path("c.psx").string();
     ProjectIO::save(*loaded, third);
-    EXPECT_EQ(read_file(first), read_file(third));
+    EXPECT_EQ(a, read_file(path("c.files/project.zip").string()));
 }
 
 // ---------------------------------------------------------------------------
