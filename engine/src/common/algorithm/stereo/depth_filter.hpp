@@ -28,6 +28,9 @@ std::string to_string(FilterMode mode);
 
 struct DepthView {
     const DepthMap* map = nullptr;
+    Calibration calibration;      // scaled to the map's resolution
+    Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
+    Eigen::Vector3d t = Eigen::Vector3d::Zero();
     /// A NEIGHBOUR view may read its depths from an on-disk store instead of a
     /// resident map: set `store` and `store_camera` and leave `map` null. The
     /// filter only ever looks a neighbour's depth up one pixel at a time, so a
@@ -36,9 +39,6 @@ struct DepthView {
     /// borrowed and must outlive the call.
     const DepthMapStore* store = nullptr;
     std::int32_t store_camera = -1;
-    Calibration calibration;      // scaled to the map's resolution
-    Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
-    Eigen::Vector3d t = Eigen::Vector3d::Zero();
 };
 
 /// How the filter treats a neighbour that sees a nearer surface than the one the
