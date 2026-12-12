@@ -52,9 +52,9 @@ constexpr std::uint64_t kFingerprintBase = 0xFFFFFFFFFFFF0001U;
 
 // Golden values: computed by the consumers on main, before they read through
 // the reader. See the report of the change that introduced this file.
-constexpr std::uint64_t kGoldenFusion = 0ULL;
-constexpr std::uint64_t kGoldenDem = 0ULL;
-constexpr std::uint64_t kGoldenProjectEntries = 0ULL;
+constexpr std::uint64_t kGoldenFusion = 0x385938804ebff60dULL;
+constexpr std::uint64_t kGoldenDem = 0x344218474538051dULL;
+constexpr std::uint64_t kGoldenProjectEntries = 0x801f0bd37de411c6ULL;
 
 /// A scratch directory removed on scope exit.
 class TempDir {
