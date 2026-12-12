@@ -619,6 +619,104 @@ bool Elevation::operator==(const Elevation& other) const {
     return materialise().data == other.materialise().data;
 }
 
+void Orthomosaic::read_window(int x0, int y0, int w, int h, std::uint8_t* out) const {
+    if (w <= 0 || h <= 0) {
+        throw ValueError("orthomosaic: window must be positive");
+    }
+    if (out == nullptr) {
+        throw ValueError("orthomosaic: null window buffer");
+    }
+    if (store != nullptr) {
+        store->read_window(x0, y0, w, h, std::uint8_t{0}, out);
+        return;
+    }
+    const int gw = raster.grid.width;
+    const int gh = raster.grid.height;
+    std::fill(out, out + static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U,
+              std::uint8_t{0});
+    for (int y = 0; y < h; ++y) {
+        const int gy = y0 + y;
+        if (gy < 0 || gy >= gh) {
+            continue;
+        }
+        const int first = std::max(0, -x0);
+        const int last = std::min(w, gw - x0);
+        if (first >= last) {
+            continue;
+        }
+        const std::uint8_t* src =
+            raster.data.data() +
+            (static_cast<std::size_t>(gy) * static_cast<std::size_t>(gw) +
+             static_cast<std::size_t>(x0 + first)) * 4U;
+        std::copy(src, src + static_cast<std::size_t>(last - first) * 4U,
+                  out + (static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+                         static_cast<std::size_t>(first)) * 4U);
+    }
+}
+
+GeoRaster<std::uint8_t> Orthomosaic::materialise() const {
+    if (store == nullptr) {
+        return raster;
+    }
+    GeoRaster<std::uint8_t> out;
+    out.grid = raster.grid;
+    out.channels = 4;
+    const std::size_t count =
+        static_cast<std::size_t>(raster.grid.width) * static_cast<std::size_t>(raster.grid.height);
+    if (Log::enabled(LogLevel::Warn)) {
+        log(LogLevel::Warn) << "Orthomosaic: materialising a store-backed orthomosaic of "
+                            << raster.grid.width << "x" << raster.grid.height << " cells ("
+                            << count * 4U
+                            << " bytes) into memory; a windowed read would avoid this";
+    }
+    out.data.resize(count * 4U);
+    store->read_window(0, 0, raster.grid.width, raster.grid.height, std::uint8_t{0},
+                       out.data.data());
+    return out;
+}
+
+const GeoRaster<std::uint8_t>& Orthomosaic::full_raster() const {
+    if (store == nullptr) {
+        return raster;
+    }
+    if (materialised_cache == nullptr) {
+        materialised_cache = std::make_shared<GeoRaster<std::uint8_t>>(materialise());
+    }
+    return *materialised_cache;
+}
+
+void Orthomosaic::ensure_in_memory() {
+    if (store == nullptr) {
+        return;
+    }
+    if (materialised_cache != nullptr) {
+        // The cache may be shared with copies of this object: move out of it
+        // only when this is the sole owner.
+        if (materialised_cache.use_count() == 1) {
+            raster = std::move(*materialised_cache);
+        } else {
+            raster = *materialised_cache;
+        }
+    } else {
+        raster = materialise();
+    }
+    store.reset();
+    store_scratch.reset();
+    materialised_cache.reset();
+}
+
+bool Orthomosaic::operator==(const Orthomosaic& other) const {
+    if (!(raster.grid == other.raster.grid) || raster.channels != other.raster.channels ||
+        !(crs == other.crs) || !(labels == other.labels) || surface != other.surface ||
+        !(bands == other.bands)) {
+        return false;
+    }
+    if (store == nullptr && other.store == nullptr) {
+        return raster.data == other.raster.data;
+    }
+    return full_raster().data == other.full_raster().data;
+}
+
 Orthomosaic& Chunk::orthomosaic() {
     if (orthomosaics_.empty()) {
         add_orthomosaic();

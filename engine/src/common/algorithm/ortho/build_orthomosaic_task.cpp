@@ -22,6 +22,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "base/platform/env.hpp"
+#include "base/io/scratch_dir.hpp"
 #include "base/platform/memory.hpp"
 #include "common/algorithm/elevation/dem_builder.hpp"
 #include "common/algorithm/elevation/interpolate.hpp"
@@ -451,6 +452,12 @@ struct ResolvedOptions {
     /// source, storing 16-bit bands on the orthomosaic. Off by default, so an
     /// ordinary run is byte-identical.
     bool multiband = false;
+    /// "auto" | "off" | "on": keep the assembled RGBA in an on-disk tiled store
+    /// instead of one grid-sized buffer. See BuildOrthomosaicTask.
+    std::string out_of_core = "auto";
+    /// The block side (cells, a multiple of 64) an out_of_core run falls back to
+    /// when the memory plan alone would process the grid in one piece.
+    int band_rows = 256;
 };
 
 /// Parse the `color_correction` choice. The parameter used to be a Bool; a
@@ -597,6 +604,18 @@ ResolvedOptions resolve_options(const Params& params) {
                          visibility + "\")");
     }
     options.mesh_visibility = visibility == "mesh";
+    options.out_of_core = params.get_string("out_of_core");
+    if (options.out_of_core != "auto" && options.out_of_core != "off" &&
+        options.out_of_core != "on") {
+        throw ValueError("BuildOrthomosaic: out_of_core must be \"auto\", \"off\" or \"on\" "
+                         "(got \"" +
+                         options.out_of_core + "\")");
+    }
+    const std::int64_t band_rows = params.get_int("band_rows");
+    if (band_rows < 64 || band_rows > 4096 || band_rows % 64 != 0) {
+        throw ValueError("BuildOrthomosaic: band_rows must be a multiple of 64 within [64, 4096]");
+    }
+    options.band_rows = static_cast<int>(band_rows);
     return options;
 }
 
@@ -2099,7 +2118,8 @@ int block_margin_cells(int block_cells, int pyramid_levels) {
 /// still pays the old whole-grid figure, but a larger one pays only the assembled
 /// labels + RGBA, the bit-packed exterior mask, ONE window's fill peak, and the
 /// coarse fallback's fixed peak -- not 21 B on every cell.
-double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_fill) {
+double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_fill,
+                                      bool store_backed) {
     const double cells = static_cast<double>(output_cells);
     double texture_window_bytes = 0.0;
     if (texture_fill) {
@@ -2128,14 +2148,19 @@ double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_f
     }
     // The assembled labels (run-length, kBytesPerCellAssembledLabels) and RGBA
     // (4 B) are alive through the fill.
-    const double assembled = cells * (kBytesPerCellAssembledLabels + 4.0 /* result RGBA */);
-    // One window covers the whole grid: the global fill runs, exactly as before.
+    // A store-backed run keeps only the labels resident for the assembled grid;
+    // its RGBA is on disk.
+    const double assembled =
+        cells * (kBytesPerCellAssembledLabels + (store_backed ? 0.0 : 4.0 /* result RGBA */));
+    // One window covers the whole grid: the global fill runs, exactly as before
+    // (a store-backed run reads the grid into memory for it, so the RGBA is
+    // resident for that stage).
     const double window_side =
         static_cast<double>(ortho::detail::kFillTileCells + 2 * ortho::detail::kFillTileMargin);
     const double window_cells = window_side * window_side;
     if (cells <= window_cells) {
-        return assembled + cells * kBytesPerCellFillHoles + kFillHolesFixedBytes +
-               texture_window_bytes;
+        return assembled + (store_backed ? cells * 4.0 : 0.0) + cells * kBytesPerCellFillHoles +
+               kFillHolesFixedBytes + texture_window_bytes;
     }
     // Tiled: two bit-packed masks (1 bit per cell each, 1/4 B per cell total):
     // the original-hole mask (so a window restores holes an earlier tile filled)
@@ -2151,6 +2176,8 @@ double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_f
     const double coarse_cells = static_cast<double>(ortho::detail::kFillCoarseMaxCells);
     const double coarse =
         coarse_cells * (std::max(4.0 + 28.0, 4.0 + kBytesPerCellFillHoles) + 1.0);
+    // The store path also holds one interior tile copy while it patches back,
+    // and a band of rows; both are far below one window.
     return assembled + masks + one_window + coarse + kFillHolesFixedBytes +
            texture_window_bytes;
 }
@@ -2308,11 +2335,13 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
         const double staged =
             estimate_peak_bytes(window_cells, window_footprint, input.has_node_map,
                                 input.photo_cells, input.ghosting_filter, input.seam_merge) +
-            static_cast<double>(output_cells) * (kBytesPerCellAssembledLabels + 4.0);
-        const double filled = input.fill_holes
-                                  ? estimate_fill_holes_peak_bytes(output_cells,
-                                                                   input.texture_fill)
-                                  : 0.0;
+            static_cast<double>(output_cells) *
+                (kBytesPerCellAssembledLabels + (input.store_backed_output ? 0.0 : 4.0));
+        const double filled =
+            input.fill_holes
+                ? estimate_fill_holes_peak_bytes(output_cells, input.texture_fill,
+                                                 input.store_backed_output)
+                : 0.0;
         const double fixed = std::max(std::max(staged, filled), colour_peak);
         out.estimated_window_bytes = staged;
         out.estimated_fill_bytes = filled;
@@ -2708,6 +2737,27 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
                          "to bound memory on very large sites."};
     block_size.minimum = std::int64_t{0};
     params.declare(block_size);
+
+    ParamSpec out_of_core{
+        "out_of_core", ParamType::String, std::string("auto"),
+        "Where the assembled orthomosaic lives while it is built. \"off\" keeps the RGBA "
+        "grid in memory (the previous behaviour, byte for byte). \"on\" writes each block's "
+        "result to an on-disk tiled store, so the product is never held as one grid-sized "
+        "buffer; the block loop, the seam pinning and the blend are unchanged. \"auto\" "
+        "switches on only when the whole-grid working set exceeds a quarter of the memory "
+        "budget. Not supported together with multiband or hole_fill_method=\"texture\" "
+        "(\"on\" refuses them, \"auto\" stays in memory)."};
+    out_of_core.choices = {"auto", "off", "on"};
+    params.declare(out_of_core);
+    ParamSpec band_rows{"band_rows", ParamType::Int, std::int64_t{256},
+                        "out_of_core: the block side in cells (a multiple of 64 in "
+                        "[64, 4096]) used when the memory plan alone would process the "
+                        "grid in one piece. When the budget already forces blocks, the "
+                        "planned size is used. Each block is processed with a margin that "
+                        "covers the blend pyramid's support, so a smaller side costs "
+                        "time, not quality."};
+    band_rows.minimum = std::int64_t{64};
+    params.declare(band_rows);
 
     params.declare({"seamlines_layer", ParamType::String, std::string{},
                     "Name of a shape layer (normally \"seamlines\") whose hand-drawn shapes "
@@ -3269,6 +3319,59 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         return ortho_grid_for(surface.grid, cell);
     };
 
+    // -- out-of-core output ----------------------------------------------------
+    // Whether the assembled RGBA lives in an on-disk store, and the plan that
+    // goes with it. "off" never does; "on" always does (and refuses the two
+    // features that need the whole grid in memory); "auto" does only when the
+    // whole-grid working set -- output RGBA, label field, every camera's
+    // rectified buffer and the blend pyramid, exactly the single-piece
+    // estimate -- exceeds a quarter of the budget, and silently stays in memory
+    // for those two features.
+    const bool texture_fill_run =
+        options.fill_holes && options.hole_fill_method == HoleFillMethod::Texture;
+    if (options.out_of_core == "on") {
+        if (band_count > 0) {
+            throw ValueError("BuildOrthomosaic: out_of_core=\"on\" does not support multiband "
+                             "output (the spectral planes are held in memory); use "
+                             "out_of_core=\"off\"");
+        }
+        if (texture_fill_run) {
+            throw ValueError("BuildOrthomosaic: out_of_core=\"on\" does not support "
+                             "hole_fill_method=\"texture\" (the exemplar fill needs the whole "
+                             "grid); use \"smooth\" or out_of_core=\"off\"");
+        }
+    }
+    const auto choose_store_output = [&](const OrthoBlockPlanInput& input) {
+        if (options.out_of_core == "off") {
+            return false;
+        }
+        if (options.out_of_core == "on") {
+            return true;
+        }
+        if (band_count > 0 || texture_fill_run || input.budget_bytes == 0) {
+            return false;
+        }
+        const double whole = estimate_peak_bytes(
+            static_cast<std::uint64_t>(input.grid_width) *
+                static_cast<std::uint64_t>(input.grid_height),
+            input.footprint_cells, input.has_node_map, input.photo_cells,
+            input.ghosting_filter, input.seam_merge);
+        return whole > 0.25 * static_cast<double>(input.budget_bytes);
+    };
+    // Plan with the output placement decided. A store-backed run is always
+    // blocked (the single-piece path assembles one dense grid), so when the
+    // budget alone would not split the grid, `band_rows` does.
+    const auto plan_with_output = [&](OrthoBlockPlanInput input, bool& store_output) {
+        store_output = choose_store_output(input);
+        input.store_backed_output = store_output;
+        OrthoBlockPlan planned = plan_ortho_blocks(input);
+        if (store_output && planned.block_cells == 0) {
+            input.forced_block_cells = options.band_rows;
+            planned = plan_ortho_blocks(input);
+        }
+        return planned;
+    };
+
     // -- block plan for a candidate grid -------------------------------------
     // The block layout is what actually bounds memory now, so the guard asks
     // the planner rather than comparing the whole-grid peak with the budget:
@@ -3293,7 +3396,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         input.seam_merge = options.seam_min_region > 0;
         input.budget_bytes = budget;
         input.forced_block_cells = 0;
-        return plan_ortho_blocks(input);
+        bool store_output = false;
+        return plan_with_output(input, store_output);
     };
 
     RasterGrid grid = ortho_grid_for(surface.grid, resolution);
@@ -3430,7 +3534,15 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const std::string spill_override = platform::get_env("ALPHASHAPE_ORTHO_SPILL");
     const bool spill_forced_off = spill_override == "0";
     const bool spill_forced_on = spill_override == "1";
-    OrthoBlockPlan plan = plan_ortho_blocks(plan_input);
+    bool use_store = false;
+    OrthoBlockPlan plan = plan_with_output(plan_input, use_store);
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "BuildOrthomosaic: "
+                            << (use_store ? "out-of-core output: the assembled orthomosaic is "
+                                            "written to an on-disk store"
+                                          : "in-memory output")
+                            << " (out_of_core=" << options.out_of_core << ")";
+    }
     if (plan.block_cells > 0) {
         log(LogLevel::Info) << "BuildOrthomosaic: processing in " << plan.columns << "x"
                             << plan.rows << " blocks of " << plan.block_cells << " (+"
@@ -3481,6 +3593,23 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     result.raster.channels = 4;
     const std::size_t output_cells =
         static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height);
+    // The out-of-core output: each block's interior is written to a tiled store
+    // under a scratch tree the finished orthomosaic owns.
+    std::shared_ptr<ScratchDir> output_scratch;
+    std::shared_ptr<TiledRasterStore<std::uint8_t>> output_store;
+    if (use_store) {
+        output_scratch = std::make_shared<ScratchDir>(document.path(), "ortho-out-of-core");
+        TiledRasterOptions<std::uint8_t> store_options;
+        store_options.tile_size = 512;
+        store_options.channels = 4;
+        store_options.grid = grid;
+        store_options.root = output_scratch->file("ortho");
+        store_options.compression = 1;
+        store_options.memory_cache_bytes = 48ULL * 1024ULL * 1024ULL;
+        store_options.source = "BuildOrthomosaic out-of-core";
+        output_store = std::make_shared<TiledRasterStore<std::uint8_t>>(
+            TiledRasterStore<std::uint8_t>::create(store_options));
+    }
 
     // Opt-in multiband: the assembled 16-bit band planes, one per band, on the
     // same grid as the display raster. Allocated lazily by the first block that
@@ -3890,6 +4019,12 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
 
     // The assembled output is allocated lazily by the first block that writes.
     const auto ensure_result_storage = [&]() {
+        if (use_store) {
+            if (result.labels.empty()) {
+                result.labels = RunLengthLabels(grid.width, grid.height, -1);
+            }
+            return;
+        }
         if (result.raster.data.empty()) {
             result.raster.data.assign(output_cells * 4U, 0);
             if (!single_piece) {
@@ -3961,14 +4096,23 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             ensure_result_storage();
             ensure_band_storage();
             std::vector<std::int32_t> copied(static_cast<std::size_t>(bx1 - bx0));
+            if (use_store) {
+                // The base's block goes straight to the output store.
+                std::vector<std::uint8_t> reused(static_cast<std::size_t>(bx1 - bx0) *
+                                                 static_cast<std::size_t>(by1 - by0) * 4U);
+                edit_base->read_window(bx0, by0, bx1 - bx0, by1 - by0, reused.data());
+                output_store->write_window(bx0, by0, bx1 - bx0, by1 - by0, reused.data());
+            }
             for (int row = by0; row < by1; ++row) {
                 const std::size_t offset =
                     (static_cast<std::size_t>(row) * static_cast<std::size_t>(grid.width) +
                      static_cast<std::size_t>(bx0)) *
                     4U;
-                std::copy_n(edit_base->raster.data.begin() + static_cast<std::ptrdiff_t>(offset),
-                            static_cast<std::size_t>(bx1 - bx0) * 4U,
-                            result.raster.data.begin() + static_cast<std::ptrdiff_t>(offset));
+                if (!use_store) {
+                    // read_window serves an in-memory and a store-backed base alike.
+                    edit_base->read_window(bx0, row, bx1 - bx0, 1,
+                                           result.raster.data.data() + offset);
+                }
                 // A copied block carries the base's band cells too, when both
                 // sides have bands on the same grid.
                 if (band_count > 0 && edit_base->band_count() == band_count) {
@@ -4777,6 +4921,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             dense_labels.assign(output_cells, -1);
         }
         std::vector<std::int32_t> row_labels(static_cast<std::size_t>(bx1 - bx0));
+        // A store-backed run stages the block's interior in one buffer and writes
+        // it to the store in a single window after the rows are copied.
+        std::vector<std::uint8_t> block_rgba;
+        if (use_store) {
+            block_rgba.resize(static_cast<std::size_t>(bx1 - bx0) *
+                              static_cast<std::size_t>(by1 - by0) * 4U);
+        }
         for (int row = by0; row < by1; ++row) {
             const std::size_t window_row =
                 static_cast<std::size_t>(row - wy0) * static_cast<std::size_t>(window.width);
@@ -4795,10 +4946,17 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 } else {
                     row_labels[static_cast<std::size_t>(col - bx0)] = camera_id;
                 }
-                result.raster.data[oc * 4 + 0] = mosaic.rgb[wc * 3 + 0];
-                result.raster.data[oc * 4 + 1] = mosaic.rgb[wc * 3 + 1];
-                result.raster.data[oc * 4 + 2] = mosaic.rgb[wc * 3 + 2];
-                result.raster.data[oc * 4 + 3] = mosaic.valid[wc] != 0 ? 255 : 0;
+                std::uint8_t* const pixel =
+                    use_store ? block_rgba.data() +
+                                    (static_cast<std::size_t>(row - by0) *
+                                         static_cast<std::size_t>(bx1 - bx0) +
+                                     static_cast<std::size_t>(col - bx0)) *
+                                        4U
+                              : result.raster.data.data() + oc * 4;
+                pixel[0] = mosaic.rgb[wc * 3 + 0];
+                pixel[1] = mosaic.rgb[wc * 3 + 1];
+                pixel[2] = mosaic.rgb[wc * 3 + 2];
+                pixel[3] = mosaic.valid[wc] != 0 ? 255 : 0;
                 // Opt-in multiband: copy this block's interior band cells. A
                 // cell the display mosaic left invalid stays 0 in every band.
                 if (band_count > 0 && mosaic.valid[wc] != 0) {
@@ -4811,6 +4969,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             if (!single_piece) {
                 result.labels.write_row(row, bx0, bx1 - bx0, row_labels.data());
             }
+        }
+        if (use_store) {
+            output_store->write_window(bx0, by0, bx1 - bx0, by1 - by0, block_rgba.data());
         }
         t_copy = seconds_between(copy_started, std::chrono::steady_clock::now());
 
@@ -4970,7 +5131,11 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // texture pass touches exactly those and no pre-existing pixels.
         const bool use_texture = options.hole_fill_method == HoleFillMethod::Texture;
         std::vector<std::uint8_t> was_hole;
-        if (use_texture) {
+        if (use_store) {
+            // Texture completion needs the whole grid and was refused up front;
+            // the smooth fill runs window by window straight on the store.
+            ortho::detail::fill_smooth_rgba_holes_store(*output_store, fill);
+        } else if (use_texture) {
             was_hole.assign(output_cells, 0);
             for (std::size_t i = 0; i < output_cells; ++i) {
                 was_hole[i] = result.raster.data[i * 4 + 3] == 0 ? 1 : 0;
@@ -4982,9 +5147,11 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // Tiled: the same fill runs one (tile + margin) window at a time, so a
         // large grid no longer needs ~21 B per cell of fill scratch. A grid that
         // fits one window takes the global path inside and is byte-identical.
-        ortho::detail::fill_smooth_rgba_holes_tiled(grid.width, grid.height,
-                                                    result.raster.data, fill);
-        if (use_texture) {
+        if (!use_store) {
+            ortho::detail::fill_smooth_rgba_holes_tiled(grid.width, grid.height,
+                                                        result.raster.data, fill);
+        }
+        if (use_texture && !use_store) {
             // The mask is exactly the cells the smooth pass just filled: a
             // pre-existing pixel (opaque before this stage) is never touched.
             std::vector<std::uint8_t> mask(output_cells, 0);
@@ -5013,8 +5180,24 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
 
     if (Log::enabled(LogLevel::Info)) {
         std::size_t covered = 0;
-        for (std::size_t i = 0; i < output_cells; ++i) {
-            covered += result.raster.data[i * 4 + 3] != 0 ? 1U : 0U;
+        if (use_store) {
+            // Count the opaque cells band by band; the grid is never resident.
+            constexpr int kCountBandRows = 128;
+            std::vector<std::uint8_t> band(static_cast<std::size_t>(grid.width) *
+                                           static_cast<std::size_t>(kCountBandRows) * 4U);
+            for (int y0 = 0; y0 < grid.height; y0 += kCountBandRows) {
+                const int rows = std::min(kCountBandRows, grid.height - y0);
+                output_store->read_window(0, y0, grid.width, rows, std::uint8_t{0}, band.data());
+                const std::size_t band_cells =
+                    static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(rows);
+                for (std::size_t i = 0; i < band_cells; ++i) {
+                    covered += band[i * 4 + 3] != 0 ? 1U : 0U;
+                }
+            }
+        } else {
+            for (std::size_t i = 0; i < output_cells; ++i) {
+                covered += result.raster.data[i * 4 + 3] != 0 ? 1U : 0U;
+            }
         }
         log(LogLevel::Info) << "BuildOrthomosaic: " << grid.width << "x" << grid.height
                             << " cells at " << format_number(resolution) << " m, " << covered
@@ -5066,6 +5249,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                                                : static_cast<double>(photos.misses()) /
                                                                      static_cast<double>(cameras.size()))
                             << " per photo)";
+    }
+    if (use_store) {
+        // Persist the manifest and drop the decoded-tile cache; the asset owns
+        // the store and its scratch tree from here on.
+        output_store->flush();
+        result.store = output_store;
+        result.store_scratch = output_scratch;
     }
     // Each run APPENDS a new orthomosaic asset and makes it active, so an
     // earlier orthomosaic is never overwritten.

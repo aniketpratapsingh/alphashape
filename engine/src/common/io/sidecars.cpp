@@ -1350,6 +1350,18 @@ void write_orthomosaic_geotiff(const Orthomosaic& ortho, const std::string& path
     options.tiled = true;
     options.tile_size = 256;
     options.deflate = true;
+    if (ortho.store != nullptr) {
+        // Store-backed: stream the tiles into the GeoTIFF; the writer holds one
+        // tile at a time, never the whole grid.
+        const TiledRasterStore<std::uint8_t>* store = ortho.store.get();
+        write_geotiff_u8_streaming(
+            path, ortho.raster.grid, 4,
+            [store](int x0, int y0, int w, int h, std::uint8_t* out) {
+                store->read_window(x0, y0, w, h, std::uint8_t{0}, out);
+            },
+            options);
+        return;
+    }
     write_geotiff(path, ortho.raster, options);
 }
 
@@ -2208,7 +2220,11 @@ void validate_products(const Chunk& chunk) {
         const std::uint64_t pixels =
             static_cast<std::uint64_t>(ortho.raster.grid.width) *
             static_cast<std::uint64_t>(ortho.raster.grid.height);
-        if (ortho.raster.data.size() != pixels * 4U) {
+        if (ortho.store_backed()) {
+            if (ortho.store->grid() != ortho.raster.grid || ortho.store->channels() != 4) {
+                throw ProjectIOError("orthomosaic: the store does not match the raster grid");
+            }
+        } else if (ortho.raster.data.size() != pixels * 4U) {
             throw ProjectIOError("orthomosaic: pixel size does not match width*height*4");
         }
         if (ortho.labels.size() != pixels) {

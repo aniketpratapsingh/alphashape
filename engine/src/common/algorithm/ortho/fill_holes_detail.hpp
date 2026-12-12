@@ -13,6 +13,7 @@
 
 #include "base/utils/error.hpp"
 #include "common/algorithm/elevation/interpolate.hpp"
+#include "model/raster/tiled_raster_store.hpp"
 
 namespace alphashape {
 namespace ortho {
@@ -518,6 +519,324 @@ inline void fill_smooth_rgba_holes_tiled(int width, int height,
         rgba[gi * 4U + 1U] = coarse[ci * 4U + 1U];
         rgba[gi * 4U + 2U] = coarse[ci * 4U + 2U];
         rgba[gi * 4U + 3U] = 255U;
+    }
+}
+
+/// The same tiled smooth fill, run on an RGBA raster that lives in a tiled
+/// store (the out-of-core orthomosaic) instead of one whole-grid buffer.
+///
+/// A grid that fits one window is read into memory, filled by the global path
+/// and written back, so it is byte-identical to fill_smooth_rgba_holes_tiled on
+/// the same pixels. A larger grid takes the windowed path: the original-hole and
+/// exterior masks are bit-packed (1/4 B per cell together), each window is read
+/// from the store, filled, and only its interior's completed holes are patched
+/// back, and the coarse fallback streams the grid in row bands. At no point is
+/// the whole raster resident.
+inline void fill_smooth_rgba_holes_store(TiledRasterStore<std::uint8_t>& store,
+                                         const elevation::HoleFillOptions& options,
+                                         int tile = kFillTileCells,
+                                         int margin = kFillTileMargin) {
+    const int width = store.grid().width;
+    const int height = store.grid().height;
+    if (width <= 0 || height <= 0 || store.channels() != 4) {
+        throw ValueError("fill_smooth_rgba_holes_store: the store must be a non-empty RGBA grid");
+    }
+    if (tile <= 0 || margin < 0) {
+        throw ValueError("fill_smooth_rgba_holes_store: tile must be positive, margin >= 0");
+    }
+    const std::size_t cells =
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    if (width <= tile + 2 * margin && height <= tile + 2 * margin) {
+        std::vector<std::uint8_t> rgba(cells * 4U);
+        store.read_window(0, 0, width, height, std::uint8_t{0}, rgba.data());
+        fill_smooth_rgba_holes_tiled(width, height, rgba, options, tile, margin);
+        store.write_window(0, 0, width, height, rgba.data());
+        return;
+    }
+    if (!options.region.empty()) {
+        throw ValueError("fill_smooth_rgba_holes_store: a region mask is not supported");
+    }
+
+    // Rows are streamed in bands of this many rows.
+    constexpr int kBandRows = 128;
+    const auto for_each_band = [&](const auto& fn) {
+        std::vector<std::uint8_t> band(static_cast<std::size_t>(width) *
+                                       static_cast<std::size_t>(kBandRows) * 4U);
+        for (int y0 = 0; y0 < height; y0 += kBandRows) {
+            const int rows = std::min(kBandRows, height - y0);
+            store.read_window(0, y0, width, rows, std::uint8_t{0}, band.data());
+            fn(y0, rows, band);
+        }
+    };
+
+    tiled_fill_detail::BitGrid orig_hole(width, height);
+    for_each_band([&](int y0, int rows, const std::vector<std::uint8_t>& band) {
+        for (int r = 0; r < rows; ++r) {
+            for (int x = 0; x < width; ++x) {
+                const std::size_t li = (static_cast<std::size_t>(r) *
+                                            static_cast<std::size_t>(width) +
+                                        static_cast<std::size_t>(x)) * 4U;
+                if (band[li + 3U] == 0) {
+                    orig_hole.set((static_cast<std::size_t>(y0) + static_cast<std::size_t>(r)) *
+                                      static_cast<std::size_t>(width) +
+                                  static_cast<std::size_t>(x));
+                }
+            }
+        }
+    });
+
+    tiled_fill_detail::BitGrid exterior(width, height);
+    if (options.interior_only) {
+        std::vector<std::size_t> seeds;
+        for (int x = 0; x < width; ++x) {
+            for (const int y : {0, height - 1}) {
+                const std::size_t i = static_cast<std::size_t>(y) *
+                                          static_cast<std::size_t>(width) +
+                                      static_cast<std::size_t>(x);
+                if (orig_hole.get(i)) {
+                    seeds.push_back(i);
+                }
+            }
+        }
+        for (int y = 0; y < height; ++y) {
+            for (const int x : {0, width - 1}) {
+                const std::size_t i = static_cast<std::size_t>(y) *
+                                          static_cast<std::size_t>(width) +
+                                      static_cast<std::size_t>(x);
+                if (orig_hole.get(i)) {
+                    seeds.push_back(i);
+                }
+            }
+        }
+        tiled_fill_detail::flood_from_seeds(width, height, orig_hole, seeds, exterior);
+    }
+    const auto fillable = [&](std::size_t i) {
+        if (!orig_hole.get(i)) {
+            return false;
+        }
+        return !options.interior_only || !exterior.get(i);
+    };
+
+    bool any_fillable = false;
+    for (std::size_t i = 0; i < cells && !any_fillable; ++i) {
+        any_fillable = fillable(i);
+    }
+    if (!any_fillable) {
+        return;
+    }
+
+    elevation::HoleFillOptions window_opts = options;
+    window_opts.interior_only = false;
+    window_opts.region.clear();
+    window_opts.max_distance = std::min(options.max_distance, static_cast<double>(margin));
+
+    for (int ty0 = 0; ty0 < height; ty0 += tile) {
+        const int ty1 = std::min(height, ty0 + tile);
+        for (int tx0 = 0; tx0 < width; tx0 += tile) {
+            const int tx1 = std::min(width, tx0 + tile);
+            bool tile_has_hole = false;
+            for (int y = ty0; y < ty1 && !tile_has_hole; ++y) {
+                const std::size_t base = static_cast<std::size_t>(y) *
+                                         static_cast<std::size_t>(width);
+                for (int x = tx0; x < tx1; ++x) {
+                    if (fillable(base + static_cast<std::size_t>(x))) {
+                        tile_has_hole = true;
+                        break;
+                    }
+                }
+            }
+            if (!tile_has_hole) {
+                continue;
+            }
+            const int wx0 = std::max(0, tx0 - margin);
+            const int wy0 = std::max(0, ty0 - margin);
+            const int wx1 = std::min(width, tx1 + margin);
+            const int wy1 = std::min(height, ty1 + margin);
+            const int ww = wx1 - wx0;
+            const int wh = wy1 - wy0;
+            std::vector<std::uint8_t> window(static_cast<std::size_t>(ww) *
+                                             static_cast<std::size_t>(wh) * 4U);
+            store.read_window(wx0, wy0, ww, wh, std::uint8_t{0}, window.data());
+            window_opts.region.assign(static_cast<std::size_t>(ww) *
+                                          static_cast<std::size_t>(wh),
+                                      0U);
+            for (int y = 0; y < wh; ++y) {
+                const std::size_t gbase = (static_cast<std::size_t>(wy0) +
+                                           static_cast<std::size_t>(y)) *
+                                              static_cast<std::size_t>(width) +
+                                          static_cast<std::size_t>(wx0);
+                const std::size_t wbase = static_cast<std::size_t>(y) *
+                                          static_cast<std::size_t>(ww);
+                for (int x = 0; x < ww; ++x) {
+                    const std::size_t gi = gbase + static_cast<std::size_t>(x);
+                    // A cell an earlier tile filled must look nodata again, or
+                    // the window's distance transform would take it as data.
+                    if (orig_hole.get(gi)) {
+                        window[(wbase + static_cast<std::size_t>(x)) * 4U + 3U] = 0;
+                    }
+                    window_opts.region[wbase + static_cast<std::size_t>(x)] =
+                        fillable(gi) ? 1U : 0U;
+                }
+            }
+            fill_smooth_rgba_holes(ww, wh, window, window_opts);
+            // Patch back only the tile's interior holes the window completed.
+            const int tw = tx1 - tx0;
+            const int th = ty1 - ty0;
+            std::vector<std::uint8_t> interior(static_cast<std::size_t>(tw) *
+                                               static_cast<std::size_t>(th) * 4U);
+            store.read_window(tx0, ty0, tw, th, std::uint8_t{0}, interior.data());
+            for (int y = ty0; y < ty1; ++y) {
+                for (int x = tx0; x < tx1; ++x) {
+                    const std::size_t gi = static_cast<std::size_t>(y) *
+                                               static_cast<std::size_t>(width) +
+                                           static_cast<std::size_t>(x);
+                    if (!fillable(gi)) {
+                        continue;
+                    }
+                    const std::size_t li = (static_cast<std::size_t>(y - wy0) *
+                                                static_cast<std::size_t>(ww) +
+                                            static_cast<std::size_t>(x - wx0)) * 4U;
+                    if (window[li + 3U] != 255U) {
+                        continue;
+                    }
+                    const std::size_t oi = (static_cast<std::size_t>(y - ty0) *
+                                                static_cast<std::size_t>(tw) +
+                                            static_cast<std::size_t>(x - tx0)) * 4U;
+                    interior[oi] = window[li];
+                    interior[oi + 1U] = window[li + 1U];
+                    interior[oi + 2U] = window[li + 2U];
+                    interior[oi + 3U] = 255U;
+                }
+            }
+            store.write_window(tx0, ty0, tw, th, interior.data());
+        }
+    }
+
+    // Anything still fillable belongs to a hole wider than a window (or with no
+    // valid site inside it): complete it from a coarse level, streaming bands.
+    bool any_left = false;
+    for_each_band([&](int y0, int rows, const std::vector<std::uint8_t>& band) {
+        for (int r = 0; r < rows && !any_left; ++r) {
+            for (int x = 0; x < width; ++x) {
+                const std::size_t gi = (static_cast<std::size_t>(y0) +
+                                        static_cast<std::size_t>(r)) *
+                                           static_cast<std::size_t>(width) +
+                                       static_cast<std::size_t>(x);
+                if (fillable(gi) &&
+                    band[(static_cast<std::size_t>(r) * static_cast<std::size_t>(width) +
+                          static_cast<std::size_t>(x)) * 4U + 3U] == 0) {
+                    any_left = true;
+                    break;
+                }
+            }
+        }
+    });
+    if (!any_left) {
+        return;
+    }
+
+    int factor = 1;
+    while (static_cast<std::uint64_t>(
+               (static_cast<std::uint64_t>(width) + static_cast<std::uint64_t>(factor) - 1U) /
+               static_cast<std::uint64_t>(factor)) *
+               ((static_cast<std::uint64_t>(height) + static_cast<std::uint64_t>(factor) - 1U) /
+                static_cast<std::uint64_t>(factor)) >
+           kFillCoarseMaxCells) {
+        ++factor;
+    }
+    const int cw = static_cast<int>(
+        (static_cast<std::uint64_t>(width) + static_cast<std::uint64_t>(factor) - 1U) /
+        static_cast<std::uint64_t>(factor));
+    const int ch = static_cast<int>(
+        (static_cast<std::uint64_t>(height) + static_cast<std::uint64_t>(factor) - 1U) /
+        static_cast<std::uint64_t>(factor));
+    const std::size_t ccells = static_cast<std::size_t>(cw) * static_cast<std::size_t>(ch);
+    std::vector<std::uint8_t> coarse(ccells * 4U, 0U);
+    std::vector<std::uint8_t> coarse_region(ccells, 0U);
+    {
+        std::vector<double> sum_r(ccells, 0.0);
+        std::vector<double> sum_g(ccells, 0.0);
+        std::vector<double> sum_b(ccells, 0.0);
+        std::vector<std::uint32_t> count(ccells, 0U);
+        for_each_band([&](int y0, int rows, const std::vector<std::uint8_t>& band) {
+            for (int r = 0; r < rows; ++r) {
+                const int y = y0 + r;
+                const std::size_t crow = static_cast<std::size_t>(y / factor) *
+                                         static_cast<std::size_t>(cw);
+                for (int x = 0; x < width; ++x) {
+                    const std::size_t gi = static_cast<std::size_t>(y) *
+                                               static_cast<std::size_t>(width) +
+                                           static_cast<std::size_t>(x);
+                    const std::size_t li = (static_cast<std::size_t>(r) *
+                                                static_cast<std::size_t>(width) +
+                                            static_cast<std::size_t>(x)) * 4U;
+                    const std::size_t ci = crow + static_cast<std::size_t>(x / factor);
+                    if (fillable(gi) && band[li + 3U] == 0) {
+                        coarse_region[ci] = 1U;
+                    }
+                    if (orig_hole.get(gi)) {
+                        continue;
+                    }
+                    sum_r[ci] += static_cast<double>(band[li]);
+                    sum_g[ci] += static_cast<double>(band[li + 1U]);
+                    sum_b[ci] += static_cast<double>(band[li + 2U]);
+                    ++count[ci];
+                }
+            }
+        });
+        for (std::size_t ci = 0; ci < ccells; ++ci) {
+            if (count[ci] == 0U) {
+                continue;
+            }
+            const double inv = 1.0 / static_cast<double>(count[ci]);
+            coarse[ci * 4U] = static_cast<std::uint8_t>(std::lround(sum_r[ci] * inv));
+            coarse[ci * 4U + 1U] = static_cast<std::uint8_t>(std::lround(sum_g[ci] * inv));
+            coarse[ci * 4U + 2U] = static_cast<std::uint8_t>(std::lround(sum_b[ci] * inv));
+            coarse[ci * 4U + 3U] = 255U;
+        }
+    }
+    elevation::HoleFillOptions coarse_opts = options;
+    coarse_opts.interior_only = false;
+    coarse_opts.region = std::move(coarse_region);
+    if (std::isfinite(coarse_opts.max_distance)) {
+        coarse_opts.max_distance = coarse_opts.max_distance / static_cast<double>(factor);
+    }
+    fill_smooth_rgba_holes(cw, ch, coarse, coarse_opts);
+    // Patch the coarse result into the remaining holes, band by band.
+    std::vector<std::uint8_t> band(static_cast<std::size_t>(width) *
+                                   static_cast<std::size_t>(kBandRows) * 4U);
+    for (int y0 = 0; y0 < height; y0 += kBandRows) {
+        const int rows = std::min(kBandRows, height - y0);
+        store.read_window(0, y0, width, rows, std::uint8_t{0}, band.data());
+        bool changed = false;
+        for (int r = 0; r < rows; ++r) {
+            const int y = y0 + r;
+            for (int x = 0; x < width; ++x) {
+                const std::size_t gi = static_cast<std::size_t>(y) *
+                                           static_cast<std::size_t>(width) +
+                                       static_cast<std::size_t>(x);
+                const std::size_t li = (static_cast<std::size_t>(r) *
+                                            static_cast<std::size_t>(width) +
+                                        static_cast<std::size_t>(x)) * 4U;
+                if (!fillable(gi) || band[li + 3U] != 0) {
+                    continue;
+                }
+                const std::size_t ci = static_cast<std::size_t>(y / factor) *
+                                           static_cast<std::size_t>(cw) +
+                                       static_cast<std::size_t>(x / factor);
+                if (coarse[ci * 4U + 3U] != 255U) {
+                    continue;
+                }
+                band[li] = coarse[ci * 4U];
+                band[li + 1U] = coarse[ci * 4U + 1U];
+                band[li + 2U] = coarse[ci * 4U + 2U];
+                band[li + 3U] = 255U;
+                changed = true;
+            }
+        }
+        if (changed) {
+            store.write_window(0, y0, width, rows, band.data());
+        }
     }
 }
 
