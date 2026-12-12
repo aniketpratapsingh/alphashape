@@ -6,6 +6,8 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
 ### Added
 
 - **GUI texture tools.** The viewport has a texture layer combo (Diffuse, Normal, Occlusion, Displacement, taken from the model's texture maps and composited into the displayed page on the CPU) and a UV overlay (chart outlines, texel-density heat map, fill ratio and overlap readout; View > Show UV Layout). Model > Assign Images... pins faces to a camera through the `AssignImage/<faces>` entries that `use_assigned_images` reads, as one undoable edit. Remove Lighting is not part of this change. Defaults and saved projects are unchanged.
@@ -2196,6 +2198,7 @@ without one), and there is no georeferencing, marker editing or tiled-model outp
   0.5th-99.5th percentile core is now clipped to that core plus 3%; an ordinary,
   outlier-free sample set keeps exactly the grid it always had.
 
+[0.7.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.7.0
 [0.6.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.5.0
 [0.4.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.4.0
