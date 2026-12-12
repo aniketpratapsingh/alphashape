@@ -642,9 +642,20 @@ TEST(OrthoTiled, MemoryBounded) {
     std::map<std::string, std::uint64_t> phase_peak;
     base::RssSampler sampler(std::chrono::milliseconds(25), 65536);
     Progress progress;
-    progress.report = [&](const std::string& stage, double) {
-        const std::uint64_t peak = std::max(sampler.peak(), platform::current_resident_set_bytes());
+    std::uint64_t last_logged_peak = 0;
+    std::vector<std::string> rss_steps;
+    progress.report = [&](const std::string& stage, double fraction) {
+        const std::uint64_t current = platform::current_resident_set_bytes();
+        const std::uint64_t peak = std::max(sampler.peak(), current);
         phase_peak[stage] = std::max(phase_peak[stage], peak);
+        // The timeline of every 32 MB step the peak takes, so a jump is placed in
+        // a stage and a block.
+        if (peak > last_logged_peak + 32ULL * 1024ULL * 1024ULL) {
+            last_logged_peak = peak;
+            rss_steps.push_back(stage + " " + std::to_string(fraction) + ": current " +
+                                std::to_string(to_mb(current)) + " MB, peak " +
+                                std::to_string(to_mb(peak)) + " MB");
+        }
     };
 
     // Surface the build's own plan and phase lines next to the RSS figures.
@@ -655,6 +666,7 @@ TEST(OrthoTiled, MemoryBounded) {
         if (message.find("BuildOrthomosaic: processing in") != std::string::npos ||
             message.find("photographs decoded") != std::string::npos ||
             message.find("phase totals") != std::string::npos ||
+            message.find("assembled labels") != std::string::npos ||
             message.find("output:") != std::string::npos) {
             plan_lines.push_back(message);
         }
@@ -664,6 +676,9 @@ TEST(OrthoTiled, MemoryBounded) {
     scene.build(params, progress);
     Log::set_sink(nullptr);
     Log::set_level(previous_level);
+    for (const std::string& step : rss_steps) {
+        std::cout << "[ortho-tiled] rss-step " << step << "\n";
+    }
     for (const std::string& line : plan_lines) {
         std::cout << "[ortho-tiled] plan: " << line << "\n";
     }
