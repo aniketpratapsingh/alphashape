@@ -49,6 +49,7 @@
 #include "common/algorithm/calibration/calibration_io.hpp"
 #include "common/algorithm/elevation/dem_queries.hpp"
 #include "common/algorithm/elevation/palette.hpp"
+#include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/algorithm/raster/indices.hpp"
 #include "common/algorithm/raster/panel_calibration.hpp"
 #include "common/algorithm/raster/raster_calculator.hpp"
@@ -373,6 +374,17 @@ py::list reshape_vec3_grid(const std::vector<float>& data, int height, int width
         rows.append(row);
     }
     return rows;
+}
+
+/// The list-of-everything properties would build every map of the set as Python
+/// lists at once; for a set kept on disk that is exactly what the store avoids,
+/// so they refuse and point at the one-map accessor.
+void require_in_memory_depth_maps(const alphashape::Chunk& chunk, const char* property) {
+    if (chunk.depth_map_store() != nullptr) {
+        throw py::value_error(std::string(property) +
+                              ": the depth maps are stored on disk; read them one at a time "
+                              "with depth_map_camera_ids and depth_map(camera_id)");
+    }
 }
 
 /// One depth map as the full dict both `depth_maps` and `active_depth_maps`
@@ -4678,6 +4690,7 @@ void alphashape_python_bind_module(py::module_& m) {
         // The ACTIVE set alone is still reachable through `depth_maps_sets`
         // and the `active_depth_maps` convenience below.
         .def_property_readonly("depth_maps", [](const Chunk& c) {
+            require_in_memory_depth_maps(c, "depth_maps");
             py::list out;
             for (const alphashape::DepthMapsAsset& set : c.depth_map_sets()) {
                 if (!set.data) {
@@ -4693,12 +4706,35 @@ void alphashape_python_bind_module(py::module_& m) {
         // kept under its own name for scripts that relied on it. The entries
         // are identical to the corresponding `depth_maps` entries.
         .def_property_readonly("active_depth_maps", [](const Chunk& c) {
+            require_in_memory_depth_maps(c, "active_depth_maps");
             py::list out;
             for (const alphashape::DepthMap& map : c.depth_maps()) {
                 out.append(depth_map_entry(map));
             }
             return out;
         })
+        // The camera ids of the active depth-map set, in the set's order. Works
+        // for an in-memory set and for one kept on disk, and decodes no depth.
+        .def_property_readonly("depth_map_camera_ids", [](const Chunk& c) {
+            const std::unique_ptr<alphashape::DepthMapReader> reader =
+                alphashape::DepthMapReader::for_chunk(c);
+            py::list out;
+            for (const alphashape::DepthMapInfo& info : reader->maps()) {
+                out.append(py::int_(info.camera_id));
+            }
+            return out;
+        })
+        // One map of the active set, as the dict `active_depth_maps` holds. Read
+        // one at a time, so a set kept on disk is never loaded whole.
+        .def("depth_map", [](const Chunk& c, std::int32_t camera_id) {
+            const std::unique_ptr<alphashape::DepthMapReader> reader =
+                alphashape::DepthMapReader::for_chunk(c);
+            if (reader->info(camera_id) == nullptr) {
+                throw py::value_error("no depth map for camera " + std::to_string(camera_id));
+            }
+            const alphashape::MapView view(*reader, camera_id);
+            return depth_map_entry(*view);
+        }, py::arg("camera_id"))
         // The fused cloud. points is Nx3 float64; normals (Nx3), colours (Nx3
         // uint8) and confidence (N) are None when the task did not store them.
         // point_count is the length of points, so an empty cloud reports 0 even
