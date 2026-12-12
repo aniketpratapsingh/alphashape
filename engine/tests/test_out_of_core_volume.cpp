@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -75,7 +76,7 @@ struct SceneView {
 enum class Shape { Sphere, Plane };
 
 SceneView make_view(std::int32_t id, int size, double focal, const Pose& pose, Shape shape,
-                    double radius) {
+                    double radius, const Eigen::Vector3d& centre = Eigen::Vector3d::Zero()) {
     SceneView view;
     view.camera.camera_id = id;
     view.camera.calibration = Calibration::initial(CameraType::Frame, size, size, focal);
@@ -93,8 +94,9 @@ SceneView make_view(std::int32_t id, int size, double focal, const Pose& pose, S
                 world_from_camera * view.camera.calibration.unproject(pixel);
             double hit = -1.0;
             if (shape == Shape::Sphere) {
-                const double b = pose.eye.dot(direction);
-                const double disc = b * b - (pose.eye.squaredNorm() - radius * radius);
+                const Eigen::Vector3d offset = pose.eye - centre;
+                const double b = offset.dot(direction);
+                const double disc = b * b - (offset.squaredNorm() - radius * radius);
                 if (disc >= 0.0) {
                     hit = -b - std::sqrt(disc);
                 }
@@ -259,13 +261,15 @@ TEST(OocVolume, BlockRoundTrip) {
     EXPECT_GT(volume.disk_bytes(), 0U);
 }
 
-TEST(OocVolume, HistogramMatchesInMemory) {
-    ScratchDir scratch({}, "ooc-hist");
-    core::MemoryBudget budget(512 * kMiB, "ooc-test");
-    const std::vector<SceneView> views = ring_of_spheres(6, 96, 200.0, 0.5);
-    const std::vector<DepthMap> maps = maps_of(views);
-
-    // The in-memory reference.
+/// Accumulate `views` through `reader` into a 128^3 brick volume and compare
+/// EVERY voxel of the lattice with the in-memory TV-L1 histogram: inactive
+/// bricks read as zero and must equal the in-memory zeros. Returns the result.
+BrickHistogramResult expect_matches_in_memory(const std::vector<SceneView>& views,
+                                              const std::vector<DepthMap>& maps,
+                                              const DepthMapReader& reader, ScratchDir& scratch,
+                                              core::MemoryBudget& budget,
+                                              std::size_t* measured_out,
+                                              const std::function<void(const OutOfCoreVolume&)>& inspect = {}) {
     std::vector<FusionView> fusion_views;
     for (std::size_t i = 0; i < views.size(); ++i) {
         FusionView fv;
@@ -280,49 +284,61 @@ TEST(OocVolume, HistogramMatchesInMemory) {
     const Eigen::Vector3d lo(-1.0, -1.0, -1.0);
     const Eigen::Vector3d hi(1.0, 1.0, 1.0);
     const detail::TvFusionSetup reference = detail::tv_l1_fusion_setup(fusion_views, lo, hi, options);
-    ASSERT_EQ(reference.bins, kHistogramBins);
+    EXPECT_EQ(reference.bins, kHistogramBins);
 
-    const auto check = [&](const DepthMapReader& reader) {
-        OutOfCoreVolume volume =
-            OutOfCoreVolume::create(cube_spec(128, 32, BrickLayout::Histogram), scratch, budget);
-        const BrickHistogramResult result = accumulate_brick_histograms(
-            volume, reader, cameras_of(views), BrickHistogramOptions{});
-        EXPECT_GT(result.active_bricks, result.occupied_bricks);
-        const GridSpec grid = volume.grid(0);
-        ASSERT_EQ(grid.nx, reference.grid.nx);
-        ASSERT_EQ(grid.ny, reference.grid.ny);
-        ASSERT_EQ(grid.nz, reference.grid.nz);
-        const std::vector<std::uint32_t> counts =
-            volume.read_counts(0, 0, 0, 0, grid.nx, grid.ny, grid.nz);
-        std::size_t measured = 0;
-        std::uint64_t in_front = 0;
-        std::size_t mismatches = 0;
-        for (std::size_t v = 0; v < grid.size(); ++v) {
-            const std::uint32_t* c = &counts[v * kHistogramChannels];
-            std::uint64_t total = 0;
-            for (std::size_t k = 0; k < kBins; ++k) {
-                total += c[k];
-            }
-            in_front += c[kBins];
-            if (total == 0U) {
-                for (std::size_t k = 0; k < kBins; ++k) {
-                    mismatches += reference.weights[v * kBins + k] != 0.0 ? 1U : 0U;
-                }
-                continue;
-            }
-            ++measured;
-            const double inverse = 1.0 / static_cast<double>(total);
-            for (std::size_t k = 0; k < kBins; ++k) {
-                const double expected = reference.weights[v * kBins + k];
-                mismatches += expected != static_cast<double>(c[k]) * inverse ? 1U : 0U;
-            }
+    OutOfCoreVolume volume =
+        OutOfCoreVolume::create(cube_spec(128, 32, BrickLayout::Histogram), scratch, budget);
+    const BrickHistogramResult result =
+        accumulate_brick_histograms(volume, reader, cameras_of(views), BrickHistogramOptions{});
+    EXPECT_GE(result.active_bricks, result.occupied_bricks);
+    const GridSpec grid = volume.grid(0);
+    EXPECT_EQ(grid.nx, reference.grid.nx);
+    EXPECT_EQ(grid.ny, reference.grid.ny);
+    EXPECT_EQ(grid.nz, reference.grid.nz);
+    const std::vector<std::uint32_t> counts =
+        volume.read_counts(0, 0, 0, 0, grid.nx, grid.ny, grid.nz);
+    std::size_t measured = 0;
+    std::uint64_t in_front = 0;
+    std::size_t mismatches = 0;
+    for (std::size_t v = 0; v < grid.size(); ++v) {
+        const std::uint32_t* c = &counts[v * kHistogramChannels];
+        std::uint64_t total = 0;
+        for (std::size_t k = 0; k < kBins; ++k) {
+            total += c[k];
         }
-        EXPECT_EQ(mismatches, 0U);
-        EXPECT_GT(measured, 1000U);
-        EXPECT_GT(in_front, 0U) << "the free-space band must be counted";
-    };
+        in_front += c[kBins];
+        if (total == 0U) {
+            for (std::size_t k = 0; k < kBins; ++k) {
+                mismatches += reference.weights[v * kBins + k] != 0.0 ? 1U : 0U;
+            }
+            continue;
+        }
+        ++measured;
+        const double inverse = 1.0 / static_cast<double>(total);
+        for (std::size_t k = 0; k < kBins; ++k) {
+            const double expected = reference.weights[v * kBins + k];
+            mismatches += expected != static_cast<double>(c[k]) * inverse ? 1U : 0U;
+        }
+    }
+    EXPECT_EQ(mismatches, 0U);
+    EXPECT_GT(in_front, 0U) << "the free-space band must be counted";
+    *measured_out = measured;
+    if (inspect) {
+        inspect(volume);
+    }
+    return result;
+}
 
-    check(*DepthMapReader::for_maps(maps));
+TEST(OocVolume, HistogramMatchesInMemory) {
+    ScratchDir scratch({}, "ooc-hist");
+    core::MemoryBudget budget(512 * kMiB, "ooc-test");
+    const std::vector<SceneView> views = ring_of_spheres(6, 96, 200.0, 0.5);
+    const std::vector<DepthMap> maps = maps_of(views);
+    std::size_t measured = 0;
+    const BrickHistogramResult result = expect_matches_in_memory(
+        views, maps, *DepthMapReader::for_maps(maps), scratch, budget, &measured);
+    EXPECT_GT(result.active_bricks, result.occupied_bricks);
+    EXPECT_GT(measured, 1000U);
 
     // The same maps through a tiled store on disk.
     std::vector<DepthMapInfo> infos = DepthMapReader::for_maps(maps)->maps();
@@ -352,7 +368,34 @@ TEST(OocVolume, HistogramMatchesInMemory) {
             }
         }
     }
-    check(*DepthMapReader::for_store(store));
+    expect_matches_in_memory(views, maps, *DepthMapReader::for_store(store), scratch, budget,
+                             &measured);
+}
+
+TEST(OocVolume, IsolatedBrickIsActiveAndMatches) {
+    ScratchDir scratch({}, "ooc-isolated");
+    core::MemoryBudget budget(256 * kMiB, "ooc-test");
+    // One tiny sphere in a corner of the box and nothing else: its samples
+    // occupy a brick far from any other sampled brick.
+    const Eigen::Vector3d target(0.8, 0.8, 0.8);
+    const Eigen::Vector3d dirs[3] = {Eigen::Vector3d(1, 0, 0), Eigen::Vector3d(0, 1, 0),
+                                     Eigen::Vector3d(0, 0, 1)};
+    std::vector<SceneView> views;
+    for (int c = 0; c < 3; ++c) {
+        const Pose pose = look_at(target - 2.5 * dirs[c], target);
+        views.push_back(make_view(c, 64, 400.0, pose, Shape::Sphere, 0.06, target));
+    }
+    const std::vector<DepthMap> maps = maps_of(views);
+    std::size_t measured = 0;
+    // Voxel 115 of 128 lies in brick 3 on every axis.
+    bool corner_active = false;
+    const BrickHistogramResult result = expect_matches_in_memory(
+        views, maps, *DepthMapReader::for_maps(maps), scratch, budget, &measured,
+        [&](const OutOfCoreVolume& volume) { corner_active = volume.brick_active(0, 3, 3, 3); });
+    EXPECT_GT(measured, 0U);
+    EXPECT_TRUE(corner_active);
+    EXPECT_EQ(result.occupied_bricks, 1U) << "a single sampled brick";
+    EXPECT_EQ(result.active_bricks, 8U) << "that brick dilated by one in each direction";
 }
 
 TEST(OocVolume, StatsMatchField) {

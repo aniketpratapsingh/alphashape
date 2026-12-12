@@ -157,21 +157,16 @@ BrickHistogramResult accumulate_brick_histograms(OutOfCoreVolume& volume,
                      static_cast<std::size_t>(bricks.x) +
                  static_cast<std::size_t>(bx)];
     };
-    std::vector<std::uint8_t> supported(brick_total, 0U);
     std::vector<std::uint8_t> active(brick_total, 0U);
     for (const std::uint8_t o : occupied) {
         result.occupied_bricks += o != 0U ? 1U : 0U;
     }
-    // Neighbourhood rule: keep an occupied brick when another brick of its
-    // 3x3x3 neighbourhood is occupied too.
-    const auto neighbours_with = [&](const std::vector<std::uint8_t>& v, int bx, int by, int bz,
-                                     bool include_self) {
+    // A brick is active when any brick of its 3x3x3 neighbourhood (itself
+    // included) received a sample: the occupied set dilated by one brick.
+    const auto neighbours_with = [&](const std::vector<std::uint8_t>& v, int bx, int by, int bz) {
         for (int dz = -1; dz <= 1; ++dz) {
             for (int dy = -1; dy <= 1; ++dy) {
                 for (int dx = -1; dx <= 1; ++dx) {
-                    if (!include_self && dx == 0 && dy == 0 && dz == 0) {
-                        continue;
-                    }
                     const int x = bx + dx;
                     const int y = by + dy;
                     const int z = bz + dz;
@@ -187,23 +182,11 @@ BrickHistogramResult accumulate_brick_histograms(OutOfCoreVolume& volume,
         }
         return false;
     };
+    // Dilation: one brick around every occupied brick.
     for (int bz = 0; bz < bricks.z; ++bz) {
         for (int by = 0; by < bricks.y; ++by) {
             for (int bx = 0; bx < bricks.x; ++bx) {
-                if (at(occupied, bx, by, bz) == 0U) {
-                    continue;
-                }
-                if (brick_total == 1U || neighbours_with(occupied, bx, by, bz, false)) {
-                    supported[brick_of(bx * edge, by * edge, bz * edge)] = 1U;
-                }
-            }
-        }
-    }
-    // Dilation: one brick around every kept brick.
-    for (int bz = 0; bz < bricks.z; ++bz) {
-        for (int by = 0; by < bricks.y; ++by) {
-            for (int bx = 0; bx < bricks.x; ++bx) {
-                if (neighbours_with(supported, bx, by, bz, true)) {
+                if (neighbours_with(occupied, bx, by, bz)) {
                     active[brick_of(bx * edge, by * edge, bz * edge)] = 1U;
                     volume.set_brick_active(0, bx, by, bz, true);
                     ++result.active_bricks;

@@ -9,12 +9,11 @@
 // (free space in front of the surface) and the number below -1 (behind it).
 //
 // Activity. A first pass over the depth maps marks every brick that receives a
-// sample and counts them. A brick is kept only when another brick within its
-// 3x3x3 neighbourhood also received samples (an isolated brick is a stray
-// measurement), unless the lattice is a single brick. The active set is that
-// kept set dilated by one brick in every direction. The second pass scatters
-// samples into active bricks only; samples that fall in an inactive brick are
-// dropped.
+// sample. A brick is active when any brick of its 3x3x3 neighbourhood (itself
+// included) was marked: the occupied set dilated by one brick. Every sample
+// therefore lands in an active brick and none is dropped, so the counts equal
+// the in-memory histogram voxel for voxel; inactive bricks read as zero, which
+// is what the in-memory lattice holds there too.
 //
 // Memory. One camera's map is held at a time (read through the reader), rays
 // are processed in row bands whose samples are sorted by brick before being
@@ -57,7 +56,7 @@ struct BrickHistogramOptions {
 
 struct BrickHistogramResult {
     std::size_t occupied_bricks = 0;  ///< bricks that received a sample in the first pass
-    std::size_t active_bricks = 0;    ///< bricks kept after the neighbourhood rule and dilation
+    std::size_t active_bricks = 0;    ///< occupied bricks dilated by one brick
     std::uint64_t samples = 0;        ///< samples applied to active bricks
 };
 
