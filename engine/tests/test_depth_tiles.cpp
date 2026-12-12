@@ -41,6 +41,7 @@
 #include "common/core/memory_budget.hpp"
 #include "common/io/camera_image.hpp"
 #include "common/tasks/registry.hpp"
+#include "gpu/gpu.hpp"
 #include "image/image.hpp"
 #include "image/io/image_io.hpp"
 #include "image/operators/downsample.hpp"
@@ -207,7 +208,17 @@ TEST(DepthTiles, MatchesWhole) {
     DepthRun untiled_run;
     untiled_run.filter_mode = "disabled";
     untiled_run.tile_size = 0;
-    run_depth(whole, untiled_run);
+    {
+        // A whole-map search runs on the GPU when there is one, a tiled search on
+        // the CPU; the two differ in float arithmetic, which is not what this test
+        // measures. Compare like with like.
+        struct GpuOff {
+            bool was = gpu::enabled();
+            GpuOff() { gpu::set_enabled(false); }
+            ~GpuOff() { gpu::set_enabled(was); }
+        } gpu_off;
+        run_depth(whole, untiled_run);
+    }
 
     DepthRun tiled_run = untiled_run;
     tiled_run.tile_size = 128;
