@@ -26,12 +26,14 @@
 // anything we read is something we could have written.
 
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "common/core/chunk.hpp"
+#include "common/core/depth_map_store.hpp"
 #include "common/core/frame.hpp"
 #include "common/core/mask.hpp"
 #include "common/core/shapes.hpp"

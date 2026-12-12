@@ -106,6 +106,7 @@ add_library(alphashape_algorithms STATIC
     stereo/patch_match_gpu.cpp
     stereo/depth_filter.cpp
     stereo/depth_repair.cpp
+    stereo/depth_map_reader.cpp
     stereo/fusion.cpp
     stereo/build_depth_maps_task.cpp
     stereo/build_point_cloud_task.cpp

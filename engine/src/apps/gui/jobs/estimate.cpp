@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <system_error>
@@ -17,6 +18,7 @@
 #include "base/platform/memory.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"
 #include "common/algorithm/match/preselection.hpp"
+#include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/frame.hpp"
 #include "common/core/types.hpp"
@@ -405,7 +407,10 @@ ChunkFacts chunk_facts(const Chunk& chunk) {
         }
         facts.cameras.push_back(entry);
     }
-    for (const DepthMap& map : chunk.depth_maps()) {
+    // Geometry only: the reader answers it for an in-memory or a store-backed set
+    // without decoding a single depth.
+    const std::unique_ptr<DepthMapReader> depth_reader = DepthMapReader::for_chunk(chunk);
+    for (const DepthMapInfo& map : depth_reader->maps()) {
         if (map.width > 0 && map.height > 0) {
             facts.depth_map_pixels += static_cast<double>(map.width) *
                                       static_cast<double>(map.height);

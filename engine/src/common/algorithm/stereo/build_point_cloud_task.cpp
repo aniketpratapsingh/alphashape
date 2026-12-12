@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -27,6 +28,7 @@
 #include "base/utils/log.hpp"
 #include "common/algorithm/point_cloud/build_tie_points_task.hpp"
 #include "common/algorithm/point_cloud/sampling.hpp"
+#include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/algorithm/stereo/fusion.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/frame.hpp"
@@ -119,7 +121,10 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
     // Read through a CONST view: the non-const legacy accessors lazily create an
     // empty asset, which would leave a phantom cloud behind on a failed run.
     const Chunk& source = *chunk;
-    if (source.depth_maps().empty()) {
+    // Maps are read through the reader, so a store-backed set fuses one map at a
+    // time and an in-memory set is read in place.
+    const std::unique_ptr<DepthMapReader> reader = DepthMapReader::for_chunk(source);
+    if (reader->maps().empty()) {
         throw ValueError("No depth maps");
     }
 
@@ -136,12 +141,12 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
     }
 
     std::vector<stereo::FusionInput> inputs;
-    inputs.reserve(source.depth_maps().size());
+    inputs.reserve(reader->maps().size());
     // Maps with no confidence buffer: never cross-view filtered, so the
     // min_confidence filter has nothing to judge them by. Counted so the task
     // can say so instead of quietly behaving one way or the other.
     std::size_t unfiltered_maps = 0;
-    for (const DepthMap& map : source.depth_maps()) {
+    for (const DepthMapInfo& map : reader->maps()) {
         const auto camera_it = camera_by_id.find(map.camera_id);
         if (camera_it == camera_by_id.end()) {
             continue;  // camera no longer exists
@@ -157,13 +162,14 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
         }
 
         stereo::FusionInput input;
-        input.map = &map;
+        input.reader = reader.get();
+        input.camera_id = map.camera_id;
         input.calibration = scaled_calibration(
             sensor_pipeline_calibration(effective_sensor(*chunk, camera)),
             map.downscale);
         input.R = pose_R(camera.pose);
         input.t = pose_t(camera.pose);
-        if (map.confidence.empty()) {
+        if (!map.has_confidence) {
             ++unfiltered_maps;
         }
 

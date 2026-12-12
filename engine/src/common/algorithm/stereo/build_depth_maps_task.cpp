@@ -65,6 +65,7 @@
 #include "common/algorithm/mask/depth_mask.hpp"
 #include "common/algorithm/stereo/depth_filter.hpp"
 #include "common/algorithm/stereo/depth_repair.hpp"
+#include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/algorithm/stereo/patch_match.hpp"
 #include "common/algorithm/stereo/patch_match_gpu.hpp"
 #include "common/algorithm/stereo/view_selection.hpp"
@@ -692,10 +693,14 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     // Existing maps by camera id, for reuse_depth. Read through a CONST view: the
     // non-const accessor would lazily create an empty set on a chunk with none.
     const Chunk& source = *chunk;
-    std::unordered_map<std::int32_t, const DepthMap*> existing;
+    // Reuse is decided from each map's metadata alone (geometry, downscale,
+    // fingerprint, filter mode), so the reader answers it without decoding any
+    // depth; only a map actually reused is read.
+    const std::unique_ptr<DepthMapReader> existing_reader = DepthMapReader::for_chunk(source);
+    std::unordered_map<std::int32_t, const DepthMapInfo*> existing;
     if (reuse_depth) {
-        for (const DepthMap& map : source.depth_maps()) {
-            existing.emplace(map.camera_id, &map);
+        for (const DepthMapInfo& info : existing_reader->maps()) {
+            existing.emplace(info.camera_id, &info);
         }
     }
     // A map's SEARCH is reusable only when it was built at this downscale from
@@ -721,7 +726,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             sensor_pipeline_size(effective_sensor(*chunk, *it->second));
         return {size.first / downscale, size.second / downscale};
     };
-    const auto reusable = [&](const DepthMap& map) {
+    const auto reusable = [&](const DepthMapInfo& map) {
         const std::pair<int, int> size = map_size_of(map.camera_id);
         return reuse_depth && map.downscale == downscale &&
                map.width == size.first && map.height == size.second &&
@@ -943,7 +948,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                 const auto kept = existing.find(hood.camera_id);
                 if (kept != existing.end() && reusable(*kept->second)) {
                     ++reused_count;
-                    built.push_back(*kept->second);
+                    built.push_back(*MapView(*existing_reader, hood.camera_id));
                     progress.update("buildDepthMaps",
                                     (static_cast<double>(i) + 1.0) / camera_count);
                     if (progress.is_cancelled()) {
@@ -956,7 +961,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                 // (or a re-alignment) every map is rebuilt, which looks like the
                 // reuse setting did nothing unless the cause is stated.
                 if (kept != existing.end() && Log::enabled(LogLevel::Info)) {
-                    const DepthMap& old = *kept->second;
+                    const DepthMapInfo& old = *kept->second;
                     const char* reason =
                         old.downscale != downscale
                             ? "built at a different downscale"

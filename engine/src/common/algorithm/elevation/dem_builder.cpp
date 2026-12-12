@@ -25,6 +25,7 @@
 #include "common/algorithm/elevation/tgv_tiled.hpp"
 #include "common/algorithm/elevation/step_edges.hpp"
 #include "common/algorithm/elevation/tgv_gpu.hpp"
+#include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/core/budget_tile_gate.hpp"
 #include "common/io/camera_image.hpp"
@@ -198,27 +199,32 @@ std::vector<PlaneSample> collect_tie_point_samples(const Chunk& chunk,
 /// Back-project every valid depth pixel into chunk-local space exactly as
 /// stereo/fusion.cpp does (p_chunk = R^T (depth * ray - t)) and map it into the
 /// plane frame. Only cameras that exist and are enabled contribute.
-DepthSamples collect_depth_map_samples(const Chunk& chunk, const SurfaceFrame& frame) {
+DepthSamples collect_depth_map_samples(const Chunk& chunk, const DepthMapReader& reader,
+                                       const SurfaceFrame& frame) {
     DepthSamples result;
     std::unordered_map<std::int32_t, const Camera*> camera_by_id;
     for (const Camera& camera : chunk.cameras()) {
         camera_by_id[camera.id] = &camera;
     }
-    for (const DepthMap& map : chunk.depth_maps()) {
-        const auto it = camera_by_id.find(map.camera_id);
+    for (const DepthMapInfo& info : reader.maps()) {
+        const auto it = camera_by_id.find(info.camera_id);
         if (it == camera_by_id.end() || !it->second->enabled) {
             continue;  // camera gone, or not aligned: its map is stale
         }
         const Camera& camera = *it->second;
         if (camera.sensor_id < 0 ||
             camera.sensor_id >= static_cast<std::int32_t>(chunk.sensors().size())) {
-            throw ValueError("build_dem: camera " + std::to_string(map.camera_id) +
+            throw ValueError("build_dem: camera " + std::to_string(info.camera_id) +
                              " has no sensor");
         }
-        if (map.width <= 0 || map.height <= 0 || map.downscale < 1) {
-            throw ValueError("build_dem: depth map for camera " + std::to_string(map.camera_id) +
+        if (info.width <= 0 || info.height <= 0 || info.downscale < 1) {
+            throw ValueError("build_dem: depth map for camera " + std::to_string(info.camera_id) +
                              " has invalid dimensions");
         }
+        // One map at a time: a store-backed set is assembled here and released
+        // at the end of the iteration; an in-memory one is read in place.
+        const MapView map_view(reader, info.camera_id);
+        const DepthMap& map = *map_view;
         const std::size_t pixels =
             static_cast<std::size_t>(map.width) * static_cast<std::size_t>(map.height);
         if (map.depths.size() != pixels) {
@@ -2613,10 +2619,11 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
     } else if (source == Source::TiePoints) {
         samples = collect_tie_point_samples(chunk, frame);
     } else if (source == Source::DepthMaps) {
-        if (chunk.depth_maps().empty()) {
+        const std::unique_ptr<DepthMapReader> reader = DepthMapReader::for_chunk(chunk);
+        if (reader->maps().empty()) {
             throw ValueError("No depth maps");
         }
-        DepthSamples collected = collect_depth_map_samples(chunk, frame);
+        DepthSamples collected = collect_depth_map_samples(chunk, *reader, frame);
         samples = std::move(collected.samples);
         per_map_gsd = std::move(collected.per_map_gsd);
     } else {

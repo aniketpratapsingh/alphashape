@@ -11,6 +11,7 @@
 
 #include <Eigen/Core>
 
+#include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/core/chunk.hpp"
 #include "image/image.hpp"
 #include "model/camera/calibration.hpp"
@@ -18,7 +19,13 @@
 namespace alphashape::stereo {
 
 struct FusionInput {
+    /// The map to fuse, borrowed. Null when `reader` supplies it instead.
     const DepthMap* map = nullptr;
+    /// Alternative to `map`: the set the map is read from, one map at a time
+    /// (a store-backed set is never materialised whole). `camera_id` names the
+    /// map. The reader is borrowed and must outlive the fuse.
+    const DepthMapReader* reader = nullptr;
+    std::int32_t camera_id = -1;
     Calibration calibration;      // scaled to the map's resolution
     Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
     Eigen::Vector3d t = Eigen::Vector3d::Zero();
