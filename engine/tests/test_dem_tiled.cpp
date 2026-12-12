@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -525,9 +526,21 @@ TEST(DemTiled, MemoryBounded4k) {
 
     const std::uint64_t baseline = platform::current_resident_set_bytes();
     const auto start = std::chrono::steady_clock::now();
-    const Elevation dem = elevation::build_dem(scene.chunk(), options);
+    // Report the process peak at each build phase boundary, so a regression
+    // names the phase that grew the resident set.
+    std::ostringstream phases;
+    const auto to_mb = [](std::uint64_t bytes) {
+        return static_cast<double>(bytes) / (1024.0 * 1024.0);
+    };
+    const Elevation dem =
+        elevation::build_dem(scene.chunk(), options, [&](double fraction) {
+            phases << " [" << fraction << ": cur "
+                   << to_mb(platform::current_resident_set_bytes()) << " peak "
+                   << to_mb(platform::peak_resident_set_bytes()) << "]";
+        });
     const auto elapsed = std::chrono::steady_clock::now() - start;
     const std::uint64_t peak = platform::peak_resident_set_bytes();
+    std::cout << "[ measured ] DemTiled.MemoryBounded4k phases (MB):" << phases.str() << "\n";
 
     ASSERT_TRUE(dem.store_backed());
     EXPECT_EQ(dem.raster.grid.width, 4096);
