@@ -611,7 +611,8 @@ TEST(OrthoTiled, StoreFillMatchesInMemoryFill) {
     EXPECT_GE(within_eight * 100, filled_store * 90U);
 }
 
-static void run_memory_case(std::int64_t block_size, bool assert_model) {
+static void run_memory_case(std::int64_t block_size, bool assert_model, double resolution = 0.08,
+                            int expected_min_cells = 8192) {
     // A 4 x 4 camera block over a 8192 x 8192 output with out_of_core = on under
     // a 512 MiB budget: the resident set must not grow by more than the budget
     // across the build. The bound is on the growth, not the absolute peak.
@@ -632,7 +633,7 @@ static void run_memory_case(std::int64_t block_size, bool assert_model) {
 
     ScopedBudget budget("512");
     Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
-    params.set("resolution", ParamValue{0.08});
+    params.set("resolution", ParamValue{resolution});
     params.set("color_correction", ParamValue{std::string("none")});
     params.set("refine_seamlines", ParamValue{false});
     params.set("out_of_core", ParamValue{std::string("on")});
@@ -696,8 +697,8 @@ static void run_memory_case(std::int64_t block_size, bool assert_model) {
 
     const OrthomosaicAsset& asset = newest_asset(scene);
     ASSERT_TRUE(asset.data->store_backed());
-    EXPECT_GE(asset.data->raster.grid.width, 8192);
-    EXPECT_GE(asset.data->raster.grid.height, 8192);
+    EXPECT_GE(asset.data->raster.grid.width, expected_min_cells);
+    EXPECT_GE(asset.data->raster.grid.height, expected_min_cells);
     EXPECT_TRUE(asset.data->raster.data.empty());
 
     // The product has real content in the covered middle and none outside it.
@@ -744,6 +745,13 @@ static void run_memory_case(std::int64_t block_size, bool assert_model) {
 TEST(OrthoTiled, MemoryBounded) {
     // The planner's own block size (0 = automatic).
     run_memory_case(0, true);
+}
+
+TEST(OrthoTiled, MemoryByOutputSize) {
+    // The same flight at a quarter of the cells (4100 x 4100): the growth must not
+    // scale with the output, so it should land near the 8200 x 8200 run's, and
+    // the model must still bound it.
+    run_memory_case(0, true, 0.16, 4096);
 }
 
 TEST(OrthoTiled, MemoryByBlockSize) {
