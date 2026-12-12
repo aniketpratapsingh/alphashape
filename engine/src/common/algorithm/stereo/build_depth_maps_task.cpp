@@ -242,7 +242,8 @@ core::MemoryBudget& active_budget() {
 /// The tile (tx, ty) of `map` cut for a store whose info is `info`: the map's
 /// pixels, with the optional arrays the store expects filled with zeros when the
 /// map has none (a freshly searched map has no confidence and no flags).
-DepthTile cut_tile(const DepthMap& map, const DepthMapInfo& info, int tx, int ty) {
+DepthTile cut_tile(const DepthMap& map, const DepthMapInfo& info, int tx, int ty,
+                   int map_row0 = 0) {
     const int x0 = tx * info.tile_size;
     const int y0 = ty * info.tile_size;
     const int tw = std::min(info.tile_size, info.width - x0);
@@ -265,7 +266,7 @@ DepthTile cut_tile(const DepthMap& map, const DepthMapInfo& info, int tx, int ty
         for (int x = 0; x < tw; ++x) {
             const std::size_t dst = static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
                                     static_cast<std::size_t>(x);
-            const std::size_t src = static_cast<std::size_t>(y0 + y) *
+            const std::size_t src = static_cast<std::size_t>(y0 + y - map_row0) *
                                         static_cast<std::size_t>(info.width) +
                                     static_cast<std::size_t>(x0 + x);
             tile.depth[dst] = map.depths[src];
@@ -283,6 +284,18 @@ DepthTile cut_tile(const DepthMap& map, const DepthMapInfo& info, int tx, int ty
         }
     }
     return tile;
+}
+
+/// Writes the tile row `ty` of `store`'s map for `strip.camera_id` from `strip`,
+/// a full-width piece of the map whose first row is `strip_row0`.
+void write_strip_to_store(DepthMapStore& store, const DepthMap& strip, int ty, int strip_row0) {
+    const DepthMapInfo* info = store.info(strip.camera_id);
+    if (info == nullptr || info->width != strip.width) {
+        throw Error("BuildDepthMaps: depth map strip does not match its slot in the store");
+    }
+    for (int tx = 0; tx < info->tile_cols; ++tx) {
+        store.write_tile(strip.camera_id, tx, ty, cut_tile(strip, *info, tx, ty, strip_row0));
+    }
 }
 
 /// Writes every tile of `map` into `store` (the map's camera must be in it).
@@ -1554,6 +1567,49 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                 // Already filtered as requested; running the pass again would not
                 // be idempotent.
                 copy_map_tiles(*raw_store, *final_store, hood.camera_id);
+            } else if (filter_mode == stereo::FilterMode::Disabled) {
+                // With the filter disabled the pass is a per-pixel vote count (no
+                // speckle or smoothing pass reaches across pixels), so it runs one
+                // tile row at a time: the reference calibration is shifted to the
+                // strip, the neighbours are the same store views, and no whole
+                // map is ever resident.
+                const DepthMapInfo& info = *raw_store->info(hood.camera_id);
+                std::vector<stereo::DepthView> neighbours;
+                for (const std::int32_t id : hood.neighbours) {
+                    if (hood_by_id.find(id) == hood_by_id.end() ||
+                        raw_store->info(id) == nullptr) {
+                        continue;
+                    }
+                    stereo::DepthView view = depth_view_of(id);
+                    view.store = raw_store.get();
+                    view.store_camera = id;
+                    neighbours.push_back(std::move(view));
+                }
+                for (int ty = 0; ty < info.tile_rows; ++ty) {
+                    const int row0 = ty * info.tile_size;
+                    const DepthTile band = raw_reader->read_band(hood.camera_id, row0,
+                                                                 info.tile_size);
+                    DepthMap strip;
+                    strip.camera_id = hood.camera_id;
+                    strip.width = band.width;
+                    strip.height = band.height;
+                    strip.downscale = info.downscale;
+                    strip.alignment_fingerprint = info.alignment_fingerprint;
+                    strip.depths = band.depth;
+                    strip.normals = band.normals;
+                    stereo::DepthView reference = depth_view_of(hood.camera_id);
+                    reference.map = &strip;
+                    Calibration& calibration = reference.calibration;
+                    calibration.cy += static_cast<double>(info.height) * 0.5 -
+                                      static_cast<double>(row0) -
+                                      static_cast<double>(band.height) * 0.5;
+                    calibration.height = band.height;
+                    stereo::FilterOptions filter_options;
+                    filter_options.mode = filter_mode;
+                    const DepthMap result =
+                        stereo::filter_depth_map(reference, neighbours, filter_options);
+                    write_strip_to_store(*final_store, result, ty, row0);
+                }
             } else {
                 const DepthMap map = raw_reader->read_map(hood.camera_id);
                 stereo::DepthView reference = depth_view_of(hood.camera_id);
