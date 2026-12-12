@@ -4997,6 +4997,11 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             output_store->write_window(bx0, by0, bx1 - bx0, by1 - by0, block_rgba.data());
         }
         t_copy = seconds_between(copy_started, std::chrono::steady_clock::now());
+        // A store-backed run exists to bound the resident set: hand the block's
+        // freed temporaries back before the next block allocates its own.
+        if (use_store) {
+            platform::release_free_memory();
+        }
 
         // One INFO line per block: the phase split that says where a starved
         // run's time goes. `decodes`/`hits` are this block's cache misses and

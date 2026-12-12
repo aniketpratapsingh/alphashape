@@ -84,4 +84,11 @@ std::string format_gb(double bytes);
 /// one task: the job history records it as an upper bound on a run's memory.
 std::uint64_t peak_resident_set_bytes();
 
+/// Ask the C allocator to hand freed pages back to the operating system
+/// (glibc malloc_trim, macOS malloc_zone_pressure_relief). A block loop that
+/// allocates and frees large temporaries every iteration calls this between
+/// blocks so the resident set tracks one block's live data instead of the
+/// allocator's retained free lists. A no-op where the platform has no such call.
+void release_free_memory();
+
 }  // namespace alphashape::platform
