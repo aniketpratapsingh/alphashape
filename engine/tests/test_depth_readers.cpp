@@ -46,7 +46,9 @@ namespace fs = std::filesystem;
 constexpr int kWidth = 560;   // wider and taller than one 512-pixel tile
 constexpr int kHeight = 530;
 constexpr int kCameras = 3;
-constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+constexpr std::uint64_t kMiB = std::uint64_t{1} << 20U;
+// Above 2^53, so a manifest that loses precision shows up.
+constexpr std::uint64_t kFingerprintBase = 0xFFFFFFFFFFFF0001U;
 
 // Golden values: computed by the consumers on main, before they read through
 // the reader. See the report of the change that introduced this file.
@@ -156,7 +158,7 @@ DepthMap make_map(const Calibration& cal, std::int32_t id) {
     map.height = kHeight;
     map.downscale = 1;
     map.filter_mode = 1;
-    map.alignment_fingerprint = 0xFFFFFFFFFFFF0001ULL + static_cast<std::uint64_t>(id);
+    map.alignment_fingerprint = kFingerprintBase + static_cast<std::uint64_t>(id);
     const std::size_t pixels = static_cast<std::size_t>(kWidth) * static_cast<std::size_t>(kHeight);
     map.depths.assign(pixels, -1.0F);
     map.normals.assign(pixels * 3U, 0.0F);
