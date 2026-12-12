@@ -401,6 +401,7 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
     double worst = 0.0;
     std::size_t hole_cells = 0;
     std::size_t hole_within = 0;
+    std::vector<double> hole_diffs;
     for (std::size_t i = 0; i < count; ++i) {
         const float a = off_dem.raster.data[i];
         const float b = on_values[i];
@@ -414,6 +415,7 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
         const double diff = std::fabs(static_cast<double>(a) - static_cast<double>(b));
         if ((off_dem.raster.grid.pixel_center(col, row) - centre).norm() < exclusion) {
             ++hole_cells;
+            hole_diffs.push_back(diff);
             if (diff <= 5e-2 * range) {
                 ++hole_within;
             }
@@ -435,6 +437,15 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
                                        static_cast<double>(hole_cells)
                                  : 100.0)
               << "% within 5e-2\n";
+    std::sort(hole_diffs.begin(), hole_diffs.end());
+    const double hole_worst = hole_diffs.empty() ? 0.0 : hole_diffs.back();
+    const double hole_p99 =
+        hole_diffs.empty()
+            ? 0.0
+            : hole_diffs[static_cast<std::size_t>(0.99 * static_cast<double>(hole_diffs.size() - 1))];
+    std::cout << "[dem-tiled] OnMatchesOffTiledTgv in-hole: worst " << hole_worst << " ("
+              << 100.0 * hole_worst / range << "% of range), p99 " << hole_p99 << " ("
+              << 100.0 * hole_p99 / range << "% of range)\n";
     EXPECT_GE(fraction, 0.999) << "store path differs from the in-memory tiled TGV";
     EXPECT_GE(hole_within, static_cast<std::size_t>(0.95 * static_cast<double>(hole_cells)))
         << "the >tile hole region differs from the in-memory fill";
