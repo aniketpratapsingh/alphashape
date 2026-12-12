@@ -5017,7 +5017,10 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                 << " hits=" << (photos.hits() - hits_before)
                                 << " t_decode=" << t_decode << "s t_rectify=" << t_rectify
                                 << "s t_seam=" << t_seam << "s t_mosaic=" << t_mosaic
-                                << "s t_copy=" << t_copy << "s";
+                                << "s t_copy=" << t_copy << "s rss_mb="
+                                << platform::current_resident_set_bytes() / (1024U * 1024U)
+                                << " labels_bytes=" << result.labels.memory_bytes()
+                                << " photo_cache_bytes=" << photos.budget_bytes();
         }
         timing.decode += t_decode;
         timing.rectify += t_rectify;

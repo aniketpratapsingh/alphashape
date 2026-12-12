@@ -662,7 +662,13 @@ TEST(OrthoTiled, MemoryBounded) {
     std::vector<std::string> plan_lines;
     const LogLevel previous_level = Log::level();
     Log::set_level(LogLevel::Info);
-    Log::set_sink([&plan_lines](LogLevel, const std::string& message) {
+    std::size_t block_lines = 0;
+    Log::set_sink([&plan_lines, &block_lines](LogLevel, const std::string& message) {
+        // Every 12th per-block line, so the RSS and label size per block are
+        // visible without printing the 1,000-odd lines.
+        if (message.find("rss_mb=") != std::string::npos && (block_lines++ % 12) == 0) {
+            plan_lines.push_back(message);
+        }
         if (message.find("BuildOrthomosaic: processing in") != std::string::npos ||
             message.find("photographs decoded") != std::string::npos ||
             message.find("phase totals") != std::string::npos ||
