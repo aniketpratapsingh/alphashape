@@ -965,7 +965,7 @@ constexpr double kStoreOutputReserveBytes = 96.0 * 1024.0 * 1024.0;
 
 /// The share of the memory budget a store-backed run plans against; the rest is
 /// headroom for what the per-stage model does not count (see plan_with_output).
-constexpr double kStoreBudgetHeadroom = 0.75;
+constexpr double kStoreBudgetHeadroom = 0.6;
 
 /// Rectify stage. Tiles are cropped to their footprints, so this stage's cost
 /// is a footprint area plus one decoded photograph; only the grid labels are
@@ -1141,6 +1141,8 @@ constexpr int kMaxBlockCells = 4096;
 /// per-block overhead (margin, one photograph, the seam field's fixed cost)
 /// dominates and further shrinking buys almost nothing.
 constexpr int kMinBlockCells = 512;
+/// The smallest block side a store-backed run considers (see plan_ortho_blocks).
+constexpr int kMinStoreBlockCells = 256;
 /// Extra margin cells beyond the blend pyramid's support. The pyramid's edge
 /// blurs clamp at the window border, so a cell exactly at the support distance
 /// still sees a slightly different neighbourhood; a small slack takes the
@@ -2441,7 +2443,10 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
     // the process, so no further fraction is taken here: a machine with the RAM
     // does fewer, bigger blocks, which is strictly better -- a block's margin
     // overhead grows with its perimeter while its interior grows with its area.
-    for (int side = kMaxBlockCells; side >= kMinBlockCells; side /= 2) {
+    // A store-backed run holds no grid-sized output, so it can afford blocks one
+    // step smaller: the window (block + margin) is what bounds its memory.
+    const int min_side = input.store_backed_output ? kMinStoreBlockCells : kMinBlockCells;
+    for (int side = kMaxBlockCells; side >= min_side; side /= 2) {
         OrthoBlockPlan candidate = plan_for_side(side);
         if (candidate.estimated_peak_bytes <= static_cast<double>(input.budget_bytes)) {
             return candidate;
@@ -2450,7 +2455,7 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
 
     // Even the smallest block does not fit at this resolution: the caller falls
     // back to coarsening the cell (the estimator's last resort).
-    plan = plan_for_side(kMinBlockCells);
+    plan = plan_for_side(min_side);
     plan.coarsened = true;
     return plan;
 }
@@ -3381,9 +3386,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         if (store_output && input.budget_bytes != 0) {
             // The per-stage model runs about 25-30% under the resident set it is
             // meant to bound (measured: a plan predicted at 0.5 GB peaked at
-            // 0.65-0.7 GB: allocator slack, per-thread scratch and the codec
+            // 0.65-0.7 GB, one predicted at 0.4 GB at 0.55 GB: allocator slack, per-thread scratch and the codec
             // buffers are not in the byte counts). A store-backed run exists to
-            // stay inside a budget, so it plans against 3/4 of it.
+            // stay inside a budget, so it plans against 3/5 of it.
             input.budget_bytes = static_cast<std::uint64_t>(
                 static_cast<double>(input.budget_bytes) * kStoreBudgetHeadroom);
         }

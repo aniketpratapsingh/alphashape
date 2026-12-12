@@ -63,9 +63,9 @@ grid.
   and valid coverage are identical, 89.5% of pixels are within 1 level of the
   whole-grid run, and the worst difference is 6 levels. One block over the grid
   and the `average` blend are byte-identical to the whole grid.
-- **Memory.** A store-backed run plans against 3/4 of the budget: the per-stage
-  model runs 25-30% under the resident set (a plan predicted at 0.5 GB peaked at
-  0.65-0.7 GB). The 8200x8200, 16-camera build runs in about 1 minute.
+- **Memory.** A store-backed run plans against 3/5 of the budget and may use
+  256-cell blocks: the per-stage model runs 25-40% under the resident set (a plan
+  predicted at 0.5 GB peaked at 0.65-0.7 GB, one at 0.4 GB at 0.55 GB). The 8200x8200, 16-camera build runs in about 1 minute.
 - **The hole fill runs window by window from the store.** A hole deeper than a
   window's reach is completed from a coarse level capped at about 1 M cells
   (the in-memory fill allows 16 M), so such a hole is filled from a coarser
