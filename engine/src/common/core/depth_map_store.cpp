@@ -438,6 +438,22 @@ int DepthMapStore::tile_height(const DepthMapInfo& mi, int ty) const {
     return std::min(mi.tile_size, mi.height - y0);
 }
 
+bool DepthMapStore::is_complete(std::int32_t camera_id) const {
+    const DepthMapInfo* mi = find_info(camera_id);
+    if (mi == nullptr) {
+        return false;
+    }
+    for (int ty = 0; ty < mi->tile_rows; ++ty) {
+        for (int tx = 0; tx < mi->tile_cols; ++tx) {
+            std::error_code ec;
+            if (!fs::is_regular_file(tile_path(camera_id, tx, ty), ec) || ec) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // -- tile IO ---------------------------------------------------------------
 
 void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
@@ -532,14 +548,38 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
     if (ec) {
         throw ProjectIOError("depth map store: cannot create " + path.parent_path().string());
     }
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
-    if (!f) {
-        throw ProjectIOError("depth map store: cannot write " + path.string());
+    // Written beside the tile and renamed into place, so an interrupted write
+    // leaves no truncated tile that is_complete() would take for a finished one.
+    const fs::path partial = path.string() + ".part";
+    {
+        std::ofstream f(partial, std::ios::binary | std::ios::trunc);
+        if (!f) {
+            throw ProjectIOError("depth map store: cannot write " + path.string());
+        }
+        f.write(reinterpret_cast<const char*>(out.data()),
+                static_cast<std::streamsize>(out.size()));
+        f.close();
+        if (!f) {
+            std::error_code remove_ec;
+            fs::remove(partial, remove_ec);
+            throw ProjectIOError("depth map store: failed writing " + path.string());
+        }
     }
-    f.write(reinterpret_cast<const char*>(out.data()),
-            static_cast<std::streamsize>(out.size()));
-    if (!f) {
-        throw ProjectIOError("depth map store: failed writing " + path.string());
+    fs::rename(partial, path, ec);
+    if (ec) {
+        std::error_code remove_ec;
+        fs::remove(partial, remove_ec);
+        throw ProjectIOError("depth map store: cannot move " + path.string() + " into place");
+    }
+    // A rewritten tile must not be answered from a stale decoded copy.
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+        const auto it = cache_.find(CacheKey{camera_id, tx, ty});
+        if (it != cache_.end()) {
+            cache_bytes_ -= std::min(cache_bytes_, it->second.bytes);
+            lru_.erase(it->second.lru);
+            cache_.erase(it);
+        }
     }
 }
 

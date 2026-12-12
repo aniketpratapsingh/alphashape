@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -40,6 +41,7 @@
 #include "common/algorithm/mesh/volume.hpp"
 #include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/core/assets.hpp"
+#include "common/core/memory_budget.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/camera_image.hpp"
 #include "image/image.hpp"
@@ -419,6 +421,70 @@ double median_pixel_footprint(const FusionViewSet& set) {
     return percentile(per_map, 0.5);
 }
 
+/// Bytes a depth map of the given size occupies in memory: depth (4), normals
+/// (12), confidence (4) and the provenance byte.
+std::uint64_t resident_map_bytes(int width, int height) {
+    return static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) * 21ULL;
+}
+
+/// Holds the budget reservation for materialised depth maps for as long as the
+/// maps live, and releases it with them.
+struct ResidentMaps {
+    std::vector<DepthMap> maps;
+    core::BudgetPermit permit;
+};
+
+/// Reads every map of `set` that the reader does not hold in memory (a
+/// store-backed set) into memory and points the set's views at the copies. The
+/// bytes are reserved first; when the reservation cannot be made the call throws
+/// a BudgetError that names the size and the alternatives.
+ResidentMaps materialise_stored_maps_impl(FusionViewSet& set, const Progress& progress) {
+    ResidentMaps out;
+    std::uint64_t bytes = 0;
+    std::size_t missing = 0;
+    for (std::size_t i = 0; i < set.maps.size(); ++i) {
+        if (set.maps[i] != nullptr) {
+            continue;
+        }
+        const DepthMapInfo* info = set.reader->info(set.camera_ids[i]);
+        if (info == nullptr) {
+            throw ValueError("BuildModel: depth map for camera " +
+                             std::to_string(set.camera_ids[i]) + " is missing");
+        }
+        bytes += resident_map_bytes(info->width, info->height);
+        ++missing;
+    }
+    if (missing == 0) {
+        return out;
+    }
+    core::MemoryBudget* budget = core::current_budget();
+    if (budget == nullptr) {
+        budget = &core::MemoryBudget::global();
+    }
+    try {
+        out.permit = budget->reserve(bytes, progress, std::chrono::seconds(10));
+    } catch (const core::BudgetError& e) {
+        const double mib = static_cast<double>(bytes) / (1024.0 * 1024.0);
+        throw core::BudgetError(
+            "BuildModel: TV-L1 depth-map fusion needs all " + std::to_string(missing) +
+            " depth maps in memory (about " + std::to_string(static_cast<std::uint64_t>(mib)) +
+            " MiB), but they are stored on disk and the memory limit does not allow loading "
+            "them (" + e.what() + "). Rebuild the depth maps with depth_storage \"memory\" and "
+            "a larger memory limit, or build the model from the point cloud or as a height "
+            "field instead.");
+    }
+    out.maps.reserve(missing);
+    for (std::size_t i = 0; i < set.maps.size(); ++i) {
+        if (set.maps[i] != nullptr) {
+            continue;
+        }
+        out.maps.push_back(set.reader->read_map(set.camera_ids[i]));
+        set.maps[i] = &out.maps.back();
+        set.views[i].map = &out.maps.back();
+    }
+    return out;
+}
+
 /// Build the volume from the depth maps by TV-L1 fusion.
 meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
                                                    const Eigen::Vector3d& bbox_min,
@@ -426,19 +492,17 @@ meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
                                                    const ResolvedOptions& resolved,
                                                    const Progress& progress) {
     const std::unique_ptr<DepthMapReader> reader = DepthMapReader::for_chunk(chunk);
-    const FusionViewSet set = collect_fusion_views(chunk, *reader);
+    FusionViewSet set = collect_fusion_views(chunk, *reader);
     if (set.views.empty()) {
         throw ValueError("No depth maps");
     }
     // The TV-L1 sweep revisits every map for every voxel block, so it needs all
-    // of them resident at once; a set kept on disk cannot feed it without a
-    // different (and differently rounding) algorithm.
-    if (std::any_of(set.maps.begin(), set.maps.end(),
-                    [](const DepthMap* map) { return map == nullptr; })) {
-        throw ValueError("BuildModel: depth-map fusion needs the depth maps in memory, but "
-                         "this depth-map set is stored on disk; use source_data \"point_cloud\" "
-                         "or a height field instead");
-    }
+    // of them resident at once. A set kept on disk is therefore read into memory
+    // for the duration of the fusion, under a reservation from the memory budget
+    // so a set that does not fit is refused with a clear message rather than
+    // allowed to exhaust the machine.
+    const ResidentMaps resident = materialise_stored_maps_impl(set, progress);
+    (void)resident;  // owns the maps (and the reservation) the views now point into
     meshing::TvFusionOptions options;
     options.max_resolution = static_cast<int>(
         resolve_volume_resolution(resolved, bbox_min, bbox_max, median_pixel_footprint(set)));

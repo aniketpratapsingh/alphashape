@@ -152,6 +152,15 @@ public:
         return tile_path(camera_id, tx, ty);
     }
 
+    /// True when every tile of `camera_id` has been written (its files exist).
+    /// A map whose search was interrupted mid-way has some tiles missing and is
+    /// not complete. False for an unknown camera.
+    bool is_complete(std::int32_t camera_id) const;
+
+    /// Make the store own its directory: the destructor removes the tree, as for
+    /// open_owned(). For a store a task created in scratch and hands to a chunk.
+    void take_ownership() { owns_root_ = true; }
+
     /// Drop the decoded-tile cache and rewrite the manifest.
     void flush();
 
