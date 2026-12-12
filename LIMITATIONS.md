@@ -15,8 +15,8 @@ by a tiled one:
   ramps, warm start and blend), reading each window from the stores and blending
   into a scratch accumulation store, so the two agree within 1e-3 of the height
   range on at least 99.9% of cells. With `tgv_tiled` off, the in-memory path
-  solves the whole grid at once while the store path solves tile-sized windows
-  seeded from a coarse whole-grid solve; the two agree within 1e-2 of the range
+  solves the whole grid at once while the store path solves windows of at most 256
+  cells (plus overlap) seeded from a coarse whole-grid solve of at most 128k cells; the two agree within 1e-2 of the range
   on about 97% of cells, the remainder being the seam band.
 - **Memory.** Per-cell confidence and the measured / repaired bits live in
   scratch stores, medians are streamed from them, and the measured hull is kept
@@ -25,8 +25,9 @@ by a tiled one:
   carries, and, for the explicit `refine_edges` pass only, a float copy of the
   grid.
 - **Hole filling runs per tile with a halo, then a coarse pass for large holes.**
-  A hole near a tile border sees the data across it through a one-tile halo. A
-  hole wider than a tile has no valid cell inside any one tile's halo, so it is
+  A hole near a tile border sees the data across it through a halo of
+  min(tile, 128) cells. A hole wider than the tile plus that halo has no valid
+  cell inside any one window, so it is
   filled on a downsampled copy of the whole grid (a 2x box downsample per level,
   nodata-aware) and the result is upsampled back into the still-nodata cells.
   That coarse fill is a close approximation of the in-memory whole-grid fill, not

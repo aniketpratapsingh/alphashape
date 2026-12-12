@@ -1489,7 +1489,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     // Bound the decoded-tile cache: the build reads each tile a few times in
     // sequence, so a small cache (a handful of tiles) is enough and keeps the
     // resident set well under the budget on a 4k grid.
-    store_options.memory_cache_bytes = 64ULL * 1024ULL * 1024ULL;
+    store_options.memory_cache_bytes = 32ULL * 1024ULL * 1024ULL;
     auto gate = std::make_shared<core::BudgetTileGate>(core::active_budget());
     TiledRasterStore<float> store = TiledRasterStore<float>::create(store_options, gate);
 
@@ -1669,7 +1669,11 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     // exactly as the in-memory path classifies it. A hole larger than a tile is
     // filled on a downsampled grid built from the store's overviews and
     // upsampled (see fill_large_holes below).
-    const int halo = tile;
+    // The fill window is the tile plus this halo on every side. It is capped so
+    // a large tile does not make the window (and fill_holes' working set, which
+    // is several arrays per window cell) grow with the square of the tile; holes
+    // too wide for the window are left to the coarse pass below.
+    const int halo = std::min(tile, 128);
     if (options.interpolation != "disabled") {
         HoleFillOptions fill_options;
         fill_options.method = options.fill;
@@ -2117,6 +2121,14 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         // coarse solve, but reads the store instead of a whole-grid buffer.
         int coarse_scale = std::max((grid.width + tile - 1) / tile,
                                     (grid.height + tile - 1) / tile);
+        // Keep the coarse grid small: at most 128k cells (a few hundred cells a
+        // side), so its solver working set stays far below one window's.
+        constexpr long long kMaxCoarseCells = 131072;
+        while (static_cast<long long>((grid.width + coarse_scale - 1) / coarse_scale) *
+                   static_cast<long long>((grid.height + coarse_scale - 1) / coarse_scale) >
+               kMaxCoarseCells) {
+            ++coarse_scale;
+        }
         while (coarse_scale > 1 &&
                (grid.width / coarse_scale < 2 || grid.height / coarse_scale < 2)) {
             --coarse_scale;
@@ -2208,12 +2220,30 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
             }
             return wsum > 0.0 ? static_cast<float>(acc / wsum * s) : 0.0F;
         };
-        for (int ty = 0; ty < tile_rows; ++ty) {
-            for (int tx = 0; tx < tile_cols; ++tx) {
-                const int tw = store.tile_width(tx);
-                const int th = store.tile_height(ty);
-                const int x0 = tx * tile;
-                const int y0 = ty * tile;
+        // Solve in blocks of at most 256 cells (plus the overlap halo) so one
+        // window's solver working set stays small whatever the store tile is. The
+        // windows read the UNSMOOTHED heights from the store and write their
+        // smoothed cores to a scratch store, so no window's data term depends on
+        // the order the windows run in; a final pass copies the result back.
+        const int block = std::max(16, std::min(tile, 256));
+        const int block_cols = (grid.width + block - 1) / block;
+        const int block_rows = (grid.height + block - 1) / block;
+        TiledRasterOptions<float> smooth_options;
+        smooth_options.tile_size = tile;
+        smooth_options.channels = 1;
+        smooth_options.grid = grid;
+        smooth_options.root = scratch->file("tgv-out");
+        smooth_options.source = "BuildDem out-of-core tgv output";
+        smooth_options.memory_cache_bytes = 16ULL * 1024ULL * 1024ULL;
+        auto smooth_ptr = std::make_unique<TiledRasterStore<float>>(
+            TiledRasterStore<float>::create(smooth_options, gate));
+        TiledRasterStore<float>& smooth_store = *smooth_ptr;
+        for (int ty = 0; ty < block_rows; ++ty) {
+            for (int tx = 0; tx < block_cols; ++tx) {
+                const int x0 = tx * block;
+                const int y0 = ty * block;
+                const int tw = std::min(block, grid.width - x0);
+                const int th = std::min(block, grid.height - y0);
                 const int hx0 = std::max(0, x0 - overlap);
                 const int hy0 = std::max(0, y0 - overlap);
                 const int hx1 = std::min(grid.width, x0 + tw + overlap);
@@ -2291,9 +2321,22 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                                   static_cast<std::size_t>(x)] = value;
                     }
                 }
+                smooth_store.write_window(x0, y0, tw, th, tile_data.data());
+            }
+        }
+        // Every cell was written by exactly one block: copy the smoothed
+        // heights over the filled ones, tile by tile.
+        for (int ty = 0; ty < tile_rows; ++ty) {
+            for (int tx = 0; tx < tile_cols; ++tx) {
+                std::vector<float> tile_data(static_cast<std::size_t>(store.tile_width(tx)) *
+                                             static_cast<std::size_t>(store.tile_height(ty)));
+                smooth_store.read_tile(tx, ty, tile_data.data());
                 store.write_tile(tx, ty, tile_data.data());
             }
         }
+        smooth_ptr.reset();
+        std::error_code smooth_error;
+        std::filesystem::remove_all(scratch->file("tgv-out"), smooth_error);
         }
     }
     tick(0.95);
