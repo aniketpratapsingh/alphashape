@@ -1102,20 +1102,123 @@ std::vector<std::uint8_t> build_support_mask(const RasterGrid& grid,
     return support;
 }
 
-/// The median of the MEASURED cells' confidences (repaired-only cells excluded,
-/// so their near-zero weight cannot drag the reference down), or 0 when there
-/// are none. The in-memory TGV data term divides every weight by this.
-double median_measured_confidence(const std::vector<float>& confidence,
-                                  const std::vector<std::uint8_t>& observed,
-                                  const std::vector<std::uint8_t>& repaired_only) {
-    std::vector<double> values;
-    values.reserve(observed.size());
-    for (std::size_t i = 0; i < observed.size(); ++i) {
-        if (observed[i] != 0U && repaired_only[i] == 0U) {
-            values.push_back(static_cast<double>(confidence[i]));
+/// Bits of the per-cell kind store the out-of-core build keeps beside the
+/// heights: a real sample landed in the cell, and the cell's samples were all
+/// repaired depth pixels.
+constexpr std::uint8_t kCellMeasured = 1U;
+constexpr std::uint8_t kCellRepairedOnly = 2U;
+
+/// The exact median of a stream of values, without holding the stream in
+/// memory. `for_each(sink)` must call `sink(v)` for every value, and must be
+/// callable repeatedly (each call replays the same values). The median is found
+/// by narrowing a value range with histogram passes until one bin holds few
+/// enough values to select from directly, so the working set is a fixed
+/// histogram plus at most `kSelectLimit` values, whatever the stream length.
+/// Returns NaN for an empty stream. Non-finite values are ignored.
+using ValueSink = std::function<void(double)>;
+using ValueStream = std::function<void(const ValueSink&)>;
+
+double streaming_median(const ValueStream& for_each) {
+    constexpr int kBins = 4096;
+    constexpr std::uint64_t kSelectLimit = 1ULL << 21;
+    std::uint64_t n = 0;
+    double lo = std::numeric_limits<double>::infinity();
+    double hi = -std::numeric_limits<double>::infinity();
+    for_each([&](double v) {
+        if (!std::isfinite(v)) {
+            return;
+        }
+        ++n;
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+    });
+    if (n == 0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    // The k-th smallest value (0-based).
+    const auto select = [&](std::uint64_t k) -> double {
+        double a = lo;
+        double b = hi;
+        std::uint64_t below = 0;  // values strictly below `a`
+        while (true) {
+            if (!(b > a)) {
+                return a;
+            }
+            const auto bin_of = [&](double v) {
+                const double t = (v - a) / (b - a) * static_cast<double>(kBins);
+                return std::clamp(static_cast<int>(t), 0, kBins - 1);
+            };
+            std::vector<std::uint64_t> hist(static_cast<std::size_t>(kBins), 0U);
+            for_each([&](double v) {
+                if (std::isfinite(v) && v >= a && v <= b) {
+                    ++hist[static_cast<std::size_t>(bin_of(v))];
+                }
+            });
+            std::uint64_t cum = below;
+            int target = 0;
+            while (target < kBins - 1 &&
+                   k >= cum + hist[static_cast<std::size_t>(target)]) {
+                cum += hist[static_cast<std::size_t>(target)];
+                ++target;
+            }
+            if (hist[static_cast<std::size_t>(target)] <= kSelectLimit) {
+                std::vector<double> bin_values;
+                bin_values.reserve(static_cast<std::size_t>(hist[static_cast<std::size_t>(target)]));
+                for_each([&](double v) {
+                    if (std::isfinite(v) && v >= a && v <= b && bin_of(v) == target) {
+                        bin_values.push_back(v);
+                    }
+                });
+                if (bin_values.empty()) {
+                    return a;
+                }
+                const std::size_t rank = static_cast<std::size_t>(
+                    std::min<std::uint64_t>(k - cum, bin_values.size() - 1));
+                std::nth_element(bin_values.begin(),
+                                 bin_values.begin() + static_cast<std::ptrdiff_t>(rank),
+                                 bin_values.end());
+                return bin_values[rank];
+            }
+            // Too many values in the bin: narrow to the bin's actual extent.
+            double na = std::numeric_limits<double>::infinity();
+            double nb = -std::numeric_limits<double>::infinity();
+            for_each([&](double v) {
+                if (std::isfinite(v) && v >= a && v <= b && bin_of(v) == target) {
+                    na = std::min(na, v);
+                    nb = std::max(nb, v);
+                }
+            });
+            below = cum;
+            a = na;
+            b = nb;
+        }
+    };
+    const std::uint64_t upper = n / 2;
+    if (n % 2 == 1) {
+        return select(upper);
+    }
+    return 0.5 * (select(upper - 1) + select(upper));
+}
+
+/// The hull of the measured cell centres from each row's leftmost / rightmost
+/// measured column (-1 = the row has none). The same extremes
+/// measured_hull_from_mask collects, so both paths build the same hull.
+std::vector<Eigen::Vector2d> measured_hull_from_extremes(const RasterGrid& grid,
+                                                         const std::vector<int>& row_first,
+                                                         const std::vector<int>& row_last) {
+    std::vector<Eigen::Vector2d> measured_extremes;
+    measured_extremes.reserve(static_cast<std::size_t>(grid.height) * 2U);
+    for (int row = 0; row < grid.height; ++row) {
+        const int first = row_first[static_cast<std::size_t>(row)];
+        const int last = row_last[static_cast<std::size_t>(row)];
+        if (first >= 0) {
+            measured_extremes.push_back(grid.pixel_center(first, row));
+            if (last != first) {
+                measured_extremes.push_back(grid.pixel_center(last, row));
+            }
         }
     }
-    return median_of(values);
+    return convex_hull(measured_extremes);
 }
 
 /// The region / boundary selection, kept as the inputs rather than a whole-grid
@@ -1433,22 +1536,35 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         tile_start[tile_count] = samples.size();
     }
 
-    // The per-cell fused confidence, kept whole-grid as one float per cell. It
-    // is the TGV data weight (the summed measured confidence, or the robust
-    // fused weight) and the input to the median-1 normalisation. A whole-grid
-    // float buffer is 4 bytes per cell -- a quarter of the in-memory path's
-    // nine float fields -- and avoids a second store's decoded-tile cache, which
-    // would double the resident set.
-    std::vector<float> confidence_flat(
-        static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height), 0.0F);
-
-    // The measured mask (1 = a real sample landed in the cell), kept whole-grid
-    // as one byte per cell: it is the input to the support mask and the TGV
-    // confidence median, and a byte per cell is a quarter of the height field.
-    std::vector<std::uint8_t> observed(
-        static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height), 0U);
-    // The repaired-only mask, likewise one byte per cell.
-    std::vector<std::uint8_t> repaired_only_cells(observed.size(), 0U);
+    // The per-cell fused confidence (the TGV data weight and the input to its
+    // median-1 normalisation) and the per-cell kind bits (measured, repaired
+    // only) live in two further stores in the scratch directory, written tile by
+    // tile beside the heights. Their decoded-tile caches are small: each is read
+    // back a few tiles at a time, so no whole-grid buffer is ever held.
+    TiledRasterOptions<float> confidence_options;
+    confidence_options.tile_size = tile;
+    confidence_options.channels = 1;
+    confidence_options.grid = grid;
+    confidence_options.root = scratch->file("confidence");
+    confidence_options.source = "BuildDem out-of-core confidence";
+    confidence_options.memory_cache_bytes = 8ULL * 1024ULL * 1024ULL;
+    auto confidence_ptr = std::make_unique<TiledRasterStore<float>>(
+        TiledRasterStore<float>::create(confidence_options, gate));
+    TiledRasterStore<float>& confidence_store = *confidence_ptr;
+    TiledRasterOptions<std::uint8_t> kind_options;
+    kind_options.tile_size = tile;
+    kind_options.channels = 1;
+    kind_options.grid = grid;
+    kind_options.root = scratch->file("kind");
+    kind_options.source = "BuildDem out-of-core kind";
+    kind_options.memory_cache_bytes = 4ULL * 1024ULL * 1024ULL;
+    auto kind_ptr = std::make_unique<TiledRasterStore<std::uint8_t>>(
+        TiledRasterStore<std::uint8_t>::create(kind_options, gate));
+    TiledRasterStore<std::uint8_t>& kind_store = *kind_ptr;
+    // Each row's leftmost / rightmost measured column: O(rows) values that give
+    // the measured hull the support mask needs without any whole-grid mask.
+    std::vector<int> row_first(static_cast<std::size_t>(grid.height), -1);
+    std::vector<int> row_last(static_cast<std::size_t>(grid.height), -1);
 
     for (int ty = 0; ty < tile_rows; ++ty) {
         for (int tx = 0; tx < tile_cols; ++tx) {
@@ -1456,8 +1572,11 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
             const int th = store.tile_height(ty);
             const int x0 = tx * tile;
             const int y0 = ty * tile;
-            std::vector<float> tile_data(static_cast<std::size_t>(tw) * static_cast<std::size_t>(th),
-                                         std::numeric_limits<float>::quiet_NaN());
+            const std::size_t tile_cells =
+                static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
+            std::vector<float> tile_data(tile_cells, std::numeric_limits<float>::quiet_NaN());
+            std::vector<float> conf_tile(tile_cells, 0.0F);
+            std::vector<std::uint8_t> kind_tile(tile_cells, 0U);
             RasterGrid sub = grid;
             sub.width = tw;
             sub.height = th;
@@ -1471,14 +1590,8 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 for (std::size_t i = 0; i < heights.size(); ++i) {
                     if (std::isfinite(heights[i])) {
                         tile_data[i] = heights[i];
-                        const std::size_t local_row = i / static_cast<std::size_t>(tw);
-                        const std::size_t local_col = i % static_cast<std::size_t>(tw);
-                        const std::size_t global_index =
-                            (static_cast<std::size_t>(y0) + local_row) *
-                                static_cast<std::size_t>(grid.width) +
-                            static_cast<std::size_t>(x0) + local_col;
-                        observed[global_index] = 1U;
-                        confidence_flat[global_index] = 1.0F;
+                        kind_tile[i] = kCellMeasured;
+                        conf_tile[i] = 1.0F;
                     }
                 }
             } else {
@@ -1501,10 +1614,9 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                         static_cast<std::size_t>(x0) + local_col;
                     tile_data[index] = fuse_cell_value(acc, options, grid.pixel_size_x,
                                                        global_index, &repaired_only, &weight);
-                    confidence_flat[global_index] = static_cast<float>(weight);
-                    observed[global_index] = 1U;
-                    repaired_only_cells[global_index] =
-                        repaired_only ? std::uint8_t{1} : std::uint8_t{0};
+                    conf_tile[index] = static_cast<float>(weight);
+                    kind_tile[index] = static_cast<std::uint8_t>(
+                        kCellMeasured | (repaired_only ? kCellRepairedOnly : 0U));
                 }
             }
             // Apply the region / boundary mask, rasterised for this tile only.
@@ -1513,18 +1625,31 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 for (std::size_t i = 0; i < keep_mask.size(); ++i) {
                     if (keep_mask[i] == 0U) {
                         tile_data[i] = std::numeric_limits<float>::quiet_NaN();
-                        const std::size_t local_row = i / static_cast<std::size_t>(tw);
-                        const std::size_t local_col = i % static_cast<std::size_t>(tw);
-                        const std::size_t global_index =
-                            (static_cast<std::size_t>(y0) + local_row) *
-                                static_cast<std::size_t>(grid.width) +
-                            static_cast<std::size_t>(x0) + local_col;
-                        observed[global_index] = 0U;
-                        repaired_only_cells[global_index] = 0U;
+                        conf_tile[i] = 0.0F;
+                        kind_tile[i] = 0U;
+                    }
+                }
+            }
+            // Fold the tile's measured cells into the per-row extremes.
+            for (int y = 0; y < th; ++y) {
+                int& first = row_first[static_cast<std::size_t>(y0 + y)];
+                int& last = row_last[static_cast<std::size_t>(y0 + y)];
+                for (int x = 0; x < tw; ++x) {
+                    if ((kind_tile[static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                                   static_cast<std::size_t>(x)] &
+                         kCellMeasured) != 0U) {
+                        if (first < 0 || x0 + x < first) {
+                            first = x0 + x;
+                        }
+                        if (x0 + x > last) {
+                            last = x0 + x;
+                        }
                     }
                 }
             }
             store.write_tile(tx, ty, tile_data.data());
+            confidence_store.write_tile(tx, ty, conf_tile.data());
+            kind_store.write_tile(tx, ty, kind_tile.data());
         }
     }
     // The samples are no longer needed: release them so the peak resident set
@@ -1572,55 +1697,44 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
             // The observed surface's median height is the starting plane each
             // footprint border ray is intersected with; the ray then refines
             // onto the terrain. Read the observed heights from the store.
-            std::vector<double> observed_heights;
-            observed_heights.reserve(observed.size());
-            for (int ty = 0; ty < tile_rows; ++ty) {
-                for (int tx = 0; tx < tile_cols; ++tx) {
-                    const int tw = store.tile_width(tx);
-                    const int th = store.tile_height(ty);
-                    const int x0 = tx * tile;
-                    const int y0 = ty * tile;
-                    std::vector<float> tile_data(static_cast<std::size_t>(tw) *
-                                                 static_cast<std::size_t>(th));
-                    store.read_tile(tx, ty, tile_data.data());
-                    for (int y = 0; y < th; ++y) {
-                        for (int x = 0; x < tw; ++x) {
-                            const std::size_t gi =
-                                static_cast<std::size_t>(y0 + y) *
-                                    static_cast<std::size_t>(grid.width) +
-                                static_cast<std::size_t>(x0 + x);
-                            if (observed[gi] != 0U) {
-                                observed_heights.push_back(
-                                    static_cast<double>(tile_data[static_cast<std::size_t>(y) *
-                                                                      static_cast<std::size_t>(tw) +
-                                                                  static_cast<std::size_t>(x)]));
+            // The exact median of the measured heights, streamed from the stores
+            // tile by tile (no whole-grid value buffer).
+            const double ground_plane_z = streaming_median([&](const ValueSink& sink) {
+                std::vector<float> tile_data;
+                std::vector<std::uint8_t> kind_tile;
+                for (int ty = 0; ty < tile_rows; ++ty) {
+                    for (int tx = 0; tx < tile_cols; ++tx) {
+                        const std::size_t cells = static_cast<std::size_t>(store.tile_width(tx)) *
+                                                  static_cast<std::size_t>(store.tile_height(ty));
+                        tile_data.resize(cells);
+                        kind_tile.resize(cells);
+                        store.read_tile(tx, ty, tile_data.data());
+                        kind_store.read_tile(tx, ty, kind_tile.data());
+                        for (std::size_t i = 0; i < cells; ++i) {
+                            if ((kind_tile[i] & kCellMeasured) != 0U) {
+                                sink(static_cast<double>(tile_data[i]));
                             }
                         }
                     }
                 }
-            }
-            const double ground_plane_z =
-                observed_heights.empty() ? std::numeric_limits<double>::quiet_NaN()
-                                         : median_of(observed_heights);
+            });
             // Nearest-neighbour lookup of the observed surface, so each footprint
-            // border ray lands on the terrain it actually sees. Reads the store.
+            // border ray lands on the terrain it actually sees. Reads the stores.
             const SurfaceHeightFn surface_height =
-                [&grid, &store, &observed](double x, double y) -> double {
+                [&grid, &store, &kind_store](double x, double y) -> double {
                 const Eigen::Vector2d p = grid.to_pixel(x, y);
                 const int col = static_cast<int>(std::floor(p.x()));
                 const int row = static_cast<int>(std::floor(p.y()));
                 if (!grid.contains_pixel(col, row)) {
                     return std::numeric_limits<double>::quiet_NaN();
                 }
-                const std::size_t index =
-                    static_cast<std::size_t>(row) * static_cast<std::size_t>(grid.width) +
-                    static_cast<std::size_t>(col);
-                if (observed[index] == 0U) {
+                const Eigen::Vector2d centre = grid.pixel_center(col, row);
+                if ((kind_store.sample(centre.x(), centre.y(), std::uint8_t{0}) &
+                     kCellMeasured) == 0U) {
                     return std::numeric_limits<double>::quiet_NaN();
                 }
                 return static_cast<double>(
-                    store.sample(grid.pixel_center(col, row).x(),
-                                 grid.pixel_center(col, row).y(),
+                    store.sample(centre.x(), centre.y(),
                                  std::numeric_limits<float>::quiet_NaN()));
             };
             const Eigen::Vector2d mid = grid.pixel_center(grid.width / 2, grid.height / 2);
@@ -1641,7 +1755,18 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                         << "BuildDem: no camera ground footprint could be computed; falling "
                            "back to interior-only hole filling";
                 }
-                global_region = interior_hole_region(grid.width, grid.height, observed);
+                // interior_hole_region scans whole rows and columns, so this
+                // fallback materialises the measured mask once (one byte per
+                // cell) and drops it when the region has been built.
+                std::vector<std::uint8_t> measured_mask(
+                    static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height),
+                    0U);
+                kind_store.read_window(0, 0, grid.width, grid.height, std::uint8_t{0},
+                                       measured_mask.data());
+                for (std::uint8_t& m : measured_mask) {
+                    m = (m & kCellMeasured) != 0U ? std::uint8_t{1} : std::uint8_t{0};
+                }
+                global_region = interior_hole_region(grid.width, grid.height, measured_mask);
             }
         }
         for (int ty = 0; ty < tile_rows; ++ty) {
@@ -1729,13 +1854,46 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         if (!(cell_size > 0.0) || !std::isfinite(cell_size)) {
             cell_size = grid.pixel_size_x;
         }
-        // The median measured confidence, over the whole grid's measured cells.
-        // The confidence store holds the fused weight per cell; the median is
-        // taken over the cells the measured mask marks (repaired-only cells
-        // excluded), matching the in-memory rule. The per-cell confidence is the
-        // whole-grid buffer filled during aggregation.
-        const double median_confidence =
-            median_measured_confidence(confidence_flat, observed, repaired_only_cells);
+        // The median measured confidence, over the whole grid's measured cells
+        // (repaired-only cells excluded, so their near-zero weight cannot drag
+        // the reference down), matching the in-memory rule. Streamed from the
+        // confidence and kind stores tile by tile.
+        const double median_streamed = streaming_median([&](const ValueSink& sink) {
+            std::vector<float> conf_tile;
+            std::vector<std::uint8_t> kind_tile;
+            for (int ty = 0; ty < tile_rows; ++ty) {
+                for (int tx = 0; tx < tile_cols; ++tx) {
+                    const std::size_t cells = static_cast<std::size_t>(store.tile_width(tx)) *
+                                              static_cast<std::size_t>(store.tile_height(ty));
+                    conf_tile.resize(cells);
+                    kind_tile.resize(cells);
+                    confidence_store.read_tile(tx, ty, conf_tile.data());
+                    kind_store.read_tile(tx, ty, kind_tile.data());
+                    for (std::size_t i = 0; i < cells; ++i) {
+                        if ((kind_tile[i] & kCellMeasured) != 0U &&
+                            (kind_tile[i] & kCellRepairedOnly) == 0U) {
+                            sink(static_cast<double>(conf_tile[i]));
+                        }
+                    }
+                }
+            }
+        });
+        const double median_confidence = std::isfinite(median_streamed) ? median_streamed : 0.0;
+        // The TGV data weight of one cell from its kind bits and fused confidence.
+        const auto cell_weight = [&](std::uint8_t kind, float confidence) -> float {
+            if ((kind & kCellMeasured) != 0U && (kind & kCellRepairedOnly) == 0U) {
+                float w = confidence;
+                if (median_confidence > 0.0) {
+                    w = static_cast<float>(static_cast<double>(w) / median_confidence);
+                    w = std::min(std::max(w, 0.0F), 4.0F);
+                }
+                return w;
+            }
+            if ((kind & kCellRepairedOnly) != 0U) {
+                return kRepairedCellWeightCap;
+            }
+            return 1.0F;  // interpolated cell: ordinary unit weight
+        };
         const int overlap = std::max(0, std::min(tile / 2, options.tgv_overlap));
         // Two-level scheme: solve a coarse version of the WHOLE grid first (a
         // confidence-weighted block average at most about one tile in size), so
@@ -1770,6 +1928,10 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                     std::vector<float> tile_data(static_cast<std::size_t>(tw) *
                                                  static_cast<std::size_t>(th));
                     store.read_tile(tx, ty, tile_data.data());
+                    std::vector<float> conf_tile(tile_data.size());
+                    std::vector<std::uint8_t> kind_tile(tile_data.size());
+                    confidence_store.read_tile(tx, ty, conf_tile.data());
+                    kind_store.read_tile(tx, ty, kind_tile.data());
                     for (int y = 0; y < th; ++y) {
                         for (int x = 0; x < tw; ++x) {
                             const std::size_t ti =
@@ -1780,23 +1942,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                             }
                             const int gx = x0 + x;
                             const int gy = y0 + y;
-                            const std::size_t gi =
-                                static_cast<std::size_t>(gy) *
-                                    static_cast<std::size_t>(grid.width) +
-                                static_cast<std::size_t>(gx);
-                            float w = 0.0F;
-                            if (observed[gi] != 0U && repaired_only_cells[gi] == 0U) {
-                                w = confidence_flat[gi];
-                                if (median_confidence > 0.0) {
-                                    w = static_cast<float>(static_cast<double>(w) /
-                                                           median_confidence);
-                                    w = std::min(std::max(w, 0.0F), 4.0F);
-                                }
-                            } else if (repaired_only_cells[gi] != 0U) {
-                                w = kRepairedCellWeightCap;
-                            } else {
-                                w = 1.0F;
-                            }
+                            const float w = cell_weight(kind_tile[ti], conf_tile[ti]);
                             const int cx = gx / coarse_scale;
                             const int cy = gy / coarse_scale;
                             const std::size_t ci =
@@ -1866,6 +2012,10 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 std::vector<float> window(hcount);
                 store.read_window(hx0, hy0, hw, hh, std::numeric_limits<float>::quiet_NaN(),
                                   window.data());
+                std::vector<float> conf_win(hcount);
+                std::vector<std::uint8_t> kind_win(hcount);
+                confidence_store.read_window(hx0, hy0, hw, hh, 0.0F, conf_win.data());
+                kind_store.read_window(hx0, hy0, hw, hh, std::uint8_t{0}, kind_win.data());
                 std::vector<float> f(hcount, 0.0F);
                 std::vector<float> weights(hcount, 0.0F);
                 std::vector<float> u(hcount, 0.0F);
@@ -1880,23 +2030,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                         }
                         f[hi] = static_cast<float>(static_cast<double>(window[hi]) / cell_size);
                         u[hi] = f[hi];
-                        const std::size_t gi =
-                            static_cast<std::size_t>(hy0 + y) *
-                                static_cast<std::size_t>(grid.width) +
-                            static_cast<std::size_t>(hx0 + x);
-                        float w = 0.0F;
-                        if (observed[gi] != 0U && repaired_only_cells[gi] == 0U) {
-                            w = confidence_flat[gi];
-                            if (median_confidence > 0.0) {
-                                w = static_cast<float>(static_cast<double>(w) /
-                                                       median_confidence);
-                                w = std::min(std::max(w, 0.0F), 4.0F);
-                            }
-                        } else if (repaired_only_cells[gi] != 0U) {
-                            w = kRepairedCellWeightCap;
-                        } else {
-                            w = 1.0F;  // interpolated cell: ordinary unit weight
-                        }
+                        const float w = cell_weight(kind_win[hi], conf_win[hi]);
                         weights[hi] = w;
                         any_weight = any_weight || w > 0.0F;
                     }
@@ -1959,7 +2093,9 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     // materialises the grid for the refinement alone, writes the refined cells
     // back, and drops the buffer -- the rest of the build stays out of core.
     if (options.refine_edges && (source_label == "depth_maps" || source_label == "point_cloud")) {
-        std::vector<float> heights(observed.size(), std::numeric_limits<float>::quiet_NaN());
+        const std::size_t grid_cells =
+            static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height);
+        std::vector<float> heights(grid_cells, std::numeric_limits<float>::quiet_NaN());
         for (int ty = 0; ty < tile_rows; ++ty) {
             for (int tx = 0; tx < tile_cols; ++tx) {
                 const int tw = store.tile_width(tx);
@@ -1982,11 +2118,14 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
             }
         }
         // Only MEASURED cells are evidence and only they are rewritten.
-        std::vector<std::uint8_t> measured_cells = observed;
+        std::vector<std::uint8_t> measured_cells(grid_cells, 0U);
+        kind_store.read_window(0, 0, grid.width, grid.height, std::uint8_t{0},
+                               measured_cells.data());
         for (std::size_t i = 0; i < measured_cells.size(); ++i) {
-            if (repaired_only_cells[i] != 0U) {
-                measured_cells[i] = 0U;
-            }
+            measured_cells[i] = (measured_cells[i] & kCellMeasured) != 0U &&
+                                        (measured_cells[i] & kCellRepairedOnly) == 0U
+                                    ? std::uint8_t{1}
+                                    : std::uint8_t{0};
         }
         const double plane_y = 0.5 * (grid.pixel_center(0, grid.height / 2).y() +
                                       grid.pixel_center(0, 0).y());
@@ -2052,37 +2191,76 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     elevation.interpolation = options.interpolation;
     // The support mask: 1 where the cell is measured or was interpolated inside
     // the whole grid's measured hull, 0 where the surface was extrapolated
-    // beyond it. Built from the measured mask and the final validity mask, the
-    // same rule the in-memory path uses. The final validity is read back from
-    // the store (a cell is valid when its height is finite).
+    // beyond it. Same rule as build_support_mask: the hull comes from the per-row
+    // measured extremes collected during aggregation, and the final validity is
+    // read back from the store tile by tile (a cell is valid when its height is
+    // finite). The mask itself is one byte per cell, the Elevation's own field;
+    // it stays empty when every valid cell is supported.
     {
-        std::vector<std::uint8_t> final_valid(observed.size(), 0U);
-        for (int ty = 0; ty < tile_rows; ++ty) {
-            for (int tx = 0; tx < tile_cols; ++tx) {
-                const int tw = elevation.store->tile_width(tx);
-                const int th = elevation.store->tile_height(ty);
-                const int x0 = tx * tile;
-                const int y0 = ty * tile;
-                std::vector<float> tile_data(static_cast<std::size_t>(tw) *
-                                             static_cast<std::size_t>(th));
-                elevation.store->read_tile(tx, ty, tile_data.data());
-                for (int y = 0; y < th; ++y) {
-                    for (int x = 0; x < tw; ++x) {
-                        if (std::isfinite(tile_data[static_cast<std::size_t>(y) *
-                                                        static_cast<std::size_t>(tw) +
-                                                    static_cast<std::size_t>(x)])) {
-                            const std::size_t gi =
-                                static_cast<std::size_t>(y0 + y) *
-                                    static_cast<std::size_t>(grid.width) +
-                                static_cast<std::size_t>(x0 + x);
-                            final_valid[gi] = 1U;
+        const std::vector<Eigen::Vector2d> measured_hull =
+            measured_hull_from_extremes(grid, row_first, row_last);
+        const auto classify_tiles = [&](bool fill, std::vector<std::uint8_t>& support) {
+            bool any_unsupported = false;
+            for (int ty = 0; ty < tile_rows; ++ty) {
+                for (int tx = 0; tx < tile_cols; ++tx) {
+                    const int tw = elevation.store->tile_width(tx);
+                    const int th = elevation.store->tile_height(ty);
+                    const int x0 = tx * tile;
+                    const int y0 = ty * tile;
+                    std::vector<float> tile_data(static_cast<std::size_t>(tw) *
+                                                 static_cast<std::size_t>(th));
+                    std::vector<std::uint8_t> kind_tile(tile_data.size());
+                    elevation.store->read_tile(tx, ty, tile_data.data());
+                    kind_store.read_tile(tx, ty, kind_tile.data());
+                    for (int y = 0; y < th; ++y) {
+                        for (int x = 0; x < tw; ++x) {
+                            const std::size_t ti =
+                                static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                                static_cast<std::size_t>(x);
+                            const bool measured = (kind_tile[ti] & kCellMeasured) != 0U;
+                            const bool valid = std::isfinite(tile_data[ti]);
+                            std::uint8_t supported = 0U;
+                            if (measured) {
+                                supported = 1U;
+                            } else if (valid) {
+                                supported = point_in_convex_polygon(
+                                                measured_hull,
+                                                grid.pixel_center(x0 + x, y0 + y))
+                                                ? std::uint8_t{1}
+                                                : std::uint8_t{0};
+                                if (supported == 0U) {
+                                    any_unsupported = true;
+                                    if (!fill) {
+                                        return true;
+                                    }
+                                }
+                            }
+                            if (fill) {
+                                support[static_cast<std::size_t>(y0 + y) *
+                                            static_cast<std::size_t>(grid.width) +
+                                        static_cast<std::size_t>(x0 + x)] = supported;
+                            }
                         }
                     }
                 }
             }
+            return any_unsupported;
+        };
+        std::vector<std::uint8_t> unused;
+        if (classify_tiles(false, unused)) {
+            std::vector<std::uint8_t> support(
+                static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height), 0U);
+            classify_tiles(true, support);
+            elevation.support = std::move(support);
         }
-        elevation.support = build_support_mask(grid, observed, final_valid);
     }
+    // The confidence and kind stores are scratch for this build only: close them
+    // and delete their tiles so the asset's scratch directory holds just the DEM.
+    confidence_ptr.reset();
+    kind_ptr.reset();
+    std::error_code remove_error;
+    std::filesystem::remove_all(scratch->file("confidence"), remove_error);
+    std::filesystem::remove_all(scratch->file("kind"), remove_error);
     tick(1.0);
     return elevation;
 }
