@@ -704,6 +704,12 @@ void DepthMapStore::evict_locked() const {
     }
 }
 
+void DepthMapStore::set_cache_cap_bytes(std::uint64_t cap) {
+    std::lock_guard<std::mutex> lock(cache_mutex_);
+    cache_cap_bytes_ = std::min(cap, cache_cap_bytes_);
+    evict_locked();
+}
+
 std::uint64_t DepthMapStore::cache_bytes() const {
     std::lock_guard<std::mutex> lock(cache_mutex_);
     return cache_bytes_;

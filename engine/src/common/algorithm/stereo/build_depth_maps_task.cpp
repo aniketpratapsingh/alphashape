@@ -63,6 +63,7 @@
 #include <Eigen/Core>
 
 #include "base/io/scratch_dir.hpp"
+#include "base/platform/memory.hpp"
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/mask/depth_mask.hpp"
@@ -1009,6 +1010,8 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         raw_store = std::make_shared<DepthMapStore>(
             DepthMapStore::create(new_store_root(document), infos));
         raw_store->take_ownership();
+        // The filter reads a neighbour pixel by pixel; a few tiles are enough.
+        raw_store->set_cache_cap_bytes(16ULL * 1024ULL * 1024ULL);
         for (const stereo::ViewNeighbourhood& hood : neighbourhoods) {
             if (reused_ids.count(hood.camera_id) != 0) {
                 write_map_to_store(*raw_store, existing_reader->read_map(hood.camera_id));
@@ -1044,8 +1047,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                              " has no linked frame");
         }
         auto loaded = std::make_shared<LoadedImage>();
-        const Image image = load_camera_image(document, *chunk, camera);
-        loaded->image = downsample_box(image.to_luminance(), downscale);
+        loaded->image = load_camera_luminance_downscaled(document, *chunk, camera, downscale);
         loaded->calibration = scaled_calibration(
             sensor_pipeline_calibration(effective_sensor(*chunk, camera)),
             downscale);
@@ -1060,6 +1062,11 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             }
         }
         cache.emplace(camera_id, loaded);
+        if (use_disk) {
+            // The decode's intermediates (file bytes, the colour frame) are as
+            // large as the image itself; return them before the search starts.
+            platform::release_free_memory();
+        }
         return *loaded;
     };
 
@@ -1377,6 +1384,10 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                         out.flags.assign(pixels, 0U);
                         raw_store->write_tile(hood.camera_id, rect.x0 / tile_px, rect.y0 / tile_px,
                                               out);
+                        // A tile's buffers are the large short-lived allocations of
+                        // this loop; hand them back so the process stays near what
+                        // one tile needs.
+                        platform::release_free_memory();
                     } else {
                         for (int y = 0; y < core.height; ++y) {
                             for (int x = 0; x < core.width; ++x) {

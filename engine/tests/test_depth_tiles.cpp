@@ -39,9 +39,11 @@
 #include "common/core/depth_map_store.hpp"
 #include "common/core/document.hpp"
 #include "common/core/memory_budget.hpp"
+#include "common/io/camera_image.hpp"
 #include "common/tasks/registry.hpp"
 #include "image/image.hpp"
 #include "image/io/image_io.hpp"
+#include "image/operators/downsample.hpp"
 #include "model/camera/calibration.hpp"
 
 namespace alphashape {
@@ -174,6 +176,26 @@ Document aerial_document() {
     terrain.insert(terrain.end(), ramp.begin(), ramp.end());
     chunk.tie_points().tracks = std::move(terrain);
     return document;
+}
+
+// -- DepthTiles.ReducedDecodeIsBitIdentical ----------------------------------
+
+TEST(DepthTiles, ReducedDecodeIsBitIdentical) {
+    Document document = dense_fixture::make_document(seq_files(2));
+    const Chunk& chunk = *document.active_chunk();
+    ASSERT_EQ(chunk.cameras().size(), 2U);
+    for (const Camera& camera : chunk.cameras()) {
+        for (const int factor : {1, 2, 4}) {
+            const FloatImage reduced =
+                load_camera_luminance_downscaled(document, chunk, camera, factor);
+            const FloatImage reference =
+                downsample_box(load_camera_image(document, chunk, camera).to_luminance(), factor);
+            ASSERT_EQ(reduced.width(), reference.width()) << "factor " << factor;
+            ASSERT_EQ(reduced.height(), reference.height()) << "factor " << factor;
+            EXPECT_EQ(reduced.pixels(), reference.pixels())
+                << "camera " << camera.id << " factor " << factor;
+        }
+    }
 }
 
 // -- DepthTiles.MatchesWhole -------------------------------------------------
