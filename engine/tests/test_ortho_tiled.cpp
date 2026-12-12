@@ -32,6 +32,7 @@
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
 #include "base/utils/rss_sampler.hpp"
+#include "common/algorithm/ortho/fill_holes_detail.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
@@ -42,6 +43,7 @@
 #include "model/camera/calibration.hpp"
 #include "model/raster/geo_raster.hpp"
 #include "model/raster/geotiff.hpp"
+#include "model/raster/tiled_raster_store.hpp"
 
 namespace alphashape {
 namespace {
@@ -488,6 +490,83 @@ TEST(OrthoTiled, ExportAndSaveWork) {
                  "the in-memory product\n";
 }
 
+TEST(OrthoTiled, StoreFillMatchesInMemoryFill) {
+    // The store-backed hole fill against the in-memory tiled fill on a grid larger
+    // than one fill window, with a small hole (completed inside a window) and a
+    // large one (deeper than a window's reach, so completed from the coarse
+    // level, which the store path caps at ~1 M cells instead of 16 M).
+    constexpr int kSize = 2700;
+    const std::size_t cells = static_cast<std::size_t>(kSize) * static_cast<std::size_t>(kSize);
+    std::vector<std::uint8_t> rgba(cells * 4U);
+    for (int y = 0; y < kSize; ++y) {
+        for (int x = 0; x < kSize; ++x) {
+            std::uint8_t* px = rgba.data() + (static_cast<std::size_t>(y) * kSize + static_cast<std::size_t>(x)) * 4U;
+            ground_colour(0.05 * x, 0.05 * y, 1.0, px);
+            const bool small_hole = x >= 300 && x < 340 && y >= 300 && y < 340;
+            const bool large_hole = x >= 900 && x < 2100 && y >= 900 && y < 2100;
+            px[3] = (small_hole || large_hole) ? 0 : 255;
+        }
+    }
+    elevation::HoleFillOptions options;
+    options.method = elevation::HoleFill::NaturalNeighbour;
+    options.interior_only = true;
+
+    std::vector<std::uint8_t> memory = rgba;
+    ortho::detail::fill_smooth_rgba_holes_tiled(kSize, kSize, memory, options);
+
+    const fs::path root = fs::path(platform::unique_temp_path("alphashape_ortho_fill_", ""));
+    TiledRasterOptions<std::uint8_t> store_options;
+    store_options.tile_size = 512;
+    store_options.channels = 4;
+    store_options.grid.width = kSize;
+    store_options.grid.height = kSize;
+    store_options.grid.pixel_size_x = 1.0;
+    store_options.grid.pixel_size_y = 1.0;
+    store_options.root = root;
+    TiledRasterStore<std::uint8_t> store = TiledRasterStore<std::uint8_t>::create(store_options);
+    store.write_window(0, 0, kSize, kSize, rgba.data());
+    ortho::detail::fill_smooth_rgba_holes_store(store, options);
+    std::vector<std::uint8_t> stored(cells * 4U);
+    store.read_window(0, 0, kSize, kSize, std::uint8_t{0}, stored.data());
+
+    std::size_t filled_memory = 0;
+    std::size_t filled_store = 0;
+    std::size_t hole_cells = 0;
+    std::size_t within_eight = 0;
+    int worst = 0;
+    double sum = 0.0;
+    for (std::size_t i = 0; i < cells; ++i) {
+        if (rgba[i * 4 + 3] != 0) {
+            continue;
+        }
+        ++hole_cells;
+        const bool a = memory[i * 4 + 3] != 0;
+        const bool b = stored[i * 4 + 3] != 0;
+        filled_memory += a ? 1U : 0U;
+        filled_store += b ? 1U : 0U;
+        if (!a || !b) {
+            continue;
+        }
+        int diff = 0;
+        for (std::size_t c = 0; c < 3; ++c) {
+            diff = std::max(diff, std::abs(static_cast<int>(memory[i * 4 + c]) -
+                                           static_cast<int>(stored[i * 4 + c])));
+        }
+        worst = std::max(worst, diff);
+        sum += diff;
+        within_eight += diff <= 8 ? 1U : 0U;
+    }
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    std::cout << "[ortho-tiled] StoreFill: hole cells " << hole_cells << ", filled in memory "
+              << filled_memory << ", filled in store " << filled_store << ", within 8 levels "
+              << within_eight << ", worst " << worst << ", mean "
+              << (filled_store > 0 ? sum / static_cast<double>(filled_store) : 0.0) << "\n";
+    EXPECT_EQ(filled_store, filled_memory) << "the coarse cap changed which cells are filled";
+    EXPECT_GT(filled_store, 1000000U);
+    EXPECT_GE(within_eight * 100, filled_store * 90U);
+}
+
 TEST(OrthoTiled, MemoryBounded) {
     // A 4 x 4 camera block over a 8192 x 8192 output with out_of_core = on under
     // a 512 MiB budget: the resident set must not grow by more than the budget
@@ -512,9 +591,6 @@ TEST(OrthoTiled, MemoryBounded) {
     params.set("resolution", ParamValue{0.08});
     params.set("color_correction", ParamValue{std::string("none")});
     params.set("refine_seamlines", ParamValue{false});
-    // The coarse fallback of the hole fill alone peaks near 0.6 GB on a grid this
-    // size, so a 512 MiB budget runs without it (see LIMITATIONS.md).
-    params.set("fill_holes", ParamValue{false});
     params.set("out_of_core", ParamValue{std::string("on")});
 
     // The sampler's peak at the end of each stage, so a regression names the

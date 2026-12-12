@@ -2173,7 +2173,11 @@ double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_f
     // three double sums and the uint32 count (28 B) while it builds, then frees
     // the accumulators and runs the fill (4 RGBA + 21). Charge the larger. The
     // coarse region mask (1 B per coarse cell) is alive through BOTH stages.
-    const double coarse_cells = static_cast<double>(ortho::detail::kFillCoarseMaxCells);
+    // The store-backed fill caps its coarse grid far lower, so the fallback is a
+    // small fixed term there instead of the ~0.6 GB the in-memory fill reserves.
+    const double coarse_cells = static_cast<double>(
+        store_backed ? ortho::detail::kFillStoreCoarseMaxCells
+                     : ortho::detail::kFillCoarseMaxCells);
     const double coarse =
         coarse_cells * (std::max(4.0 + 28.0, 4.0 + kBytesPerCellFillHoles) + 1.0);
     // The store path also holds one interior tile copy while it patches back,

@@ -27,6 +27,12 @@ inline constexpr int kFillTileMargin = 256;
 /// The coarse fallback's downsampled grid is capped at this many cells, so its
 /// own fill peak is a fixed (small) term regardless of the output size.
 inline constexpr std::uint64_t kFillCoarseMaxCells = 16'000'000;
+/// The store-backed fill's coarse grid cap: about 1/64 of a 67 M-cell grid, a few
+/// MB of RGBA and a few tens of MB of accumulators, so the out-of-core fill never
+/// holds a grid-sized buffer. A hole wider than a window is completed from this
+/// coarse level, so a very large hole is filled from a coarser source than the
+/// in-memory fill uses.
+inline constexpr std::uint64_t kFillStoreCoarseMaxCells = 1'048'576;
 
 /// Complete every invalid (alpha == 0) cell that `options` selects, per colour
 /// channel, then make the completed cells opaque.
@@ -741,7 +747,7 @@ inline void fill_smooth_rgba_holes_store(TiledRasterStore<std::uint8_t>& store,
                static_cast<std::uint64_t>(factor)) *
                ((static_cast<std::uint64_t>(height) + static_cast<std::uint64_t>(factor) - 1U) /
                 static_cast<std::uint64_t>(factor)) >
-           kFillCoarseMaxCells) {
+           kFillStoreCoarseMaxCells) {
         ++factor;
     }
     const int cw = static_cast<int>(
