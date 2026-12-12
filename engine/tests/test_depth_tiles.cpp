@@ -434,12 +434,16 @@ std::uint8_t ground_texture(int gx, int gy) {
     if (gx < kPatchX || gx >= kPatchX + kPatch || gy < kPatchY || gy >= kPatchY + kPatch) {
         return 128;
     }
-    std::uint64_t h = static_cast<std::uint64_t>(gx) * 0x9E3779B97F4A7C15ULL ^
-                      (static_cast<std::uint64_t>(gy) + 0x1234567ULL) * 0xC2B2AE3D27D4EB4FULL;
-    h ^= h >> 29;
-    h *= 0xBF58476D1CE4E5B9ULL;
-    h ^= h >> 32;
-    return static_cast<std::uint8_t>(32 + (h & 0xBFU) % 192U);
+    constexpr std::uint64_t kMixX = 0x9E3779B97F4A7C15ULL;
+    constexpr std::uint64_t kMixY = 0xC2B2AE3D27D4EB4FULL;
+    constexpr std::uint64_t kMixH = 0xBF58476D1CE4E5B9ULL;
+    const std::uint64_t x = static_cast<std::uint64_t>(gx);
+    const std::uint64_t y = static_cast<std::uint64_t>(gy);
+    std::uint64_t h = (x * kMixX) ^ ((y + 0x1234567U) * kMixY);
+    h ^= h >> 29U;
+    h *= kMixH;
+    h ^= h >> 32U;
+    return static_cast<std::uint8_t>(32U + (h & 0xBFU) % 192U);
 }
 
 TEST(DepthTiles, TwentyMegapixelBounded) {
