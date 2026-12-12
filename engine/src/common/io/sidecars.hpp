@@ -149,18 +149,6 @@ std::vector<std::optional<Eigen::Matrix3f>> decode_track_covariance(
 std::vector<std::uint8_t> encode_depth_maps(const std::vector<DepthMap>& maps);
 std::vector<DepthMap> decode_depth_maps(const std::vector<std::uint8_t>& in);
 
-/// Encode a store-backed depth-map set as one archive entry: a small header
-/// (magic "DMS1", the manifest text length, the manifest text) followed by each
-/// tile file's bytes, length-prefixed. The manifest is the store's own
-/// depth_maps.json, so a reader can rebuild the store directory verbatim.
-std::vector<std::uint8_t> encode_depth_map_store(const DepthMapStore& store);
-
-/// Decode an entry written by encode_depth_map_store() into a fresh store
-/// directory under `root` (created if missing). The returned store owns `root`
-/// and removes it on destruction. Throws ProjectIOError on a malformed entry.
-DepthMapStore decode_depth_map_store(const std::vector<std::uint8_t>& in,
-                                     const std::filesystem::path& root);
-
 std::vector<std::uint8_t> encode_point_cloud(const PointCloud& cloud);
 PointCloud decode_point_cloud(const std::vector<std::uint8_t>& in);
 
