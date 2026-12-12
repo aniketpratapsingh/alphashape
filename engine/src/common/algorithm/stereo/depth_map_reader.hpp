@@ -45,6 +45,14 @@ public:
     /// (and so cannot read a band per row) use this one map at a time.
     virtual DepthMap read_map(std::int32_t camera_id) const = 0;
 
+    /// The map itself when the reader holds it in memory (no copy), otherwise
+    /// nullptr. Lets a consumer skip read_map()'s copy for an in-memory set;
+    /// use MapView rather than calling this directly.
+    virtual const DepthMap* borrow_map(std::int32_t camera_id) const {
+        (void)camera_id;
+        return nullptr;
+    }
+
     /// The adapter over a chunk's active depth-map set: the store-backed one
     /// when the chunk carries a store, otherwise the in-memory one. The chunk
     /// (and its store) is borrowed and must outlive the reader.
@@ -61,6 +69,30 @@ public:
     /// The store-backed adapter. The store is borrowed and must outlive the
     /// reader.
     static std::unique_ptr<DepthMapReader> for_store(const DepthMapStore& store);
+};
+
+/// One map of a set, either borrowed from an in-memory reader or assembled from
+/// a store. Holds at most one map: constructing it for the next camera lets the
+/// previous one go. Throws ValueError for a camera the set lacks.
+class MapView {
+public:
+    MapView(const DepthMapReader& reader, std::int32_t camera_id) {
+        ptr_ = reader.borrow_map(camera_id);
+        if (ptr_ == nullptr) {
+            owned_ = reader.read_map(camera_id);
+            ptr_ = &owned_;
+        }
+    }
+    MapView(const MapView&) = delete;
+    MapView& operator=(const MapView&) = delete;
+
+    const DepthMap& get() const { return *ptr_; }
+    const DepthMap& operator*() const { return *ptr_; }
+    const DepthMap* operator->() const { return ptr_; }
+
+private:
+    const DepthMap* ptr_ = nullptr;
+    DepthMap owned_;
 };
 
 }  // namespace alphashape

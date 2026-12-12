@@ -121,6 +121,10 @@ public:
         return map->depths[index];
     }
 
+    const DepthMap* borrow_map(std::int32_t camera_id) const override {
+        return find_map(maps_, camera_id);
+    }
+
     DepthMap read_map(std::int32_t camera_id) const override {
         const DepthMap* map = find_map(maps_, camera_id);
         if (map == nullptr) {

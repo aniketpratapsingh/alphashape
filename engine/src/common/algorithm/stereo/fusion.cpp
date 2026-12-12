@@ -8,6 +8,7 @@
 #include <exception>
 #ifdef _OPENMP
 #include <omp.h>
+#include <optional>
 #endif
 #include <string>
 #include <unordered_map>
@@ -135,6 +136,30 @@ void push_colour(PointCloud& cloud, double mean) {
 
 }  // namespace
 
+/// The map one FusionInput describes: borrowed from `map`, or fetched from its
+/// reader (borrowed again for an in-memory set, assembled for a store). Holds at
+/// most one map, so a pass over many inputs keeps one map resident.
+class InputMap {
+public:
+    explicit InputMap(const FusionInput& in) {
+        if (in.map != nullptr) {
+            ptr_ = in.map;
+        } else if (in.reader != nullptr) {
+            view_.emplace(*in.reader, in.camera_id);
+            ptr_ = &view_->get();
+        }
+    }
+    InputMap(const InputMap&) = delete;
+    InputMap& operator=(const InputMap&) = delete;
+
+    /// Null when the input names neither a map nor a reader.
+    const DepthMap* get() const { return ptr_; }
+
+private:
+    std::optional<MapView> view_;
+    const DepthMap* ptr_ = nullptr;
+};
+
 /// Automatic voxel size: the median world-space pixel footprint across every
 /// valid sample (depth / f per map), computed from the depth buffers alone so no
 /// Sample needs to exist yet. The admission tests and the float rounding mirror
@@ -143,10 +168,11 @@ void push_colour(PointCloud& cloud, double mean) {
 double auto_voxel_size(const std::vector<FusionInput>& inputs, float min_confidence) {
     std::vector<float> footprints;
     for (const FusionInput& in : inputs) {
-        const DepthMap& map = *in.map;
         if (!(std::abs(in.calibration.f) > 1e-12)) {
             continue;  // footprint stays -1 for every sample of this map
         }
+        const InputMap resolved(in);
+        const DepthMap& map = *resolved.get();
         const bool unfiltered = map.confidence.empty();
         for (std::size_t idx = 0; idx < map.depths.size(); ++idx) {
             const float depth = map.depths[idx];
@@ -193,12 +219,12 @@ void validate_image(const Image& image, const DepthMap& map, const std::string& 
 
 /// Validate one input and return its map's sample count check flags. Throws
 /// ValueError on any structural inconsistency.
-const DepthMap& validate_input(const FusionInput& in, std::size_t index) {
+void validate_input(const FusionInput& in, const DepthMap* resolved, std::size_t index) {
     const std::string prefix = "stereo::fuse_depth_maps: input " + std::to_string(index) + ": ";
-    if (in.map == nullptr) {
+    if (resolved == nullptr) {
         throw ValueError(prefix + "null depth map");
     }
-    const DepthMap& map = *in.map;
+    const DepthMap& map = *resolved;
     if (map.width <= 0 || map.height <= 0) {
         throw ValueError(prefix + "depth map has non-positive size");
     }
@@ -224,7 +250,6 @@ const DepthMap& validate_input(const FusionInput& in, std::size_t index) {
     if (in.image != nullptr) {
         validate_image(*in.image, map, prefix);
     }
-    return map;
 }
 
 PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionOptions& options) {
@@ -236,7 +261,9 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
     bool all_confidence = !inputs.empty();
     bool all_image = !inputs.empty();
     for (std::size_t i = 0; i < inputs.size(); ++i) {
-        const DepthMap& map = validate_input(inputs[i], i);
+        const InputMap resolved(inputs[i]);
+        validate_input(inputs[i], resolved.get(), i);
+        const DepthMap& map = *resolved.get();
         if (!map.normals.empty()) {
             any_normals = true;
         } else {
@@ -299,12 +326,14 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
     for (std::int64_t input_index = static_cast<std::int64_t>(batch_begin);
          input_index < static_cast<std::int64_t>(batch_end); ++input_index) {
         const FusionInput& in = inputs[static_cast<std::size_t>(input_index)];
-        const DepthMap& map = *in.map;
-        const int ds = map.downscale;
         if (failed.load()) {
             continue;
         }
         try {
+        // Valid: every input was resolved and validated above.
+        const InputMap resolved(in);
+        const DepthMap& map = *resolved.get();
+        const int ds = map.downscale;
         // On-demand photo: lives only for this iteration.
         Image loaded;
         const Image* photo = in.image;
