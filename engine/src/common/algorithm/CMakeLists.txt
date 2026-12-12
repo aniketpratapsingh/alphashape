@@ -115,6 +115,8 @@ add_library(alphashape_algorithms STATIC
     mesh/tv_fusion.cpp
     mesh/out_of_core_volume.cpp
     mesh/brick_histogram.cpp
+    mesh/volume_halo_cache.cpp
+    mesh/volume_sweep.cpp
     mesh/tv_fusion_gpu.cpp
     mesh/tgv_functional.cpp
     mesh/adaptive_cubes.cpp

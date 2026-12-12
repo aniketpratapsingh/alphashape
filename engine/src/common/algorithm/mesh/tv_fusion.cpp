@@ -18,7 +18,7 @@
 #endif
 
 namespace alphashape::meshing {
-namespace {
+namespace detail {
 
 /// Minimise 0.5 (u - v)^2 + a * sum_k h_k |u - c_k| over u, clamped to [-1, 1].
 ///
@@ -66,10 +66,6 @@ double tv_l1_prox(const double v, const double a, const double* h, const std::ve
     }
     return std::min(1.0, std::max(-1.0, v));
 }
-
-}  // namespace
-
-namespace detail {
 
 TvFusionSetup tv_l1_fusion_setup(const std::vector<FusionView>& views,
                                  const Eigen::Vector3d& bbox_min,
