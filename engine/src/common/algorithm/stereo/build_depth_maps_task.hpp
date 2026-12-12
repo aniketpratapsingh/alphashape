@@ -77,4 +77,12 @@ std::uint64_t depth_map_search_count();
 /// Test hook: reset depth_map_search_count() to 0.
 void reset_depth_map_search_count();
 
+/// Test hook: how many PatchMatch TILES BuildDepthMaps has searched in this
+/// process (a camera searched whole counts none). Shows that a run took the
+/// tiled path.
+std::uint64_t depth_map_tile_count();
+
+/// Test hook: reset depth_map_tile_count() to 0.
+void reset_depth_map_tile_count();
+
 }  // namespace alphashape

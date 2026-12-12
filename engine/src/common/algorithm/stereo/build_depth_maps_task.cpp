@@ -51,15 +51,18 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <mutex>
 #include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include <Eigen/Core>
 
+#include "base/io/scratch_dir.hpp"
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/mask/depth_mask.hpp"
@@ -68,9 +71,12 @@
 #include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/algorithm/stereo/patch_match.hpp"
 #include "common/algorithm/stereo/patch_match_gpu.hpp"
+#include "common/algorithm/stereo/tiled_patch_match.hpp"
 #include "common/algorithm/stereo/view_selection.hpp"
 #include "common/core/assets.hpp"
+#include "common/core/depth_map_store.hpp"
 #include "common/core/frame.hpp"
+#include "common/core/memory_budget.hpp"
 #include "common/io/camera_image.hpp"
 #include "gpu/gpu.hpp"
 #include "image/image.hpp"
@@ -199,6 +205,116 @@ void log_self_check(const stereo::PatchMatchResult& gpu_result,
                         << both << " pixels valid in both";
 }
 
+/// Bytes one finished map occupies in memory: depth (4), normals (12),
+/// confidence (4) and the provenance byte. The unit of the storage estimate.
+constexpr std::uint64_t kBytesPerMapPixel = 21;
+
+/// Tile edge, in depth-map pixels, of an on-disk set whose search is not tiled.
+constexpr int kDefaultStoreTile = 512;
+
+/// The largest tile the store can hold (its tile header stores 16-bit sizes).
+constexpr std::int64_t kMaxTileSize = 4096;
+
+/// Counts the tiles searched (test hook, see depth_map_tile_count()).
+std::atomic<std::uint64_t> g_tile_count{0};
+
+/// A fresh directory for an on-disk depth-map set: under the project's cache
+/// directory when the document has one, otherwise under the system scratch
+/// parent. Unique per call, so two sets never share tiles.
+std::filesystem::path new_store_root(const Document& document) {
+    static std::atomic<std::uint64_t> counter{0};
+    const std::string project_cache = document.cache_dir();
+    const std::filesystem::path parent =
+        project_cache.empty() ? system_scratch_parent()
+                              : std::filesystem::path(project_cache) / "depth_maps";
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    return parent / ("depth-" + std::to_string(static_cast<long long>(stamp)) + "-" +
+                     std::to_string(counter.fetch_add(1)));
+}
+
+/// The budget this run answers to: the one the task runner published, else the
+/// process-wide one.
+core::MemoryBudget& active_budget() {
+    core::MemoryBudget* current = core::current_budget();
+    return current != nullptr ? *current : core::MemoryBudget::global();
+}
+
+/// The tile (tx, ty) of `map` cut for a store whose info is `info`: the map's
+/// pixels, with the optional arrays the store expects filled with zeros when the
+/// map has none (a freshly searched map has no confidence and no flags).
+DepthTile cut_tile(const DepthMap& map, const DepthMapInfo& info, int tx, int ty) {
+    const int x0 = tx * info.tile_size;
+    const int y0 = ty * info.tile_size;
+    const int tw = std::min(info.tile_size, info.width - x0);
+    const int th = std::min(info.tile_size, info.height - y0);
+    DepthTile tile;
+    tile.width = tw;
+    tile.height = th;
+    const std::size_t pixels = static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
+    tile.depth.resize(pixels);
+    if (info.has_normals) {
+        tile.normals.assign(pixels * 3U, 0.0F);
+    }
+    if (info.has_confidence) {
+        tile.confidence.assign(pixels, 0.0F);
+    }
+    if (info.has_flags) {
+        tile.flags.assign(pixels, 0U);
+    }
+    for (int y = 0; y < th; ++y) {
+        for (int x = 0; x < tw; ++x) {
+            const std::size_t dst = static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                                    static_cast<std::size_t>(x);
+            const std::size_t src = static_cast<std::size_t>(y0 + y) *
+                                        static_cast<std::size_t>(info.width) +
+                                    static_cast<std::size_t>(x0 + x);
+            tile.depth[dst] = map.depths[src];
+            if (info.has_normals && !map.normals.empty()) {
+                for (std::size_t c = 0; c < 3; ++c) {
+                    tile.normals[dst * 3U + c] = map.normals[src * 3U + c];
+                }
+            }
+            if (info.has_confidence && !map.confidence.empty()) {
+                tile.confidence[dst] = map.confidence[src];
+            }
+            if (info.has_flags && !map.flags.empty()) {
+                tile.flags[dst] = map.flags[src];
+            }
+        }
+    }
+    return tile;
+}
+
+/// Writes every tile of `map` into `store` (the map's camera must be in it).
+void write_map_to_store(DepthMapStore& store, const DepthMap& map) {
+    const DepthMapInfo* info = store.info(map.camera_id);
+    if (info == nullptr || info->width != map.width || info->height != map.height) {
+        throw Error("BuildDepthMaps: depth map does not match its slot in the store");
+    }
+    for (int ty = 0; ty < info->tile_rows; ++ty) {
+        for (int tx = 0; tx < info->tile_cols; ++tx) {
+            store.write_tile(map.camera_id, tx, ty, cut_tile(map, *info, tx, ty));
+        }
+    }
+}
+
+/// Copies the tiles of `camera_id` from `from` into `to`, which must describe
+/// the camera with the same tile grid and layout.
+void copy_map_tiles(const DepthMapStore& from, DepthMapStore& to, std::int32_t camera_id) {
+    const DepthMapInfo* info = to.info(camera_id);
+    if (info == nullptr) {
+        throw Error("BuildDepthMaps: no slot for the map being copied");
+    }
+    for (int ty = 0; ty < info->tile_rows; ++ty) {
+        for (int tx = 0; tx < info->tile_cols; ++tx) {
+            DepthTile tile;
+            if (from.read_tile(camera_id, tx, ty, tile)) {
+                to.write_tile(camera_id, tx, ty, tile);
+            }
+        }
+    }
+}
+
 /// Counts PatchMatch searches started by this task (test hook). Deliberately
 /// not per-task-instance: the tests drive a task through the registry and need
 /// to count across several apply() calls.
@@ -207,6 +323,10 @@ std::atomic<std::uint64_t> g_search_count{0};
 }  // namespace
 
 std::uint64_t depth_map_search_count() { return g_search_count.load(); }
+
+std::uint64_t depth_map_tile_count() { return g_tile_count.load(); }
+
+void reset_depth_map_tile_count() { g_tile_count.store(0); }
 
 void reset_depth_map_search_count() { g_search_count.store(0); }
 
@@ -370,6 +490,29 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
                     "Also reject a depth pixel when at least half of the samples that "
                     "supported it fell on masked pixels. Needs apply_masks; with it off this "
                     "has no effect."});
+
+    // Tiled search and storage (large projects). Tiles bound what one search
+    // holds; the storage choice bounds what the finished set holds.
+    ParamSpec tile_size{"tile_size", ParamType::Int, std::int64_t{512},
+                        "Edge, in depth-map pixels, of the tiles a large map is searched in and "
+                        "stored in on disk (default 512). A tiled search holds one tile at a time, "
+                        "so memory no longer grows with image size, at the cost of searching a "
+                        "border around every tile; its result agrees with the untiled search to "
+                        "within the search's own noise. A map is searched in tiles when it is "
+                        "larger than one and the depth maps go to disk, or when this value is set "
+                        "explicitly; 0 always searches whole maps."};
+    tile_size.minimum = std::int64_t{0};
+    tile_size.maximum = kMaxTileSize;
+    params.declare(tile_size);
+
+    ParamSpec depth_storage{"depth_storage", ParamType::String, std::string{"auto"},
+                            "Where the finished depth maps live: \"memory\", \"disk\" (an "
+                            "on-disk tile store under the project's scratch area), or \"auto\" "
+                            "(default): disk when the set would take more than a quarter of the "
+                            "memory limit, memory otherwise. Consumers read either; building a "
+                            "model with TV-L1 fusion loads a stored set back into memory."};
+    depth_storage.choices = {"auto", "memory", "disk"};
+    params.declare(depth_storage);
 }
 
 std::vector<Stage> BuildDepthMapsTask::stages() const {
@@ -395,7 +538,17 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     const double min_texture_stddev_value = params.get_float("min_texture_stddev");
     const bool apply_masks = params.get_bool("apply_masks");
     const bool filter_mask = params.get_bool("filter_mask");
+    const std::int64_t tile_size_value = params.get_int("tile_size");
+    const std::string storage_text = params.get_string("depth_storage");
 
+    if (tile_size_value < 0 || tile_size_value > kMaxTileSize ||
+        (tile_size_value > 0 && tile_size_value < 64)) {
+        throw ValueError("tile_size must be 0 or in [64, " + std::to_string(kMaxTileSize) +
+                         "]");
+    }
+    if (storage_text != "auto" && storage_text != "memory" && storage_text != "disk") {
+        throw ValueError("depth_storage must be \"auto\", \"memory\" or \"disk\"");
+    }
     if (downscale_value <= 0) {
         throw ValueError("Downscale must be positive");
     }
@@ -525,6 +678,59 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     for (const stereo::ViewNeighbourhood& hood : neighbourhoods) {
         hood_of[hood.camera_id] = &hood;
     }
+
+    // The size a camera's depth map has at the working resolution, from the
+    // sensor alone (no image is decoded), and whether its search runs in tiles.
+    const auto working_size = [&](std::int32_t camera_id) -> std::pair<int, int> {
+        const auto it = camera_by_id.find(camera_id);
+        if (it == camera_by_id.end()) {
+            return {0, 0};
+        }
+        const Sensor* sensor = find_effective_sensor(*chunk, *it->second);
+        if (sensor == nullptr) {
+            return {0, 0};
+        }
+        const std::pair<int, int> size = sensor_pipeline_size(*sensor);
+        return {size.first / downscale, size.second / downscale};
+    };
+
+    // Storage. The finished set is estimated at 21 bytes per pixel (depth,
+    // normals, confidence, provenance); when that would take more than a quarter
+    // of the memory limit (and the limit is enforced at all) the maps are written
+    // to an on-disk store as they are found. "memory" and "disk" force the choice.
+    std::uint64_t estimated_bytes = 0;
+    for (const stereo::ViewNeighbourhood& hood : neighbourhoods) {
+        const std::pair<int, int> size = working_size(hood.camera_id);
+        estimated_bytes += static_cast<std::uint64_t>(std::max(size.first, 0)) *
+                           static_cast<std::uint64_t>(std::max(size.second, 0)) *
+                           kBytesPerMapPixel;
+    }
+    const std::uint64_t memory_limit = active_budget().limit();
+    const bool use_disk =
+        storage_text == "disk" ||
+        (storage_text == "auto" && memory_limit > 0 && estimated_bytes > memory_limit / 4);
+    // A search is tiled when tiles were asked for (they are by default on disk,
+    // where they bound memory; in memory only when tile_size is set explicitly,
+    // since a whole-map search is faster and what small projects have always
+    // had), the map is larger than one tile, and the camera is a frame camera.
+    const int tile_px = static_cast<int>(tile_size_value);
+    const bool tiles_wanted = tile_px > 0 && (use_disk || params.is_set("tile_size"));
+    const auto tiled_search = [&](std::int32_t camera_id) {
+        if (!tiles_wanted) {
+            return false;
+        }
+        const std::pair<int, int> size = working_size(camera_id);
+        if (size.first <= tile_px && size.second <= tile_px) {
+            return false;
+        }
+        const Sensor* sensor = find_effective_sensor(*chunk, *camera_by_id.at(camera_id));
+        return sensor != nullptr &&
+               sensor_pipeline_calibration(*sensor).type == CameraType::Frame;
+    };
+    const int store_tile = tile_px > 0 ? tile_px : kDefaultStoreTile;
+    // Keeps a replaced store alive until this run is over: the reuse reader may
+    // read from it until the new set is committed.
+    const std::shared_ptr<const DepthMapStore> previous_store = chunk->depth_map_store();
 
     // The PatchMatch options every map of this run is searched with. Fixed here
     // rather than inline so the fingerprint stamps exactly what ran.
@@ -687,6 +893,14 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                 fingerprint = depth_map_fingerprint_fold_string(fingerprint, "filter_mask");
             }
         }
+        // A tiled search finds the same surface to within the search's noise but
+        // not the same bits, so a map it produced is a different map. Folded only
+        // for a camera that is actually tiled, so every map a whole-map search
+        // makes keeps the fingerprint it always had.
+        if (tiled_search(camera_id)) {
+            fingerprint = depth_map_fingerprint_fold_string(fingerprint, "tiled");
+            fingerprint = depth_map_fingerprint_fold_int(fingerprint, tile_px);
+        }
         return fingerprint;
     };
 
@@ -700,6 +914,12 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     std::unordered_map<std::int32_t, const DepthMapInfo*> existing;
     if (reuse_depth) {
         for (const DepthMapInfo& info : existing_reader->maps()) {
+            // A stored map whose search was interrupted has tiles missing; it is
+            // searched again, never reused.
+            if (source.depth_map_store() != nullptr &&
+                !source.depth_map_store()->is_complete(info.camera_id)) {
+                continue;
+            }
             existing.emplace(info.camera_id, &info);
         }
     }
@@ -747,6 +967,54 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                hood_of.find(map.camera_id) != hood_of.end() &&
                map.alignment_fingerprint == fingerprint_of(map.camera_id);
     };
+    // On the disk path every map is written into a store as it is found. The
+    // "raw" store holds the searched (not yet cross-view-filtered) maps; the
+    // filtered set is written to a second store at the end. A map reused from an
+    // earlier run is copied in up front, so a cancel at any point keeps it.
+    std::shared_ptr<DepthMapStore> raw_store;
+    std::unordered_set<std::int32_t> reused_ids;   // maps carried over from before
+    std::unordered_set<std::int32_t> final_ids;    // ... already filtered as requested
+    if (use_disk) {
+        std::vector<DepthMapInfo> infos;
+        infos.reserve(neighbourhoods.size());
+        for (const stereo::ViewNeighbourhood& hood : neighbourhoods) {
+            const std::pair<int, int> size = map_size_of(hood.camera_id);
+            if (size.first <= 0 || size.second <= 0) {
+                throw ValueError("BuildDepthMaps: camera " + std::to_string(hood.camera_id) +
+                                 " has no usable image size");
+            }
+            DepthMapInfo info;
+            info.camera_id = hood.camera_id;
+            info.width = size.first;
+            info.height = size.second;
+            info.downscale = downscale;
+            info.tile_size = store_tile;
+            info.has_normals = true;
+            info.has_confidence = true;
+            info.has_flags = true;
+            info.filter_mode = -1;
+            info.alignment_fingerprint = fingerprint_of(hood.camera_id);
+            if (reuse_depth) {
+                const auto kept = existing.find(hood.camera_id);
+                if (kept != existing.end() && reusable(*kept->second)) {
+                    info.filter_mode = kept->second->filter_mode;
+                    reused_ids.insert(hood.camera_id);
+                    if (info.filter_mode == requested_mode) {
+                        final_ids.insert(hood.camera_id);
+                    }
+                }
+            }
+            infos.push_back(info);
+        }
+        raw_store = std::make_shared<DepthMapStore>(
+            DepthMapStore::create(new_store_root(document), infos));
+        raw_store->take_ownership();
+        for (const stereo::ViewNeighbourhood& hood : neighbourhoods) {
+            if (reused_ids.count(hood.camera_id) != 0) {
+                write_map_to_store(*raw_store, existing_reader->read_map(hood.camera_id));
+            }
+        }
+    }
     progress.update("initialize", 1.0);
 
     // -- build depth maps (sequential over cameras) --------------------------
@@ -858,6 +1126,36 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     // from, or into the set this run already wrote, and marks it "partial".
     // Without that, cancelling N times would leave N nearly-identical sets.
     const auto checkpoint_and_throw = [&](const std::string& message) {
+        if (use_disk) {
+            // The raw store already holds every finished map (reused ones were
+            // copied in up front); keep it as the chunk's set, marked partial. A
+            // map whose search was interrupted has missing tiles and is searched
+            // again by the next run.
+            std::size_t finished = 0;
+            for (const DepthMapInfo& info : raw_store->maps()) {
+                finished += raw_store->is_complete(info.camera_id) ? 1U : 0U;
+            }
+            if (finished == 0) {
+                throw CancelledError(message);
+            }
+            Chunk staged = std::move(*chunk);
+            DepthMapsAsset* target = find_asset(staged.depth_map_sets(), partial_id);
+            if (target == nullptr) {
+                target = &staged.add_depth_maps(params.get_string("label"));
+                partial_id = target->id;
+            }
+            target->data->clear();
+            target->meta.set(kPartialStatusKey, kPartialStatusValue);
+            const std::int32_t target_id = target->id;
+            staged.set_active_depth_maps_id(target_id);
+            staged.set_depth_map_store(raw_store);
+            *chunk = std::move(staged);
+            log(LogLevel::Info) << "BuildDepthMaps: cancelled with " << finished << " of "
+                                << neighbourhoods.size() << " maps on disk, kept as asset "
+                                << target_id << ", unfiltered. Re-run with reuse_depth to "
+                                << "continue.";
+            throw CancelledError(message);
+        }
         if (built.empty()) {
             throw CancelledError(message);
         }
@@ -902,6 +1200,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         *target->data = std::move(combined);
         target->meta.set(kPartialStatusKey, kPartialStatusValue);
         staged.set_active_depth_maps_id(target->id);
+        staged.set_depth_map_store(nullptr);  // the in-memory set is the active one now
         *chunk = std::move(staged);
         // The reuse lookup of a LATER run reads the active set only, so this
         // partial set is exactly what it should continue from; earlier sets
@@ -948,7 +1247,9 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                 const auto kept = existing.find(hood.camera_id);
                 if (kept != existing.end() && reusable(*kept->second)) {
                     ++reused_count;
-                    built.push_back(*MapView(*existing_reader, hood.camera_id));
+                    if (!use_disk) {
+                        built.push_back(*MapView(*existing_reader, hood.camera_id));
+                    }
                     progress.update("buildDepthMaps",
                                     (static_cast<double>(i) + 1.0) / camera_count);
                     if (progress.is_cancelled()) {
@@ -1001,54 +1302,129 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
 
             log_device_once();
 
-            const auto started = std::chrono::steady_clock::now();
-            // GPU when available and enabled, CPU otherwise or after a device
-            // failure (with_fallback logs and counts it once). The device is
-            // recorded before the run, because a fallback mid-run is the only
-            // case where the answer differs from patch_match_gpu_would_run.
-            const bool gpu_path =
-                stereo::patch_match_gpu_would_run(reference, neighbours.views, options);
-            g_search_count.fetch_add(1);
-            stereo::PatchMatchResult result =
-                stereo::run_patch_match_device(reference, neighbours.views, options);
-            const double seconds =
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-
-            if (self_check_enabled() && !self_checked.exchange(true)) {
-                const stereo::PatchMatchResult cpu_result =
-                    stereo::run_patch_match(reference, neighbours.views, options);
-                log_self_check(result, cpu_result);
-            }
-
-            if (filter_mask) {
-                // Reject a pixel when at least half of the samples that supported
-                // its plane were masked (DP-13). Needs the views' flags, so it is
-                // a no-op for a run in which nothing is masked.
-                bool any_mask = reference.masked != nullptr;
-                for (const stereo::PMView& view : neighbours.views) {
-                    any_mask = any_mask || view.masked != nullptr;
+            // Rejects a pixel when at least half of the samples that supported
+            // its plane were masked (DP-13). Needs the views' flags, so it is a
+            // no-op for a run in which nothing is masked. Applied to a whole
+            // result or to one tile's crop alike.
+            const auto mask_filter = [&](const stereo::PMView& view,
+                                         const stereo::PatchMatchOptions& view_options,
+                                         stereo::PatchMatchResult& view_result) {
+                bool any_mask = view.masked != nullptr;
+                for (const stereo::PMView& nb : neighbours.views) {
+                    any_mask = any_mask || nb.masked != nullptr;
                 }
-                if (any_mask) {
-                    const std::vector<float> fraction = stereo::masked_support_fraction(
-                        reference, neighbours.views, result, options);
-                    for (std::size_t p = 0; p < fraction.size(); ++p) {
-                        if (result.depth[p] > 0.0F && fraction[p] >= 0.5F) {
-                            result.depth[p] = -1.0F;
-                            result.normals[p * 3 + 0] = 0.0F;
-                            result.normals[p * 3 + 1] = 0.0F;
-                            result.normals[p * 3 + 2] = 0.0F;
+                if (!any_mask) {
+                    return;
+                }
+                const std::vector<float> fraction = stereo::masked_support_fraction(
+                    view, neighbours.views, view_result, view_options);
+                for (std::size_t p = 0; p < fraction.size(); ++p) {
+                    if (view_result.depth[p] > 0.0F && fraction[p] >= 0.5F) {
+                        view_result.depth[p] = -1.0F;
+                        view_result.normals[p * 3 + 0] = 0.0F;
+                        view_result.normals[p * 3 + 1] = 0.0F;
+                        view_result.normals[p * 3 + 2] = 0.0F;
+                    }
+                }
+            };
+
+            const int map_w = reference_image.image.width();
+            const int map_h = reference_image.image.height();
+            const bool tiled = tiled_search(hood.camera_id);
+            const auto started = std::chrono::steady_clock::now();
+            bool gpu_path = false;
+            stereo::PatchMatchResult result;  // the whole map; empty when written tile by tile
+            g_search_count.fetch_add(1);
+            if (tiled) {
+                // One tile at a time: the crop's state is all that is resident
+                // besides the (shared) neighbour images. A pixel draws the same
+                // hypotheses as in a whole-map search (tiled_patch_match.hpp).
+                const std::vector<stereo::TileRect> rects =
+                    stereo::plan_patch_match_tiles(map_w, map_h, tile_px);
+                if (!use_disk) {
+                    const std::size_t count = static_cast<std::size_t>(map_w) *
+                                              static_cast<std::size_t>(map_h);
+                    result.width = map_w;
+                    result.height = map_h;
+                    result.depth.assign(count, -1.0F);
+                    result.normals.assign(count * 3U, 0.0F);
+                    result.cost.assign(count, 2.0F);
+                }
+                for (std::size_t t = 0; t < rects.size(); ++t) {
+                    options.on_sweep = [&, t](double fraction) {
+                        sweep_progress((static_cast<double>(t) + std::clamp(fraction, 0.0, 1.0)) /
+                                       static_cast<double>(rects.size()));
+                    };
+                    const stereo::TileRect& rect = rects[t];
+                    const stereo::PatchMatchTile tile(reference, rect, options);
+                    const stereo::PatchMatchOptions tile_options = tile.options(options);
+                    stereo::PatchMatchResult crop =
+                        stereo::run_patch_match(tile.view(), neighbours.views, tile_options);
+                    g_tile_count.fetch_add(1);
+                    if (filter_mask) {
+                        mask_filter(tile.view(), tile_options, crop);
+                    }
+                    stereo::PatchMatchResult core = tile.extract_core(crop);
+                    if (use_disk) {
+                        const std::size_t pixels = static_cast<std::size_t>(core.width) *
+                                                   static_cast<std::size_t>(core.height);
+                        DepthTile out;
+                        out.width = core.width;
+                        out.height = core.height;
+                        out.depth = std::move(core.depth);
+                        out.normals = std::move(core.normals);
+                        out.confidence.assign(pixels, 0.0F);
+                        out.flags.assign(pixels, 0U);
+                        raw_store->write_tile(hood.camera_id, rect.x0 / tile_px, rect.y0 / tile_px,
+                                              out);
+                    } else {
+                        for (int y = 0; y < core.height; ++y) {
+                            for (int x = 0; x < core.width; ++x) {
+                                const std::size_t src = static_cast<std::size_t>(y) *
+                                                            static_cast<std::size_t>(core.width) +
+                                                        static_cast<std::size_t>(x);
+                                const std::size_t dst =
+                                    static_cast<std::size_t>(rect.y0 + y) *
+                                        static_cast<std::size_t>(map_w) +
+                                    static_cast<std::size_t>(rect.x0 + x);
+                                result.depth[dst] = core.depth[src];
+                                result.cost[dst] = core.cost[src];
+                                for (std::size_t c = 0; c < 3; ++c) {
+                                    result.normals[dst * 3U + c] = core.normals[src * 3U + c];
+                                }
+                            }
                         }
                     }
                 }
+                options.on_sweep = sweep_progress;
+            } else {
+                // GPU when available and enabled, CPU otherwise or after a device
+                // failure (with_fallback logs and counts it once). The device is
+                // recorded before the run, because a fallback mid-run is the only
+                // case where the answer differs from patch_match_gpu_would_run.
+                gpu_path = stereo::patch_match_gpu_would_run(reference, neighbours.views, options);
+                result = stereo::run_patch_match_device(reference, neighbours.views, options);
+                if (self_check_enabled() && !self_checked.exchange(true)) {
+                    const stereo::PatchMatchResult cpu_result =
+                        stereo::run_patch_match(reference, neighbours.views, options);
+                    log_self_check(result, cpu_result);
+                }
+                if (filter_mask) {
+                    mask_filter(reference, options, result);
+                }
             }
+            const double seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 
             DepthMap map;
             map.camera_id = hood.camera_id;
-            map.width = result.width;
-            map.height = result.height;
+            map.width = map_w;
+            map.height = map_h;
             map.downscale = downscale;
-            map.depths.assign(result.depth.begin(), result.depth.end());
-            map.normals.assign(result.normals.begin(), result.normals.end());
+            if (!result.depth.empty()) {
+                map.depths.assign(result.depth.begin(), result.depth.end());
+                map.normals.assign(result.normals.begin(), result.normals.end());
+            }
             map.alignment_fingerprint = fingerprint_of(hood.camera_id);
             // A PatchMatch result is not a final map: the cross-view filter is
             // still to run, so no mode is recorded yet.
@@ -1056,10 +1432,17 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             if (Log::enabled(LogLevel::Info)) {
                 log(LogLevel::Info) << "depth map " << (i + 1) << "/" << neighbourhoods.size()
                                     << ": camera " << hood.camera_id << ", " << map.width << "x"
-                                    << map.height << ", " << (gpu_path ? "GPU" : "CPU") << ", "
+                                    << map.height << ", "
+                                    << (tiled ? "CPU tiles" : (gpu_path ? "GPU" : "CPU")) << ", "
                                     << seconds << " s";
             }
-            built.push_back(std::move(map));
+            if (use_disk) {
+                if (!tiled) {
+                    write_map_to_store(*raw_store, map);
+                }
+            } else {
+                built.push_back(std::move(map));
+            }
         } catch (const CancelledError&) {
             // Keep what finished: those maps are valid and labelled with their
             // downscale and fingerprint, so a re-run skips them.
@@ -1080,8 +1463,9 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     progress.update("buildDepthMaps", 1.0);
 
     // -- filter depth maps against their neighbourhoods ----------------------
-    // Maps are looked up by camera id from the staging set, so a reference and
-    // its filtered neighbours never disagree about the working resolution.
+    // Maps are looked up by camera id from the staging set (or the raw store on
+    // the disk path), so a reference and its filtered neighbours never disagree
+    // about the working resolution.
     std::unordered_map<std::int32_t, const DepthMap*> by_id;
     for (const DepthMap& map : built) {
         by_id[map.camera_id] = &map;
@@ -1091,62 +1475,18 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         hood_by_id[hood.camera_id] = &hood;
     }
 
-    std::vector<DepthMap> filtered;
-    filtered.reserve(built.size());
-    const std::size_t staged_count = built.size();
-
-    progress.update("filterDepthMaps", 0.0);
-    for (std::size_t i = 0; i < built.size(); ++i) {
-        const DepthMap& map = built[i];
-        // A reused map already filtered with the mode this run asked for is
-        // final: running the pass again is not idempotent (it erodes support at
-        // the boundaries). Only a map checkpointed unfiltered (mode -1) reaches
-        // this loop otherwise, and it is filtered now.
-        if (map.filter_mode == requested_mode) {
-            filtered.push_back(map);
-            progress.update("filterDepthMaps",
-                            (static_cast<double>(i) + 1.0) /
-                                static_cast<double>(staged_count));
-            continue;
-        }
-        const auto hood_it = hood_by_id.find(map.camera_id);
-        if (hood_it == hood_by_id.end()) {
-            filtered.push_back(map);
-            continue;
-        }
-        const Camera& camera = *camera_by_id.at(map.camera_id);
-
-        stereo::DepthView reference;
-        reference.map = &map;
-        reference.calibration = scaled_calibration(
-            sensor_pipeline_calibration(effective_sensor(*chunk, camera)), downscale);
-        reference.R = pose_R(camera.pose);
-        reference.t = pose_t(camera.pose);
-
-        std::vector<stereo::DepthView> neighbours;
-        for (const std::int32_t id : hood_it->second->neighbours) {
-            const auto nb = by_id.find(id);
-            if (nb == by_id.end()) {
-                continue;  // that neighbour produced no map
-            }
-            const Camera& nb_camera = *camera_by_id.at(id);
-            stereo::DepthView view;
-            view.map = nb->second;
-            view.calibration = scaled_calibration(
-                sensor_pipeline_calibration(effective_sensor(*chunk, nb_camera)),
-                downscale);
-            view.R = pose_R(nb_camera.pose);
-            view.t = pose_t(nb_camera.pose);
-            neighbours.push_back(std::move(view));
-        }
-
+    // One map through the cross-view filter and (optionally) the hole repair.
+    // `neighbours` already holds the views of the map's neighbourhood.
+    const auto filter_and_repair = [&](const DepthMap& map, const stereo::DepthView& reference,
+                                       const std::vector<stereo::DepthView>& neighbours) {
         stereo::FilterOptions filter_options;
         filter_options.mode = filter_mode;
 
         const std::size_t before = valid_count(map);
         DepthMap result = stereo::filter_depth_map(reference, neighbours, filter_options);
         // Post-process on the FILTERED map, in both the CPU and GPU depth paths:
-        // both converge on `built` before this loop, so there is one repair site.
+        // both converge on one set of maps before this point, so there is one
+        // repair site.
         //
         // Never repair with the filter disabled: the pass exists to undo holes
         // the cross-view filter opened inside a surface it had already judged
@@ -1169,10 +1509,8 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                                     << repair_stats.rejected_plane << " no plane)";
             }
         }
-        const std::size_t after = valid_count(result);
-        filtered.push_back(std::move(result));
-
         if (Log::enabled(LogLevel::Info)) {
+            const std::size_t after = valid_count(result);
             const double total = static_cast<double>(map.depths.size());
             log(LogLevel::Info) << "BuildDepthMaps: camera " << map.camera_id << ": "
                                 << (total > 0.0 ? 100.0 * static_cast<double>(before) / total : 0.0)
@@ -1180,15 +1518,110 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                                 << (total > 0.0 ? 100.0 * static_cast<double>(after) / total : 0.0)
                                 << "% after " << stereo::to_string(filter_mode) << " filtering";
         }
-        progress.update("filterDepthMaps",
-                        static_cast<double>(i + 1) / static_cast<double>(staged_count));
-        if (progress.is_cancelled()) {
-            // The searches are all done, which is the expensive part, so keep
-            // them: `built` is the unfiltered set at this point, and the next
-            // run filters it. (Filtering cannot be resumed in place: the pass
-            // reads neighbour maps, so replacing one mid-loop would make later
-            // maps filter against filtered neighbours.)
-            checkpoint_and_throw("BuildDepthMaps was cancelled");
+        return result;
+    };
+    const auto depth_view_of = [&](std::int32_t camera_id) {
+        const Camera& camera = *camera_by_id.at(camera_id);
+        stereo::DepthView view;
+        view.calibration = scaled_calibration(
+            sensor_pipeline_calibration(effective_sensor(*chunk, camera)), downscale);
+        view.R = pose_R(camera.pose);
+        view.t = pose_t(camera.pose);
+        return view;
+    };
+
+    std::vector<DepthMap> filtered;
+    std::shared_ptr<DepthMapStore> final_store;
+    const std::size_t staged_count = use_disk ? neighbourhoods.size() : built.size();
+    progress.update("filterDepthMaps", 0.0);
+    if (use_disk) {
+        // The filtered set goes to a second store with the raw one's geometry and
+        // layout. The cross-view and speckle passes need the reference map whole
+        // (the speckle pass labels connected regions), so one reference map is
+        // resident at a time; its neighbours are read pixel by pixel from the raw
+        // store, never held.
+        std::vector<DepthMapInfo> final_infos = raw_store->maps();
+        for (DepthMapInfo& info : final_infos) {
+            info.filter_mode = requested_mode;
+        }
+        final_store = std::make_shared<DepthMapStore>(
+            DepthMapStore::create(new_store_root(document), final_infos));
+        final_store->take_ownership();
+        const std::unique_ptr<DepthMapReader> raw_reader = DepthMapReader::for_store(*raw_store);
+        for (std::size_t i = 0; i < neighbourhoods.size(); ++i) {
+            const stereo::ViewNeighbourhood& hood = neighbourhoods[i];
+            if (final_ids.count(hood.camera_id) != 0) {
+                // Already filtered as requested; running the pass again would not
+                // be idempotent.
+                copy_map_tiles(*raw_store, *final_store, hood.camera_id);
+            } else {
+                const DepthMap map = raw_reader->read_map(hood.camera_id);
+                stereo::DepthView reference = depth_view_of(hood.camera_id);
+                reference.map = &map;
+                std::vector<stereo::DepthView> neighbours;
+                for (const std::int32_t id : hood.neighbours) {
+                    if (hood_by_id.find(id) == hood_by_id.end() ||
+                        raw_store->info(id) == nullptr) {
+                        continue;  // that neighbour produced no map
+                    }
+                    stereo::DepthView view = depth_view_of(id);
+                    view.store = raw_store.get();
+                    view.store_camera = id;
+                    neighbours.push_back(std::move(view));
+                }
+                write_map_to_store(*final_store, filter_and_repair(map, reference, neighbours));
+            }
+            progress.update("filterDepthMaps",
+                            static_cast<double>(i + 1) / static_cast<double>(staged_count));
+            if (progress.is_cancelled()) {
+                // The searches are all done; keep them (the raw store) for the
+                // next run to filter.
+                checkpoint_and_throw("BuildDepthMaps was cancelled");
+            }
+        }
+    } else {
+        filtered.reserve(built.size());
+        for (std::size_t i = 0; i < built.size(); ++i) {
+            const DepthMap& map = built[i];
+            // A reused map already filtered with the mode this run asked for is
+            // final: running the pass again is not idempotent (it erodes support
+            // at the boundaries). Only a map checkpointed unfiltered (mode -1)
+            // reaches this loop otherwise, and it is filtered now.
+            if (map.filter_mode == requested_mode) {
+                filtered.push_back(map);
+                progress.update("filterDepthMaps",
+                                (static_cast<double>(i) + 1.0) /
+                                    static_cast<double>(staged_count));
+                continue;
+            }
+            const auto hood_it = hood_by_id.find(map.camera_id);
+            if (hood_it == hood_by_id.end()) {
+                filtered.push_back(map);
+                continue;
+            }
+            stereo::DepthView reference = depth_view_of(map.camera_id);
+            reference.map = &map;
+            std::vector<stereo::DepthView> neighbours;
+            for (const std::int32_t id : hood_it->second->neighbours) {
+                const auto nb = by_id.find(id);
+                if (nb == by_id.end()) {
+                    continue;  // that neighbour produced no map
+                }
+                stereo::DepthView view = depth_view_of(id);
+                view.map = nb->second;
+                neighbours.push_back(std::move(view));
+            }
+            filtered.push_back(filter_and_repair(map, reference, neighbours));
+            progress.update("filterDepthMaps",
+                            static_cast<double>(i + 1) / static_cast<double>(staged_count));
+            if (progress.is_cancelled()) {
+                // The searches are all done, which is the expensive part, so keep
+                // them: `built` is the unfiltered set at this point, and the next
+                // run filters it. (Filtering cannot be resumed in place: the pass
+                // reads neighbour maps, so replacing one mid-loop would make later
+                // maps filter against filtered neighbours.)
+                checkpoint_and_throw("BuildDepthMaps was cancelled");
+            }
         }
     }
     progress.update("filterDepthMaps", 1.0);
@@ -1278,11 +1711,22 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     // SUCCESS-only: a cancelled run keeps them, see checkpoint_and_throw.)
     staged.point_clouds().clear();
     staged.set_active_point_cloud_id(-1);
+    // The set's maps live in the store (disk path) or in the asset (memory path);
+    // a store left from an earlier run would shadow an in-memory set, so it is
+    // replaced or dropped either way.
+    if (use_disk) {
+        final_store->flush();
+        staged.set_depth_map_store(final_store);
+    } else {
+        staged.set_depth_map_store(nullptr);
+    }
     *chunk = std::move(staged);
     progress.update("finalize", 1.0);
 
     if (Log::enabled(LogLevel::Info)) {
-        log(LogLevel::Info) << "BuildDepthMaps: " << chunk->depth_maps().size() << " of "
+        const std::size_t map_count =
+            use_disk ? neighbourhoods.size() : chunk->depth_maps().size();
+        log(LogLevel::Info) << "BuildDepthMaps: " << map_count << " of "
                             << chunk->cameras().size() << " cameras at downscale " << downscale
                             << ", filter " << stereo::to_string(filter_mode) << ", "
                             << max_neighbors << " neighbours, " << reused_count << " reused"
