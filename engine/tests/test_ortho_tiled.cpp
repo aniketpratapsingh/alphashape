@@ -534,15 +534,20 @@ TEST(OrthoTiled, StoreFillMatchesInMemoryFill) {
     // than one fill window, with a small hole (completed inside a window) and a
     // large one (deeper than a window's reach, so completed from the coarse
     // level, which the store path caps at ~1 M cells instead of 16 M).
-    constexpr int kSize = 2700;
+    constexpr int kSize = 1500;
+    // A small window (256 + 2 x 64) so a modest grid still exceeds one window and
+    // its large hole is deeper than a window's reach; the grid's 2.25 M cells are
+    // over the store path's 1 M-cell coarse cap, so its coarse level is 2x.
+    constexpr int kTile = 256;
+    constexpr int kMargin = 64;
     const std::size_t cells = static_cast<std::size_t>(kSize) * static_cast<std::size_t>(kSize);
     std::vector<std::uint8_t> rgba(cells * 4U);
     for (int y = 0; y < kSize; ++y) {
         for (int x = 0; x < kSize; ++x) {
             std::uint8_t* px = rgba.data() + (static_cast<std::size_t>(y) * kSize + static_cast<std::size_t>(x)) * 4U;
             ground_colour(0.05 * x, 0.05 * y, 1.0, px);
-            const bool small_hole = x >= 300 && x < 340 && y >= 300 && y < 340;
-            const bool large_hole = x >= 900 && x < 2100 && y >= 900 && y < 2100;
+            const bool small_hole = x >= 100 && x < 140 && y >= 100 && y < 140;
+            const bool large_hole = x >= 400 && x < 1100 && y >= 400 && y < 1100;
             px[3] = (small_hole || large_hole) ? 0 : 255;
         }
     }
@@ -551,7 +556,7 @@ TEST(OrthoTiled, StoreFillMatchesInMemoryFill) {
     options.interior_only = true;
 
     std::vector<std::uint8_t> memory = rgba;
-    ortho::detail::fill_smooth_rgba_holes_tiled(kSize, kSize, memory, options);
+    ortho::detail::fill_smooth_rgba_holes_tiled(kSize, kSize, memory, options, kTile, kMargin);
 
     const fs::path root = fs::path(platform::unique_temp_path("alphashape_ortho_fill_", ""));
     TiledRasterOptions<std::uint8_t> store_options;
@@ -564,7 +569,7 @@ TEST(OrthoTiled, StoreFillMatchesInMemoryFill) {
     store_options.root = root;
     TiledRasterStore<std::uint8_t> store = TiledRasterStore<std::uint8_t>::create(store_options);
     store.write_window(0, 0, kSize, kSize, rgba.data());
-    ortho::detail::fill_smooth_rgba_holes_store(store, options);
+    ortho::detail::fill_smooth_rgba_holes_store(store, options, kTile, kMargin);
     std::vector<std::uint8_t> stored(cells * 4U);
     store.read_window(0, 0, kSize, kSize, std::uint8_t{0}, stored.data());
 
@@ -602,7 +607,7 @@ TEST(OrthoTiled, StoreFillMatchesInMemoryFill) {
               << within_eight << ", worst " << worst << ", mean "
               << (filled_store > 0 ? sum / static_cast<double>(filled_store) : 0.0) << "\n";
     EXPECT_EQ(filled_store, filled_memory) << "the coarse cap changed which cells are filled";
-    EXPECT_GT(filled_store, 1000000U);
+    EXPECT_GT(filled_store, 400000U);
     EXPECT_GE(within_eight * 100, filled_store * 90U);
 }
 

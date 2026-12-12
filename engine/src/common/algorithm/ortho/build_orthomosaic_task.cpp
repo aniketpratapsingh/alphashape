@@ -963,6 +963,10 @@ constexpr double kBytesPerCellAssembledLabels = 0.5;
 /// at the largest block side) and the tile codec's buffers.
 constexpr double kStoreOutputReserveBytes = 96.0 * 1024.0 * 1024.0;
 
+/// The share of the memory budget a store-backed run plans against; the rest is
+/// headroom for what the per-stage model does not count (see plan_with_output).
+constexpr double kStoreBudgetHeadroom = 0.75;
+
 /// Rectify stage. Tiles are cropped to their footprints, so this stage's cost
 /// is a footprint area plus one decoded photograph; only the grid labels are
 /// full-grid (and they are not allocated yet at that point).
@@ -3374,6 +3378,15 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const auto plan_with_output = [&](OrthoBlockPlanInput input, bool& store_output) {
         store_output = choose_store_output(input);
         input.store_backed_output = store_output;
+        if (store_output && input.budget_bytes != 0) {
+            // The per-stage model runs about 25-30% under the resident set it is
+            // meant to bound (measured: a plan predicted at 0.5 GB peaked at
+            // 0.65-0.7 GB: allocator slack, per-thread scratch and the codec
+            // buffers are not in the byte counts). A store-backed run exists to
+            // stay inside a budget, so it plans against 3/4 of it.
+            input.budget_bytes = static_cast<std::uint64_t>(
+                static_cast<double>(input.budget_bytes) * kStoreBudgetHeadroom);
+        }
         OrthoBlockPlan planned = plan_ortho_blocks(input);
         if (store_output && planned.block_cells == 0) {
             input.forced_block_cells = options.band_rows;
