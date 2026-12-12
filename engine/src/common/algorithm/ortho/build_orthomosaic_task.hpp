@@ -204,6 +204,10 @@ struct OrthoBlockPlanInput {
     /// filter_label_speckles, whose scratch is 2 bytes per output cell, so the
     /// estimate must include it even without ghosting.
     bool seam_merge = false;
+    /// True when the assembled RGBA output lives in an on-disk store
+    /// (out_of_core), so the plan charges only the run-length labels for the
+    /// assembled grid, and the fill stage runs window by window from the store.
+    bool store_backed_output = false;
     /// The task's byte budget; 0 means "no limit" (one block).
     std::uint64_t budget_bytes = 0;
     /// Expert/test override: process in blocks of this side (0 = automatic).
@@ -267,7 +271,12 @@ double estimate_block_peak_bytes(std::uint64_t window_cells, double window_footp
 /// one window's fill peak and the coarse fallback's fixed peak instead.
 /// `texture_fill` adds the resident per-component texture window and the two
 /// whole-grid u8 masks the texture path holds.
-double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_fill = false);
+///
+/// `store_backed` is the out-of-core variant: the assembled RGBA is on disk, so
+/// only the labels stay charged for the assembled grid, and a grid larger than
+/// one window never holds the RGBA in memory.
+double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_fill = false,
+                                      bool store_backed = false);
 
 /// The peak of the colour-correction pass that runs BEFORE the block loop, in
 /// bytes. It is a separate peak in time from the block stages (the pass returns

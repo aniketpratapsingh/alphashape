@@ -50,7 +50,7 @@ GeoRaster<float> load_pan(const std::string& path, const Chunk& chunk) {
         throw Error("PansharpenOrthomosaic: no panchromatic path and no orthomosaic to use");
     }
     const Orthomosaic& ortho = *asset->data;
-    const GeoRaster<std::uint8_t>& raster = ortho.raster;
+    const GeoRaster<std::uint8_t>& raster = ortho.full_raster();
     GeoRaster<float> pan;
     pan.grid = raster.grid;
     pan.channels = 1;

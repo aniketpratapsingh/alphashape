@@ -397,11 +397,12 @@ bool RasterCalculatorDialog::load_bands_from_document() {
             return image;
         }
         const Orthomosaic& ortho = chunk->orthomosaic();
-        if (ortho.raster.empty()) {
+        if (ortho.empty()) {
             return image;
         }
-        const RasterGrid& grid = ortho.raster.grid;
-        const int channels = ortho.raster.channels > 0 ? ortho.raster.channels : 1;
+        const GeoRaster<std::uint8_t>& ortho_raster = ortho.full_raster();
+        const RasterGrid& grid = ortho_raster.grid;
+        const int channels = ortho_raster.channels > 0 ? ortho_raster.channels : 1;
         const int long_side = std::max(grid.width, grid.height);
         const int factor = long_side > kPreviewMax ? (long_side + kPreviewMax - 1) / kPreviewMax : 1;
         const int out_w = std::max(1, grid.width / factor);
@@ -430,7 +431,7 @@ bool RasterCalculatorDialog::load_bands_from_document() {
                             if (sc >= grid.width || sr >= grid.height) {
                                 continue;
                             }
-                            sum += static_cast<double>(ortho.raster.at(sc, sr, ch));
+                            sum += static_cast<double>(ortho_raster.at(sc, sr, ch));
                             ++count;
                         }
                     }

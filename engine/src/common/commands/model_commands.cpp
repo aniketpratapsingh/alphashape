@@ -3129,8 +3129,11 @@ struct PayloadCodec<Elevation> {
 template <>
 struct PayloadCodec<Orthomosaic> {
     static std::size_t bytes(const Orthomosaic& ortho) {
-        return ortho.raster.data.size() * sizeof(std::uint8_t) +
-               ortho.labels.size() * sizeof(std::int32_t);
+        const std::size_t raster_bytes =
+            ortho.store_backed() ? static_cast<std::size_t>(ortho.raster.grid.width) *
+                                       static_cast<std::size_t>(ortho.raster.grid.height) * 4U
+                                 : ortho.raster.data.size() * sizeof(std::uint8_t);
+        return raster_bytes + ortho.labels.size() * sizeof(std::int32_t);
     }
     static std::vector<std::uint8_t> encode(const Orthomosaic& ortho) {
         std::vector<std::uint8_t> out;

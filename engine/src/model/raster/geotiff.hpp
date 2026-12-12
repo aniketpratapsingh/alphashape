@@ -86,6 +86,18 @@ void write_geotiff_float_streaming(const std::string& path, const RasterGrid& gr
                                    const GeoTiffWindowReader& read_window,
                                    const GeoTiffOptions& options = {});
 
+/// Writes an 8-bit GeoTIFF (1, 3 or 4 interleaved channels) from a window reader
+/// instead of a whole-grid buffer, so a raster larger than memory can be written
+/// tile by tile. `read_window(x0, y0, w, h, out)` fills `out` (row-major,
+/// channel-interleaved, w*h*channels samples) with the window whose top-left
+/// pixel is (x0, y0). The writer holds one tile (tiled layout) or one row at a
+/// time. The Cloud-Optimized layout needs the whole raster and is rejected.
+using GeoTiffWindowReaderU8 =
+    std::function<void(int x0, int y0, int w, int h, std::uint8_t* out)>;
+void write_geotiff_u8_streaming(const std::string& path, const RasterGrid& grid, int channels,
+                                const GeoTiffWindowReaderU8& read_window,
+                                const GeoTiffOptions& options = {});
+
 /// Writes an 8-bit GeoTIFF with 1 (grey), 3 (RGB) or 4 (RGB + unassociated
 /// alpha) channels.
 void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raster,

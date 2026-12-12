@@ -1,0 +1,564 @@
+// test_ortho_tiled.cpp -- the out-of-core orthomosaic: the auto gate keeps a
+// small run in memory, the store-backed product matches the in-memory one, the
+// blocks leave no seam at their borders, a large build stays inside its memory
+// budget, and a store-backed orthomosaic exports and saves without ever being
+// held as one grid-sized buffer.
+//
+// Every scene is synthetic: nadir cameras over flat ground whose photographs are
+// rendered analytically from a ground texture, with a per-camera brightness so a
+// camera change is a visible step. The truth is therefore known exactly and no
+// dataset is read.
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <string>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include <Eigen/Core>
+#include <gtest/gtest.h>
+
+#include "base/platform/env.hpp"
+#include "base/platform/memory.hpp"
+#include "base/platform/temp.hpp"
+#include "base/utils/error.hpp"
+#include "base/utils/rss_sampler.hpp"
+#include "common/core/chunk.hpp"
+#include "common/core/document.hpp"
+#include "common/core/frame.hpp"
+#include "common/io/project_io.hpp"
+#include "common/tasks/registry.hpp"
+#include "image/image.hpp"
+#include "image/io/image_io.hpp"
+#include "model/camera/calibration.hpp"
+#include "model/raster/geo_raster.hpp"
+#include "model/raster/geotiff.hpp"
+
+namespace alphashape {
+namespace {
+
+namespace fs = std::filesystem;
+
+/// The ground texture every photograph is rendered from, scaled by the camera's
+/// own brightness. Smooth, so the PNGs stay small, and non-periodic enough that
+/// a misregistered tile would show.
+void ground_colour(double x, double y, double gain, std::uint8_t* rgb) {
+    const double r = 128.0 + 70.0 * std::sin(0.31 * x) * std::cos(0.23 * y) +
+                     30.0 * std::sin(0.9 * x + 0.7 * y);
+    const double g = 120.0 + 60.0 * std::sin(0.17 * (x + y)) + 40.0 * std::cos(0.41 * x - 0.29 * y);
+    const double b = 110.0 + 55.0 * std::cos(0.13 * x) * std::sin(0.19 * y) + 35.0 * std::sin(0.6 * y);
+    const double values[3] = {r, g, b};
+    for (int c = 0; c < 3; ++c) {
+        rgb[c] = static_cast<std::uint8_t>(std::clamp(values[c] * gain, 0.0, 255.0));
+    }
+}
+
+struct SceneSpec {
+    int cols = 4;
+    int rows = 3;
+    int image_width = 480;
+    int image_height = 360;
+    double focal = 500.0;
+    double height = 60.0;       ///< camera height above the flat ground, metres
+    double spacing_x = 36.0;    ///< distance between camera centres, metres
+    double spacing_y = 28.0;
+    double dem_extent_x = 120.0;  ///< flat DEM, centred on the origin
+    double dem_extent_y = 90.0;
+    double dem_cell = 0.5;
+};
+
+/// An unreferenced (local-frame) chunk with a flat DEM and a nadir camera grid.
+struct Scene {
+    Document document;
+    Chunk* chunk = nullptr;
+    fs::path dir;
+
+    explicit Scene(const SceneSpec& spec) {
+        dir = fs::path(platform::unique_temp_path("alphashape_ortho_tiled_", ""));
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        chunk = &document.workspace().add_chunk("Chunk 1");
+        document.set_active_chunk_id(chunk->id());
+
+        Sensor sensor;
+        sensor.label = "sensor";
+        sensor.type = CameraType::Frame;
+        sensor.width = spec.image_width;
+        sensor.height = spec.image_height;
+        sensor.calibration = Calibration::initial(CameraType::Frame, spec.image_width,
+                                                  spec.image_height, spec.focal);
+        chunk->sensors().push_back(sensor);
+
+        const double x0 = -0.5 * spec.spacing_x * static_cast<double>(spec.cols - 1);
+        const double y0 = -0.5 * spec.spacing_y * static_cast<double>(spec.rows - 1);
+        int index = 0;
+        for (int row = 0; row < spec.rows; ++row) {
+            for (int col = 0; col < spec.cols; ++col, ++index) {
+                // Alternate brightness so every neighbouring pair differs.
+                const double gain = 0.80 + 0.07 * static_cast<double>((index * 5) % 6);
+                add_camera("cam" + std::to_string(index),
+                           Eigen::Vector3d(x0 + col * spec.spacing_x, y0 + row * spec.spacing_y,
+                                           spec.height),
+                           spec, gain);
+            }
+        }
+
+        Elevation& dem = chunk->elevation();
+        dem.raster.grid.origin_x = -0.5 * spec.dem_extent_x;
+        dem.raster.grid.origin_y = 0.5 * spec.dem_extent_y;
+        dem.raster.grid.pixel_size_x = spec.dem_cell;
+        dem.raster.grid.pixel_size_y = spec.dem_cell;
+        dem.raster.grid.width = static_cast<int>(std::ceil(spec.dem_extent_x / spec.dem_cell));
+        dem.raster.grid.height = static_cast<int>(std::ceil(spec.dem_extent_y / spec.dem_cell));
+        dem.raster.channels = 1;
+        dem.raster.data.assign(static_cast<std::size_t>(dem.raster.grid.width) *
+                                   static_cast<std::size_t>(dem.raster.grid.height),
+                               0.0F);
+        dem.nodata = -32767.0F;
+        dem.source = "model";
+    }
+    ~Scene() {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    Scene(const Scene&) = delete;
+    Scene& operator=(const Scene&) = delete;
+
+    void add_camera(const std::string& label, const Eigen::Vector3d& centre,
+                    const SceneSpec& spec, double gain) {
+        Camera camera;
+        camera.id = chunk->allocate_id();
+        camera.sensor_id = 0;
+        camera.label = label;
+        camera.enabled = true;
+        // Nadir: camera x = east, camera y = south (image down), camera z = down.
+        Eigen::Matrix3d R;
+        R << 1.0, 0.0, 0.0,
+             0.0, -1.0, 0.0,
+             0.0, 0.0, -1.0;
+        const Eigen::Vector3d t = -R * centre;
+        camera.pose.block<3, 3>(0, 0) = R;
+        camera.pose.block<3, 1>(0, 3) = t;
+        chunk->cameras().push_back(camera);
+
+        Image image(spec.image_width, spec.image_height, 3);
+        for (int v = 0; v < spec.image_height; ++v) {
+            for (int u = 0; u < spec.image_width; ++u) {
+                const double rx = (static_cast<double>(u) + 0.5 - 0.5 * spec.image_width) / spec.focal;
+                const double ry = (static_cast<double>(v) + 0.5 - 0.5 * spec.image_height) / spec.focal;
+                const double x = centre.x() + rx * spec.height;
+                const double y = centre.y() - ry * spec.height;
+                std::uint8_t rgb[3];
+                ground_colour(x, y, gain, rgb);
+                for (int c = 0; c < 3; ++c) {
+                    image.at(u, v, c) = rgb[c];
+                }
+            }
+        }
+        const std::string path = (dir / (label + ".png")).string();
+        write_png(path, image);
+        auto frame = std::make_shared<Frame>(path, image.width(), image.height());
+        frame->set_id(chunk->allocate_id());
+        frame->set_camera_id(camera.id);
+        chunk->frames().push_back(frame);
+    }
+
+    void build(Params& params, const Progress& progress = {}) {
+        run_task(builtin_registry(), document, "BuildOrthomosaic", params, progress);
+    }
+};
+
+/// The ortho params the geometry tests share: a fixed cell, no colour model (the
+/// per-camera brightness is the signal), and no seam optimisation unless asked.
+Params ortho_params(double resolution, const std::string& out_of_core, bool refine_seams,
+                    std::int64_t block_size = 0, std::int64_t band_rows = 256) {
+    Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+    params.set("resolution", ParamValue{resolution});
+    params.set("color_correction", ParamValue{std::string("none")});
+    params.set("refine_seamlines", ParamValue{refine_seams});
+    params.set("out_of_core", ParamValue{out_of_core});
+    params.set("block_size", ParamValue{block_size});
+    params.set("band_rows", ParamValue{band_rows});
+    return params;
+}
+
+const OrthomosaicAsset& newest_asset(const Scene& scene) {
+    return scene.chunk->orthomosaics().back();
+}
+
+std::vector<std::int32_t> read_labels(const Orthomosaic& ortho) {
+    const int w = ortho.raster.grid.width;
+    const int h = ortho.raster.grid.height;
+    std::vector<std::int32_t> labels(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+    for (int row = 0; row < h; ++row) {
+        ortho.labels.read_row(row, 0, w,
+                              labels.data() + static_cast<std::size_t>(row) * static_cast<std::size_t>(w));
+    }
+    return labels;
+}
+
+/// Scoped ALPHASHAPE_MEMORY_BUDGET_MB.
+class ScopedBudget {
+public:
+    explicit ScopedBudget(const std::string& megabytes) {
+        previous_ = platform::get_env("ALPHASHAPE_MEMORY_BUDGET_MB");
+        platform::set_env("ALPHASHAPE_MEMORY_BUDGET_MB", megabytes);
+    }
+    ~ScopedBudget() { platform::set_env("ALPHASHAPE_MEMORY_BUDGET_MB", previous_); }
+    ScopedBudget(const ScopedBudget&) = delete;
+    ScopedBudget& operator=(const ScopedBudget&) = delete;
+
+private:
+    std::string previous_;
+};
+
+double to_mb(std::uint64_t bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); }
+
+constexpr double kSmallCell = 0.15;  // ~800 x 600 cells over the small scene
+
+}  // namespace
+
+TEST(OrthoTiled, AutoKeepsSmallInMemory) {
+    // The default (out_of_core = auto) on a small grid must take the in-memory
+    // path, and its bytes must equal an explicit out_of_core = off run.
+    Scene scene{SceneSpec{}};
+
+    Params automatic = make_params(builtin_registry().require("BuildOrthomosaic"));
+    automatic.set("resolution", ParamValue{kSmallCell});
+    scene.build(automatic);
+    const OrthomosaicAsset& first = newest_asset(scene);
+    ASSERT_NE(first.data, nullptr);
+    ASSERT_FALSE(first.data->empty());
+    EXPECT_FALSE(first.data->store_backed()) << "auto must keep a small ortho in memory";
+    const Orthomosaic automatic_product = *first.data;
+
+    Params off = make_params(builtin_registry().require("BuildOrthomosaic"));
+    off.set("resolution", ParamValue{kSmallCell});
+    off.set("out_of_core", ParamValue{std::string("off")});
+    scene.build(off);
+    const Orthomosaic& off_product = *newest_asset(scene).data;
+    ASSERT_FALSE(off_product.store_backed());
+
+    EXPECT_EQ(automatic_product.raster.grid, off_product.raster.grid);
+    EXPECT_EQ(automatic_product.raster.data, off_product.raster.data);
+    EXPECT_TRUE(automatic_product.labels == off_product.labels);
+    std::cout << "[ortho-tiled] AutoKeepsSmallInMemory: " << automatic_product.raster.grid.width
+              << "x" << automatic_product.raster.grid.height << " cells, bytes equal to off\n";
+}
+
+TEST(OrthoTiled, RejectsBadOptions) {
+    Scene scene{SceneSpec{}};
+    Params bad_mode = ortho_params(kSmallCell, "sometimes", false);
+    EXPECT_THROW(scene.build(bad_mode), ValueError);
+    Params bad_rows = ortho_params(kSmallCell, "on", false, 0, 100);
+    EXPECT_THROW(scene.build(bad_rows), ValueError);
+    Params texture = ortho_params(kSmallCell, "on", false);
+    texture.set("hole_fill_method", ParamValue{std::string("texture")});
+    EXPECT_THROW(scene.build(texture), ValueError);
+    EXPECT_TRUE(scene.chunk->orthomosaics().empty()) << "a refused run must commit nothing";
+}
+
+TEST(OrthoTiled, TiledMatchesWhole) {
+    // out_of_core = on with 256-cell bands (>= 4 of them on this grid) against
+    // the whole-grid in-memory run. The seam labelling is held fixed (no seam
+    // refinement) so the comparison is about the tiling, not about where an
+    // optimiser happens to put a seam.
+    Scene scene{SceneSpec{}};
+    constexpr std::int64_t kBand = 256;
+
+    Params whole_params = ortho_params(kSmallCell, "off", false);
+    scene.build(whole_params);
+    const Orthomosaic whole = *newest_asset(scene).data;
+    ASSERT_FALSE(whole.store_backed());
+
+    Params blocked_params = ortho_params(kSmallCell, "off", false, kBand);
+    scene.build(blocked_params);
+    const Orthomosaic blocked = *newest_asset(scene).data;
+
+    Params tiled_params = ortho_params(kSmallCell, "on", false, 0, kBand);
+    scene.build(tiled_params);
+    const OrthomosaicAsset& tiled_asset = newest_asset(scene);
+    ASSERT_NE(tiled_asset.data, nullptr);
+    const Orthomosaic& tiled = *tiled_asset.data;
+    ASSERT_TRUE(tiled.store_backed());
+    ASSERT_EQ(tiled.raster.grid, whole.raster.grid);
+    EXPECT_TRUE(tiled.raster.data.empty()) << "a store-backed product must not hold a grid buffer";
+
+    const int w = whole.raster.grid.width;
+    const int h = whole.raster.grid.height;
+    const int bands = (h + kBand - 1) / kBand;
+    ASSERT_GE(bands, 4) << "the grid must split into at least four bands";
+
+    const GeoRaster<std::uint8_t> tiled_pixels = tiled.materialise();
+
+    // The store path is the in-memory blocked path with a different sink.
+    EXPECT_EQ(tiled_pixels.data, blocked.raster.data);
+    EXPECT_TRUE(tiled.labels == blocked.labels);
+
+    // Valid coverage, colour and labels against the whole-grid run.
+    std::size_t valid_whole = 0;
+    std::size_t valid_tiled = 0;
+    std::size_t compared = 0;
+    std::size_t within_one = 0;
+    int worst = 0;
+    const std::size_t cells = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    for (std::size_t i = 0; i < cells; ++i) {
+        const bool a = whole.raster.data[i * 4 + 3] != 0;
+        const bool b = tiled_pixels.data[i * 4 + 3] != 0;
+        valid_whole += a ? 1U : 0U;
+        valid_tiled += b ? 1U : 0U;
+        if (!a || !b) {
+            continue;
+        }
+        ++compared;
+        int diff = 0;
+        for (std::size_t c = 0; c < 3; ++c) {
+            diff = std::max(diff, std::abs(static_cast<int>(whole.raster.data[i * 4 + c]) -
+                                           static_cast<int>(tiled_pixels.data[i * 4 + c])));
+        }
+        worst = std::max(worst, diff);
+        within_one += diff <= 1 ? 1U : 0U;
+    }
+    const std::vector<std::int32_t> whole_labels = read_labels(whole);
+    const std::vector<std::int32_t> tiled_labels = read_labels(tiled);
+    constexpr int kHalo = 32;
+    std::size_t label_diff = 0;
+    std::size_t label_diff_outside_halo = 0;
+    for (int row = 0; row < h; ++row) {
+        const int to_border = std::min(row % static_cast<int>(kBand),
+                                       static_cast<int>(kBand) - 1 - row % static_cast<int>(kBand));
+        for (int col = 0; col < w; ++col) {
+            const std::size_t i = static_cast<std::size_t>(row) * static_cast<std::size_t>(w) +
+                                  static_cast<std::size_t>(col);
+            if (whole_labels[i] == tiled_labels[i]) {
+                continue;
+            }
+            ++label_diff;
+            const int to_col_border = std::min(col % static_cast<int>(kBand),
+                                               static_cast<int>(kBand) - 1 - col % static_cast<int>(kBand));
+            if (to_border >= kHalo && to_col_border >= kHalo) {
+                ++label_diff_outside_halo;
+            }
+        }
+    }
+    const double within_pct =
+        compared > 0 ? 100.0 * static_cast<double>(within_one) / static_cast<double>(compared) : 0.0;
+    std::cout << "[ortho-tiled] TiledMatchesWhole: " << bands << " bands of " << kBand
+              << " rows, valid whole=" << valid_whole << " tiled=" << valid_tiled
+              << ", within-1-level " << within_one << "/" << compared << " (" << within_pct
+              << "%), worst " << worst << ", label diffs " << label_diff << " (outside halo "
+              << label_diff_outside_halo << ")\n";
+    ASSERT_GT(compared, 10000U);
+    EXPECT_EQ(valid_tiled, valid_whole) << "valid coverage must be equal";
+    EXPECT_GE(within_one * 100, compared * 98U) << "more than 2% of pixels differ by > 1 level";
+    EXPECT_LE(worst, 8) << "the tiled mosaic differs grossly from the whole grid";
+    EXPECT_EQ(label_diff_outside_halo, 0U)
+        << "label differences must stay within the halo of a band boundary";
+}
+
+TEST(OrthoTiled, SeamsNoBandEdges) {
+    // With seam optimisation ON (the shipping default) the tiled run's labels
+    // must not show a straight horizontal discontinuity along a band boundary:
+    // a band that decided its own seams independently would cut every seam that
+    // crosses the boundary.
+    Scene scene{SceneSpec{}};
+    constexpr int kBand = 256;
+    Params params = ortho_params(kSmallCell, "on", true, 0, kBand);
+    scene.build(params);
+    const Orthomosaic& tiled = *newest_asset(scene).data;
+    ASSERT_TRUE(tiled.store_backed());
+    const int w = tiled.raster.grid.width;
+    const int h = tiled.raster.grid.height;
+    const std::vector<std::int32_t> labels = read_labels(tiled);
+
+    constexpr int kHalo = 32;
+    int boundaries = 0;
+    int longest_run = 0;
+    for (int y = kBand; y < h; y += kBand) {
+        ++boundaries;
+        int run = 0;
+        for (int x = 0; x < w; ++x) {
+            const std::size_t above = static_cast<std::size_t>(y - 1) * static_cast<std::size_t>(w) +
+                                      static_cast<std::size_t>(x);
+            const std::size_t below = above + static_cast<std::size_t>(w);
+            // Only a change between two real cameras is a seam; a cell no camera
+            // covers (-1) is the footprint edge, not a band artefact.
+            if (labels[above] != labels[below] && labels[above] >= 0 && labels[below] >= 0) {
+                ++run;
+                longest_run = std::max(longest_run, run);
+            } else {
+                run = 0;
+            }
+        }
+    }
+    ASSERT_GE(boundaries, 2);
+    std::cout << "[ortho-tiled] SeamsNoBandEdges: " << boundaries
+              << " band boundaries, longest horizontal label step " << longest_run
+              << " cells (limit " << kHalo << ")\n";
+    EXPECT_LE(longest_run, kHalo);
+}
+
+TEST(OrthoTiled, ExportAndSaveWork) {
+    // A store-backed orthomosaic exports to GeoTIFF and saves/reloads, both
+    // without being materialised, and the files equal the in-memory product of
+    // the same parameters.
+    Scene scene{SceneSpec{}};
+
+    Params memory_params = ortho_params(kSmallCell, "off", false);
+    scene.build(memory_params);
+    const Orthomosaic memory = *newest_asset(scene).data;
+    ASSERT_FALSE(memory.store_backed());
+
+    Params store_params = ortho_params(kSmallCell, "on", false, 0, 256);
+    scene.build(store_params);
+    const OrthomosaicAsset& asset = newest_asset(scene);
+    ASSERT_TRUE(asset.data->store_backed());
+    // The same parameters produce the same pixels on either path.
+    ASSERT_EQ(asset.data->materialise().data, memory.raster.data);
+
+    const fs::path out_dir = fs::path(platform::unique_temp_path("alphashape_ortho_tiled_out_", ""));
+    std::error_code ec;
+    fs::create_directories(out_dir, ec);
+
+    // GeoTIFF export, RGBA and RGB, streamed from the store.
+    {
+        Params export_rgba = make_params(builtin_registry().require("ExportOrthomosaic"));
+        const std::string path = (out_dir / "ortho_rgba.tif").string();
+        export_rgba.set("path", ParamValue{path});
+        export_rgba.set("asset_id", ParamValue{static_cast<std::int64_t>(asset.id)});
+        run_task(builtin_registry(), scene.document, "ExportOrthomosaic", export_rgba);
+        const GeoRaster<std::uint8_t> read_back = read_geotiff_u8(path);
+        EXPECT_EQ(read_back.grid.width, memory.raster.grid.width);
+        EXPECT_EQ(read_back.grid.height, memory.raster.grid.height);
+        EXPECT_EQ(read_back.channels, 4);
+        EXPECT_EQ(read_back.data, memory.raster.data);
+    }
+    {
+        Params export_rgb = make_params(builtin_registry().require("ExportOrthomosaic"));
+        const std::string path = (out_dir / "ortho_rgb.tif").string();
+        export_rgb.set("path", ParamValue{path});
+        export_rgb.set("alpha", ParamValue{false});
+        export_rgb.set("asset_id", ParamValue{static_cast<std::int64_t>(asset.id)});
+        run_task(builtin_registry(), scene.document, "ExportOrthomosaic", export_rgb);
+        const GeoRaster<std::uint8_t> read_back = read_geotiff_u8(path);
+        ASSERT_EQ(read_back.channels, 3);
+        const std::size_t cells = static_cast<std::size_t>(memory.raster.grid.width) *
+                                  static_cast<std::size_t>(memory.raster.grid.height);
+        ASSERT_EQ(read_back.data.size(), cells * 3U);
+        std::size_t mismatches = 0;
+        for (std::size_t i = 0; i < cells; ++i) {
+            for (std::size_t c = 0; c < 3; ++c) {
+                mismatches += read_back.data[i * 3 + c] != memory.raster.data[i * 4 + c] ? 1U : 0U;
+            }
+        }
+        EXPECT_EQ(mismatches, 0U);
+    }
+    EXPECT_FALSE(asset.data->materialised_cache) << "the streamed exports must not materialise";
+
+    // Save and reload.
+    Document project_document;
+    Chunk& project_chunk = project_document.workspace().add_chunk("products");
+    project_document.set_active_chunk_id(project_chunk.id());
+    project_chunk.orthomosaic() = *asset.data;
+    ASSERT_TRUE(project_chunk.orthomosaic().store_backed());
+    const std::string project = (out_dir / "ortho.psx").string();
+    ProjectIO::save(project_document, project);
+    EXPECT_FALSE(project_chunk.orthomosaic().materialised_cache)
+        << "the save must stream from the store";
+    ASSERT_TRUE(fs::exists(project));
+    std::shared_ptr<Document> loaded = ProjectIO::load(project);
+    const Chunk& got = *loaded->workspace().chunks().front();
+    EXPECT_EQ(got.orthomosaic().raster.grid, memory.raster.grid);
+    EXPECT_EQ(got.orthomosaic().raster.data, memory.raster.data);
+    EXPECT_TRUE(got.orthomosaic().labels == asset.data->labels);
+
+    fs::remove_all(out_dir, ec);
+    std::cout << "[ortho-tiled] ExportAndSaveWork: GeoTIFF RGBA/RGB and project round trip equal "
+                 "the in-memory product\n";
+}
+
+TEST(OrthoTiled, MemoryBounded) {
+    // A 4 x 4 camera block over a 8192 x 8192 output with out_of_core = on under
+    // a 512 MiB budget: the resident set must not grow by more than the budget
+    // across the build. The bound is on the growth, not the absolute peak.
+    SceneSpec spec;
+    spec.cols = 4;
+    spec.rows = 4;
+    spec.image_width = 2048;
+    spec.image_height = 1536;
+    spec.focal = 1000.0;
+    spec.height = 100.0;
+    spec.spacing_x = 150.0;
+    spec.spacing_y = 110.0;
+    spec.dem_extent_x = 656.0;
+    spec.dem_extent_y = 656.0;
+    spec.dem_cell = 1.0;
+    Scene scene{spec};
+    ASSERT_GE(scene.chunk->cameras().size(), 16U);
+
+    ScopedBudget budget("512");
+    Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+    params.set("resolution", ParamValue{0.08});
+    params.set("color_correction", ParamValue{std::string("none")});
+    params.set("refine_seamlines", ParamValue{false});
+    params.set("out_of_core", ParamValue{std::string("on")});
+
+    // The sampler's peak at the end of each stage, so a regression names the
+    // phase whose resident set grew.
+    std::map<std::string, std::uint64_t> phase_peak;
+    base::RssSampler sampler(std::chrono::milliseconds(25), 65536);
+    Progress progress;
+    progress.report = [&](const std::string& stage, double) {
+        const std::uint64_t peak = std::max(sampler.peak(), platform::current_resident_set_bytes());
+        phase_peak[stage] = std::max(phase_peak[stage], peak);
+    };
+
+    const std::uint64_t baseline = platform::current_resident_set_bytes();
+    const auto start = std::chrono::steady_clock::now();
+    scene.build(params, progress);
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    const std::uint64_t peak = std::max(sampler.peak(), platform::current_resident_set_bytes());
+    sampler.stop();
+
+    const OrthomosaicAsset& asset = newest_asset(scene);
+    ASSERT_TRUE(asset.data->store_backed());
+    EXPECT_GE(asset.data->raster.grid.width, 8192);
+    EXPECT_GE(asset.data->raster.grid.height, 8192);
+    EXPECT_TRUE(asset.data->raster.data.empty());
+
+    // The product has real content in the covered middle and none outside it.
+    const int mid_w = asset.data->raster.grid.width / 2;
+    const int mid_h = asset.data->raster.grid.height / 2;
+    std::array<std::uint8_t, 4> centre{};
+    asset.data->read_window(mid_w, mid_h, 1, 1, centre.data());
+    EXPECT_EQ(centre[3], 255) << "the middle of the flight must be covered";
+
+    const double growth_mb = to_mb(peak) - to_mb(baseline);
+    std::cout << "[ortho-tiled] MemoryBounded: " << asset.data->raster.grid.width << "x"
+              << asset.data->raster.grid.height << " cells, " << scene.chunk->cameras().size()
+              << " cameras, " << seconds << " s, baseline RSS " << to_mb(baseline)
+              << " MB, peak RSS " << to_mb(peak) << " MB, growth " << growth_mb << " MB\n";
+    for (const auto& [stage, stage_peak] : phase_peak) {
+        std::cout << "[ortho-tiled] MemoryBounded phase " << stage << ": peak "
+                  << to_mb(stage_peak) << " MB (growth " << to_mb(stage_peak) - to_mb(baseline)
+                  << " MB)\n";
+    }
+    RecordProperty("seconds", static_cast<int>(seconds));
+#if defined(ALPHASHAPE_SANITIZED_BUILD)
+    (void)growth_mb;
+#else
+    EXPECT_LE(growth_mb, 512.0) << "resident set grew by " << growth_mb << " MB";
+#endif
+}
+
+}  // namespace alphashape
