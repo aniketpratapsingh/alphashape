@@ -5186,10 +5186,10 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             std::vector<std::uint8_t> band(static_cast<std::size_t>(grid.width) *
                                            static_cast<std::size_t>(kCountBandRows) * 4U);
             for (int y0 = 0; y0 < grid.height; y0 += kCountBandRows) {
-                const int rows = std::min(kCountBandRows, grid.height - y0);
-                output_store->read_window(0, y0, grid.width, rows, std::uint8_t{0}, band.data());
+                const int band_rows_here = std::min(kCountBandRows, grid.height - y0);
+                output_store->read_window(0, y0, grid.width, band_rows_here, std::uint8_t{0}, band.data());
                 const std::size_t band_cells =
-                    static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(rows);
+                    static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(band_rows_here);
                 for (std::size_t i = 0; i < band_cells; ++i) {
                     covered += band[i * 4 + 3] != 0 ? 1U : 0U;
                 }
