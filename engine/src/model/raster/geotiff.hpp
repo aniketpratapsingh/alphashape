@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -72,6 +73,19 @@ GeoTiffCompression parse_geotiff_compression(const std::string& name);
 void write_geotiff(const std::string& path, const GeoRaster<float>& raster,
                    const GeoTiffOptions& options = {});
 
+/// Writes a single-band float32 GeoTIFF from a window reader instead of a
+/// whole-grid buffer, so a raster larger than memory can be written tile by
+/// tile. `read_window(x0, y0, w, h, out)` fills `out` (row-major, w*h samples)
+/// with the window whose top-left pixel is (x0, y0); pixels outside the grid
+/// must read as `options.nodata` (or 0). The writer holds one tile at a time.
+/// `grid` describes the full raster. Throws ValueError for a non-positive grid
+/// or a tiled layout with a bad tile size.
+using GeoTiffWindowReader =
+    std::function<void(int x0, int y0, int w, int h, float* out)>;
+void write_geotiff_float_streaming(const std::string& path, const RasterGrid& grid,
+                                   const GeoTiffWindowReader& read_window,
+                                   const GeoTiffOptions& options = {});
+
 /// Writes an 8-bit GeoTIFF with 1 (grey), 3 (RGB) or 4 (RGB + unassociated
 /// alpha) channels.
 void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raster,
@@ -118,6 +132,16 @@ GeoTiffInfo read_geotiff_info(const std::string& path);
 /// Reads a float32 single-band GeoTIFF. Throws ProjectIOError if the file is
 /// not 32-bit IEEE float.
 GeoRaster<float> read_geotiff_float(const std::string& path);
+
+/// Reads a float32 single-band GeoTIFF tile by tile, handing each tile's pixels
+/// to `write_window(x0, y0, w, h, data)` (row-major, w*h samples) instead of
+/// building the whole grid, so a raster larger than memory can be loaded into a
+/// store. Returns the file's header info (grid, CRS, nodata). Throws
+/// ProjectIOError if the file is not 32-bit IEEE float.
+using GeoTiffWindowWriter =
+    std::function<void(int x0, int y0, int w, int h, const float* data)>;
+GeoTiffInfo read_geotiff_float_streaming(const std::string& path,
+                                         const GeoTiffWindowWriter& write_window);
 
 /// Reads an 8-bit GeoTIFF. Throws ProjectIOError if the file is not 8-bit
 /// unsigned integer.

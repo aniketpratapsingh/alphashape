@@ -333,6 +333,25 @@ NearestSites nearest_sites(int width, int height,
     return res;
 }
 
+std::vector<std::uint8_t> interior_hole_region(int width, int height,
+                                               const std::vector<std::uint8_t>& valid) {
+    if (width <= 0 || height <= 0) {
+        throw ValueError("interior_hole_region: width and height must be positive");
+    }
+    const std::size_t n = static_cast<std::size_t>(width) *
+                          static_cast<std::size_t>(height);
+    if (valid.size() != n) {
+        throw ValueError(
+            "interior_hole_region: valid mask size does not match width*height");
+    }
+    const std::vector<std::uint8_t> reached = border_reachable(width, height, valid);
+    std::vector<std::uint8_t> region(n, 0U);
+    for (std::size_t i = 0; i < n; ++i) {
+        region[i] = (valid[i] == 0U && reached[i] == 0U) ? std::uint8_t{1} : std::uint8_t{0};
+    }
+    return region;
+}
+
 HoleFillReport fill_holes(int width, int height, std::vector<float>& values,
                           std::vector<std::uint8_t>& valid,
                           const HoleFillOptions& options) {

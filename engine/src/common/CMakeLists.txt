@@ -19,6 +19,7 @@ add_library(alphashape_core STATIC
     core/sensor_film.cpp
     core/validate.cpp
     core/memory_budget.cpp
+    core/budget_tile_gate.cpp
     core/depth_map_store.cpp
     tasks/registry.cpp
     tasks/params.cpp

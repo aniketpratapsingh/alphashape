@@ -145,6 +145,7 @@ add_executable(alphashape_tests
     test_dem_sources.cpp
     test_dem_queries.cpp
     test_dem_tgv_tiled.cpp
+    test_dem_tiled.cpp
     test_dem_edit.cpp
     test_ortho.cpp
     test_ortho_blend.cpp

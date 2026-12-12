@@ -17,9 +17,11 @@
 
 #include "base/platform/env.hpp"
 #include "base/platform/temp.hpp"
+#include "base/io/scratch_dir.hpp"
 #include "base/utils/error.hpp"
 #include "model/cloud/point_attributes.hpp"
 #include "model/raster/geotiff.hpp"
+#include "model/raster/tiled_raster_store.hpp"
 
 namespace alphashape::docxml::sidecar {
 
@@ -1236,6 +1238,21 @@ void write_elevation_geotiff(const Elevation& elevation, const std::string& path
     options.tile_size = 256;
     options.deflate = true;
     options.nodata = static_cast<double>(elevation.nodata);
+    if (elevation.store != nullptr) {
+        // Store-backed: stream the tiles into the GeoTIFF instead of
+        // materialising the whole grid. The window reader pulls one row at a
+        // time from the store, so the writer holds one tile plus a row.
+        const RasterGrid grid = elevation.raster.grid;
+        const float nodata = elevation.nodata;
+        const TiledRasterStore<float>* store = elevation.store.get();
+        write_geotiff_float_streaming(
+            path, grid,
+            [store, nodata](int x0, int y0, int w, int h, float* out) {
+                store->read_window(x0, y0, w, h, nodata, out);
+            },
+            options);
+        return;
+    }
     write_geotiff(path, elevation.raster, options);
 }
 
@@ -1256,6 +1273,50 @@ Elevation decode_elevation_file(const std::string& path) {
 #if defined(ALPHASHAPE_USE_PROJ)
     // Keep the full CRS the file records, not just the code the legacy
     // accessor exposes: a custom WKT would otherwise be lost on the round trip.
+    if (info.crs.has_value()) {
+        elevation.crs = CRS(*info.crs);
+    } else {
+        elevation.set_epsg(info.epsg);
+    }
+#else
+    elevation.set_epsg(info.epsg);
+#endif
+    elevation.nodata = info.nodata.has_value() ? static_cast<float>(*info.nodata) : -32767.0F;
+    return elevation;
+}
+
+Elevation decode_elevation_file_streaming(const std::string& path,
+                                          std::uint64_t stream_threshold,
+                                          const std::string& project_path) {
+    const GeoTiffInfo info = read_geotiff_info(path);
+    if (!info.is_float || info.channels != 1) {
+        throw ProjectIOError("elevation GeoTIFF is not a single-band float raster");
+    }
+    const std::uint64_t payload = static_cast<std::uint64_t>(info.grid.width) *
+                                  static_cast<std::uint64_t>(info.grid.height) * sizeof(float);
+    if (stream_threshold == 0 || payload < stream_threshold) {
+        return decode_elevation_file(path);
+    }
+    // Large DEM: stream the tiles into a store instead of building the whole
+    // grid. The store lives in a ScratchDir owned by the returned Elevation.
+    auto scratch = std::make_shared<ScratchDir>(project_path, "dem-load");
+    TiledRasterOptions<float> store_options;
+    store_options.tile_size = 512;
+    store_options.channels = 1;
+    store_options.grid = info.grid;
+    store_options.root = scratch->file("dem");
+    store_options.source = "loaded DEM";
+    TiledRasterStore<float> store = TiledRasterStore<float>::create(store_options);
+    read_geotiff_float_streaming(
+        path, [&store](int x0, int y0, int w, int h, const float* data) {
+            store.write_window(x0, y0, w, h, data);
+        });
+    Elevation elevation;
+    elevation.raster.grid = info.grid;
+    elevation.raster.channels = 1;
+    elevation.store = std::make_shared<TiledRasterStore<float>>(std::move(store));
+    elevation.store_scratch = scratch;
+#if defined(ALPHASHAPE_USE_PROJ)
     if (info.crs.has_value()) {
         elevation.crs = CRS(*info.crs);
     } else {
@@ -2113,7 +2174,9 @@ void validate_products(const Chunk& chunk) {
         const std::uint64_t expected =
             static_cast<std::uint64_t>(elevation.raster.grid.width) *
             static_cast<std::uint64_t>(elevation.raster.grid.height);
-        if (elevation.raster.data.size() != expected) {
+        // A store-backed DEM keeps its heights on disk, so `raster.data` is
+        // empty by design; only an in-memory DEM must match width*height.
+        if (elevation.store == nullptr && elevation.raster.data.size() != expected) {
             throw ProjectIOError("elevation: heights size does not match width*height");
         }
         if (!std::isfinite(elevation.nodata)) {

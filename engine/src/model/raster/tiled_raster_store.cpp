@@ -519,6 +519,18 @@ void TiledRasterStore<T>::write_tile_at(int level, int tx, int ty, const T* data
     const std::vector<std::uint8_t> encoded =
         encode_tile(header, data, sample_bytes, compression_);
     write_file_bytes(tile_path(level, tx, ty), encoded, &dir_mutex_);
+    // Drop any cached copy of this tile: a read-modify-write (write_window) or a
+    // rewrite of a tile that was already read must not serve the stale bytes.
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex_);
+        const CacheKey key{level, tx, ty};
+        const auto it = cache_.find(key);
+        if (it != cache_.end()) {
+            cache_bytes_ -= it->second.bytes;
+            lru_.erase(it->second.lru);
+            cache_.erase(it);
+        }
+    }
 }
 
 template <typename T>
@@ -552,6 +564,112 @@ bool TiledRasterStore<T>::read_tile(int tx, int ty, T* out) const {
     }
     std::copy(tile->begin(), tile->end(), out);
     return true;
+}
+
+template <typename T>
+void TiledRasterStore<T>::read_window(int x0, int y0, int w, int h, T nodata, T* out) const {
+    if (w <= 0 || h <= 0) {
+        throw ValueError("tile store: window must be positive");
+    }
+    if (out == nullptr) {
+        throw ValueError("tile store: null window buffer");
+    }
+    const std::size_t ch = static_cast<std::size_t>(channels_);
+    const std::size_t row_samples = static_cast<std::size_t>(w) * ch;
+    // Fill the whole window with nodata first; pixels outside the grid or in an
+    // unwritten tile keep it.
+    std::fill(out, out + static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * ch, nodata);
+    // Clip the window to the grid.
+    const int gx0 = std::max(0, x0);
+    const int gy0 = std::max(0, y0);
+    const int gx1 = std::min(grid_.width, x0 + w);
+    const int gy1 = std::min(grid_.height, y0 + h);
+    if (gx0 >= gx1 || gy0 >= gy1) {
+        return;
+    }
+    const int tx0 = gx0 / tile_size_;
+    const int tx1 = (gx1 - 1) / tile_size_;
+    const int ty0 = gy0 / tile_size_;
+    const int ty1 = (gy1 - 1) / tile_size_;
+    for (int ty = ty0; ty <= ty1; ++ty) {
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            const std::shared_ptr<const std::vector<T>> tile = load_tile(0, tx, ty);
+            if (!tile) {
+                continue;
+            }
+            const int tw = tile_width(tx);
+            const int tile_x0 = tx * tile_size_;
+            const int tile_y0 = ty * tile_size_;
+            const int cx0 = std::max(gx0, tile_x0);
+            const int cx1 = std::min(gx1, tile_x0 + tw);
+            const int cy0 = std::max(gy0, tile_y0);
+            const int cy1 = std::min(gy1, tile_y0 + tile_height(ty));
+            for (int y = cy0; y < cy1; ++y) {
+                const int lx = cx0 - tile_x0;
+                const int ly = y - tile_y0;
+                const T* src = tile->data() +
+                               (static_cast<std::size_t>(ly) * static_cast<std::size_t>(tw) +
+                                static_cast<std::size_t>(lx)) *
+                                   ch;
+                T* dst = out + (static_cast<std::size_t>(y - y0) * row_samples +
+                                static_cast<std::size_t>(cx0 - x0) * ch);
+                std::copy(src, src + static_cast<std::size_t>(cx1 - cx0) * ch, dst);
+            }
+        }
+    }
+}
+
+template <typename T>
+void TiledRasterStore<T>::write_window(int x0, int y0, int w, int h, const T* in) {
+    if (w <= 0 || h <= 0) {
+        throw ValueError("tile store: window must be positive");
+    }
+    if (in == nullptr) {
+        throw ValueError("tile store: null window buffer");
+    }
+    if (x0 < 0 || y0 < 0 || x0 + w > grid_.width || y0 + h > grid_.height) {
+        throw ValueError("tile store: window lies outside the grid");
+    }
+    const std::size_t ch = static_cast<std::size_t>(channels_);
+    const std::size_t row_samples = static_cast<std::size_t>(w) * ch;
+    const int tx0 = x0 / tile_size_;
+    const int tx1 = (x0 + w - 1) / tile_size_;
+    const int ty0 = y0 / tile_size_;
+    const int ty1 = (y0 + h - 1) / tile_size_;
+    for (int ty = ty0; ty <= ty1; ++ty) {
+        for (int tx = tx0; tx <= tx1; ++tx) {
+            const int tw = tile_width(tx);
+            const int th = tile_height(ty);
+            const std::size_t tile_count =
+                static_cast<std::size_t>(tw) * static_cast<std::size_t>(th) * ch;
+            // Read-modify-write: start from the tile's current contents (or
+            // nodata when it was never written) so a window smaller than a tile
+            // keeps the rest of that tile.
+            std::vector<T> tile(tile_count, default_nodata());
+            const std::shared_ptr<const std::vector<T>> existing = load_tile(0, tx, ty);
+            if (existing) {
+                std::copy(existing->begin(), existing->end(), tile.begin());
+            }
+            const int tile_x0 = tx * tile_size_;
+            const int tile_y0 = ty * tile_size_;
+            const int cx0 = std::max(x0, tile_x0);
+            const int cx1 = std::min(x0 + w, tile_x0 + tw);
+            const int cy0 = std::max(y0, tile_y0);
+            const int cy1 = std::min(y0 + h, tile_y0 + th);
+            for (int y = cy0; y < cy1; ++y) {
+                const int lx = cx0 - tile_x0;
+                const int ly = y - tile_y0;
+                const T* src = in + (static_cast<std::size_t>(y - y0) * row_samples +
+                                     static_cast<std::size_t>(cx0 - x0) * ch);
+                T* dst = tile.data() +
+                         (static_cast<std::size_t>(ly) * static_cast<std::size_t>(tw) +
+                          static_cast<std::size_t>(lx)) *
+                             ch;
+                std::copy(src, src + static_cast<std::size_t>(cx1 - cx0) * ch, dst);
+            }
+            write_tile_at(0, tx, ty, tile.data());
+        }
+    }
 }
 
 template <typename T>

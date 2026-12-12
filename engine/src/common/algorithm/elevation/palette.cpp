@@ -227,11 +227,11 @@ GeoRaster<std::uint8_t> render_dem_rgba(const Elevation& dem, const PaletteOptio
     }
 
     GeoRaster<std::uint8_t> out;
-    out.grid = dem.raster.grid;
+    out.grid = dem.full_raster().grid;
     out.channels = 4;
-    const std::size_t cells = static_cast<std::size_t>(dem.raster.grid.width) *
-                              static_cast<std::size_t>(dem.raster.grid.height);
-    if (dem.raster.data.size() != cells) {
+    const std::size_t cells = static_cast<std::size_t>(dem.full_raster().grid.width) *
+                              static_cast<std::size_t>(dem.full_raster().grid.height);
+    if (dem.full_raster().data.size() != cells) {
         return out;
     }
     out.data.assign(cells * 4U, 0U);
@@ -241,7 +241,7 @@ GeoRaster<std::uint8_t> render_dem_rgba(const Elevation& dem, const PaletteOptio
     if (!(hi > lo)) {
         lo = std::numeric_limits<double>::infinity();
         hi = -lo;
-        for (const float v : dem.raster.data) {
+        for (const float v : dem.full_raster().data) {
             if (v != dem.nodata && !std::isnan(v)) {
                 lo = std::min(lo, static_cast<double>(v));
                 hi = std::max(hi, static_cast<double>(v));
@@ -250,15 +250,15 @@ GeoRaster<std::uint8_t> render_dem_rgba(const Elevation& dem, const PaletteOptio
     }
     const double range = hi - lo;
     const double top = static_cast<double>(lut.size() - 1);
-    const int width = dem.raster.grid.width;
-    const int height = dem.raster.grid.height;
+    const int width = dem.full_raster().grid.width;
+    const int height = dem.full_raster().grid.height;
     for (int row = 0; row < height; ++row) {
         for (int col = 0; col < width; ++col) {
             if (!dem_cell_valid(dem, col, row)) {
                 continue;
             }
             const double t =
-                range > 0.0 ? (static_cast<double>(dem.raster.at(col, row)) - lo) / range : 0.0;
+                range > 0.0 ? (static_cast<double>(dem.full_raster().at(col, row)) - lo) / range : 0.0;
             // Linear interpolation between adjacent LUT entries.
             const double pos = std::clamp(t, 0.0, 1.0) * top;
             const std::size_t i0 = static_cast<std::size_t>(std::floor(pos));

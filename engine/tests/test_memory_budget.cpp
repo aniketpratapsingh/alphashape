@@ -19,6 +19,7 @@
 #include "base/platform/env.hpp"
 #include "base/platform/memory.hpp"
 #include "base/utils/rss_sampler.hpp"
+#include "common/core/budget_tile_gate.hpp"
 #include "common/core/memory_budget.hpp"
 #include "common/tasks/registry.hpp"
 #include "common/tasks/task.hpp"
@@ -203,6 +204,38 @@ TEST(Budget, ReserveCost) {
 #if !defined(ALPHASHAPE_SANITIZED_BUILD)
     EXPECT_LE(ns_per_op, 5000.0);
 #endif
+}
+
+TEST(Budget, TileGateReservesAndReleases) {
+    // The gate turns a store's buffer accounting into budget reservations: a
+    // live token holds its bytes, dropping it returns them, and a zero-byte
+    // request is a no-op.
+    MemoryBudget budget(64 * kMb, "gate");
+    core::BudgetTileGate gate(budget);
+    EXPECT_EQ(budget.in_use(), 0U);
+
+    std::shared_ptr<void> token = gate.acquire(8 * kMb);
+    ASSERT_NE(token, nullptr);
+    EXPECT_EQ(budget.in_use(), 8 * kMb);
+
+    std::shared_ptr<void> second = gate.acquire(16 * kMb);
+    ASSERT_NE(second, nullptr);
+    EXPECT_EQ(budget.in_use(), 24 * kMb);
+
+    token.reset();
+    EXPECT_EQ(budget.in_use(), 16 * kMb);
+    second.reset();
+    EXPECT_EQ(budget.in_use(), 0U);
+
+    EXPECT_EQ(gate.acquire(0), nullptr);
+    EXPECT_EQ(budget.in_use(), 0U);
+}
+
+TEST(Budget, TileGateRejectsOversize) {
+    MemoryBudget budget(4 * kMb, "gate-small");
+    core::BudgetTileGate gate(budget);
+    EXPECT_THROW(gate.acquire(8 * kMb), BudgetError);
+    EXPECT_EQ(budget.in_use(), 0U);
 }
 
 TEST(RssSampler, PeakMonotone) {

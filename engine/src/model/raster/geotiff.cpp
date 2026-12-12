@@ -1143,6 +1143,78 @@ void write_geotiff(const std::string& path, const GeoRaster<float>& raster,
     }
 }
 
+void write_geotiff_float_streaming(const std::string& path, const RasterGrid& grid,
+                                   const GeoTiffWindowReader& read_window,
+                                   const GeoTiffOptions& options) {
+    validate_grid(grid, "float raster");
+    if (!read_window) {
+        throw ValueError("GeoTIFF: a streaming write needs a window reader");
+    }
+    if (options.tiled && (options.tile_size <= 0 || options.tile_size % 16 != 0)) {
+        throw ValueError("GeoTIFF: tile_size must be a positive multiple of 16");
+    }
+    const std::uint16_t codec = resolve_codec(options, true, 1);
+    if (uses_cog_layout(options)) {
+        // The COG layout needs the whole raster to lay out the directories; a
+        // store-backed DEM is written as an ordinary tiled GeoTIFF instead.
+        throw ValueError("GeoTIFF: a streaming write cannot use the Cloud-Optimized layout");
+    }
+
+    TiffOpener opener;
+    const std::uint64_t raw_bytes = static_cast<std::uint64_t>(grid.width) *
+                                    static_cast<std::uint64_t>(grid.height) * sizeof(float);
+    TiffCloser close;
+    close.tif = open_for_write(path, raw_bytes, opener, options.bigtiff);
+    TIFF* tif = close.tif;
+
+    apply_common_tags(tif, grid.width, grid.height, options, 1, 32, codec);
+    TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_IEEEFP);
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK);
+    if (predictor_for(codec, true) != PREDICTOR_NONE) {
+        TIFFSetField(tif, TIFFTAG_PREDICTOR, PREDICTOR_FLOATINGPOINT);
+    }
+    write_geo_tags(tif, grid, options);
+
+    const int width = grid.width;
+    const int height = grid.height;
+    const float pad = options.nodata.has_value() ? static_cast<float>(*options.nodata) : 0.0F;
+    if (options.tiled) {
+        const int ts = options.tile_size;
+        std::vector<float> tile(static_cast<std::size_t>(ts) * static_cast<std::size_t>(ts), pad);
+        for (int y = 0; y < height; y += ts) {
+            for (int x = 0; x < width; x += ts) {
+                const int copy_w = std::min(ts, width - x);
+                const int copy_h = std::min(ts, height - y);
+                std::fill(tile.begin(), tile.end(), pad);
+                // Read the tile's own pixels through the window reader, one row
+                // at a time, so the reader never has to hold more than a row.
+                std::vector<float> row(static_cast<std::size_t>(copy_w));
+                for (int ty = 0; ty < copy_h; ++ty) {
+                    read_window(x, y + ty, copy_w, 1, row.data());
+                    std::copy(row.begin(), row.end(),
+                              tile.data() + static_cast<std::size_t>(ty) *
+                                                static_cast<std::size_t>(ts));
+                }
+                if (TIFFWriteTile(tif, tile.data(), static_cast<std::uint32_t>(x),
+                                  static_cast<std::uint32_t>(y), 0, 0) < 0) {
+                    throw ProjectIOError("GeoTIFF: failed to write a tile to '" + path + "'");
+                }
+            }
+        }
+    } else {
+        std::vector<float> row(static_cast<std::size_t>(width));
+        for (int y = 0; y < height; ++y) {
+            read_window(0, y, width, 1, row.data());
+            if (TIFFWriteScanline(tif, row.data(), static_cast<std::uint32_t>(y), 0) < 0) {
+                throw ProjectIOError("GeoTIFF: failed to write a scanline to '" + path + "'");
+            }
+        }
+    }
+    if (TIFFFlush(tif) != 1) {
+        throw ProjectIOError("GeoTIFF: failed to flush '" + path + "'");
+    }
+}
+
 void write_geotiff_multiband(const std::string& path,
                              const std::vector<GeoRaster<float>>& bands,
                              const GeoTiffOptions& options) {
@@ -1867,6 +1939,77 @@ GeoRaster<float> read_geotiff_float(const std::string& path) {
     const std::size_t row_bytes = static_cast<std::size_t>(layout.width) * sizeof(float);
     read_pixels(tif, layout, path, reinterpret_cast<std::uint8_t*>(raster.data.data()), row_bytes);
     return raster;
+}
+
+GeoTiffInfo read_geotiff_float_streaming(const std::string& path,
+                                         const GeoTiffWindowWriter& write_window) {
+    if (!write_window) {
+        throw ValueError("GeoTIFF: a streaming read needs a window writer");
+    }
+    TiffOpener opener;
+    TiffCloser close;
+    close.tif = opener.open(path, "r");
+    TIFF* tif = close.tif;
+
+    const ReadLayout layout = read_layout(tif, path);
+    if (!layout.is_float) {
+        throw ProjectIOError("'" + path + "': not a 32-bit float GeoTIFF (bits=" +
+                             std::to_string(layout.bits_per_sample) + ")");
+    }
+    if (layout.channels != 1) {
+        throw ProjectIOError("'" + path + "': float GeoTIFF must have exactly one band");
+    }
+    GeoTiffInfo info = read_geotiff_info(path);
+    if (!info.is_float || info.channels != 1) {
+        throw ProjectIOError("'" + path + "': float GeoTIFF must be a single-band float raster");
+    }
+
+    if (layout.tiled) {
+        const tmsize_t tile_size = TIFFTileSize(tif);
+        const tmsize_t tile_row = TIFFTileRowSize(tif);
+        if (tile_size <= 0 || tile_row <= 0) {
+            throw ProjectIOError("'" + path + "': tiled TIFF with unusable tile size");
+        }
+        std::vector<std::uint8_t> tile(static_cast<std::size_t>(tile_size));
+        std::vector<float> window;
+        for (int y = 0; y < layout.height; y += layout.tile_height) {
+            for (int x = 0; x < layout.width; x += layout.tile_width) {
+                if (TIFFReadTile(tif, tile.data(), static_cast<std::uint32_t>(x),
+                                 static_cast<std::uint32_t>(y), 0, 0) < 0) {
+                    throw ProjectIOError("'" + path + "': failed to read a tile");
+                }
+                const int copy_w = std::min(layout.tile_width, layout.width - x);
+                const int copy_h = std::min(layout.tile_height, layout.height - y);
+                window.assign(static_cast<std::size_t>(copy_w) * static_cast<std::size_t>(copy_h),
+                              0.0F);
+                for (int ty = 0; ty < copy_h; ++ty) {
+                    const std::uint8_t* src =
+                        tile.data() + static_cast<std::size_t>(ty) *
+                                          static_cast<std::size_t>(tile_row);
+                    std::memcpy(window.data() + static_cast<std::size_t>(ty) *
+                                                    static_cast<std::size_t>(copy_w),
+                                src, static_cast<std::size_t>(copy_w) * sizeof(float));
+                }
+                write_window(x, y, copy_w, copy_h, window.data());
+            }
+        }
+    } else {
+        const tmsize_t scanline = TIFFScanlineSize(tif);
+        if (scanline <= 0 ||
+            static_cast<std::size_t>(scanline) <
+                static_cast<std::size_t>(layout.width) * sizeof(float)) {
+            throw ProjectIOError("'" + path + "': unusable scanline size");
+        }
+        std::vector<float> row(static_cast<std::size_t>(layout.width));
+        for (int y = 0; y < layout.height; ++y) {
+            if (TIFFReadScanline(tif, row.data(), static_cast<std::uint32_t>(y), 0) < 0) {
+                throw ProjectIOError("'" + path + "': failed to read scanline " +
+                                     std::to_string(y));
+            }
+            write_window(0, y, layout.width, 1, row.data());
+        }
+    }
+    return info;
 }
 
 GeoRaster<std::uint8_t> read_geotiff_u8(const std::string& path) {

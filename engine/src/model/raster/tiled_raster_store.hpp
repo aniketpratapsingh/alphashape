@@ -130,6 +130,21 @@ public:
     /// false and fills `out` with nodata when the tile was never written.
     bool read_tile(int tx, int ty, T* out) const;
 
+    /// Read a level-0 window of `w` x `h` pixels whose top-left pixel is
+    /// (x0, y0) into `out` (row-major, channel-interleaved, w*h*channels
+    /// samples). Pixels outside the grid, or in a tile that was never written,
+    /// read back as `nodata`. Throws ValueError for a non-positive window or a
+    /// null pointer. This is the accessor a consumer uses to materialise a
+    /// sub-rectangle of a store-backed raster without loading the whole grid.
+    void read_window(int x0, int y0, int w, int h, T nodata, T* out) const;
+
+    /// Write a level-0 window of `w` x `h` pixels whose top-left pixel is
+    /// (x0, y0), read from `in` (same layout as read_window). The window must
+    /// lie inside the grid. Tiles the window touches are read-modify-written,
+    /// so a window smaller than a tile preserves the rest of that tile. Throws
+    /// ValueError for a window outside the grid or a null pointer.
+    void write_window(int x0, int y0, int w, int h, const T* in);
+
     /// Bilinear sample at world coordinates (x, y), channel 0. Nodata-aware:
     /// the four surrounding pixel centres contribute only when they are valid,
     /// and the weights are renormalised over the valid ones; when all four are

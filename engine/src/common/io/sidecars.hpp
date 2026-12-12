@@ -273,6 +273,15 @@ void decode_ortho_bands_file(const std::string& path, Orthomosaic& ortho);
 void write_elevation_geotiff(const Elevation& elevation, const std::string& path);
 Elevation decode_elevation_file(const std::string& path);
 
+/// Decode a DEM GeoTIFF, loading it into a TiledRasterStore when its pixel
+/// payload is at least `stream_threshold` bytes (0 = always in memory). The
+/// store lives in a ScratchDir under `project_path` (empty = system temp) and
+/// is owned by the returned Elevation. A small DEM decodes exactly as
+/// decode_elevation_file() does.
+Elevation decode_elevation_file_streaming(const std::string& path,
+                                          std::uint64_t stream_threshold,
+                                          const std::string& project_path);
+
 /// The DEM support mask sidecar (see kElevationSupportMagic). `support` is
 /// width*height cells; the encoder writes it as-is. The decoder checks the
 /// stored dimensions against `width`/`height` and returns one flag per cell.

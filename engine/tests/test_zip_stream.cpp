@@ -41,9 +41,9 @@ namespace fs = std::filesystem;
 /// plain RAII helper rather than a gtest fixture, so these tests share the
 /// `ZipStream` suite with the plain TEST() cases in test_zip.cpp (a fixture
 /// class of the same name in another translation unit would clash).
-class ScratchDir {
+class TempTree {
 public:
-    ScratchDir() {
+    TempTree() {
         static int counter = 0;
         const auto base = fs::temp_directory_path() /
                           ("alphashape_zipstream_" + std::to_string(platform::process_id()) +
@@ -53,12 +53,12 @@ public:
         fs::remove_all(dir_, ec);
         fs::create_directories(dir_, ec);
     }
-    ~ScratchDir() {
+    ~TempTree() {
         std::error_code ec;
         fs::remove_all(dir_, ec);
     }
-    ScratchDir(const ScratchDir&) = delete;
-    ScratchDir& operator=(const ScratchDir&) = delete;
+    TempTree(const TempTree&) = delete;
+    TempTree& operator=(const TempTree&) = delete;
 
     std::string path(const std::string& name) const { return (fs::path(dir_) / name).string(); }
 
@@ -254,7 +254,7 @@ Document build_rich_document() {
 /// writer keeps a small archive in the classic layout (no Zip64 end records),
 /// which is what a small project written before streaming looked like.
 TEST(ZipStream, ByteIdenticalToInMemory) {
-    ScratchDir dir;
+    TempTree dir;
     std::vector<std::pair<std::string, std::vector<std::uint8_t>>> entries;
     entries.emplace_back("doc.xml", std::vector<std::uint8_t>{'<', 'a', '/', '>'});
     std::vector<std::uint8_t> text(5000);
@@ -301,7 +301,7 @@ TEST(ZipStream, ByteIdenticalToInMemory) {
 /// A streamed entry reads back with the right content and CRC through the lazy
 /// reader.
 TEST(ZipStream, ReadBackAfterStream) {
-    ScratchDir dir;
+    TempTree dir;
     const std::string zip_path = dir.path("readback.zip");
     std::vector<std::uint8_t> data(300000);
     for (std::size_t i = 0; i < data.size(); ++i) {
@@ -322,7 +322,7 @@ TEST(ZipStream, ReadBackAfterStream) {
 /// streams it back checking the size and CRC. Heavy lane; skips when the temp
 /// dir has less than 12 GiB free.
 TEST(ZipStream, Zip64LargeEntry) {
-    ScratchDir dir;
+    TempTree dir;
     constexpr std::uint64_t kSize = std::uint64_t(4.5 * 1024.0 * 1024.0 * 1024.0);
     if (free_bytes(dir.path("")) < (std::uint64_t(12) << 30)) {
         GTEST_SKIP() << "temp dir has less than 12 GiB free";
@@ -376,7 +376,7 @@ TEST(ZipStream, Zip64LargeEntry) {
 /// 70 000 tiny entries push the entry count past the classic 16-bit field, so
 /// the writer emits the Zip64 end records; the archive round-trips.
 TEST(ZipStream, Zip64EntryCount) {
-    ScratchDir dir;
+    TempTree dir;
     constexpr std::size_t kCount = 70000;
     const std::string zip_path = dir.path("many.zip");
     {
@@ -399,7 +399,7 @@ TEST(ZipStream, Zip64EntryCount) {
 /// A project with a product above the streaming threshold saves and reloads
 /// with bounded memory growth, and the reloaded product matches. Heavy lane.
 TEST(ZipStream, StreamingSaveBounded) {
-    ScratchDir dir;
+    TempTree dir;
     // ~600 MiB of point cloud: 25M points at 24 bytes each.
     constexpr std::size_t kPoints = 25U * 1000U * 1000U;
     Document document = build_cloud_document(kPoints);
@@ -435,7 +435,7 @@ TEST(ZipStream, StreamingSaveBounded) {
 /// streamed path's byte parity is covered by
 /// StreamedProductsByteIdenticalToInMemory.
 TEST(ZipStream, SmallProjectUnchanged) {
-    ScratchDir dir;
+    TempTree dir;
     Document document = build_cloud_document(1000);
     const std::string a = dir.path("default.psx");
     const std::string b = dir.path("inmemory.psx");
@@ -465,7 +465,7 @@ TEST(ZipStream, SmallProjectUnchanged) {
 /// sidecar encoder: a stored-vs-deflated choice would otherwise differ between
 /// the two paths for reasons unrelated to the encoders.
 TEST(ZipStream, StreamedProductsByteIdenticalToInMemory) {
-    ScratchDir dir;
+    TempTree dir;
     Document document = build_rich_document();
     const std::string in_memory = dir.path("inmemory.psx");
     const std::string streamed = dir.path("streamed.psx");
@@ -510,7 +510,7 @@ TEST(ZipStream, StreamedProductsByteIdenticalToInMemory) {
 /// decoder reconstructs exactly what the in-memory decoder does, so a
 /// load/save round trip is independent of which path each side took.
 TEST(ZipStream, StreamedLoadMatchesInMemoryLoad) {
-    ScratchDir dir;
+    TempTree dir;
     Document document = build_rich_document();
     const std::string source = dir.path("source.psx");
 
@@ -542,7 +542,7 @@ TEST(ZipStream, StreamedLoadMatchesInMemoryLoad) {
 
 /// A Zip64 archive validates with the system `unzip -t` when it is available.
 TEST(ZipStream, Zip64ValidatesWithUnzip) {
-    ScratchDir dir;
+    TempTree dir;
     if (!have_unzip()) {
         GTEST_SKIP() << "unzip is not on PATH";
     }

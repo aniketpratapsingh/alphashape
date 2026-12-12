@@ -4,11 +4,13 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <memory>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -17,6 +19,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
+#include "base/io/scratch_dir.hpp"
 #include "common/algorithm/elevation/cell_fusion.hpp"
 #include "common/algorithm/elevation/dem_sources.hpp"
 #include "common/algorithm/elevation/tgv_tiled.hpp"
@@ -24,8 +27,10 @@
 #include "common/algorithm/elevation/tgv_gpu.hpp"
 #include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/algorithm/elevation/surface_frame.hpp"
+#include "common/core/budget_tile_gate.hpp"
 #include "common/io/camera_image.hpp"
 #include "model/camera/calibration.hpp"
+#include "model/raster/tiled_raster_store.hpp"
 
 namespace alphashape::elevation {
 namespace {
@@ -565,11 +570,14 @@ struct CellAccumulator {
 
 /// Rasterise point / depth-map samples into per-cell accumulators (an unordered
 /// map keyed by linear cell index), measured and repaired heights separate, so
-/// the median rule sees every sample and can tell the two apart.
+/// the median rule sees every sample and can tell the two apart. Takes a range
+/// so the store-backed path can hand it one tile's contiguous slice of the
+/// in-place tile-sorted sample vector without copying.
 std::unordered_map<std::size_t, CellAccumulator> rasterise_samples(
-    const RasterGrid& grid, const std::vector<PlaneSample>& samples) {
+    const RasterGrid& grid, const PlaneSample* begin, const PlaneSample* end) {
     std::unordered_map<std::size_t, CellAccumulator> cells;
-    for (const PlaneSample& s : samples) {
+    for (const PlaneSample* it = begin; it != end; ++it) {
+        const PlaneSample& s = *it;
         const Eigen::Vector2i cell = cell_of(grid, s.p);
         if (cell.x() < 0) {
             continue;
@@ -926,6 +934,1603 @@ FootprintRegion build_footprint_region(const Chunk& chunk, const SurfaceFrame& f
 
 }  // namespace
 
+namespace {
+
+/// The estimated whole-grid working set, in bytes, of the in-memory path: the
+/// DEM heights, the validity/confidence/weights fields and the TGV solver's
+/// double-precision state. Used to decide whether "auto" selects the
+/// store-backed path. A deliberately generous estimate: the in-memory path
+/// holds several float fields of the grid plus the solver's dozen double fields
+/// per tile, so a grid whose float fields alone exceed a quarter of the budget
+/// is a safe candidate for the store.
+std::uint64_t estimated_working_set_bytes(std::size_t cells) {
+    // Per cell: heights, valid, confidence, repaired flag, filled, filled_valid,
+    // f, u, weights (9 float fields) plus the TGV solver's per-tile double state
+    // (about 12 doubles per cell of one tile, but the whole-grid path holds the
+    // full grid's worth). Count 9 floats + 12 doubles per cell.
+    constexpr std::uint64_t kFloatFields = 9;
+    constexpr std::uint64_t kDoubleFields = 12;
+    return static_cast<std::uint64_t>(cells) *
+           (kFloatFields * sizeof(float) + kDoubleFields * sizeof(double));
+}
+
+/// Whether the store-backed path should run for a grid of `cells` cells.
+///
+/// `refine_edges` is a whole-grid operator (it region-grows aligned gradient
+/// evidence and fits one line per segment across the whole grid), so it cannot
+/// run per tile without breaking segments at tile borders. Under "auto" the
+/// store path therefore steps aside and the in-memory path runs, which applies
+/// the refinement exactly as before; an explicit "on" still runs the store path
+/// and applies the refinement by materialising the grid for that one pass (see
+/// build_dem_out_of_core).
+bool choose_out_of_core(const DemOptions& options, std::size_t cells) {
+    const std::string& mode = options.out_of_core;
+    if (mode == "off") {
+        return false;
+    }
+    if (mode == "on") {
+        return true;
+    }
+    if (mode != "auto") {
+        throw ValueError("build_dem: out_of_core must be \"auto\", \"off\" or \"on\" (got \"" +
+                         mode + "\")");
+    }
+    if (options.refine_edges) {
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildDem: refine_edges needs the whole grid, so the "
+                                   "out-of-core path is skipped and the in-memory path runs";
+        }
+        return false;
+    }
+    const std::uint64_t limit = core::active_budget().limit();
+    if (limit == 0) {
+        return false;  // no budget: keep the in-memory path
+    }
+    const std::uint64_t working = estimated_working_set_bytes(cells);
+    return working > limit / 4;
+}
+
+/// The per-cell fusion of one tile's accumulators, shared by the in-memory and
+/// store-backed paths so both apply the same median / robust / wide-cell rule.
+/// `global_index` is the cell's row-major index in the whole grid, used to flag
+/// a wide cell in `options.spread_flags`. `weight` receives the cell's data
+/// weight (the summed measured confidence, the robust fused weight, or the
+/// repaired-only epsilon) exactly as the in-memory path records it.
+float fuse_cell_value(const CellAccumulator& acc, const DemOptions& options,
+                      double fusion_cell_size, std::size_t global_index,
+                      bool* repaired_only, double* weight) {
+    *repaired_only = acc.measured.empty();
+    if (*repaired_only) {
+        std::vector<double> repaired = acc.repaired;
+        *weight = static_cast<double>(kRepairedSampleConfidence);
+        return static_cast<float>(median_of(repaired));
+    }
+    if (options.fusion == "robust") {
+        std::vector<HeightObservation> observations = acc.measured;
+        const FusedCell fused =
+            fuse_cell(observations, kFusionScaleFloorFactor * fusion_cell_size);
+        *weight = fused.weight;
+        return static_cast<float>(fused.value);
+    }
+    std::vector<double> heights;
+    heights.reserve(acc.measured.size());
+    for (const HeightObservation& observation : acc.measured) {
+        heights.push_back(observation.height);
+    }
+    if (options.cell_spread_max > 0.0 && options.spread_flags != nullptr) {
+        const auto [lo, hi] = std::minmax_element(heights.begin(), heights.end());
+        if (*hi - *lo > options.cell_spread_max) {
+            // Wide cell (an overhang or a roof edge): keep the top surface, as a
+            // DSM does, and flag the cell.
+            (*options.spread_flags)[global_index] = std::uint8_t{1};
+            heights.assign(1, *hi);
+        }
+    }
+    *weight = acc.confidence;
+    return static_cast<float>(median_of(heights));
+}
+
+}  // namespace
+
+namespace {
+
+/// The measured-cell hull the support mask is built from: the convex hull of
+/// each row's leftmost and rightmost measured cell centres. Those extremes have
+/// the same hull as every measured centre but cost O(rows) points instead of
+/// O(cells). `observed` is the whole-grid measured mask (1 = a real sample).
+std::vector<Eigen::Vector2d> measured_hull_from_mask(const RasterGrid& grid,
+                                                     const std::vector<std::uint8_t>& observed) {
+    std::vector<Eigen::Vector2d> measured_extremes;
+    measured_extremes.reserve(static_cast<std::size_t>(grid.height) * 2U);
+    for (int row = 0; row < grid.height; ++row) {
+        const std::size_t base =
+            static_cast<std::size_t>(row) * static_cast<std::size_t>(grid.width);
+        int first = -1;
+        int last = -1;
+        for (int col = 0; col < grid.width; ++col) {
+            if (observed[base + static_cast<std::size_t>(col)] != 0U) {
+                if (first < 0) {
+                    first = col;
+                }
+                last = col;
+            }
+        }
+        if (first >= 0) {
+            measured_extremes.push_back(grid.pixel_center(first, row));
+            if (last != first) {
+                measured_extremes.push_back(grid.pixel_center(last, row));
+            }
+        }
+    }
+    return convex_hull(measured_extremes);
+}
+
+/// The support mask of the whole grid, from the measured mask and the final
+/// validity mask: 1 where the cell is measured or was interpolated INSIDE the
+/// measured hull, 0 where the surface was extrapolated beyond it. Returns an
+/// empty vector when no valid cell is unsupported (the "every valid cell
+/// supported" default), so a DEM whose fill is entirely inside the measured
+/// area keeps an empty mask and its bytes are unchanged. Shared by the
+/// in-memory and store-backed paths so both write the same mask.
+std::vector<std::uint8_t> build_support_mask(const RasterGrid& grid,
+                                             const std::vector<std::uint8_t>& observed,
+                                             const std::vector<std::uint8_t>& final_valid) {
+    const std::size_t count =
+        static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height);
+    const std::vector<Eigen::Vector2d> measured_hull =
+        measured_hull_from_mask(grid, observed);
+    bool any_unsupported = false;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (final_valid[i] != 0U && observed[i] == 0U) {
+            const int col = static_cast<int>(i % static_cast<std::size_t>(grid.width));
+            const int row = static_cast<int>(i / static_cast<std::size_t>(grid.width));
+            if (!point_in_convex_polygon(measured_hull, grid.pixel_center(col, row))) {
+                any_unsupported = true;
+                break;
+            }
+        }
+    }
+    if (!any_unsupported) {
+        return {};
+    }
+    std::vector<std::uint8_t> support(count, 0U);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (observed[i] != 0U) {
+            support[i] = std::uint8_t{1};
+            continue;
+        }
+        if (final_valid[i] == 0U) {
+            continue;  // nodata: unsupported
+        }
+        const int col = static_cast<int>(i % static_cast<std::size_t>(grid.width));
+        const int row = static_cast<int>(i / static_cast<std::size_t>(grid.width));
+        support[i] = point_in_convex_polygon(measured_hull, grid.pixel_center(col, row))
+                         ? std::uint8_t{1}
+                         : std::uint8_t{0};
+    }
+    return support;
+}
+
+/// Bits of the per-cell kind store the out-of-core build keeps beside the
+/// heights: a real sample landed in the cell, and the cell's samples were all
+/// repaired depth pixels.
+constexpr std::uint8_t kCellMeasured = 1U;
+constexpr std::uint8_t kCellRepairedOnly = 2U;
+
+/// The exact median of a stream of values, without holding the stream in
+/// memory. `for_each(sink)` must call `sink(v)` for every value, and must be
+/// callable repeatedly (each call replays the same values). The median is found
+/// by narrowing a value range with histogram passes until one bin holds few
+/// enough values to select from directly, so the working set is a fixed
+/// histogram plus at most `kSelectLimit` values, whatever the stream length.
+/// Returns NaN for an empty stream. Non-finite values are ignored.
+using ValueSink = std::function<void(double)>;
+using ValueStream = std::function<void(const ValueSink&)>;
+
+double streaming_median(const ValueStream& for_each) {
+    constexpr int kBins = 4096;
+    constexpr std::uint64_t kSelectLimit = 1ULL << 21;
+    std::uint64_t n = 0;
+    double lo = std::numeric_limits<double>::infinity();
+    double hi = -std::numeric_limits<double>::infinity();
+    for_each([&](double v) {
+        if (!std::isfinite(v)) {
+            return;
+        }
+        ++n;
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+    });
+    if (n == 0) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    // The k-th smallest value (0-based).
+    const auto select = [&](std::uint64_t k) -> double {
+        double a = lo;
+        double b = hi;
+        std::uint64_t below = 0;  // values strictly below `a`
+        while (true) {
+            if (!(b > a)) {
+                return a;
+            }
+            const auto bin_of = [&](double v) {
+                const double t = (v - a) / (b - a) * static_cast<double>(kBins);
+                return std::clamp(static_cast<int>(t), 0, kBins - 1);
+            };
+            std::vector<std::uint64_t> hist(static_cast<std::size_t>(kBins), 0U);
+            for_each([&](double v) {
+                if (std::isfinite(v) && v >= a && v <= b) {
+                    ++hist[static_cast<std::size_t>(bin_of(v))];
+                }
+            });
+            std::uint64_t cum = below;
+            int target = 0;
+            while (target < kBins - 1 &&
+                   k >= cum + hist[static_cast<std::size_t>(target)]) {
+                cum += hist[static_cast<std::size_t>(target)];
+                ++target;
+            }
+            if (hist[static_cast<std::size_t>(target)] <= kSelectLimit) {
+                std::vector<double> bin_values;
+                bin_values.reserve(static_cast<std::size_t>(hist[static_cast<std::size_t>(target)]));
+                for_each([&](double v) {
+                    if (std::isfinite(v) && v >= a && v <= b && bin_of(v) == target) {
+                        bin_values.push_back(v);
+                    }
+                });
+                if (bin_values.empty()) {
+                    return a;
+                }
+                const std::size_t rank = static_cast<std::size_t>(
+                    std::min<std::uint64_t>(k - cum, bin_values.size() - 1));
+                std::nth_element(bin_values.begin(),
+                                 bin_values.begin() + static_cast<std::ptrdiff_t>(rank),
+                                 bin_values.end());
+                return bin_values[rank];
+            }
+            // Too many values in the bin: narrow to the bin's actual extent.
+            double na = std::numeric_limits<double>::infinity();
+            double nb = -std::numeric_limits<double>::infinity();
+            for_each([&](double v) {
+                if (std::isfinite(v) && v >= a && v <= b && bin_of(v) == target) {
+                    na = std::min(na, v);
+                    nb = std::max(nb, v);
+                }
+            });
+            below = cum;
+            a = na;
+            b = nb;
+        }
+    };
+    const std::uint64_t upper = n / 2;
+    if (n % 2 == 1) {
+        return select(upper);
+    }
+    return 0.5 * (select(upper - 1) + select(upper));
+}
+
+/// The hull of the measured cell centres from each row's leftmost / rightmost
+/// measured column (-1 = the row has none). The same extremes
+/// measured_hull_from_mask collects, so both paths build the same hull.
+std::vector<Eigen::Vector2d> measured_hull_from_extremes(const RasterGrid& grid,
+                                                         const std::vector<int>& row_first,
+                                                         const std::vector<int>& row_last) {
+    std::vector<Eigen::Vector2d> measured_extremes;
+    measured_extremes.reserve(static_cast<std::size_t>(grid.height) * 2U);
+    for (int row = 0; row < grid.height; ++row) {
+        const int first = row_first[static_cast<std::size_t>(row)];
+        const int last = row_last[static_cast<std::size_t>(row)];
+        if (first >= 0) {
+            measured_extremes.push_back(grid.pixel_center(first, row));
+            if (last != first) {
+                measured_extremes.push_back(grid.pixel_center(last, row));
+            }
+        }
+    }
+    return convex_hull(measured_extremes);
+}
+
+/// The region / boundary selection, kept as the inputs rather than a whole-grid
+/// mask so the store-backed path can rasterise it one tile at a time. `active`
+/// is false when no region or boundary was requested (every cell is kept).
+struct KeepRegion {
+    bool active = false;
+    std::optional<PlaneRect> region;  ///< the requested rectangle, if any
+    bool clip_to_boundary = false;
+    std::vector<Ring> rings;  ///< boundary polygons (plane frame)
+};
+
+/// The keep mask of one tile's sub-grid (1 = keep), or an empty vector when the
+/// selection keeps every cell. Mirrors the in-memory rule: the region rectangle
+/// (or all ones when only a boundary was given) intersected with the boundary
+/// polygons under the even-odd rule. `sub` is the tile's grid (its origin set to
+/// the tile's top-left corner), so the same rasterisers run per tile.
+std::vector<std::uint8_t> tile_keep_mask(const RasterGrid& sub, const KeepRegion& keep) {
+    if (!keep.active) {
+        return {};
+    }
+    const std::size_t count =
+        static_cast<std::size_t>(sub.width) * static_cast<std::size_t>(sub.height);
+    std::vector<std::uint8_t> mask =
+        keep.region.has_value() ? rasterise_rect(sub, *keep.region)
+                                : std::vector<std::uint8_t>(count, 1U);
+    if (keep.clip_to_boundary) {
+        const std::vector<std::uint8_t> inside = rasterise_rings_even_odd(sub, keep.rings);
+        for (std::size_t i = 0; i < count; ++i) {
+            mask[i] = static_cast<std::uint8_t>(mask[i] & inside[i]);
+        }
+    }
+    return mask;
+}
+
+}  // namespace
+
+namespace {
+
+/// Fill the holes a per-tile pass cannot reach: a hole wider than a tile has no
+/// valid cell inside any one tile's halo, so the per-tile fill leaves it nodata.
+/// This pass builds a downsampled copy of the whole grid from the store's
+/// overviews (a 2x box downsample per level, nodata-aware), fills the holes on
+/// that coarse grid -- where a hole wider than a tile is only a few cells wide
+/// and the whole grid's data is in reach -- and upsamples the filled coarse
+/// values back into the still-nodata cells of the fine grid. The coarse fill
+/// uses the same method and the same global interior region as the fine pass,
+/// so a large interior hole is filled from the whole grid's nearest data rather
+/// than from a tile's rim.
+///
+/// `store` is the fine height store (read and written in place); `global_region`
+/// is the fill region (empty when the caller is not using the interior-only
+/// rule); `fill_options` carries the method and max distance. `levels` is the
+/// number of overview levels to build (>= 1). The coarse grid is at most one
+/// tile in each dimension, so its buffers are bounded by one tile.
+void fill_large_holes(TiledRasterStore<float>& store, const RasterGrid& grid,
+                      const std::vector<std::uint8_t>& global_region,
+                      const HoleFillOptions& fill_options, int levels) {
+    if (levels < 1) {
+        return;
+    }
+    // Build the overviews on a COPY of the store's level-0 tiles: build_overviews
+    // mutates the level table, and the fine store must keep only level 0. A
+    // separate coarse store is simpler and keeps the fine store untouched.
+    const int coarse_w = (grid.width + (1 << levels) - 1) >> levels;
+    const int coarse_h = (grid.height + (1 << levels) - 1) >> levels;
+    if (coarse_w < 2 || coarse_h < 2) {
+        return;  // the grid is already about one tile: the per-tile pass covers it
+    }
+    // Downsample level 0 into the coarse grid by a 2^levels box average, reading
+    // the fine store window by window so no whole-grid buffer is held.
+    std::vector<float> coarse(static_cast<std::size_t>(coarse_w) *
+                                  static_cast<std::size_t>(coarse_h),
+                              std::numeric_limits<float>::quiet_NaN());
+    const int block = 1 << levels;
+    // Read the fine grid in bands of `block` rows (one coarse row at a time) so
+    // the working set is one fine row band, not the whole grid.
+    std::vector<float> band(static_cast<std::size_t>(grid.width) *
+                                static_cast<std::size_t>(block),
+                            std::numeric_limits<float>::quiet_NaN());
+    for (int cy = 0; cy < coarse_h; ++cy) {
+        const int fy0 = cy * block;
+        const int fh = std::min(block, grid.height - fy0);
+        store.read_window(0, fy0, grid.width, fh, std::numeric_limits<float>::quiet_NaN(),
+                          band.data());
+        for (int cx = 0; cx < coarse_w; ++cx) {
+            const int fx0 = cx * block;
+            const int fw = std::min(block, grid.width - fx0);
+            double sum = 0.0;
+            int count = 0;
+            for (int y = 0; y < fh; ++y) {
+                for (int x = 0; x < fw; ++x) {
+                    const float v = band[static_cast<std::size_t>(y) *
+                                             static_cast<std::size_t>(grid.width) +
+                                         static_cast<std::size_t>(fx0 + x)];
+                    if (std::isfinite(v)) {
+                        sum += static_cast<double>(v);
+                        ++count;
+                    }
+                }
+            }
+            if (count > 0) {
+                coarse[static_cast<std::size_t>(cy) * static_cast<std::size_t>(coarse_w) +
+                       static_cast<std::size_t>(cx)] =
+                    static_cast<float>(sum / static_cast<double>(count));
+            }
+        }
+    }
+    // Fill the coarse grid's holes. The coarse validity is "the block had any
+    // valid fine cell"; the coarse interior region is the coarse cell whose
+    // block held any interior fine cell.
+    std::vector<std::uint8_t> coarse_valid(coarse.size(), 0U);
+    for (std::size_t i = 0; i < coarse.size(); ++i) {
+        coarse_valid[i] = std::isfinite(coarse[i]) ? std::uint8_t{1} : std::uint8_t{0};
+    }
+    HoleFillOptions coarse_options = fill_options;
+    // max_distance is in fine cells; the coarse grid's cells are `block` times
+    // larger, so the same physical distance is max_distance / block coarse cells.
+    if (std::isfinite(coarse_options.max_distance)) {
+        coarse_options.max_distance /= static_cast<double>(block);
+    }
+    if (!global_region.empty()) {
+        coarse_options.interior_only = false;
+        coarse_options.region.assign(coarse.size(), 0U);
+        for (int cy = 0; cy < coarse_h; ++cy) {
+            for (int cx = 0; cx < coarse_w; ++cx) {
+                const int fx0 = cx * block;
+                const int fy0 = cy * block;
+                const int fw = std::min(block, grid.width - fx0);
+                const int fh = std::min(block, grid.height - fy0);
+                bool any = false;
+                for (int y = 0; y < fh && !any; ++y) {
+                    for (int x = 0; x < fw; ++x) {
+                        const std::size_t gi =
+                            static_cast<std::size_t>(fy0 + y) *
+                                static_cast<std::size_t>(grid.width) +
+                            static_cast<std::size_t>(fx0 + x);
+                        if (global_region[gi] != 0U) {
+                            any = true;
+                            break;
+                        }
+                    }
+                }
+                coarse_options.region[static_cast<std::size_t>(cy) *
+                                          static_cast<std::size_t>(coarse_w) +
+                                      static_cast<std::size_t>(cx)] =
+                    any ? std::uint8_t{1} : std::uint8_t{0};
+            }
+        }
+    }
+    fill_holes(coarse_w, coarse_h, coarse, coarse_valid, coarse_options);
+    // Upsample: every fine cell that is still nodata AND fillable takes the
+    // bilinear value of the filled coarse grid (nodata-aware), so a large hole
+    // gets the coarse surface the whole grid's data implies. Only nodata cells
+    // are written, so the per-tile fill's values are never disturbed, and the
+    // same fill region gates the upsample as the per-tile pass: a cell outside
+    // the region (the nodata rim, a corner wedge) stays nodata exactly as the
+    // in-memory path leaves it.
+    for (int ty = 0; ty < store.tile_rows(); ++ty) {
+        for (int tx = 0; tx < store.tile_cols(); ++tx) {
+            const int tw = store.tile_width(tx);
+            const int th = store.tile_height(ty);
+            const int x0 = tx * store.tile_size();
+            const int y0 = ty * store.tile_size();
+            std::vector<float> tile_data(static_cast<std::size_t>(tw) *
+                                         static_cast<std::size_t>(th));
+            store.read_tile(tx, ty, tile_data.data());
+            bool changed = false;
+            for (int y = 0; y < th; ++y) {
+                for (int x = 0; x < tw; ++x) {
+                    const std::size_t ti =
+                        static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                        static_cast<std::size_t>(x);
+                    if (std::isfinite(tile_data[ti])) {
+                        continue;  // already filled by the per-tile pass
+                    }
+                    const int gx = x0 + x;
+                    const int gy = y0 + y;
+                    if (!global_region.empty()) {
+                        const std::size_t gi =
+                            static_cast<std::size_t>(gy) *
+                                static_cast<std::size_t>(grid.width) +
+                            static_cast<std::size_t>(gx);
+                        if (global_region[gi] == 0U) {
+                            continue;  // outside the fill region: stays nodata
+                        }
+                    }
+                    // Coarse pixel coordinates (centre-aligned).
+                    const double cu = (static_cast<double>(gx) + 0.5) /
+                                          static_cast<double>(block) -
+                                      0.5;
+                    const double cv = (static_cast<double>(gy) + 0.5) /
+                                          static_cast<double>(block) -
+                                      0.5;
+                    const int c0 = static_cast<int>(std::floor(cu));
+                    const int r0 = static_cast<int>(std::floor(cv));
+                    const double fx = cu - static_cast<double>(c0);
+                    const double fy = cv - static_cast<double>(r0);
+                    double acc = 0.0;
+                    double wsum = 0.0;
+                    for (int dy = 0; dy < 2; ++dy) {
+                        for (int dx = 0; dx < 2; ++dx) {
+                            const int cc = c0 + dx;
+                            const int rr = r0 + dy;
+                            if (cc < 0 || rr < 0 || cc >= coarse_w || rr >= coarse_h) {
+                                continue;
+                            }
+                            const float v =
+                                coarse[static_cast<std::size_t>(rr) *
+                                           static_cast<std::size_t>(coarse_w) +
+                                       static_cast<std::size_t>(cc)];
+                            if (!std::isfinite(v)) {
+                                continue;
+                            }
+                            const double w = (dx == 0 ? 1.0 - fx : fx) *
+                                             (dy == 0 ? 1.0 - fy : fy);
+                            acc += w * static_cast<double>(v);
+                            wsum += w;
+                        }
+                    }
+                    if (wsum > 0.0) {
+                        tile_data[ti] = static_cast<float>(acc / wsum);
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) {
+                store.write_tile(tx, ty, tile_data.data());
+            }
+        }
+    }
+}
+
+}  // namespace
+
+namespace {
+
+/// Build the DEM through a TiledRasterStore: aggregation writes tiles straight
+/// to disk, hole filling and TGV run tile by tile reading each tile plus a halo
+/// from the store, and the result is a store-backed Elevation. This is the
+/// out-of-core path; it is a close approximation of the in-memory build, not
+/// byte-identical (the TGV tiles and the per-tile hole fill differ at seams).
+///
+/// `samples` / `model` are the collected plane-frame inputs; `grid` is the
+/// resolved output grid; `keep` is the region / boundary selection (inactive =
+/// keep all). `frame` supplies the CRS and the metres-per-plane-unit scale.
+Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
+                                const SurfaceFrame& frame, const RasterGrid& grid,
+                                std::vector<PlaneSample>& samples,
+                                const ModelSamples& model,
+                                const KeepRegion& keep,
+                                const std::string& source_label,
+                                const std::function<void(double)>& tick) {
+    const int tile = std::max(16, std::min(4096, options.out_of_core_tile));
+
+    // The store lives in a ScratchDir owned by the returned Elevation, so its
+    // tiles survive as long as the asset and are removed with it.
+    auto scratch = std::make_shared<ScratchDir>(options.project_path, "dem-out-of-core");
+    TiledRasterOptions<float> store_options;
+    store_options.tile_size = tile;
+    store_options.channels = 1;
+    store_options.grid = grid;
+    store_options.root = scratch->file("dem");
+    store_options.source = "BuildDem out-of-core";
+    // Bound the decoded-tile cache: the build reads each tile a few times in
+    // sequence, so a small cache (a handful of tiles) is enough and keeps the
+    // resident set well under the budget on a 4k grid.
+    store_options.memory_cache_bytes = 32ULL * 1024ULL * 1024ULL;
+    auto gate = std::make_shared<core::BudgetTileGate>(core::active_budget());
+    TiledRasterStore<float> store = TiledRasterStore<float>::create(store_options, gate);
+
+    // -- aggregation: sort the samples by tile, fuse and write each tile ------
+    // The samples are sorted IN PLACE by the tile their cell falls in, so each
+    // tile's samples are one contiguous slice and only one tile's accumulators
+    // are live at a time -- no second copy of the sample vector. The model
+    // source rasterises one tile at a time from the mesh. The fused heights go
+    // straight into the store; the whole-grid height buffer is never
+    // materialised. The per-cell confidence is written to a second float store
+    // so the TGV pass can normalise by the median measured confidence exactly
+    // as the in-memory path does.
+    const int tile_cols = store.tile_cols();
+    const int tile_rows = store.tile_rows();
+    const std::size_t tile_count = static_cast<std::size_t>(tile_cols) *
+                                   static_cast<std::size_t>(tile_rows);
+    // The tile index of a sample, or -1 when it falls outside the grid. Samples
+    // outside the grid are dropped (they contribute to no cell).
+    const auto tile_of = [&](const PlaneSample& s) -> int {
+        const Eigen::Vector2i cell = cell_of(grid, s.p);
+        if (cell.x() < 0) {
+            return -1;
+        }
+        const int tx = cell.x() / tile;
+        const int ty = cell.y() / tile;
+        return ty * tile_cols + tx;
+    };
+    std::vector<std::size_t> tile_start(tile_count + 1, 0);
+    if (source_label != "model") {
+        // Sort the samples IN PLACE by tile index (no second copy of the sample
+        // vector). The order within a tile does not matter: the per-cell median
+        // and the robust fusion are order-independent. Samples outside the grid
+        // sort to the front (tile -1) and are skipped when the slices are read.
+        std::sort(samples.begin(), samples.end(),
+                  [&tile_of](const PlaneSample& a, const PlaneSample& b) {
+                      return tile_of(a) < tile_of(b);
+                  });
+        // The tile boundaries: a single scan of the sorted array.
+        std::size_t cursor = 0;
+        for (std::size_t t = 0; t < tile_count; ++t) {
+            while (cursor < samples.size() &&
+                   tile_of(samples[cursor]) < static_cast<int>(t)) {
+                ++cursor;
+            }
+            tile_start[t] = cursor;
+        }
+        tile_start[tile_count] = samples.size();
+    }
+
+    // The per-cell fused confidence (the TGV data weight and the input to its
+    // median-1 normalisation) and the per-cell kind bits (measured, repaired
+    // only) live in two further stores in the scratch directory, written tile by
+    // tile beside the heights. Their decoded-tile caches are small: each is read
+    // back a few tiles at a time, so no whole-grid buffer is ever held.
+    TiledRasterOptions<float> confidence_options;
+    confidence_options.tile_size = tile;
+    confidence_options.channels = 1;
+    confidence_options.grid = grid;
+    confidence_options.root = scratch->file("confidence");
+    confidence_options.source = "BuildDem out-of-core confidence";
+    confidence_options.memory_cache_bytes = 8ULL * 1024ULL * 1024ULL;
+    auto confidence_ptr = std::make_unique<TiledRasterStore<float>>(
+        TiledRasterStore<float>::create(confidence_options, gate));
+    TiledRasterStore<float>& confidence_store = *confidence_ptr;
+    TiledRasterOptions<std::uint8_t> kind_options;
+    kind_options.tile_size = tile;
+    kind_options.channels = 1;
+    kind_options.grid = grid;
+    kind_options.root = scratch->file("kind");
+    kind_options.source = "BuildDem out-of-core kind";
+    kind_options.memory_cache_bytes = 4ULL * 1024ULL * 1024ULL;
+    auto kind_ptr = std::make_unique<TiledRasterStore<std::uint8_t>>(
+        TiledRasterStore<std::uint8_t>::create(kind_options, gate));
+    TiledRasterStore<std::uint8_t>& kind_store = *kind_ptr;
+    // Each row's leftmost / rightmost measured column: O(rows) values that give
+    // the measured hull the support mask needs without any whole-grid mask.
+    std::vector<int> row_first(static_cast<std::size_t>(grid.height), -1);
+    std::vector<int> row_last(static_cast<std::size_t>(grid.height), -1);
+
+    for (int ty = 0; ty < tile_rows; ++ty) {
+        for (int tx = 0; tx < tile_cols; ++tx) {
+            const int tw = store.tile_width(tx);
+            const int th = store.tile_height(ty);
+            const int x0 = tx * tile;
+            const int y0 = ty * tile;
+            const std::size_t tile_cells =
+                static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
+            std::vector<float> tile_data(tile_cells, std::numeric_limits<float>::quiet_NaN());
+            std::vector<float> conf_tile(tile_cells, 0.0F);
+            std::vector<std::uint8_t> kind_tile(tile_cells, 0U);
+            RasterGrid sub = grid;
+            sub.width = tw;
+            sub.height = th;
+            sub.origin_x = grid.origin_x + static_cast<double>(x0) * grid.pixel_size_x;
+            sub.origin_y = grid.origin_y - static_cast<double>(y0) * grid.pixel_size_y;
+            if (source_label == "model") {
+                // Rasterise the mesh onto this tile's sub-grid. Every covered
+                // cell is a measurement (the in-memory path marks model cells
+                // observed), so the support mask and the TGV median see them.
+                const std::vector<float> heights = rasterise_model(sub, model);
+                for (std::size_t i = 0; i < heights.size(); ++i) {
+                    if (std::isfinite(heights[i])) {
+                        tile_data[i] = heights[i];
+                        kind_tile[i] = kCellMeasured;
+                        conf_tile[i] = 1.0F;
+                    }
+                }
+            } else {
+                const std::size_t t =
+                    static_cast<std::size_t>(ty) * static_cast<std::size_t>(tile_cols) +
+                    static_cast<std::size_t>(tx);
+                const PlaneSample* begin = samples.data() + tile_start[t];
+                const PlaneSample* end = samples.data() + tile_start[t + 1];
+                std::unordered_map<std::size_t, CellAccumulator> cells =
+                    rasterise_samples(sub, begin, end);
+                for (auto& [index, acc] : cells) {
+                    bool repaired_only = false;
+                    double weight = 0.0;
+                    // The global index of this tile-local cell.
+                    const std::size_t local_row = index / static_cast<std::size_t>(tw);
+                    const std::size_t local_col = index % static_cast<std::size_t>(tw);
+                    const std::size_t global_index =
+                        (static_cast<std::size_t>(y0) + local_row) *
+                            static_cast<std::size_t>(grid.width) +
+                        static_cast<std::size_t>(x0) + local_col;
+                    tile_data[index] = fuse_cell_value(acc, options, grid.pixel_size_x,
+                                                       global_index, &repaired_only, &weight);
+                    conf_tile[index] = static_cast<float>(weight);
+                    kind_tile[index] = static_cast<std::uint8_t>(
+                        kCellMeasured | (repaired_only ? kCellRepairedOnly : 0U));
+                }
+            }
+            // Apply the region / boundary mask, rasterised for this tile only.
+            const std::vector<std::uint8_t> keep_mask = tile_keep_mask(sub, keep);
+            if (!keep_mask.empty()) {
+                for (std::size_t i = 0; i < keep_mask.size(); ++i) {
+                    if (keep_mask[i] == 0U) {
+                        tile_data[i] = std::numeric_limits<float>::quiet_NaN();
+                        conf_tile[i] = 0.0F;
+                        kind_tile[i] = 0U;
+                    }
+                }
+            }
+            // Fold the tile's measured cells into the per-row extremes.
+            for (int y = 0; y < th; ++y) {
+                int& first = row_first[static_cast<std::size_t>(y0 + y)];
+                int& last = row_last[static_cast<std::size_t>(y0 + y)];
+                for (int x = 0; x < tw; ++x) {
+                    if ((kind_tile[static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                                   static_cast<std::size_t>(x)] &
+                         kCellMeasured) != 0U) {
+                        if (first < 0 || x0 + x < first) {
+                            first = x0 + x;
+                        }
+                        if (x0 + x > last) {
+                            last = x0 + x;
+                        }
+                    }
+                }
+            }
+            store.write_tile(tx, ty, tile_data.data());
+            confidence_store.write_tile(tx, ty, conf_tile.data());
+            kind_store.write_tile(tx, ty, kind_tile.data());
+        }
+    }
+    // The samples are no longer needed: release them so the peak resident set
+    // during the fill / TGV passes does not carry the whole sample vector.
+    std::vector<PlaneSample>().swap(samples);
+    tick(0.55);
+
+    // -- hole filling, per tile with a halo ----------------------------------
+    // Each tile is filled from its own valid cells plus a halo of `tile` cells
+    // on every side (read from the store), so a hole near a tile border sees the
+    // data across it. "Interior" is interior to the WHOLE grid: the global
+    // interior-hole region is computed once from the measured mask and each
+    // tile's window takes its slice, so a cell near a tile edge is classified
+    // exactly as the in-memory path classifies it. A hole larger than a tile is
+    // filled on a downsampled grid built from the store's overviews and
+    // upsampled (see fill_large_holes below).
+    // The fill window is the tile plus this halo on every side. It is capped so
+    // a large tile does not make the window (and fill_holes' working set, which
+    // is several arrays per window cell) grow with the square of the tile; holes
+    // too wide for the window are left to the coarse pass below.
+    const int halo = std::min(tile, 128);
+    if (options.interpolation != "disabled") {
+        HoleFillOptions fill_options;
+        fill_options.method = options.fill;
+        fill_options.interior_only = options.interpolation == "enabled";
+        fill_options.sibson_exact_max_sites = options.sibson_exact_max_sites;
+        if (options.max_fill_distance > 0.0) {
+            const double plane_y = 0.5 * (grid.pixel_center(0, grid.height / 2).y() +
+                                          grid.pixel_center(0, 0).y());
+            const Eigen::Vector2d metres_per_unit =
+                frame.is_local() ? Eigen::Vector2d(1.0, 1.0)
+                                 : frame.metres_per_plane_unit(plane_y);
+            double cell_metres = grid.pixel_size_x * metres_per_unit.x();
+            if (!(cell_metres > 0.0) || !std::isfinite(cell_metres)) {
+                cell_metres = grid.pixel_size_x;
+            }
+            if (cell_metres > 0.0 && std::isfinite(cell_metres)) {
+                fill_options.max_distance = options.max_fill_distance / cell_metres;
+            }
+        }
+        // The fill region for interpolation == "enabled": the union of the
+        // cameras' ground footprints when cameras exist (the in-memory rule),
+        // else the whole-grid interior-hole region. Either way it is a
+        // whole-grid statement of "inside the survey", computed once and handed
+        // to each tile's window as its slice, so a cell near a tile edge is
+        // classified exactly as the in-memory path classifies it.
+        std::vector<std::uint8_t> global_region;
+        if (options.interpolation == "enabled") {
+            // The observed surface's median height is the starting plane each
+            // footprint border ray is intersected with; the ray then refines
+            // onto the terrain. Read the observed heights from the store.
+            // The exact median of the measured heights, streamed from the stores
+            // tile by tile (no whole-grid value buffer).
+            const double ground_plane_z = streaming_median([&](const ValueSink& sink) {
+                std::vector<float> tile_data;
+                std::vector<std::uint8_t> kind_tile;
+                for (int ty = 0; ty < tile_rows; ++ty) {
+                    for (int tx = 0; tx < tile_cols; ++tx) {
+                        const std::size_t cells = static_cast<std::size_t>(store.tile_width(tx)) *
+                                                  static_cast<std::size_t>(store.tile_height(ty));
+                        tile_data.resize(cells);
+                        kind_tile.resize(cells);
+                        store.read_tile(tx, ty, tile_data.data());
+                        kind_store.read_tile(tx, ty, kind_tile.data());
+                        for (std::size_t i = 0; i < cells; ++i) {
+                            if ((kind_tile[i] & kCellMeasured) != 0U) {
+                                sink(static_cast<double>(tile_data[i]));
+                            }
+                        }
+                    }
+                }
+            });
+            // Nearest-neighbour lookup of the observed surface, so each footprint
+            // border ray lands on the terrain it actually sees. Reads the stores.
+            const SurfaceHeightFn surface_height =
+                [&grid, &store, &kind_store](double x, double y) -> double {
+                const Eigen::Vector2d p = grid.to_pixel(x, y);
+                const int col = static_cast<int>(std::floor(p.x()));
+                const int row = static_cast<int>(std::floor(p.y()));
+                if (!grid.contains_pixel(col, row)) {
+                    return std::numeric_limits<double>::quiet_NaN();
+                }
+                const Eigen::Vector2d centre = grid.pixel_center(col, row);
+                if ((kind_store.sample(centre.x(), centre.y(), std::uint8_t{0}) &
+                     kCellMeasured) == 0U) {
+                    return std::numeric_limits<double>::quiet_NaN();
+                }
+                return static_cast<double>(
+                    store.sample(centre.x(), centre.y(),
+                                 std::numeric_limits<float>::quiet_NaN()));
+            };
+            const Eigen::Vector2d mid = grid.pixel_center(grid.width / 2, grid.height / 2);
+            const double ground_local_z =
+                std::isfinite(ground_plane_z)
+                    ? frame.to_local(Eigen::Vector3d(mid.x(), mid.y(), ground_plane_z)).z()
+                    : ground_plane_z;
+            FootprintRegion footprint =
+                build_footprint_region(chunk, frame, grid, ground_local_z, surface_height);
+            if (footprint.any) {
+                global_region = std::move(footprint.cells);
+            } else {
+                const bool has_cameras = std::any_of(
+                    chunk.cameras().begin(), chunk.cameras().end(),
+                    [](const Camera& camera) { return camera.enabled; });
+                if (has_cameras) {
+                    log(LogLevel::Warn)
+                        << "BuildDem: no camera ground footprint could be computed; falling "
+                           "back to interior-only hole filling";
+                }
+                // interior_hole_region scans whole rows and columns, so this
+                // fallback materialises the measured mask once (one byte per
+                // cell) and drops it when the region has been built.
+                std::vector<std::uint8_t> measured_mask(
+                    static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height),
+                    0U);
+                kind_store.read_window(0, 0, grid.width, grid.height, std::uint8_t{0},
+                                       measured_mask.data());
+                for (std::uint8_t& m : measured_mask) {
+                    m = (m & kCellMeasured) != 0U ? std::uint8_t{1} : std::uint8_t{0};
+                }
+                global_region = interior_hole_region(grid.width, grid.height, measured_mask);
+            }
+        }
+        for (int ty = 0; ty < tile_rows; ++ty) {
+            for (int tx = 0; tx < tile_cols; ++tx) {
+                const int tw = store.tile_width(tx);
+                const int th = store.tile_height(ty);
+                const int x0 = tx * tile;
+                const int y0 = ty * tile;
+                const int hx0 = std::max(0, x0 - halo);
+                const int hy0 = std::max(0, y0 - halo);
+                const int hx1 = std::min(grid.width, x0 + tw + halo);
+                const int hy1 = std::min(grid.height, y0 + th + halo);
+                const int hw = hx1 - hx0;
+                const int hh = hy1 - hy0;
+                std::vector<float> window(static_cast<std::size_t>(hw) * static_cast<std::size_t>(hh));
+                store.read_window(hx0, hy0, hw, hh, std::numeric_limits<float>::quiet_NaN(),
+                                  window.data());
+                std::vector<std::uint8_t> valid(window.size(), 0U);
+                for (std::size_t i = 0; i < window.size(); ++i) {
+                    valid[i] = std::isfinite(window[i]) ? std::uint8_t{1} : std::uint8_t{0};
+                }
+                HoleFillOptions window_options = fill_options;
+                if (!global_region.empty()) {
+                    // Hand the window its slice of the global interior region;
+                    // the region is the authority, so interior_only is off.
+                    window_options.interior_only = false;
+                    window_options.region.resize(window.size());
+                    for (int y = 0; y < hh; ++y) {
+                        for (int x = 0; x < hw; ++x) {
+                            const std::size_t gi =
+                                static_cast<std::size_t>(hy0 + y) *
+                                    static_cast<std::size_t>(grid.width) +
+                                static_cast<std::size_t>(hx0 + x);
+                            window_options.region[static_cast<std::size_t>(y) *
+                                                      static_cast<std::size_t>(hw) +
+                                                  static_cast<std::size_t>(x)] =
+                                global_region[gi];
+                        }
+                    }
+                }
+                fill_holes(hw, hh, window, valid, window_options);
+                // Write back only the tile's own cells (the halo is another
+                // tile's responsibility).
+                std::vector<float> tile_data(static_cast<std::size_t>(tw) * static_cast<std::size_t>(th));
+                for (int y = 0; y < th; ++y) {
+                    for (int x = 0; x < tw; ++x) {
+                        const std::size_t wi =
+                            static_cast<std::size_t>(y0 + y - hy0) * static_cast<std::size_t>(hw) +
+                            static_cast<std::size_t>(x0 + x - hx0);
+                        tile_data[static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                                  static_cast<std::size_t>(x)] =
+                            valid[wi] != 0U ? window[wi]
+                                            : std::numeric_limits<float>::quiet_NaN();
+                    }
+                }
+                store.write_tile(tx, ty, tile_data.data());
+            }
+        }
+        // A hole wider than a tile has no valid cell inside any one tile's
+        // halo, so the per-tile pass above leaves it nodata. Fill those on a
+        // downsampled copy of the whole grid (built from the store's tiles) and
+        // upsample the result back into the still-nodata cells.
+        const int levels = std::max(1, static_cast<int>(std::ceil(
+                                           std::log2(static_cast<double>(std::max(tile, 1))))));
+        fill_large_holes(store, grid, global_region, fill_options, levels);
+    }
+    tick(0.7);
+
+    // -- TGV^2 smoothing, tile by tile from the store ------------------------
+    // Reuse the existing tiled solver: read each tile plus its overlap halo from
+    // the store, solve it, and write the tile's core back. The ramp weights and
+    // the coarse warm start are the solver's own; this driver only moves the
+    // data between the store and the solver. The data term is the hole-filled
+    // surface (observed cells carry their measured height, interpolated cells
+    // the value fill_holes produced), and the weight is the per-cell confidence
+    // normalised to median 1 and clamped to [0, 4] exactly as the in-memory
+    // path does -- the median is taken over the whole grid's measured cells.
+    if (options.tgv && source_label != "model") {
+        const double plane_y = 0.5 * (grid.pixel_center(0, grid.height / 2).y() +
+                                      grid.pixel_center(0, 0).y());
+        const Eigen::Vector2d metres_per_unit =
+            frame.is_local() ? Eigen::Vector2d(1.0, 1.0)
+                             : frame.metres_per_plane_unit(plane_y);
+        double cell_size = grid.pixel_size_x * metres_per_unit.x();
+        if (!(cell_size > 0.0) || !std::isfinite(cell_size)) {
+            cell_size = grid.pixel_size_x;
+        }
+        // The median measured confidence, over the whole grid's measured cells
+        // (repaired-only cells excluded, so their near-zero weight cannot drag
+        // the reference down), matching the in-memory rule. Streamed from the
+        // confidence and kind stores tile by tile.
+        const double median_streamed = streaming_median([&](const ValueSink& sink) {
+            std::vector<float> conf_tile;
+            std::vector<std::uint8_t> kind_tile;
+            for (int ty = 0; ty < tile_rows; ++ty) {
+                for (int tx = 0; tx < tile_cols; ++tx) {
+                    const std::size_t cells = static_cast<std::size_t>(store.tile_width(tx)) *
+                                              static_cast<std::size_t>(store.tile_height(ty));
+                    conf_tile.resize(cells);
+                    kind_tile.resize(cells);
+                    confidence_store.read_tile(tx, ty, conf_tile.data());
+                    kind_store.read_tile(tx, ty, kind_tile.data());
+                    for (std::size_t i = 0; i < cells; ++i) {
+                        if ((kind_tile[i] & kCellMeasured) != 0U &&
+                            (kind_tile[i] & kCellRepairedOnly) == 0U) {
+                            sink(static_cast<double>(conf_tile[i]));
+                        }
+                    }
+                }
+            }
+        });
+        const double median_confidence = std::isfinite(median_streamed) ? median_streamed : 0.0;
+        // The TGV data weight of one cell from its kind bits and fused confidence.
+        const auto cell_weight = [&](std::uint8_t kind, float confidence) -> float {
+            if ((kind & kCellMeasured) != 0U && (kind & kCellRepairedOnly) == 0U) {
+                float w = confidence;
+                if (median_confidence > 0.0) {
+                    w = static_cast<float>(static_cast<double>(w) / median_confidence);
+                    w = std::min(std::max(w, 0.0F), 4.0F);
+                }
+                return w;
+            }
+            if ((kind & kCellRepairedOnly) != 0U) {
+                return kRepairedCellWeightCap;
+            }
+            return 1.0F;  // interpolated cell: ordinary unit weight
+        };
+        if (options.tgv_tiled) {
+            // tgv_tiled mirrors the in-memory tiled solver window for window: the
+            // same equal-split partition by tgv_tile, the same overlap ramps, the
+            // same warm start (the filled surface, zero where nothing is valid)
+            // and the same ramp-weighted blend of overlapping windows. Each window
+            // is read from the stores, solved with the untiled solver and added to
+            // a scratch accumulation store; one final pass normalises by the
+            // (separable) total ramp weight. Only one window is ever resident.
+            if (options.tgv_tile < 16) {
+                throw ValueError("tgv tile must be at least 16 cells (got " +
+                                 std::to_string(options.tgv_tile) + ")");
+            }
+            if (options.tgv_overlap < 0 || options.tgv_overlap > options.tgv_tile / 2) {
+                throw ValueError("tgv overlap must be within [0, tile / 2] (got " +
+                                 std::to_string(options.tgv_overlap) + ")");
+            }
+            const int width = grid.width;
+            const int height = grid.height;
+            const int tgv_overlap = options.tgv_overlap;
+            const int ramp = 2 * tgv_overlap;
+            // The solver's rule: skip smoothing entirely when no cell has weight.
+            bool any_weight = false;
+            for (int ty = 0; ty < tile_rows && !any_weight; ++ty) {
+                for (int tx = 0; tx < tile_cols && !any_weight; ++tx) {
+                    const std::size_t cells = static_cast<std::size_t>(store.tile_width(tx)) *
+                                              static_cast<std::size_t>(store.tile_height(ty));
+                    std::vector<float> tile_data(cells);
+                    std::vector<float> conf_tile(cells);
+                    std::vector<std::uint8_t> kind_tile(cells);
+                    store.read_tile(tx, ty, tile_data.data());
+                    confidence_store.read_tile(tx, ty, conf_tile.data());
+                    kind_store.read_tile(tx, ty, kind_tile.data());
+                    for (std::size_t i = 0; i < cells; ++i) {
+                        if (std::isfinite(tile_data[i]) &&
+                            cell_weight(kind_tile[i], conf_tile[i]) > 0.0F) {
+                            any_weight = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (any_weight) {
+                const auto split_points = [](int n, int count) {
+                    std::vector<int> points(static_cast<std::size_t>(count) + 1U);
+                    for (int i = 0; i <= count; ++i) {
+                        points[static_cast<std::size_t>(i)] = static_cast<int>(
+                            (static_cast<long long>(n) * i) / count);
+                    }
+                    return points;
+                };
+                const auto ramp_weight = [ramp](int x, int b, bool lo_interior,
+                                                bool hi_interior) {
+                    double w = 1.0;
+                    if (ramp > 0) {
+                        if (lo_interior) {
+                            w = std::min(w, (static_cast<double>(x) + 0.5) /
+                                                static_cast<double>(ramp));
+                        }
+                        if (hi_interior) {
+                            w = std::min(w, (static_cast<double>(b - 1 - x) + 0.5) /
+                                                static_cast<double>(ramp));
+                        }
+                    }
+                    return w;
+                };
+                const int nx = (width + options.tgv_tile - 1) / options.tgv_tile;
+                const int ny = (height + options.tgv_tile - 1) / options.tgv_tile;
+                const std::vector<int> xs = split_points(width, nx);
+                const std::vector<int> ys = split_points(height, ny);
+                std::vector<double> total_x(static_cast<std::size_t>(width), 0.0);
+                std::vector<double> total_y(static_cast<std::size_t>(height), 0.0);
+                for (int tx = 0; tx < nx; ++tx) {
+                    const int a = std::max(0, xs[static_cast<std::size_t>(tx)] - tgv_overlap);
+                    const int b =
+                        std::min(width, xs[static_cast<std::size_t>(tx) + 1U] + tgv_overlap);
+                    for (int x = a; x < b; ++x) {
+                        total_x[static_cast<std::size_t>(x)] +=
+                            ramp_weight(x - a, b - a, a > 0, b < width);
+                    }
+                }
+                for (int ty = 0; ty < ny; ++ty) {
+                    const int a = std::max(0, ys[static_cast<std::size_t>(ty)] - tgv_overlap);
+                    const int b =
+                        std::min(height, ys[static_cast<std::size_t>(ty) + 1U] + tgv_overlap);
+                    for (int y = a; y < b; ++y) {
+                        total_y[static_cast<std::size_t>(y)] +=
+                            ramp_weight(y - a, b - a, a > 0, b < height);
+                    }
+                }
+                TiledRasterOptions<float> accum_options;
+                accum_options.tile_size = tile;
+                accum_options.channels = 1;
+                accum_options.grid = grid;
+                accum_options.root = scratch->file("tgv-accum");
+                accum_options.source = "BuildDem out-of-core tgv accumulation";
+                accum_options.memory_cache_bytes = 16ULL * 1024ULL * 1024ULL;
+                auto accum_ptr = std::make_unique<TiledRasterStore<float>>(
+                    TiledRasterStore<float>::create(accum_options, gate));
+                TiledRasterStore<float>& accum_store = *accum_ptr;
+                // Zero every tile first: a window write read-modify-writes the
+                // tiles it touches and an unwritten tile reads back as nodata.
+                for (int ty = 0; ty < tile_rows; ++ty) {
+                    for (int tx = 0; tx < tile_cols; ++tx) {
+                        const std::vector<float> zeros(
+                            static_cast<std::size_t>(store.tile_width(tx)) *
+                                static_cast<std::size_t>(store.tile_height(ty)),
+                            0.0F);
+                        accum_store.write_tile(tx, ty, zeros.data());
+                    }
+                }
+                for (int ty = 0; ty < ny; ++ty) {
+                    for (int tx = 0; tx < nx; ++tx) {
+                        const int x0 =
+                            std::max(0, xs[static_cast<std::size_t>(tx)] - tgv_overlap);
+                        const int x1 = std::min(
+                            width, xs[static_cast<std::size_t>(tx) + 1U] + tgv_overlap);
+                        const int y0 =
+                            std::max(0, ys[static_cast<std::size_t>(ty)] - tgv_overlap);
+                        const int y1 = std::min(
+                            height, ys[static_cast<std::size_t>(ty) + 1U] + tgv_overlap);
+                        const int tw = x1 - x0;
+                        const int th = y1 - y0;
+                        const std::size_t tcount =
+                            static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
+                        std::vector<float> window(tcount);
+                        std::vector<float> conf_win(tcount);
+                        std::vector<std::uint8_t> kind_win(tcount);
+                        store.read_window(x0, y0, tw, th,
+                                          std::numeric_limits<float>::quiet_NaN(),
+                                          window.data());
+                        confidence_store.read_window(x0, y0, tw, th, 0.0F, conf_win.data());
+                        kind_store.read_window(x0, y0, tw, th, std::uint8_t{0},
+                                               kind_win.data());
+                        std::vector<float> tf(tcount, 0.0F);
+                        std::vector<float> tc(tcount, 0.0F);
+                        std::vector<float> tu(tcount, 0.0F);
+                        bool tile_observed = false;
+                        for (std::size_t i = 0; i < tcount; ++i) {
+                            if (!std::isfinite(window[i])) {
+                                continue;
+                            }
+                            const float f_value = static_cast<float>(
+                                static_cast<double>(window[i]) / cell_size);
+                            tu[i] = f_value;  // warm start from the filled surface
+                            const float w = cell_weight(kind_win[i], conf_win[i]);
+                            tc[i] = w;
+                            if (w > 0.0F) {
+                                tf[i] = f_value;
+                                tile_observed = true;
+                            }
+                        }
+                        if (tile_observed) {
+                            TgvOptions tgv_options = options.tgv_options;
+                            tgv2_denoise(tw, th, tf, tc, tu, tgv_options);
+                        }
+                        const bool lo_x = x0 > 0;
+                        const bool hi_x = x1 < width;
+                        const bool lo_y = y0 > 0;
+                        const bool hi_y = y1 < height;
+                        std::vector<float> sum(tcount);
+                        accum_store.read_window(x0, y0, tw, th, 0.0F, sum.data());
+                        for (int y = 0; y < th; ++y) {
+                            const double wy = ramp_weight(y, th, lo_y, hi_y);
+                            for (int x = 0; x < tw; ++x) {
+                                const double w = wy * ramp_weight(x, tw, lo_x, hi_x);
+                                const std::size_t i = static_cast<std::size_t>(y) *
+                                                          static_cast<std::size_t>(tw) +
+                                                      static_cast<std::size_t>(x);
+                                sum[i] += static_cast<float>(w * static_cast<double>(tu[i]));
+                            }
+                        }
+                        accum_store.write_window(x0, y0, tw, th, sum.data());
+                    }
+                }
+                // Normalise by the total ramp weight and write the smoothed heights.
+                for (int ty = 0; ty < tile_rows; ++ty) {
+                    for (int tx = 0; tx < tile_cols; ++tx) {
+                        const int tw = store.tile_width(tx);
+                        const int th = store.tile_height(ty);
+                        const int x0 = tx * tile;
+                        const int y0 = ty * tile;
+                        const std::size_t cells =
+                            static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
+                        std::vector<float> tile_data(cells);
+                        std::vector<float> sum(cells);
+                        store.read_tile(tx, ty, tile_data.data());
+                        accum_store.read_tile(tx, ty, sum.data());
+                        for (int y = 0; y < th; ++y) {
+                            for (int x = 0; x < tw; ++x) {
+                                const std::size_t i = static_cast<std::size_t>(y) *
+                                                          static_cast<std::size_t>(tw) +
+                                                      static_cast<std::size_t>(x);
+                                if (!std::isfinite(tile_data[i])) {
+                                    continue;
+                                }
+                                const double w = total_x[static_cast<std::size_t>(x0 + x)] *
+                                                 total_y[static_cast<std::size_t>(y0 + y)];
+                                const double u_value =
+                                    w > 0.0 ? static_cast<double>(sum[i]) / w : 0.0;
+                                tile_data[i] = static_cast<float>(u_value * cell_size);
+                            }
+                        }
+                        store.write_tile(tx, ty, tile_data.data());
+                    }
+                }
+                accum_ptr.reset();
+                std::error_code accum_error;
+                std::filesystem::remove_all(scratch->file("tgv-accum"), accum_error);
+            }
+        } else {
+        const int overlap = std::max(0, std::min(tile / 2, options.tgv_overlap));
+        // Two-level scheme: solve a coarse version of the WHOLE grid first (a
+        // confidence-weighted block average at most about one tile in size), so
+        // each window's refine starts from the global low-frequency shape a
+        // single tile cannot see. Without this a per-window solve drifts from
+        // the whole-grid solve on the low frequencies (the test measured ~2% of
+        // cells outside 1e-2 of the range). This mirrors the tiled solver's own
+        // coarse solve, but reads the store instead of a whole-grid buffer.
+        int coarse_scale = std::max((grid.width + tile - 1) / tile,
+                                    (grid.height + tile - 1) / tile);
+        // Keep the coarse grid small: at most 128k cells (a few hundred cells a
+        // side), so its solver working set stays far below one window's.
+        constexpr long long kMaxCoarseCells = 131072;
+        while (static_cast<long long>((grid.width + coarse_scale - 1) / coarse_scale) *
+                   static_cast<long long>((grid.height + coarse_scale - 1) / coarse_scale) >
+               kMaxCoarseCells) {
+            ++coarse_scale;
+        }
+        while (coarse_scale > 1 &&
+               (grid.width / coarse_scale < 2 || grid.height / coarse_scale < 2)) {
+            --coarse_scale;
+        }
+        std::vector<float> coarse_u;
+        int coarse_w = 0;
+        int coarse_h = 0;
+        if (coarse_scale >= 2) {
+            coarse_w = (grid.width + coarse_scale - 1) / coarse_scale;
+            coarse_h = (grid.height + coarse_scale - 1) / coarse_scale;
+            std::vector<float> cf(static_cast<std::size_t>(coarse_w) *
+                                      static_cast<std::size_t>(coarse_h),
+                                  0.0F);
+            std::vector<float> cc(cf.size(), 0.0F);
+            // Accumulate the coarse data term from the store, tile by tile.
+            for (int ty = 0; ty < tile_rows; ++ty) {
+                for (int tx = 0; tx < tile_cols; ++tx) {
+                    const int tw = store.tile_width(tx);
+                    const int th = store.tile_height(ty);
+                    const int x0 = tx * tile;
+                    const int y0 = ty * tile;
+                    std::vector<float> tile_data(static_cast<std::size_t>(tw) *
+                                                 static_cast<std::size_t>(th));
+                    store.read_tile(tx, ty, tile_data.data());
+                    std::vector<float> conf_tile(tile_data.size());
+                    std::vector<std::uint8_t> kind_tile(tile_data.size());
+                    confidence_store.read_tile(tx, ty, conf_tile.data());
+                    kind_store.read_tile(tx, ty, kind_tile.data());
+                    for (int y = 0; y < th; ++y) {
+                        for (int x = 0; x < tw; ++x) {
+                            const std::size_t ti =
+                                static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                                static_cast<std::size_t>(x);
+                            if (!std::isfinite(tile_data[ti])) {
+                                continue;
+                            }
+                            const int gx = x0 + x;
+                            const int gy = y0 + y;
+                            const float w = cell_weight(kind_tile[ti], conf_tile[ti]);
+                            const int cx = gx / coarse_scale;
+                            const int cy = gy / coarse_scale;
+                            const std::size_t ci =
+                                static_cast<std::size_t>(cy) *
+                                    static_cast<std::size_t>(coarse_w) +
+                                static_cast<std::size_t>(cx);
+                            cf[ci] += w * static_cast<float>(static_cast<double>(tile_data[ti]) /
+                                                             cell_size);
+                            cc[ci] += w;
+                        }
+                    }
+                }
+            }
+            // Normalise the coarse data term to a weighted mean per coarse cell.
+            for (std::size_t i = 0; i < cf.size(); ++i) {
+                if (cc[i] > 0.0F) {
+                    cf[i] /= cc[i];
+                }
+            }
+            TgvOptions coarse_options = options.tgv_options;
+            tgv2_denoise(coarse_w, coarse_h, cf, cc, coarse_u, coarse_options);
+        }
+        // Bilinear sample of the coarse solution at a fine cell, in fine-cell
+        // height units (the coarse solve is in coarse-cell units, so multiply by
+        // the scale). Returns NaN when there is no coarse field.
+        const auto coarse_sample = [&](int gx, int gy) -> float {
+            if (coarse_u.empty()) {
+                return std::numeric_limits<float>::quiet_NaN();
+            }
+            const double s = static_cast<double>(coarse_scale);
+            const double cu = (static_cast<double>(gx) + 0.5) / s - 0.5;
+            const double cv = (static_cast<double>(gy) + 0.5) / s - 0.5;
+            const int c0 = static_cast<int>(std::floor(cu));
+            const int r0 = static_cast<int>(std::floor(cv));
+            const double fx = cu - static_cast<double>(c0);
+            const double fy = cv - static_cast<double>(r0);
+            double acc = 0.0;
+            double wsum = 0.0;
+            for (int dy = 0; dy < 2; ++dy) {
+                for (int dx = 0; dx < 2; ++dx) {
+                    const int cc2 = std::clamp(c0 + dx, 0, coarse_w - 1);
+                    const int rr2 = std::clamp(r0 + dy, 0, coarse_h - 1);
+                    const double w = (dx == 0 ? 1.0 - fx : fx) * (dy == 0 ? 1.0 - fy : fy);
+                    acc += w * static_cast<double>(
+                                   coarse_u[static_cast<std::size_t>(rr2) *
+                                                static_cast<std::size_t>(coarse_w) +
+                                            static_cast<std::size_t>(cc2)]);
+                    wsum += w;
+                }
+            }
+            return wsum > 0.0 ? static_cast<float>(acc / wsum * s) : 0.0F;
+        };
+        // Solve in blocks of at most 256 cells (plus the overlap halo) so one
+        // window's solver working set stays small whatever the store tile is. The
+        // windows read the UNSMOOTHED heights from the store and write their
+        // smoothed cores to a scratch store, so no window's data term depends on
+        // the order the windows run in; a final pass copies the result back.
+        const int block = std::max(16, std::min(tile, 256));
+        const int block_cols = (grid.width + block - 1) / block;
+        const int block_rows = (grid.height + block - 1) / block;
+        TiledRasterOptions<float> smooth_options;
+        smooth_options.tile_size = tile;
+        smooth_options.channels = 1;
+        smooth_options.grid = grid;
+        smooth_options.root = scratch->file("tgv-out");
+        smooth_options.source = "BuildDem out-of-core tgv output";
+        smooth_options.memory_cache_bytes = 16ULL * 1024ULL * 1024ULL;
+        auto smooth_ptr = std::make_unique<TiledRasterStore<float>>(
+            TiledRasterStore<float>::create(smooth_options, gate));
+        TiledRasterStore<float>& smooth_store = *smooth_ptr;
+        for (int ty = 0; ty < block_rows; ++ty) {
+            for (int tx = 0; tx < block_cols; ++tx) {
+                const int x0 = tx * block;
+                const int y0 = ty * block;
+                const int tw = std::min(block, grid.width - x0);
+                const int th = std::min(block, grid.height - y0);
+                const int hx0 = std::max(0, x0 - overlap);
+                const int hy0 = std::max(0, y0 - overlap);
+                const int hx1 = std::min(grid.width, x0 + tw + overlap);
+                const int hy1 = std::min(grid.height, y0 + th + overlap);
+                const int hw = hx1 - hx0;
+                const int hh = hy1 - hy0;
+                const std::size_t hcount =
+                    static_cast<std::size_t>(hw) * static_cast<std::size_t>(hh);
+                std::vector<float> window(hcount);
+                store.read_window(hx0, hy0, hw, hh, std::numeric_limits<float>::quiet_NaN(),
+                                  window.data());
+                std::vector<float> conf_win(hcount);
+                std::vector<std::uint8_t> kind_win(hcount);
+                confidence_store.read_window(hx0, hy0, hw, hh, 0.0F, conf_win.data());
+                kind_store.read_window(hx0, hy0, hw, hh, std::uint8_t{0}, kind_win.data());
+                std::vector<float> f(hcount, 0.0F);
+                std::vector<float> weights(hcount, 0.0F);
+                std::vector<float> u(hcount, 0.0F);
+                bool any_weight = false;
+                for (int y = 0; y < hh; ++y) {
+                    for (int x = 0; x < hw; ++x) {
+                        const std::size_t hi =
+                            static_cast<std::size_t>(y) * static_cast<std::size_t>(hw) +
+                            static_cast<std::size_t>(x);
+                        if (!std::isfinite(window[hi])) {
+                            continue;
+                        }
+                        f[hi] = static_cast<float>(static_cast<double>(window[hi]) / cell_size);
+                        u[hi] = f[hi];
+                        const float w = cell_weight(kind_win[hi], conf_win[hi]);
+                        weights[hi] = w;
+                        any_weight = any_weight || w > 0.0F;
+                    }
+                }
+                // Seed the unobserved cells from the coarse whole-grid solution:
+                // the low-frequency shape a single tile cannot see. Observed
+                // cells keep their own data as the warm start (the convex problem
+                // then reaches the same minimum as the whole-grid solve).
+                if (!coarse_u.empty()) {
+                    for (int y = 0; y < hh; ++y) {
+                        for (int x = 0; x < hw; ++x) {
+                            const std::size_t hi =
+                                static_cast<std::size_t>(y) * static_cast<std::size_t>(hw) +
+                                static_cast<std::size_t>(x);
+                            if (weights[hi] > 0.0F) {
+                                continue;  // observed / interpolated: keep its data
+                            }
+                            const float seed = coarse_sample(hx0 + x, hy0 + y);
+                            if (std::isfinite(seed)) {
+                                u[hi] = static_cast<float>(static_cast<double>(seed) / cell_size);
+                            }
+                        }
+                    }
+                }
+                if (any_weight) {
+                    // Solve the window (one tile plus its halo) with the UNTILED
+                    // solver: the window is already the tile, so re-tiling it
+                    // would nest a second set of seams inside the first. The
+                    // halo gives the core the boundary context the whole-grid
+                    // solve would see, so the core matches it closely.
+                    TgvOptions tgv_options = options.tgv_options;
+                    tgv2_denoise(hw, hh, f, weights, u, tgv_options);
+                }
+                std::vector<float> tile_data(static_cast<std::size_t>(tw) * static_cast<std::size_t>(th));
+                for (int y = 0; y < th; ++y) {
+                    for (int x = 0; x < tw; ++x) {
+                        const std::size_t hi =
+                            static_cast<std::size_t>(y0 + y - hy0) * static_cast<std::size_t>(hw) +
+                            static_cast<std::size_t>(x0 + x - hx0);
+                        float value = std::numeric_limits<float>::quiet_NaN();
+                        if (std::isfinite(window[hi])) {
+                            value = static_cast<float>(static_cast<double>(u[hi]) * cell_size);
+                        }
+                        tile_data[static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                                  static_cast<std::size_t>(x)] = value;
+                    }
+                }
+                smooth_store.write_window(x0, y0, tw, th, tile_data.data());
+            }
+        }
+        // Every cell was written by exactly one block: copy the smoothed
+        // heights over the filled ones, tile by tile.
+        for (int ty = 0; ty < tile_rows; ++ty) {
+            for (int tx = 0; tx < tile_cols; ++tx) {
+                std::vector<float> tile_data(static_cast<std::size_t>(store.tile_width(tx)) *
+                                             static_cast<std::size_t>(store.tile_height(ty)));
+                smooth_store.read_tile(tx, ty, tile_data.data());
+                store.write_tile(tx, ty, tile_data.data());
+            }
+        }
+        smooth_ptr.reset();
+        std::error_code smooth_error;
+        std::filesystem::remove_all(scratch->file("tgv-out"), smooth_error);
+        }
+    }
+    tick(0.95);
+
+    // -- step-edge refinement (explicit "on" only) ---------------------------
+    // refine_edges is a whole-grid operator: it region-grows aligned gradient
+    // evidence and fits one line per segment across the whole grid, so it cannot
+    // run per tile without breaking segments at tile borders. Under "auto" the
+    // store path is skipped entirely (see choose_out_of_core) and the in-memory
+    // path applies it. An explicit "on" still runs the store path, so this pass
+    // materialises the grid for the refinement alone, writes the refined cells
+    // back, and drops the buffer -- the rest of the build stays out of core.
+    if (options.refine_edges && (source_label == "depth_maps" || source_label == "point_cloud")) {
+        const std::size_t grid_cells =
+            static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height);
+        std::vector<float> heights(grid_cells, std::numeric_limits<float>::quiet_NaN());
+        for (int ty = 0; ty < tile_rows; ++ty) {
+            for (int tx = 0; tx < tile_cols; ++tx) {
+                const int tw = store.tile_width(tx);
+                const int th = store.tile_height(ty);
+                const int x0 = tx * tile;
+                const int y0 = ty * tile;
+                std::vector<float> tile_data(static_cast<std::size_t>(tw) *
+                                             static_cast<std::size_t>(th));
+                store.read_tile(tx, ty, tile_data.data());
+                for (int y = 0; y < th; ++y) {
+                    for (int x = 0; x < tw; ++x) {
+                        heights[static_cast<std::size_t>(y0 + y) *
+                                    static_cast<std::size_t>(grid.width) +
+                                static_cast<std::size_t>(x0 + x)] =
+                            tile_data[static_cast<std::size_t>(y) *
+                                          static_cast<std::size_t>(tw) +
+                                      static_cast<std::size_t>(x)];
+                    }
+                }
+            }
+        }
+        // Only MEASURED cells are evidence and only they are rewritten.
+        std::vector<std::uint8_t> measured_cells(grid_cells, 0U);
+        kind_store.read_window(0, 0, grid.width, grid.height, std::uint8_t{0},
+                               measured_cells.data());
+        for (std::size_t i = 0; i < measured_cells.size(); ++i) {
+            measured_cells[i] = (measured_cells[i] & kCellMeasured) != 0U &&
+                                        (measured_cells[i] & kCellRepairedOnly) == 0U
+                                    ? std::uint8_t{1}
+                                    : std::uint8_t{0};
+        }
+        const double plane_y = 0.5 * (grid.pixel_center(0, grid.height / 2).y() +
+                                      grid.pixel_center(0, 0).y());
+        const Eigen::Vector2d metres_per_unit =
+            frame.is_local() ? Eigen::Vector2d(1.0, 1.0)
+                             : frame.metres_per_plane_unit(plane_y);
+        double cell_size_x = grid.pixel_size_x * metres_per_unit.x();
+        if (!(cell_size_x > 0.0) || !std::isfinite(cell_size_x)) {
+            cell_size_x = grid.pixel_size_x;
+        }
+        double cell_size_y = grid.pixel_size_y * metres_per_unit.y();
+        if (!(cell_size_y > 0.0) || !std::isfinite(cell_size_y)) {
+            cell_size_y = grid.pixel_size_y;
+        }
+        StepEdgeOptions step_options;
+        step_options.min_height = options.step_min_height;
+        step_options.min_length = options.step_min_length;
+        const int segments = refine_step_edges(heights, measured_cells, grid.width,
+                                                grid.height, cell_size_x, cell_size_y,
+                                                step_options);
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildDem: step-edge refinement accepted " << segments
+                                << " segment(s)";
+        }
+        // Write the refined cells back, tile by tile.
+        for (int ty = 0; ty < tile_rows; ++ty) {
+            for (int tx = 0; tx < tile_cols; ++tx) {
+                const int tw = store.tile_width(tx);
+                const int th = store.tile_height(ty);
+                const int x0 = tx * tile;
+                const int y0 = ty * tile;
+                std::vector<float> tile_data(static_cast<std::size_t>(tw) *
+                                             static_cast<std::size_t>(th));
+                for (int y = 0; y < th; ++y) {
+                    for (int x = 0; x < tw; ++x) {
+                        tile_data[static_cast<std::size_t>(y) *
+                                      static_cast<std::size_t>(tw) +
+                                  static_cast<std::size_t>(x)] =
+                            heights[static_cast<std::size_t>(y0 + y) *
+                                        static_cast<std::size_t>(grid.width) +
+                                    static_cast<std::size_t>(x0 + x)];
+                    }
+                }
+                store.write_tile(tx, ty, tile_data.data());
+            }
+        }
+    }
+
+    // -- assemble the Elevation ----------------------------------------------
+    Elevation elevation;
+    elevation.raster.grid = grid;
+    elevation.raster.channels = 1;
+    elevation.store = std::make_shared<TiledRasterStore<float>>(std::move(store));
+    elevation.store_scratch = scratch;
+    elevation.set_epsg(frame.epsg());
+#if defined(ALPHASHAPE_USE_PROJ)
+    if (!frame.is_local()) {
+        elevation.crs.wkt = frame.crs().to_wkt();
+    }
+#endif
+    elevation.nodata = -32767.0F;
+    elevation.source = source_label;
+    elevation.interpolation = options.interpolation;
+    // The support mask: 1 where the cell is measured or was interpolated inside
+    // the whole grid's measured hull, 0 where the surface was extrapolated
+    // beyond it. Same rule as build_support_mask: the hull comes from the per-row
+    // measured extremes collected during aggregation, and the final validity is
+    // read back from the store tile by tile (a cell is valid when its height is
+    // finite). The mask itself is one byte per cell, the Elevation's own field;
+    // it stays empty when every valid cell is supported.
+    {
+        const std::vector<Eigen::Vector2d> measured_hull =
+            measured_hull_from_extremes(grid, row_first, row_last);
+        const auto classify_tiles = [&](bool fill, std::vector<std::uint8_t>& support) {
+            bool any_unsupported = false;
+            for (int ty = 0; ty < tile_rows; ++ty) {
+                for (int tx = 0; tx < tile_cols; ++tx) {
+                    const int tw = elevation.store->tile_width(tx);
+                    const int th = elevation.store->tile_height(ty);
+                    const int x0 = tx * tile;
+                    const int y0 = ty * tile;
+                    std::vector<float> tile_data(static_cast<std::size_t>(tw) *
+                                                 static_cast<std::size_t>(th));
+                    std::vector<std::uint8_t> kind_tile(tile_data.size());
+                    elevation.store->read_tile(tx, ty, tile_data.data());
+                    kind_store.read_tile(tx, ty, kind_tile.data());
+                    for (int y = 0; y < th; ++y) {
+                        for (int x = 0; x < tw; ++x) {
+                            const std::size_t ti =
+                                static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                                static_cast<std::size_t>(x);
+                            const bool measured = (kind_tile[ti] & kCellMeasured) != 0U;
+                            const bool valid = std::isfinite(tile_data[ti]);
+                            std::uint8_t supported = 0U;
+                            if (measured) {
+                                supported = 1U;
+                            } else if (valid) {
+                                supported = point_in_convex_polygon(
+                                                measured_hull,
+                                                grid.pixel_center(x0 + x, y0 + y))
+                                                ? std::uint8_t{1}
+                                                : std::uint8_t{0};
+                                if (supported == 0U) {
+                                    any_unsupported = true;
+                                    if (!fill) {
+                                        return true;
+                                    }
+                                }
+                            }
+                            if (fill) {
+                                support[static_cast<std::size_t>(y0 + y) *
+                                            static_cast<std::size_t>(grid.width) +
+                                        static_cast<std::size_t>(x0 + x)] = supported;
+                            }
+                        }
+                    }
+                }
+            }
+            return any_unsupported;
+        };
+        std::vector<std::uint8_t> unused;
+        if (classify_tiles(false, unused)) {
+            std::vector<std::uint8_t> support(
+                static_cast<std::size_t>(grid.width) * static_cast<std::size_t>(grid.height), 0U);
+            classify_tiles(true, support);
+            elevation.support = std::move(support);
+        }
+    }
+    // The confidence and kind stores are scratch for this build only: close them
+    // and delete their tiles so the asset's scratch directory holds just the DEM.
+    confidence_ptr.reset();
+    kind_ptr.reset();
+    std::error_code remove_error;
+    std::filesystem::remove_all(scratch->file("confidence"), remove_error);
+    std::filesystem::remove_all(scratch->file("kind"), remove_error);
+    tick(1.0);
+    return elevation;
+}
+
+}  // namespace
+
+
 Elevation build_dem(const Chunk& chunk, const DemOptions& options,
                     const std::function<void(double)>& progress) {
     const Source source = parse_source(options.source);
@@ -1171,6 +2776,27 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         }
     }
 
+    // -- out-of-core path (opt-in / auto) ------------------------------------
+    // When the whole-grid working set would not fit the budget, build through a
+    // TiledRasterStore instead of the in-memory buffers below. The in-memory
+    // path is untouched when this is false, so its output stays byte-identical.
+    if (choose_out_of_core(options, count)) {
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildDem: out-of-core build (" << grid.width << "x"
+                                << grid.height << " cells, tile " << options.out_of_core_tile
+                                << ")";
+        }
+        // The region / boundary selection as inputs, so the store path can
+        // rasterise it one tile at a time instead of holding a whole-grid mask.
+        KeepRegion keep;
+        keep.active = clip_rect.has_value();
+        keep.region = options.region;
+        keep.clip_to_boundary = options.clip_to_boundary;
+        keep.rings = boundary_rings;
+        return build_dem_out_of_core(chunk, options, frame, grid, samples, model, keep,
+                                     source_label, tick);
+    }
+
     // -- rasterise into per-cell observations ---------------------------------
     AssembledSurface surface;
     surface.values.assign(count, std::numeric_limits<float>::quiet_NaN());
@@ -1191,46 +2817,20 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         }
     } else {
         std::unordered_map<std::size_t, CellAccumulator> cells =
-            rasterise_samples(grid, samples);
+            rasterise_samples(grid, samples.data(), samples.data() + samples.size());
         for (auto& [index, acc] : cells) {
             // A repaired sample is a plane's guess, so it must not outvote a
             // measurement: whenever the cell holds a measured sample, the rule
             // is applied to MEASURED heights alone. Only a cell with no measured
             // sample falls back to the repaired ones, where they are better than
             // nothing (the alternative is nodata). Repaired heights never enter
-            // the robust estimate.
-            const bool repaired_only = acc.measured.empty();
-            double cell_value = 0.0;
+            // the robust estimate. The rule itself lives in fuse_cell_value so
+            // the store-backed path applies exactly the same one.
+            bool repaired_only = false;
             double cell_weight = 0.0;
-            if (repaired_only) {
-                cell_value = median_of(acc.repaired);
-                cell_weight = static_cast<double>(kRepairedSampleConfidence);
-            } else if (options.fusion == "robust") {
-                const FusedCell fused =
-                    fuse_cell(acc.measured, kFusionScaleFloorFactor * fusion_cell_size);
-                cell_value = fused.value;
-                cell_weight = fused.weight;
-            } else {
-                // The default: the plain median of the measured heights, with
-                // the summed confidence as the data weight.
-                std::vector<double> heights;
-                heights.reserve(acc.measured.size());
-                for (const HeightObservation& observation : acc.measured) {
-                    heights.push_back(observation.height);
-                }
-                if (options.cell_spread_max > 0.0 && options.spread_flags != nullptr) {
-                    const auto [lo, hi] = std::minmax_element(heights.begin(), heights.end());
-                    if (*hi - *lo > options.cell_spread_max) {
-                        // Wide cell (an overhang or a roof edge): keep the top
-                        // surface, as a DSM does, and flag the cell.
-                        (*options.spread_flags)[index] = std::uint8_t{1};
-                        heights.assign(1, *hi);
-                    }
-                }
-                cell_value = median_of(heights);
-                cell_weight = acc.confidence;
-            }
-            surface.values[index] = static_cast<float>(cell_value);
+            const float cell_value = fuse_cell_value(acc, options, fusion_cell_size, index,
+                                                     &repaired_only, &cell_weight);
+            surface.values[index] = cell_value;
             surface.valid[index] = 1U;
             surface.confidence[index] = static_cast<float>(cell_weight);
             repaired_only_cells[index] = repaired_only ? std::uint8_t{1} : std::uint8_t{0};
@@ -1497,67 +3097,12 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
     // measured surface surrounds (a roof, water, a shadow) is normal and the
     // ortho must rectify onto it, while the surface carried past the last
     // measurement at the block edge is what produced the wavy, stretched border
-    // and must stay unsupported. The hull is built from each row's leftmost and
-    // rightmost measured cell centres, which have the same hull as every
-    // measured centre but cost O(rows) points instead of O(cells).
-    //
-    // The mask is written only when some valid cell is unsupported, so a DEM
-    // whose fill is entirely inside the measured area (or one built with
-    // interpolation disabled) keeps an empty mask -- "every valid cell
-    // supported" -- and its bytes are unchanged. The orthomosaic reads this to
-    // avoid rectifying photographs onto invented surface at the block edge.
-    std::vector<Eigen::Vector2d> measured_extremes;
-    measured_extremes.reserve(static_cast<std::size_t>(grid.height) * 2U);
-    for (int row = 0; row < grid.height; ++row) {
-        const std::size_t base =
-            static_cast<std::size_t>(row) * static_cast<std::size_t>(grid.width);
-        int first = -1;
-        int last = -1;
-        for (int col = 0; col < grid.width; ++col) {
-            if (observed[base + static_cast<std::size_t>(col)] != 0U) {
-                if (first < 0) {
-                    first = col;
-                }
-                last = col;
-            }
-        }
-        if (first >= 0) {
-            measured_extremes.push_back(grid.pixel_center(first, row));
-            if (last != first) {
-                measured_extremes.push_back(grid.pixel_center(last, row));
-            }
-        }
-    }
-    const std::vector<Eigen::Vector2d> measured_hull = convex_hull(measured_extremes);
-    bool any_unsupported = false;
-    for (std::size_t i = 0; i < count; ++i) {
-        if (final_valid[i] != 0U && observed[i] == 0U) {
-            const int col = static_cast<int>(i % static_cast<std::size_t>(grid.width));
-            const int row = static_cast<int>(i / static_cast<std::size_t>(grid.width));
-            if (!point_in_convex_polygon(measured_hull, grid.pixel_center(col, row))) {
-                any_unsupported = true;
-                break;
-            }
-        }
-    }
-    if (any_unsupported) {
-        elevation.support.assign(count, 0U);
-        for (std::size_t i = 0; i < count; ++i) {
-            if (observed[i] != 0U) {
-                elevation.support[i] = std::uint8_t{1};
-                continue;
-            }
-            if (final_valid[i] == 0U) {
-                continue;  // nodata: unsupported
-            }
-            const int col = static_cast<int>(i % static_cast<std::size_t>(grid.width));
-            const int row = static_cast<int>(i / static_cast<std::size_t>(grid.width));
-            elevation.support[i] =
-                point_in_convex_polygon(measured_hull, grid.pixel_center(col, row))
-                    ? std::uint8_t{1}
-                    : std::uint8_t{0};
-        }
-    }
+    // and must stay unsupported. The mask is written only when some valid cell
+    // is unsupported, so a DEM whose fill is entirely inside the measured area
+    // (or one built with interpolation disabled) keeps an empty mask -- "every
+    // valid cell supported" -- and its bytes are unchanged. The rule lives in
+    // build_support_mask so the store-backed path writes the same mask.
+    elevation.support = build_support_mask(grid, observed, final_valid);
     elevation.set_epsg(frame.epsg());
 #if defined(ALPHASHAPE_USE_PROJ)
     // Keep the canonical WKT beside the code so a custom (uncoded) CRS survives

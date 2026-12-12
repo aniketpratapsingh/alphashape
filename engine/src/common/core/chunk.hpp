@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/io/scratch_dir.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/depth_map_store.hpp"
 #include "common/core/groups.hpp"
@@ -32,6 +33,7 @@
 #include "model/mesh/mesh.hpp"
 #include "model/mesh/point_cloud.hpp"
 #include "model/raster/geo_raster.hpp"
+#include "model/raster/tiled_raster_store.hpp"
 
 namespace alphashape {
 
@@ -257,6 +259,16 @@ struct DepthMapSetInfo {
 /// `crs` (WP-12.8, M12 §4.9).
 struct Elevation {
     GeoRaster<float> raster;   ///< heights; single channel
+    /// Optional out-of-core backing. When set, `raster.data` is empty and the
+    /// heights live in this tiled store on disk; `raster.grid` still describes
+    /// the full grid. Consumers read a window with read_window() or materialise
+    /// the whole grid with materialise(). A DEM that fits in memory leaves this
+    /// null and keeps its bytes in `raster.data` exactly as before.
+    std::shared_ptr<TiledRasterStore<float>> store;
+    /// The scratch tree the store's tiles live under. Owned here so the files
+    /// survive as long as the asset and are removed when it is destroyed. Null
+    /// for an in-memory DEM.
+    std::shared_ptr<ScratchDir> store_scratch;
     /// The CRS the grid is in; the local engineering frame when unreferenced.
     CRS crs;
     float nodata = -32767.0F;  ///< sentinel written for unmeasured cells
@@ -281,15 +293,47 @@ struct Elevation {
     /// allocated by the first edit and persisted in the project only when set,
     /// so a project that never edits a DEM keeps its bytes.
     std::vector<std::uint8_t> edited;
+    /// Cache for full_raster() on a store-backed DEM. Mutable so the const
+    /// accessor can fill it; empty for an in-memory DEM.
+    mutable std::shared_ptr<GeoRaster<float>> materialised_cache;
 
     /// EPSG code of `crs` (0 for the local frame or a custom CRS).
     int epsg() const { return crs.epsg; }
     /// Set `crs` from an EPSG code (0 = local). A bare code carries no WKT.
     void set_epsg(int code) { crs = CRS{}; crs.epsg = code; }
 
-    bool empty() const { return raster.empty(); }
+    /// True when the heights live in the out-of-core store rather than
+    /// `raster.data`.
+    bool store_backed() const { return store != nullptr; }
 
-    bool operator==(const Elevation&) const = default;
+    /// Read a window of `w` x `h` cells whose top-left cell is (x0, y0) into
+    /// `out` (row-major, w*h samples). Pixels outside the grid read as `nodata`.
+    /// Works whether the DEM is in memory or store-backed, so a consumer can
+    /// use it unconditionally. Throws ValueError for a non-positive window.
+    void read_window(int x0, int y0, int w, int h, float* out) const;
+
+    /// The whole grid as a GeoRaster. For an in-memory DEM this is a copy of
+    /// `raster`; for a store-backed DEM it materialises every tile (logging a
+    /// warning with the size, since that defeats the out-of-core path). Use
+    /// read_window() where a window suffices.
+    GeoRaster<float> materialise() const;
+
+    /// A reference to the full grid, materialising a store-backed DEM into an
+    /// internal cache on first call (and logging a warning with the size). This
+    /// is the accessor a consumer that truly needs the whole grid uses; it keeps
+    /// every existing reader working on a store-backed DEM. The reference is
+    /// valid for the lifetime of this Elevation.
+    const GeoRaster<float>& full_raster() const;
+
+    /// Convert a store-backed DEM to an in-memory one: materialise the grid into
+    /// `raster` and drop the store. A no-op for an in-memory DEM. An edit path
+    /// calls this before mutating cells, so the edit works on `raster` exactly
+    /// as it always has.
+    void ensure_in_memory();
+
+    bool empty() const { return raster.empty() && store == nullptr; }
+
+    bool operator==(const Elevation& other) const;
 };
 
 /// Orthomosaic (true orthophoto), milestone 9. The raster holds four channels

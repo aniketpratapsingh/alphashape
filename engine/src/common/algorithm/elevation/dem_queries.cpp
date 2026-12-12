@@ -56,11 +56,11 @@ void check_polygon(const DemPolygon& polygon) {
 }  // namespace
 
 bool dem_cell_valid(const Elevation& dem, int col, int row) {
-    const RasterGrid& grid = dem.raster.grid;
-    if (!grid.contains_pixel(col, row) || dem.raster.data.empty()) {
+    const RasterGrid& grid = dem.full_raster().grid;
+    if (!grid.contains_pixel(col, row) || dem.full_raster().data.empty()) {
         return false;
     }
-    return value_valid(dem, dem.raster.at(col, row));
+    return value_valid(dem, dem.full_raster().at(col, row));
 }
 
 bool point_in_polygon(const DemPolygon& polygon, double x, double y) {
@@ -79,8 +79,8 @@ bool point_in_polygon(const DemPolygon& polygon, double x, double y) {
 }
 
 std::optional<double> altitude(const Elevation& dem, double x, double y) {
-    const RasterGrid& grid = dem.raster.grid;
-    if (dem.raster.data.empty() || !std::isfinite(x) || !std::isfinite(y)) {
+    const RasterGrid& grid = dem.full_raster().grid;
+    if (dem.full_raster().data.empty() || !std::isfinite(x) || !std::isfinite(y)) {
         return std::nullopt;
     }
     const Eigen::Vector2d c = grid.to_pixel(x, y);
@@ -98,7 +98,7 @@ std::optional<double> altitude(const Elevation& dem, double x, double y) {
                 continue;
             }
             const double w = (dc == 0 ? 1.0 - fx : fx) * (dr == 0 ? 1.0 - fy : fy);
-            sum += w * static_cast<double>(dem.raster.at(c0 + dc, r0 + dr));
+            sum += w * static_cast<double>(dem.full_raster().at(c0 + dc, r0 + dr));
             weight += w;
         }
     }
@@ -112,17 +112,17 @@ std::optional<DemGradient> horn_gradient(const Elevation& dem, int col, int row)
     if (!dem_cell_valid(dem, col, row)) {
         return std::nullopt;
     }
-    const double centre = static_cast<double>(dem.raster.at(col, row));
+    const double centre = static_cast<double>(dem.full_raster().at(col, row));
     // z[dr][dc] with dr = -1 the northern row and dc = +1 the eastern column.
     double z[3][3];
     for (int dr = -1; dr <= 1; ++dr) {
         for (int dc = -1; dc <= 1; ++dc) {
             z[dr + 1][dc + 1] = dem_cell_valid(dem, col + dc, row + dr)
-                                    ? static_cast<double>(dem.raster.at(col + dc, row + dr))
+                                    ? static_cast<double>(dem.full_raster().at(col + dc, row + dr))
                                     : centre;
         }
     }
-    const RasterGrid& grid = dem.raster.grid;
+    const RasterGrid& grid = dem.full_raster().grid;
     DemGradient g;
     g.dzdx = ((z[0][2] + 2.0 * z[1][2] + z[2][2]) - (z[0][0] + 2.0 * z[1][0] + z[2][0])) /
              (8.0 * grid.pixel_size_x);
@@ -132,7 +132,7 @@ std::optional<DemGradient> horn_gradient(const Elevation& dem, int col, int row)
 }
 
 std::optional<SlopeAspect> altitude_slope_aspect(const Elevation& dem, double x, double y) {
-    const RasterGrid& grid = dem.raster.grid;
+    const RasterGrid& grid = dem.full_raster().grid;
     if (!std::isfinite(x) || !std::isfinite(y)) {
         return std::nullopt;
     }
@@ -144,7 +144,7 @@ std::optional<SlopeAspect> altitude_slope_aspect(const Elevation& dem, double x,
         return std::nullopt;
     }
     SlopeAspect out;
-    out.height = static_cast<double>(dem.raster.at(col, row));
+    out.height = static_cast<double>(dem.full_raster().at(col, row));
     const double magnitude = std::hypot(g->dzdx, g->dzdy);
     out.slope_deg = std::atan(magnitude) * kRadiansToDegrees;
     if (magnitude > 0.0) {
@@ -164,8 +164,8 @@ std::optional<SlopeAspect> altitude_slope_aspect(const Elevation& dem, double x,
 
 std::optional<PickedPoint> pick_point(const Elevation& dem, double x, double y,
                                       int max_radius_cells) {
-    const RasterGrid& grid = dem.raster.grid;
-    if (dem.raster.data.empty() || !std::isfinite(x) || !std::isfinite(y)) {
+    const RasterGrid& grid = dem.full_raster().grid;
+    if (dem.full_raster().data.empty() || !std::isfinite(x) || !std::isfinite(y)) {
         return std::nullopt;
     }
     const Eigen::Vector2d c = grid.to_pixel(x, y);
@@ -188,7 +188,7 @@ std::optional<PickedPoint> pick_point(const Elevation& dem, double x, double y,
             PickedPoint hit;
             hit.x = p.x();
             hit.y = p.y();
-            hit.height = static_cast<double>(dem.raster.at(col, row));
+            hit.height = static_cast<double>(dem.full_raster().at(col, row));
             hit.col = col;
             hit.row = row;
             hit.distance = d;
@@ -287,8 +287,8 @@ VolumeResult volume(const Elevation& dem, const DemPolygon& polygon, const BaseF
         throw ValueError("volume needs a base");
     }
     VolumeResult result;
-    const RasterGrid& grid = dem.raster.grid;
-    if (dem.raster.data.empty()) {
+    const RasterGrid& grid = dem.full_raster().grid;
+    if (dem.full_raster().data.empty()) {
         return result;
     }
     const double cell_area = grid.pixel_size_x * grid.pixel_size_y;
@@ -304,7 +304,7 @@ VolumeResult volume(const Elevation& dem, const DemPolygon& polygon, const BaseF
                 ++result.skipped_cells;
                 continue;
             }
-            const double dz = static_cast<double>(dem.raster.at(col, row)) - *base_height;
+            const double dz = static_cast<double>(dem.full_raster().at(col, row)) - *base_height;
             if (dz >= 0.0) {
                 result.above += dz * cell_area;
             } else {
@@ -320,8 +320,8 @@ VolumeResult volume(const Elevation& dem, const DemPolygon& polygon, const BaseF
 
 DemStatistics statistics(const Elevation& dem, const DemPolygon* polygon) {
     DemStatistics stats;
-    const RasterGrid& grid = dem.raster.grid;
-    if (dem.raster.data.empty()) {
+    const RasterGrid& grid = dem.full_raster().grid;
+    if (dem.full_raster().data.empty()) {
         return stats;
     }
     CellBox box{0, grid.width, 0, grid.height};
@@ -342,7 +342,7 @@ DemStatistics statistics(const Elevation& dem, const DemPolygon* polygon) {
                 ++stats.nodata_cells;
                 continue;
             }
-            values.push_back(static_cast<double>(dem.raster.at(col, row)));
+            values.push_back(static_cast<double>(dem.full_raster().at(col, row)));
         }
     }
     if (values.empty()) {
