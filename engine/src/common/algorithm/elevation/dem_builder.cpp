@@ -1897,6 +1897,216 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
             }
             return 1.0F;  // interpolated cell: ordinary unit weight
         };
+        if (options.tgv_tiled) {
+            // tgv_tiled mirrors the in-memory tiled solver window for window: the
+            // same equal-split partition by tgv_tile, the same overlap ramps, the
+            // same warm start (the filled surface, zero where nothing is valid)
+            // and the same ramp-weighted blend of overlapping windows. Each window
+            // is read from the stores, solved with the untiled solver and added to
+            // a scratch accumulation store; one final pass normalises by the
+            // (separable) total ramp weight. Only one window is ever resident.
+            if (options.tgv_tile < 16) {
+                throw ValueError("tgv tile must be at least 16 cells (got " +
+                                 std::to_string(options.tgv_tile) + ")");
+            }
+            if (options.tgv_overlap < 0 || options.tgv_overlap > options.tgv_tile / 2) {
+                throw ValueError("tgv overlap must be within [0, tile / 2] (got " +
+                                 std::to_string(options.tgv_overlap) + ")");
+            }
+            const int width = grid.width;
+            const int height = grid.height;
+            const int tgv_overlap = options.tgv_overlap;
+            const int ramp = 2 * tgv_overlap;
+            // The solver's rule: skip smoothing entirely when no cell has weight.
+            bool any_weight = false;
+            for (int ty = 0; ty < tile_rows && !any_weight; ++ty) {
+                for (int tx = 0; tx < tile_cols && !any_weight; ++tx) {
+                    const std::size_t cells = static_cast<std::size_t>(store.tile_width(tx)) *
+                                              static_cast<std::size_t>(store.tile_height(ty));
+                    std::vector<float> tile_data(cells);
+                    std::vector<float> conf_tile(cells);
+                    std::vector<std::uint8_t> kind_tile(cells);
+                    store.read_tile(tx, ty, tile_data.data());
+                    confidence_store.read_tile(tx, ty, conf_tile.data());
+                    kind_store.read_tile(tx, ty, kind_tile.data());
+                    for (std::size_t i = 0; i < cells; ++i) {
+                        if (std::isfinite(tile_data[i]) &&
+                            cell_weight(kind_tile[i], conf_tile[i]) > 0.0F) {
+                            any_weight = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (any_weight) {
+                const auto split_points = [](int n, int count) {
+                    std::vector<int> points(static_cast<std::size_t>(count) + 1U);
+                    for (int i = 0; i <= count; ++i) {
+                        points[static_cast<std::size_t>(i)] = static_cast<int>(
+                            (static_cast<long long>(n) * i) / count);
+                    }
+                    return points;
+                };
+                const auto ramp_weight = [ramp](int x, int b, bool lo_interior,
+                                                bool hi_interior) {
+                    double w = 1.0;
+                    if (ramp > 0) {
+                        if (lo_interior) {
+                            w = std::min(w, (static_cast<double>(x) + 0.5) /
+                                                static_cast<double>(ramp));
+                        }
+                        if (hi_interior) {
+                            w = std::min(w, (static_cast<double>(b - 1 - x) + 0.5) /
+                                                static_cast<double>(ramp));
+                        }
+                    }
+                    return w;
+                };
+                const int nx = (width + options.tgv_tile - 1) / options.tgv_tile;
+                const int ny = (height + options.tgv_tile - 1) / options.tgv_tile;
+                const std::vector<int> xs = split_points(width, nx);
+                const std::vector<int> ys = split_points(height, ny);
+                std::vector<double> total_x(static_cast<std::size_t>(width), 0.0);
+                std::vector<double> total_y(static_cast<std::size_t>(height), 0.0);
+                for (int tx = 0; tx < nx; ++tx) {
+                    const int a = std::max(0, xs[static_cast<std::size_t>(tx)] - tgv_overlap);
+                    const int b =
+                        std::min(width, xs[static_cast<std::size_t>(tx) + 1U] + tgv_overlap);
+                    for (int x = a; x < b; ++x) {
+                        total_x[static_cast<std::size_t>(x)] +=
+                            ramp_weight(x - a, b - a, a > 0, b < width);
+                    }
+                }
+                for (int ty = 0; ty < ny; ++ty) {
+                    const int a = std::max(0, ys[static_cast<std::size_t>(ty)] - tgv_overlap);
+                    const int b =
+                        std::min(height, ys[static_cast<std::size_t>(ty) + 1U] + tgv_overlap);
+                    for (int y = a; y < b; ++y) {
+                        total_y[static_cast<std::size_t>(y)] +=
+                            ramp_weight(y - a, b - a, a > 0, b < height);
+                    }
+                }
+                TiledRasterOptions<float> accum_options;
+                accum_options.tile_size = tile;
+                accum_options.channels = 1;
+                accum_options.grid = grid;
+                accum_options.root = scratch->file("tgv-accum");
+                accum_options.source = "BuildDem out-of-core tgv accumulation";
+                accum_options.memory_cache_bytes = 16ULL * 1024ULL * 1024ULL;
+                auto accum_ptr = std::make_unique<TiledRasterStore<float>>(
+                    TiledRasterStore<float>::create(accum_options, gate));
+                TiledRasterStore<float>& accum_store = *accum_ptr;
+                // Zero every tile first: a window write read-modify-writes the
+                // tiles it touches and an unwritten tile reads back as nodata.
+                for (int ty = 0; ty < tile_rows; ++ty) {
+                    for (int tx = 0; tx < tile_cols; ++tx) {
+                        const std::vector<float> zeros(
+                            static_cast<std::size_t>(store.tile_width(tx)) *
+                                static_cast<std::size_t>(store.tile_height(ty)),
+                            0.0F);
+                        accum_store.write_tile(tx, ty, zeros.data());
+                    }
+                }
+                for (int ty = 0; ty < ny; ++ty) {
+                    for (int tx = 0; tx < nx; ++tx) {
+                        const int x0 =
+                            std::max(0, xs[static_cast<std::size_t>(tx)] - tgv_overlap);
+                        const int x1 = std::min(
+                            width, xs[static_cast<std::size_t>(tx) + 1U] + tgv_overlap);
+                        const int y0 =
+                            std::max(0, ys[static_cast<std::size_t>(ty)] - tgv_overlap);
+                        const int y1 = std::min(
+                            height, ys[static_cast<std::size_t>(ty) + 1U] + tgv_overlap);
+                        const int tw = x1 - x0;
+                        const int th = y1 - y0;
+                        const std::size_t tcount =
+                            static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
+                        std::vector<float> window(tcount);
+                        std::vector<float> conf_win(tcount);
+                        std::vector<std::uint8_t> kind_win(tcount);
+                        store.read_window(x0, y0, tw, th,
+                                          std::numeric_limits<float>::quiet_NaN(),
+                                          window.data());
+                        confidence_store.read_window(x0, y0, tw, th, 0.0F, conf_win.data());
+                        kind_store.read_window(x0, y0, tw, th, std::uint8_t{0},
+                                               kind_win.data());
+                        std::vector<float> tf(tcount, 0.0F);
+                        std::vector<float> tc(tcount, 0.0F);
+                        std::vector<float> tu(tcount, 0.0F);
+                        bool tile_observed = false;
+                        for (std::size_t i = 0; i < tcount; ++i) {
+                            if (!std::isfinite(window[i])) {
+                                continue;
+                            }
+                            const float f_value = static_cast<float>(
+                                static_cast<double>(window[i]) / cell_size);
+                            tu[i] = f_value;  // warm start from the filled surface
+                            const float w = cell_weight(kind_win[i], conf_win[i]);
+                            tc[i] = w;
+                            if (w > 0.0F) {
+                                tf[i] = f_value;
+                                tile_observed = true;
+                            }
+                        }
+                        if (tile_observed) {
+                            TgvOptions tgv_options = options.tgv_options;
+                            tgv2_denoise(tw, th, tf, tc, tu, tgv_options);
+                        }
+                        const bool lo_x = x0 > 0;
+                        const bool hi_x = x1 < width;
+                        const bool lo_y = y0 > 0;
+                        const bool hi_y = y1 < height;
+                        std::vector<float> sum(tcount);
+                        accum_store.read_window(x0, y0, tw, th, 0.0F, sum.data());
+                        for (int y = 0; y < th; ++y) {
+                            const double wy = ramp_weight(y, th, lo_y, hi_y);
+                            for (int x = 0; x < tw; ++x) {
+                                const double w = wy * ramp_weight(x, tw, lo_x, hi_x);
+                                const std::size_t i = static_cast<std::size_t>(y) *
+                                                          static_cast<std::size_t>(tw) +
+                                                      static_cast<std::size_t>(x);
+                                sum[i] += static_cast<float>(w * static_cast<double>(tu[i]));
+                            }
+                        }
+                        accum_store.write_window(x0, y0, tw, th, sum.data());
+                    }
+                }
+                // Normalise by the total ramp weight and write the smoothed heights.
+                for (int ty = 0; ty < tile_rows; ++ty) {
+                    for (int tx = 0; tx < tile_cols; ++tx) {
+                        const int tw = store.tile_width(tx);
+                        const int th = store.tile_height(ty);
+                        const int x0 = tx * tile;
+                        const int y0 = ty * tile;
+                        const std::size_t cells =
+                            static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
+                        std::vector<float> tile_data(cells);
+                        std::vector<float> sum(cells);
+                        store.read_tile(tx, ty, tile_data.data());
+                        accum_store.read_tile(tx, ty, sum.data());
+                        for (int y = 0; y < th; ++y) {
+                            for (int x = 0; x < tw; ++x) {
+                                const std::size_t i = static_cast<std::size_t>(y) *
+                                                          static_cast<std::size_t>(tw) +
+                                                      static_cast<std::size_t>(x);
+                                if (!std::isfinite(tile_data[i])) {
+                                    continue;
+                                }
+                                const double w = total_x[static_cast<std::size_t>(x0 + x)] *
+                                                 total_y[static_cast<std::size_t>(y0 + y)];
+                                const double u_value =
+                                    w > 0.0 ? static_cast<double>(sum[i]) / w : 0.0;
+                                tile_data[i] = static_cast<float>(u_value * cell_size);
+                            }
+                        }
+                        store.write_tile(tx, ty, tile_data.data());
+                    }
+                }
+                accum_ptr.reset();
+                std::error_code accum_error;
+                std::filesystem::remove_all(scratch->file("tgv-accum"), accum_error);
+            }
+        } else {
         const int overlap = std::max(0, std::min(tile / 2, options.tgv_overlap));
         // Two-level scheme: solve a coarse version of the WHOLE grid first (a
         // confidence-weighted block average at most about one tile in size), so
@@ -2083,6 +2293,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 }
                 store.write_tile(tx, ty, tile_data.data());
             }
+        }
         }
     }
     tick(0.95);

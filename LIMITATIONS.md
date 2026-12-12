@@ -10,10 +10,20 @@ support mask, the same confidence normalisation, `cell_spread_max` and
 `refine_edges` -- and differs only where a whole-grid operator is approximated
 by a tiled one:
 
-- **TGV smoothing runs per tile.** Each tile is solved with the existing tiled
-  TGV kernel and its overlap halo, so the surface matches the in-memory solve to
-  within the tiled solver's own tolerance (about 1e-3 of the height range on the
-  cells both paths mark valid). Seams are blended with the solver's linear ramp.
+- **TGV smoothing runs per window.** With `tgv_tiled` on, the store path follows
+  the in-memory tiled solver window for window (the same partition, overlap
+  ramps, warm start and blend), reading each window from the stores and blending
+  into a scratch accumulation store, so the two agree within 1e-3 of the height
+  range on at least 99.9% of cells. With `tgv_tiled` off, the in-memory path
+  solves the whole grid at once while the store path solves tile-sized windows
+  seeded from a coarse whole-grid solve; the two agree within 1e-2 of the range
+  on about 97% of cells, the remainder being the seam band.
+- **Memory.** Per-cell confidence and the measured / repaired bits live in
+  scratch stores, medians are streamed from them, and the measured hull is kept
+  as per-row extremes. The remaining whole-grid buffers are one byte per cell:
+  the fill region (interpolation `enabled`), the support mask the `Elevation`
+  carries, and, for the explicit `refine_edges` pass only, a float copy of the
+  grid.
 - **Hole filling runs per tile with a halo, then a coarse pass for large holes.**
   A hole near a tile border sees the data across it through a one-tile halo. A
   hole wider than a tile has no valid cell inside any one tile's halo, so it is
