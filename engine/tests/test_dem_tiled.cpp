@@ -416,7 +416,7 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
         if ((off_dem.raster.grid.pixel_center(col, row) - centre).norm() < exclusion) {
             ++hole_cells;
             hole_diffs.push_back(diff);
-            if (diff <= 5e-2 * range) {
+            if (diff <= 3e-2 * range) {
                 ++hole_within;
             }
             continue;
@@ -436,7 +436,7 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
               << (hole_cells > 0 ? 100.0 * static_cast<double>(hole_within) /
                                        static_cast<double>(hole_cells)
                                  : 100.0)
-              << "% within 5e-2\n";
+              << "% within 3e-2\n";
     std::sort(hole_diffs.begin(), hole_diffs.end());
     const double hole_worst = hole_diffs.empty() ? 0.0 : hole_diffs.back();
     const double hole_p99 =
@@ -447,7 +447,8 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
               << 100.0 * hole_worst / range << "% of range), p99 " << hole_p99 << " ("
               << 100.0 * hole_p99 / range << "% of range)\n";
     EXPECT_GE(fraction, 0.999) << "store path differs from the in-memory tiled TGV";
-    EXPECT_GE(hole_within, static_cast<std::size_t>(0.95 * static_cast<double>(hole_cells)))
+    // Measured: worst 2.0% of the range, p99 1.4%; the bound leaves headroom.
+    EXPECT_EQ(hole_within, hole_cells)
         << "the >tile hole region differs from the in-memory fill";
 }
 

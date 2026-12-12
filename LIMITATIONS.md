@@ -14,7 +14,9 @@ by a tiled one:
   the in-memory tiled solver window for window (the same partition, overlap
   ramps, warm start and blend), reading each window from the stores and blending
   into a scratch accumulation store, so the two agree within 1e-3 of the height
-  range on at least 99.9% of cells. With `tgv_tiled` off, the in-memory path
+  range on at least 99.9% of the cells outside holes filled by the coarse pass
+  (measured: 100%, worst 0); inside those holes the deviation is the coarse
+  fill's, below. With `tgv_tiled` off, the in-memory path
   solves the whole grid at once while the store path solves windows of at most 256
   cells (plus overlap) seeded from a coarse whole-grid solve of at most 128k cells; the two agree within 1e-2 of the range
   on about 97% of cells, the remainder being the seam band.
@@ -32,8 +34,8 @@ by a tiled one:
   nodata-aware) and the result is upsampled back into the still-nodata cells.
   That coarse fill is a close approximation of the in-memory whole-grid fill, not
   identical: a very large gap is filled from the coarse grid's nearest data
-  rather than the fine grid's, so its surface can differ by up to about 1% of the
-  height range.
+  rather than the fine grid's, so its surface can differ by about 2% of the
+  height range at worst (measured worst 2.0%, 99th percentile 1.4%).
 - **`refine_edges` needs the whole grid.** The step-edge pass region-grows
   aligned gradient evidence and fits one line per segment across the whole grid,
   so it cannot run per tile without breaking segments at tile borders. Under
