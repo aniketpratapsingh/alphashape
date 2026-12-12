@@ -128,6 +128,16 @@ struct PatchMatchOptions {
     int origin_x = 0;
     int origin_y = 0;
     int whole_width = 0;
+    /// Perturbation radii of the warm-started levels, coarsest warm level first
+    /// (entry i is the radius of pyramid level i + 1 counted from the coarsest),
+    /// that replace the radius a level would derive from the map it inherits.
+    /// Empty (the default) derives them as always. A tiled search supplies the
+    /// radii of the WHOLE map (tiled_patch_match.hpp) so that no tile's search
+    /// depends on its own extent.
+    std::vector<double> level_spans;
+    /// When positive, run only the first N pyramid levels (coarsest first) and
+    /// return the last of them, at that level's resolution. 0 runs them all.
+    int stop_after_levels = 0;
     /// Optional per-sweep progress. Not part of a map's identity and never
     /// persisted; empty means "report nothing".
     SweepProgress on_sweep;

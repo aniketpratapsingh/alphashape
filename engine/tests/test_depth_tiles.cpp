@@ -261,14 +261,7 @@ TEST(DepthTiles, MatchesWhole) {
               << " over_2pct=" << over_two_percent << " coverage_differs=" << coverage_fraction
               << std::endl;
     EXPECT_GE(close_fraction, 0.999);
-    // A tiled search is not bit-identical to the whole-map one (a tile derives the
-    // coarse-to-fine perturbation radius from its own crop), so a handful of
-    // pixels settle on a neighbouring local optimum. Measured on this fixture:
-    // 99.98% of jointly valid pixels agree to 1e-3 and the worst pixel is 7% off,
-    // so the bound is on how many pixels disagree by more than 2%, not on the
-    // single worst one.
-    EXPECT_LE(static_cast<double>(over_two_percent), 1e-4 * static_cast<double>(joint));
-    EXPECT_LE(max_rel, 0.25);
+    EXPECT_LE(max_rel, 0.02);
     EXPECT_LE(coverage_fraction, 0.001);
 }
 

@@ -62,6 +62,20 @@ std::vector<TileRect> plan_patch_match_tiles(int width, int height, int tile);
 /// window_radius * window_step + 2.
 int patch_match_tile_halo(int width, int height, const PatchMatchOptions& options);
 
+/// The perturbation radius of every warm-started pyramid level of the WHOLE map,
+/// coarsest warm level first (PatchMatchOptions::level_spans), computed without
+/// ever holding a whole level: level k's radius is a statistic of the whole map
+/// level k - 1 found, so the tiles run the levels up to k - 1 (with the radii
+/// already known), contribute the local spreads of their core pixels at the
+/// strided grid positions the whole-map statistic samples, and the median over
+/// all tiles gives the radius. Equal to what the whole-map search derives.
+/// `options.on_sweep` is called during these passes (use it to poll for
+/// cancellation). Empty for a single-level search.
+std::vector<double> patch_match_tile_spans(const PMView& reference,
+                                           const std::vector<PMView>& neighbours,
+                                           const PatchMatchOptions& options,
+                                           const std::vector<TileRect>& tiles);
+
 /// One tile of a search: the reference crop (core plus halo, aligned to the
 /// pyramid) and everything needed to run it and cut the core back out.
 class PatchMatchTile {

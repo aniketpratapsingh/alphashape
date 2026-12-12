@@ -1,6 +1,7 @@
 #include "common/algorithm/stereo/tiled_patch_match.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <cstddef>
 #include <cstdint>
 
@@ -170,6 +171,105 @@ PatchMatchResult run_patch_match_tile(const PMView& reference,
     const PatchMatchResult crop_result =
         run_patch_match(tile.view(), neighbours, tile.options(options));
     return tile.extract_core(crop_result);
+}
+
+}  // namespace alphashape::stereo
+
+namespace alphashape::stereo {
+
+std::vector<double> patch_match_tile_spans(const PMView& reference,
+                                           const std::vector<PMView>& neighbours,
+                                           const PatchMatchOptions& options,
+                                           const std::vector<TileRect>& tiles) {
+    const int width = reference.image->width();
+    const int height = reference.image->height();
+    const int levels = static_cast<int>(whole_plan(width, height, options).size());
+    std::vector<double> spans;
+    if (levels <= 1) {
+        return spans;
+    }
+    const double configured_span = 1.0 / options.depth_min - 1.0 / options.depth_max;
+    const double floor_value = configured_span / 64.0;
+    const int r = std::max(options.window_radius, 0);
+    constexpr std::size_t kMaxWindows = 200000;  // as pyramid_search_span
+    for (int k = 1; k < levels; ++k) {
+        // The map of level k - 1, `f` halvings below the reference resolution.
+        const int f = levels - k;
+        const int lw = width >> f;
+        const int lh = height >> f;
+        const int x0 = r;
+        const int x1 = lw - 1 - r;
+        const int y0 = r;
+        const int y1 = lh - 1 - r;
+        double local = floor_value;  // no interior: the whole-map statistic's fallback
+        if (x0 <= x1 && y0 <= y1) {
+            const std::size_t interior = si(x1 - x0 + 1) * si(y1 - y0 + 1);
+            int stride = 1;
+            while (interior / (si(stride) * si(stride)) > kMaxWindows) {
+                ++stride;
+            }
+            std::vector<double> spreads;
+            for (const TileRect& rect : tiles) {
+                const PatchMatchTile tile(reference, rect, options);
+                PatchMatchOptions run = tile.options(options);
+                run.level_spans = spans;
+                run.stop_after_levels = k;
+                const PatchMatchResult level_result = run_patch_match(tile.view(), neighbours, run);
+                // The tile's core and crop in this level's pixels.
+                const int cx0 = tile.core().x0 >> f;
+                const int cy0 = tile.core().y0 >> f;
+                const int cx1 = tile.core().x1 >= width ? lw : tile.core().x1 >> f;
+                const int cy1 = tile.core().y1 >= height ? lh : tile.core().y1 >> f;
+                const int ox = tile.crop().x0 >> f;
+                const int oy = tile.crop().y0 >> f;
+                const int rw = level_result.width;
+                const int rh = level_result.height;
+                // First grid position (x0 + i * stride) at or after the core's edge.
+                const auto first = [&](int lo, int edge) {
+                    return edge <= lo ? lo : lo + (edge - lo + stride - 1) / stride * stride;
+                };
+                for (int y = first(y0, cy0); y <= y1 && y < cy1; y += stride) {
+                    for (int x = first(x0, cx0); x <= x1 && x < cx1; x += stride) {
+                        const int px = x - ox;
+                        const int py = y - oy;
+                        if (px - r < 0 || py - r < 0 || px + r >= rw || py + r >= rh) {
+                            continue;
+                        }
+                        if (!(level_result.depth[si(py) * si(rw) + si(px)] > 0.0F)) {
+                            continue;
+                        }
+                        double low = std::numeric_limits<double>::infinity();
+                        double high = 0.0;
+                        int seen = 0;
+                        for (int dy = -r; dy <= r; ++dy) {
+                            for (int dx = -r; dx <= r; ++dx) {
+                                const float d =
+                                    level_result.depth[si(py + dy) * si(rw) + si(px + dx)];
+                                if (!(d > 0.0F)) {
+                                    continue;
+                                }
+                                const double inv = 1.0 / static_cast<double>(d);
+                                low = std::min(low, inv);
+                                high = std::max(high, inv);
+                                ++seen;
+                            }
+                        }
+                        if (seen >= 2 && high > low) {
+                            spreads.push_back(high - low);
+                        }
+                    }
+                }
+            }
+            if (!spreads.empty()) {
+                const std::size_t mid = spreads.size() / 2;
+                std::nth_element(spreads.begin(), spreads.begin() + static_cast<std::ptrdiff_t>(mid),
+                                 spreads.end());
+                local = std::clamp(spreads[mid], floor_value, 64.0 * floor_value);
+            }
+        }
+        spans.push_back(std::min(configured_span, local));
+    }
+    return spans;
 }
 
 }  // namespace alphashape::stereo

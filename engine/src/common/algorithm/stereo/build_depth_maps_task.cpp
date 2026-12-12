@@ -1357,6 +1357,15 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                     result.normals.assign(count * 3U, 0.0F);
                     result.cost.assign(count, 2.0F);
                 }
+                // The perturbation radii of the whole map, so no tile derives one from
+                // its own extent. The passes only need to stay cancellable.
+                options.on_sweep = [&](double) {
+                    if (progress.is_cancelled()) {
+                        throw CancelledError("BuildDepthMaps was cancelled");
+                    }
+                };
+                options.level_spans =
+                    stereo::patch_match_tile_spans(reference, neighbours.views, options, rects);
                 for (std::size_t t = 0; t < rects.size(); ++t) {
                     options.on_sweep = [&, t](double fraction) {
                         sweep_progress((static_cast<double>(t) + std::clamp(fraction, 0.0, 1.0)) /

@@ -1479,6 +1479,11 @@ PatchMatchResult run_patch_match(const PMView& reference, const std::vector<PMVi
                                     options.window_radius, configured_span / 64.0);
             span = std::min(configured_span, local_span);
         }
+        // A caller that searches a piece of a larger map supplies the radius the
+        // whole map gives, so the piece never derives it from its own extent.
+        if (level > 0 && static_cast<std::size_t>(level) <= options.level_spans.size()) {
+            span = options.level_spans[static_cast<std::size_t>(level) - 1];
+        }
 
         LevelPlan level_plan;
         level_plan.reference = &level_reference;
@@ -1504,6 +1509,9 @@ PatchMatchResult run_patch_match(const PMView& reference, const std::vector<PMVi
 
         result = run_level(level_plan, options);
         done_before += 2 * std::max(iterations, 0);
+        if (options.stop_after_levels > 0 && level + 1 >= options.stop_after_levels) {
+            return result;
+        }
 
         if (level + 1 < level_count) {
             // Carry the map up to the NEXT level's resolution. Depth along a
