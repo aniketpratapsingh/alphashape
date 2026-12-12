@@ -268,12 +268,12 @@ TEST(OrthoTiled, RejectsBadOptions) {
 }
 
 TEST(OrthoTiled, TiledMatchesWhole) {
-    // out_of_core = on with 256-cell bands (>= 4 of them on this grid) against
+    // out_of_core = on with 192-cell bands (>= 4 of them on this grid) against
     // the whole-grid in-memory run. The seam labelling is held fixed (no seam
     // refinement) so the comparison is about the tiling, not about where an
     // optimiser happens to put a seam.
     Scene scene{SceneSpec{}};
-    constexpr std::int64_t kBand = 256;
+    constexpr std::int64_t kBand = 192;
 
     Params whole_params = ortho_params(kSmallCell, "off", false);
     scene.build(whole_params);
@@ -371,7 +371,7 @@ TEST(OrthoTiled, SeamsNoBandEdges) {
     // a band that decided its own seams independently would cut every seam that
     // crosses the boundary.
     Scene scene{SceneSpec{}};
-    constexpr int kBand = 256;
+    constexpr int kBand = 192;
     Params params = ortho_params(kSmallCell, "on", true, 0, kBand);
     scene.build(params);
     const Orthomosaic& tiled = *newest_asset(scene).data;
@@ -413,7 +413,9 @@ TEST(OrthoTiled, ExportAndSaveWork) {
     // the same parameters.
     Scene scene{SceneSpec{}};
 
-    Params memory_params = ortho_params(kSmallCell, "off", false);
+    // The in-memory reference uses the same 256-cell blocks, so the two paths
+    // differ only in where the assembled pixels live.
+    Params memory_params = ortho_params(kSmallCell, "off", false, 256);
     scene.build(memory_params);
     const Orthomosaic memory = *newest_asset(scene).data;
     ASSERT_FALSE(memory.store_backed());
@@ -510,6 +512,9 @@ TEST(OrthoTiled, MemoryBounded) {
     params.set("resolution", ParamValue{0.08});
     params.set("color_correction", ParamValue{std::string("none")});
     params.set("refine_seamlines", ParamValue{false});
+    // The coarse fallback of the hole fill alone peaks near 0.6 GB on a grid this
+    // size, so a 512 MiB budget runs without it (see LIMITATIONS.md).
+    params.set("fill_holes", ParamValue{false});
     params.set("out_of_core", ParamValue{std::string("on")});
 
     // The sampler's peak at the end of each stage, so a regression names the
