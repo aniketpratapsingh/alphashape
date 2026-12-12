@@ -105,6 +105,18 @@ std::string lower_ascii(const std::string& text) {
 // Throws when a DepthView is unusable: no map, a map whose array sizes do not
 // match its pixel count, or a calibration that disagrees with the map geometry.
 void validate_view(const DepthView& view, const char* role) {
+    if (view.map == nullptr && view.store != nullptr) {
+        const DepthMapInfo* info = view.store->info(view.store_camera);
+        if (info == nullptr) {
+            throw ValueError(std::string("filter_depth_map: ") + role +
+                             " camera has no map in the depth-map store");
+        }
+        if (view.calibration.width != info->width || view.calibration.height != info->height) {
+            throw ValueError(std::string("filter_depth_map: ") + role +
+                             " calibration size does not match its depth map");
+        }
+        return;
+    }
     const DepthMap* map = view.map;
     if (map == nullptr) {
         throw ValueError(std::string("filter_depth_map: ") + role + " depth map is null");
@@ -302,6 +314,39 @@ DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthVie
     // throw-free forward model is called directly (no exception, no try/catch).
     const Projector project_reference(reference.calibration);
     std::vector<Projector> project_neighbour;
+    // Each neighbour's grid and depth lookup: its resident map, or its store.
+    struct NeighbourGrid {
+        int width = 0;
+        int height = 0;
+        const DepthMap* map = nullptr;
+        const DepthMapStore* store = nullptr;
+        std::int32_t camera = -1;
+        float depth_at(int x, int y) const {
+            if (map != nullptr) {
+                return map->depths[static_cast<std::size_t>(y) *
+                                       static_cast<std::size_t>(width) +
+                                   static_cast<std::size_t>(x)];
+            }
+            return store->depth_at(camera, x, y);
+        }
+    };
+    std::vector<NeighbourGrid> grids;
+    grids.reserve(neighbours.size());
+    for (const DepthView& nb : neighbours) {
+        NeighbourGrid grid;
+        if (nb.map != nullptr) {
+            grid.map = nb.map;
+            grid.width = nb.map->width;
+            grid.height = nb.map->height;
+        } else {
+            const DepthMapInfo* info = nb.store->info(nb.store_camera);
+            grid.store = nb.store;
+            grid.camera = nb.store_camera;
+            grid.width = info->width;
+            grid.height = info->height;
+        }
+        grids.push_back(grid);
+    }
     project_neighbour.reserve(neighbours.size());
     for (const DepthView& nb : neighbours) {
         project_neighbour.emplace_back(nb.calibration);
@@ -341,7 +386,7 @@ DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthVie
             int occluded = 0;
             for (std::size_t nb_index = 0; nb_index < neighbours.size(); ++nb_index) {
                 const DepthView& nb = neighbours[nb_index];
-                const DepthMap& nmap = *nb.map;
+                const NeighbourGrid& nmap = grids[nb_index];
 
                 // World -> neighbour camera.
                 const Eigen::Vector3d x_n = nb.R * x_world + nb.t;
@@ -360,10 +405,7 @@ DepthMap filter_depth_map(const DepthView& reference, const std::vector<DepthVie
                 }
                 const int ni = static_cast<int>(col);
                 const int nj = static_cast<int>(row);
-                const std::size_t nidx = static_cast<std::size_t>(nj) *
-                                             static_cast<std::size_t>(nmap.width) +
-                                         static_cast<std::size_t>(ni);
-                const float n_depth_f = nmap.depths[nidx];
+                const float n_depth_f = nmap.depth_at(ni, nj);
                 if (!(n_depth_f > 0.0f)) {
                     continue;  // neighbour has no depth here: no vote
                 }

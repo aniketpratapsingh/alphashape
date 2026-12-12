@@ -11,6 +11,7 @@
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "image/io/image_io.hpp"
+#include "image/operators/downsample.hpp"
 #include "model/camera/film_geometry.hpp"
 
 namespace alphashape {
@@ -142,6 +143,23 @@ Image load_camera_image(const Document& document, const Chunk& chunk,
     const Image scan = channel >= 0 ? read_image_channel(frame_path, channel)
                                     : read_image(frame_path);
     return normalise_camera_frame(chunk, camera, scan);
+}
+
+FloatImage load_camera_luminance_downscaled(const Document& document, const Chunk& chunk,
+                                            const Camera& camera, int factor) {
+    if (factor < 1) {
+        throw ValueError("load_camera_luminance_downscaled: factor must be >= 1");
+    }
+    // The shortcut applies when the pipeline frame IS the decoded frame: no
+    // stored-channel selection and no film resampling. Anything else keeps the
+    // full path, whose resampling the reduced decode cannot reproduce.
+    const Sensor* sensor = find_effective_sensor(chunk, camera);
+    const bool film = camera.film_transform.has_value() || !camera.fiducial_pixels.empty() ||
+                      (sensor != nullptr && sensor->film.enabled);
+    if (!film && primary_channel_of(camera) < 0) {
+        return read_luminance_downscaled(linked_frame_path(document, chunk, camera), factor);
+    }
+    return downsample_box(load_camera_image(document, chunk, camera).to_luminance(), factor);
 }
 
 Image load_camera_channel(const Document& document, const Chunk& chunk,

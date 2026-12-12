@@ -15,8 +15,20 @@
 //   * stereo::filter_depth_map cross-checks each map against its neighbourhood
 //     and turns the retained count into the per-pixel confidence.
 //
-// Every image is decoded once and cached for the task's lifetime, keyed by
+// Every image is decoded once, already reduced to the working resolution (the
+// full-resolution frame is never held), and cached for the task's lifetime, keyed by
 // camera id. A camera with no neighbourhood gets no depth map.
+//
+// Tiles and storage. A map larger than `tile_size` is searched one tile at a
+// time (tiled_patch_match.hpp) when its depth maps go to disk or `tile_size` is
+// set explicitly. `depth_storage` picks where the finished set lives: in memory
+// (the chunk's asset), or in an on-disk DepthMapStore under the project's scratch
+// area, which `auto` chooses when the set would take more than a quarter of the
+// memory limit. On the disk path every finished map is written into a raw store
+// as it is found, the cross-view filter reads neighbours pixel by pixel from it
+// and writes the filtered set to a second store, which becomes the chunk's set.
+// A cancel keeps the raw store (maps with missing tiles are searched again on
+// the next run), exactly as the in-memory path keeps its finished maps.
 //
 // Cancellation. A finished camera's map is staged immediately; when the task is
 // cancelled, the maps finished so far are committed before CancelledError is
@@ -76,5 +88,13 @@ std::uint64_t depth_map_search_count();
 
 /// Test hook: reset depth_map_search_count() to 0.
 void reset_depth_map_search_count();
+
+/// Test hook: how many PatchMatch TILES BuildDepthMaps has searched in this
+/// process (a camera searched whole counts none). Shows that a run took the
+/// tiled path.
+std::uint64_t depth_map_tile_count();
+
+/// Test hook: reset depth_map_tile_count() to 0.
+void reset_depth_map_tile_count();
 
 }  // namespace alphashape
