@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -37,6 +38,7 @@
 #include "common/algorithm/mesh/tv_fusion_gpu.hpp"
 #include "common/algorithm/mesh/volumetric_masks.hpp"
 #include "common/algorithm/mesh/volume.hpp"
+#include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/camera_image.hpp"
@@ -278,6 +280,14 @@ struct ResolvedOptions {
 /// the vertex colourizer so both see exactly the same views.
 struct FusionViewSet {
     std::vector<meshing::FusionView> views;      ///< for tv_l1_fusion
+    /// The set the views were collected from (borrowed; outlives this struct).
+    const DepthMapReader* reader = nullptr;
+    /// Camera id of each view's map, parallel to views. A map is fetched from
+    /// `reader` one at a time through MapView, so a store-backed set is never
+    /// held whole.
+    std::vector<std::int32_t> camera_ids;
+    /// Each view's map when the reader holds it in memory (no copy), else null.
+    /// The TV-L1 sweep needs every map resident at once, so it needs these.
     std::vector<const DepthMap*> maps;           ///< parallel to views
     std::vector<Calibration> calibrations;       ///< parallel to views (scaled)
     std::vector<Eigen::Matrix3d> rotations;      ///< parallel to views
@@ -287,13 +297,14 @@ struct FusionViewSet {
 /// Collect every depth map whose camera exists and is enabled (the same filter
 /// BuildDepthMaps / BuildPointCloud apply), resolving the mesh-volume pose and
 /// the scaled calibration for each.
-FusionViewSet collect_fusion_views(const Chunk& chunk) {
+FusionViewSet collect_fusion_views(const Chunk& chunk, const DepthMapReader& reader) {
     std::unordered_map<std::int32_t, const Camera*> camera_by_id;
     for (const Camera& camera : chunk.cameras()) {
         camera_by_id[camera.id] = &camera;
     }
     FusionViewSet set;
-    for (const DepthMap& map : chunk.depth_maps()) {
+    set.reader = &reader;
+    for (const DepthMapInfo& map : reader.maps()) {
         const auto it = camera_by_id.find(map.camera_id);
         if (it == camera_by_id.end() || !it->second->enabled) {
             continue;  // camera gone, or not aligned: its map is stale
@@ -309,12 +320,13 @@ FusionViewSet collect_fusion_views(const Chunk& chunk) {
             map.downscale);
 
         meshing::FusionView view;
-        view.map = &map;
+        view.map = reader.borrow_map(map.camera_id);
         view.calibration = calibration;
         view.R = pose_R(camera.pose);
         view.t = pose_t(camera.pose);
 
-        set.maps.push_back(&map);
+        set.maps.push_back(view.map);
+        set.camera_ids.push_back(map.camera_id);
         set.calibrations.push_back(calibration);
         set.rotations.push_back(view.R);
         set.translations.push_back(view.t);
@@ -336,7 +348,7 @@ void carve_volume_with_masks(const Chunk& chunk, const FusionViewSet& set,
         view.calibration = set.calibrations[v];
         view.R = set.rotations[v];
         view.t = set.translations[v];
-        view.mask = chunk.find_mask(set.maps[v]->camera_id);
+        view.mask = chunk.find_mask(set.camera_ids[v]);
         if (view.mask != nullptr) {
             ++masked_views;
         }
@@ -378,8 +390,9 @@ std::int64_t resolve_volume_resolution(const ResolvedOptions& resolved,
 /// world-space footprint of one depth-map pixel. 0 when no map yields one.
 double median_pixel_footprint(const FusionViewSet& set) {
     std::vector<double> per_map;
-    for (std::size_t i = 0; i < set.maps.size(); ++i) {
-        const DepthMap& map = *set.maps[i];
+    for (std::size_t i = 0; i < set.camera_ids.size(); ++i) {
+        const MapView view(*set.reader, set.camera_ids[i]);
+        const DepthMap& map = *view;
         const double focal = set.calibrations[i].f;
         if (!(focal > 0.0) || map.depths.empty()) {
             continue;
@@ -412,9 +425,19 @@ meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
                                                    const Eigen::Vector3d& bbox_max,
                                                    const ResolvedOptions& resolved,
                                                    const Progress& progress) {
-    const FusionViewSet set = collect_fusion_views(chunk);
+    const std::unique_ptr<DepthMapReader> reader = DepthMapReader::for_chunk(chunk);
+    const FusionViewSet set = collect_fusion_views(chunk, *reader);
     if (set.views.empty()) {
         throw ValueError("No depth maps");
+    }
+    // The TV-L1 sweep revisits every map for every voxel block, so it needs all
+    // of them resident at once; a set kept on disk cannot feed it without a
+    // different (and differently rounding) algorithm.
+    if (std::any_of(set.maps.begin(), set.maps.end(),
+                    [](const DepthMap* map) { return map == nullptr; })) {
+        throw ValueError("BuildModel: depth-map fusion needs the depth maps in memory, but "
+                         "this depth-map set is stored on disk; use source_data \"point_cloud\" "
+                         "or a height field instead");
     }
     meshing::TvFusionOptions options;
     options.max_resolution = static_cast<int>(
@@ -604,7 +627,7 @@ void colour_vertices(const Document& document, const Chunk& chunk, const FusionV
     // and the support count accumulate over views in the same view order as a
     // vertex-outer loop, so the result is identical.
     for (std::size_t v = 0; v < view_count; ++v) {
-        const std::int32_t camera_id = set.maps[v]->camera_id;
+        const std::int32_t camera_id = set.camera_ids[v];
         const Camera* camera = nullptr;
         for (const Camera& candidate : chunk.cameras()) {
             if (candidate.id == camera_id) {
@@ -617,7 +640,8 @@ void colour_vertices(const Document& document, const Chunk& chunk, const FusionV
                              " has no linked frame to colour from");
         }
         const Image image = load_camera_image(document, chunk, *camera);
-        const DepthMap& map = *set.maps[v];
+        const MapView map_view(*set.reader, camera_id);
+        const DepthMap& map = *map_view;
         const int ds = map.downscale;
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #pragma omp parallel for schedule(static)
@@ -1047,13 +1071,16 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
             ++tie_point_count;
         }
     }
+    // Every depth-map read below goes through this reader (in-memory sets are
+    // read in place; a store-backed one a map at a time).
+    const std::unique_ptr<DepthMapReader> depth_reader = DepthMapReader::for_chunk(source_chunk);
     if (resolved.source == SourceData::TiePoints) {
         if (tie_point_count == 0) {
             throw ValueError("No tie points");
         }
     } else if (resolved.height_field) {
         // A height field needs only samples, not normals or a second camera.
-        if (resolved.source == SourceData::DepthMaps && source_chunk.depth_maps().empty()) {
+        if (resolved.source == SourceData::DepthMaps && depth_reader->maps().empty()) {
             throw ValueError("No depth maps");
         }
         if (resolved.source == SourceData::PointCloud &&
@@ -1061,7 +1088,7 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
             throw ValueError("No point cloud");
         }
     } else if (resolved.source == SourceData::DepthMaps) {
-        if (source_chunk.depth_maps().empty()) {
+        if (depth_reader->maps().empty()) {
             throw ValueError("No depth maps");
         }
         // The fusion needs at least two aligned cameras to bound the volume.
@@ -1135,9 +1162,10 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
             // The cloud has no footprint of its own; use the depth maps' when
             // the chunk still has them (otherwise the automatic choice is 128).
             double footprint = 0.0;
-            if (resolved.volume_resolution == 0 && !source_chunk.depth_maps().empty()) {
+            if (resolved.volume_resolution == 0 && !depth_reader->maps().empty()) {
                 try {
-                    footprint = median_pixel_footprint(collect_fusion_views(source_chunk));
+                    footprint = median_pixel_footprint(
+                        collect_fusion_views(source_chunk, *depth_reader));
                 } catch (const ValueError&) {
                     footprint = 0.0;
                 }
@@ -1166,10 +1194,10 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
 
     // -- colour + confidence -------------------------------------------------
     progress.update("finalize", 0.0);
-    const bool has_depth_maps = !source_chunk.depth_maps().empty();
+    const bool has_depth_maps = !depth_reader->maps().empty();
     const bool want_attributes = resolved.vertex_colors || resolved.vertex_confidence;
     if (want_attributes && has_depth_maps) {
-        const FusionViewSet set = collect_fusion_views(*chunk);
+        const FusionViewSet set = collect_fusion_views(*chunk, *depth_reader);
         if (!set.views.empty()) {
             colour_vertices(document, *chunk, set, mesh);
         }

@@ -147,6 +147,11 @@ public:
     /// map or its tile was never written.
     float depth_at(std::int32_t camera_id, int x, int y) const;
 
+    /// Where the tile (tx, ty) of `camera_id` lives (or would live) on disk.
+    std::filesystem::path tile_file(std::int32_t camera_id, int tx, int ty) const {
+        return tile_path(camera_id, tx, ty);
+    }
+
     /// Drop the decoded-tile cache and rewrite the manifest.
     void flush();
 

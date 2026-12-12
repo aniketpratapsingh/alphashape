@@ -18,6 +18,7 @@
 #include "apps/gui/generate_masks_dialog.hpp"
 #include "apps/gui/image_files.hpp"
 #include "apps/gui/task_dialog.hpp"
+#include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 
@@ -89,7 +90,7 @@ ChunkSurvey survey(const Chunk& chunk) {
 
     // The CONST accessors: the non-const ones create an empty asset, which a menu update must
     // never do. "Exists" means "holds something" for the products whose payload is the point.
-    found.has_depth_maps = !chunk.depth_maps().empty();
+    found.has_depth_maps = !DepthMapReader::for_chunk(chunk)->maps().empty();
     found.has_point_cloud = !chunk.point_cloud().points.empty();
     const Mesh& mesh = chunk.model();
     found.has_model = !mesh.empty();

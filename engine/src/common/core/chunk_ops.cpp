@@ -376,6 +376,12 @@ void append_containers(Chunk& target, const Chunk& source, const ChunkCopyOption
         }
     }
 
+    if (options.copy_depth_maps && source.depth_map_store() != nullptr) {
+        // The camera ids inside a store's tile files cannot be re-mapped without
+        // rewriting every tile, and sharing the store would alias it.
+        throw ValueError("copying depth maps is not supported for a depth-map set stored on "
+                         "disk");
+    }
     if (options.copy_depth_maps && !source.depth_map_sets().empty()) {
         const bool first_kind = target.depth_map_sets().empty();
         std::int32_t active = target.active_depth_maps_id();

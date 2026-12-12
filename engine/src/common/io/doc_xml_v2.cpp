@@ -60,6 +60,19 @@ std::string matches_entry(const Chunk& chunk) {
     return chunk_prefix(chunk) + "/tie_points/matches.bin";
 }
 
+constexpr const char* kDepthStoreManifestName = "depth_maps.json";
+
+/// The archive directory (with trailing slash) holding a chunk's depth-map store.
+std::string depth_store_dir(const Chunk& chunk) {
+    return chunk_prefix(chunk) + "/depth_maps/store/";
+}
+
+std::string depth_store_tile_entry(const std::string& dir, std::int32_t camera_id, int tx,
+                                   int ty) {
+    return dir + std::to_string(camera_id) + "/" + std::to_string(ty) + "_" +
+           std::to_string(tx) + ".dmt";
+}
+
 std::string tracks_entry(const Chunk& chunk) {
     return chunk_prefix(chunk) + "/tie_points/tracks.bin";
 }
@@ -765,15 +778,33 @@ void write_depth_map_sets(const Chunk& chunk, XmlNode& node, ZipSink& sink,
             set_attr(e, "path", entry);
         }
     }
-    // A store-backed set is written as one entry holding the store's manifest
-    // and every tile. It is a separate element so the in-memory path above is
-    // byte-identical when no store is present.
+    // A store-backed set is written tile by tile: the manifest plus one entry per
+    // tile file, each streamed from the store's own directory so no tile is
+    // copied into memory. It is a separate element so the in-memory path above
+    // is byte-identical when no store is present.
     if (chunk.depth_map_store() != nullptr) {
+        const DepthMapStore& store = *chunk.depth_map_store();
         XmlNode& e = add_child(container, "depth_map_store");
-        const std::string entry = chunk_prefix(chunk) + "/depth_maps/store.bin";
-        sink.add(entry, sidecar::encode_depth_map_store(*chunk.depth_map_store()));
-        set_attr(e, "path", entry);
-        set_attr(e, "count", std::to_string(chunk.depth_map_store()->maps().size()));
+        const std::string dir = depth_store_dir(chunk);
+        const std::string manifest_entry = dir + kDepthStoreManifestName;
+        sink.add_file(manifest_entry, (store.root() / "depth_maps.json").string(),
+                      /*store_only=*/false);
+        for (const DepthMapInfo& info : store.maps()) {
+            for (int ty = 0; ty < info.tile_rows; ++ty) {
+                for (int tx = 0; tx < info.tile_cols; ++tx) {
+                    const std::filesystem::path file = store.tile_file(info.camera_id, tx, ty);
+                    std::error_code ec;
+                    if (!std::filesystem::is_regular_file(file, ec)) {
+                        continue;  // a tile that was never written stays absent
+                    }
+                    // Tiles are already deflated; storing them again gains nothing.
+                    sink.add_file(depth_store_tile_entry(dir, info.camera_id, tx, ty),
+                                  file.string(), /*store_only=*/true);
+                }
+            }
+        }
+        set_attr(e, "path", manifest_entry);
+        set_attr(e, "count", std::to_string(store.maps().size()));
     }
 }
 
@@ -1890,11 +1921,41 @@ void read_depth_map_sets(const XmlNode& node, Chunk& chunk, const ZipSource& sou
                 base / ("alphashape_depth_store_" + std::to_string(platform::process_id()) +
                         "_" + std::to_string(store_counter.fetch_add(1)));
             std::filesystem::remove_all(root, ec);
-            DepthMapStore store =
-                sidecar::decode_depth_map_store(require_entry(source, path), root);
+            std::filesystem::create_directories(root, ec);
+            if (ec) {
+                throw ProjectIOError("cannot create " + root.string());
+            }
+            // Extract the manifest, open the store (which then owns and cleans
+            // up the directory, also on a failure below), then stream each tile
+            // entry to its file. Nothing is held in memory beyond one chunk.
+            source.extract_to_file(path, (root / "depth_maps.json").string());
+            DepthMapStore store = DepthMapStore::open_owned(root);
             if (store.maps().size() !=
                 static_cast<std::size_t>(parse_ll(require_attr(e, "count")))) {
                 throw ProjectIOError("depth map store count mismatch in doc.xml");
+            }
+            const std::string name = kDepthStoreManifestName;
+            if (path.size() < name.size() ||
+                path.compare(path.size() - name.size(), name.size(), name) != 0) {
+                throw ProjectIOError("depth map store manifest has an unexpected path");
+            }
+            const std::string dir = path.substr(0, path.size() - name.size());
+            for (const DepthMapInfo& info : store.maps()) {
+                for (int ty = 0; ty < info.tile_rows; ++ty) {
+                    for (int tx = 0; tx < info.tile_cols; ++tx) {
+                        const std::string tile_entry =
+                            depth_store_tile_entry(dir, info.camera_id, tx, ty);
+                        if (!source.contains(tile_entry)) {
+                            continue;
+                        }
+                        const std::filesystem::path dest = store.tile_file(info.camera_id, tx, ty);
+                        std::filesystem::create_directories(dest.parent_path(), ec);
+                        if (ec) {
+                            throw ProjectIOError("cannot create " + dest.parent_path().string());
+                        }
+                        source.extract_to_file(tile_entry, dest.string());
+                    }
+                }
             }
             chunk.set_depth_map_store(
                 std::make_shared<const DepthMapStore>(std::move(store)));

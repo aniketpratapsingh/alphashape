@@ -5,6 +5,7 @@ add_executable(alphashape_tests
     test_scratch_dir.cpp
     test_tiled_raster_store.cpp
     test_depth_map_store.cpp
+    test_depth_readers.cpp
     test_memory_budget.cpp
     test_params.cpp
     test_registry.cpp
