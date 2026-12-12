@@ -701,6 +701,18 @@ TEST(OrthoTiled, MemoryBounded) {
     EXPECT_EQ(centre[3], 255) << "the middle of the flight must be covered";
 
     const double growth_mb = to_mb(peak) - to_mb(baseline);
+    // The plan's own predicted peak, against what was measured.
+    double predicted_mb = 0.0;
+    for (const std::string& line : plan_lines) {
+        const std::size_t at = line.find("predicted_peak_bytes=");
+        if (at != std::string::npos) {
+            predicted_mb = to_mb(static_cast<std::uint64_t>(
+                std::stod(line.substr(at + std::string("predicted_peak_bytes=").size()))));
+        }
+    }
+    std::cout << "[ortho-tiled] MemoryBounded predicted peak " << predicted_mb
+              << " MB, measured growth " << growth_mb << " MB (ratio "
+              << (predicted_mb > 0.0 ? growth_mb / predicted_mb : 0.0) << ")\n";
     std::cout << "[ortho-tiled] MemoryBounded: " << asset.data->raster.grid.width << "x"
               << asset.data->raster.grid.height << " cells, " << scene.chunk->cameras().size()
               << " cameras, " << seconds << " s, baseline RSS " << to_mb(baseline)
@@ -715,6 +727,10 @@ TEST(OrthoTiled, MemoryBounded) {
     (void)growth_mb;
 #else
     EXPECT_LE(growth_mb, 512.0) << "resident set grew by " << growth_mb << " MB";
+    ASSERT_GT(predicted_mb, 0.0) << "the plan line carried no predicted peak";
+    EXPECT_LE(growth_mb, 1.15 * predicted_mb)
+        << "the memory model under-predicts: measured " << growth_mb << " MB, predicted "
+        << predicted_mb << " MB";
 #endif
 }
 

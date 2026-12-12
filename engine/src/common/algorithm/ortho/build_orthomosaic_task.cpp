@@ -958,14 +958,19 @@ constexpr double kBytesPerNodeMap = 20.0;
 /// labels; the per-window seam/blend label buffers stay dense at 4 B/cell.
 constexpr double kBytesPerCellAssembledLabels = 0.5;
 
-/// What a store-backed output holds beyond the window stages: the store's
-/// decoded-tile cache (16 MiB), one block's staged RGBA interior (up to 64 MiB
-/// at the largest block side) and the tile codec's buffers.
-constexpr double kStoreOutputReserveBytes = 96.0 * 1024.0 * 1024.0;
-
-/// The share of the memory budget a store-backed run plans against; the rest is
-/// headroom for what the per-stage model does not count (see plan_with_output).
-constexpr double kStoreBudgetHeadroom = 0.6;
+/// What a store-backed run holds beyond the modelled window stages and labels.
+///
+/// Part of it is accounted for: the output store's tile cache (16 MiB), one
+/// block's staged RGBA interior (up to 64 MiB) and the tile codec's buffers.
+/// The rest is MEASURED and UNEXPLAINED: on the 8200x8200, 16-camera build the
+/// resident-set growth was about 540 MB with 512-cell blocks (window 1.3 M cells)
+/// and about 690 MB with 1024-cell blocks (window 2.8 M cells), against a model
+/// of 0.33 GB and 0.54 GB. The two plans fit "window model + 300 MiB" to within
+/// the 1.15x the test asserts, i.e. a window-independent term of about 300 MiB
+/// (allocator slack, per-thread scratch and codec state that grow to the first
+/// heavy block and then stay), which this constant stands for. Replace it once
+/// the term is accounted for byte by byte.
+constexpr double kStoreOutputReserveBytes = 300.0 * 1024.0 * 1024.0;
 
 /// Rectify stage. Tiles are cropped to their footprints, so this stage's cost
 /// is a footprint area plus one decoded photograph; only the grid labels are
@@ -3383,15 +3388,6 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const auto plan_with_output = [&](OrthoBlockPlanInput input, bool& store_output) {
         store_output = choose_store_output(input);
         input.store_backed_output = store_output;
-        if (store_output && input.budget_bytes != 0) {
-            // The per-stage model runs about 25-30% under the resident set it is
-            // meant to bound (measured: a plan predicted at 0.5 GB peaked at
-            // 0.65-0.7 GB, one predicted at 0.4 GB at 0.55 GB: allocator slack, per-thread scratch and the codec
-            // buffers are not in the byte counts). A store-backed run exists to
-            // stay inside a budget, so it plans against 3/5 of it.
-            input.budget_bytes = static_cast<std::uint64_t>(
-                static_cast<double>(input.budget_bytes) * kStoreBudgetHeadroom);
-        }
         OrthoBlockPlan planned = plan_ortho_blocks(input);
         if (store_output && planned.block_cells == 0) {
             input.forced_block_cells = options.band_rows;
@@ -3576,7 +3572,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << plan.rows << " blocks of " << plan.block_cells << " (+"
                             << plan.margin_cells << " margin, mosaic levels " << plan.levels
                             << "), predicted peak ~"
-                            << platform::format_gb(plan.estimated_peak_bytes) << "; "
+                            << platform::format_gb(plan.estimated_peak_bytes)
+                            << " (predicted_peak_bytes="
+                            << static_cast<std::uint64_t>(plan.estimated_peak_bytes) << "); "
                             << platform::describe_memory_budget();
     }
 
