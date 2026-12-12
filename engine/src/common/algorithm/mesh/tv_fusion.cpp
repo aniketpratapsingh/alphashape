@@ -11,6 +11,7 @@
 #include <Eigen/Core>
 
 #include "base/utils/error.hpp"
+#include "common/algorithm/mesh/histogram_ray.hpp"
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #include <omp.h>
@@ -64,22 +65,6 @@ double tv_l1_prox(const double v, const double a, const double* h, const std::ve
         lower_weight += h[k];
     }
     return std::min(1.0, std::max(-1.0, v));
-}
-
-/// Bin centre c_k uniformly covering [-1, 1].
-double bin_centre(const int k, const int bins) {
-    if (bins <= 1) {
-        return 0.0;
-    }
-    return -1.0 + 2.0 * static_cast<double>(k) / static_cast<double>(bins - 1);
-}
-
-/// The bin a clamped signed distance f in [-1, 1] falls into.
-int bin_of(const double f, const int bins) {
-    const double scaled = 0.5 * (f + 1.0) * static_cast<double>(bins - 1);
-    int index = static_cast<int>(std::lround(scaled));
-    index = std::max(0, std::min(bins - 1, index));
-    return index;
 }
 
 }  // namespace
@@ -139,7 +124,7 @@ TvFusionSetup tv_l1_fusion_setup(const std::vector<FusionView>& views,
     std::vector<double>& centres = setup.centres;
     centres.assign(static_cast<std::size_t>(bins), 0.0);
     for (int k = 0; k < bins; ++k) {
-        centres[static_cast<std::size_t>(k)] = bin_centre(k, bins);
+        centres[static_cast<std::size_t>(k)] = histogram_bin_centre(k, bins);
     }
 
     // ---- Stage 2: histogram integration --------------------------------------
@@ -160,47 +145,36 @@ TvFusionSetup tv_l1_fusion_setup(const std::vector<FusionView>& views,
         const double band = options.front_band * truncation;
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
-#pragma omp parallel for schedule(dynamic, 8)
+#pragma omp parallel
 #endif
-        for (int j = 0; j < height; j += row_step) {
-            for (int i = 0; i < width; i += row_step) {
-                const std::size_t pixel =
-                    static_cast<std::size_t>(j) * static_cast<std::size_t>(width) +
-                    static_cast<std::size_t>(i);
-                const double depth = static_cast<double>(map.depths[pixel]);
-                if (!(depth > 0.0)) {
-                    continue;  // -1 (and any non-positive value) marks "no depth"
-                }
-                const Eigen::Vector2d centre_pixel(static_cast<double>(i) + 0.5,
-                                                   static_cast<double>(j) + 0.5);
-                const Eigen::Vector3d bearing = view.calibration.unproject(centre_pixel);
-                const Eigen::Vector3d direction = world_from_camera * bearing;
-
-                const double t_begin = depth - band;
-                const double t_end = depth + truncation;
-                std::size_t previous = std::numeric_limits<std::size_t>::max();
-                for (double t = t_begin; t <= t_end; t += step) {
-                    const Eigen::Vector3d point = camera_centre + t * direction;
-                    const Eigen::Vector3d local = (point - grid.origin) / grid.voxel;
-                    const int vx = static_cast<int>(std::floor(local.x()));
-                    const int vy = static_cast<int>(std::floor(local.y()));
-                    const int vz = static_cast<int>(std::floor(local.z()));
-                    if (!grid.contains(vx, vy, vz)) {
-                        continue;
+        {
+            std::vector<HistogramRaySample> samples;
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp for schedule(dynamic, 8)
+#endif
+            for (int j = 0; j < height; j += row_step) {
+                for (int i = 0; i < width; i += row_step) {
+                    const std::size_t pixel =
+                        static_cast<std::size_t>(j) * static_cast<std::size_t>(width) +
+                        static_cast<std::size_t>(i);
+                    const double depth = static_cast<double>(map.depths[pixel]);
+                    if (!(depth > 0.0)) {
+                        continue;  // -1 (and any non-positive value) marks "no depth"
                     }
-                    const std::size_t index = grid.index(vx, vy, vz);
-                    if (index == previous) {
-                        continue;  // same voxel as the previous sample on this ray
-                    }
-                    previous = index;
+                    const Eigen::Vector2d centre_pixel(static_cast<double>(i) + 0.5,
+                                                       static_cast<double>(j) + 0.5);
+                    const Eigen::Vector3d bearing = view.calibration.unproject(centre_pixel);
+                    const Eigen::Vector3d direction = world_from_camera * bearing;
 
-                    const double along = (grid.centre(vx, vy, vz) - camera_centre).dot(direction);
-                    const double signed_distance = depth - along;
-                    const double clamped = std::max(-1.0, std::min(1.0, signed_distance / truncation));
-                    const int bin = bin_of(clamped, bins);
-                    std::atomic_ref<std::uint32_t> slot(
-                        counts[index * static_cast<std::size_t>(bins) + static_cast<std::size_t>(bin)]);
-                    slot.fetch_add(1U, std::memory_order_relaxed);
+                    histogram_ray_samples(grid, camera_centre, direction, depth, band, truncation,
+                                          step, bins, samples);
+                    for (const HistogramRaySample& sample : samples) {
+                        const std::size_t index = grid.index(sample.x, sample.y, sample.z);
+                        std::atomic_ref<std::uint32_t> slot(
+                            counts[index * static_cast<std::size_t>(bins) +
+                                   static_cast<std::size_t>(sample.bin)]);
+                        slot.fetch_add(1U, std::memory_order_relaxed);
+                    }
                 }
             }
         }
