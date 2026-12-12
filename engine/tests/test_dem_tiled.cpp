@@ -353,7 +353,10 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
     // With tgv_tiled the store path follows the in-memory tiled solver window
     // for window (same partition, overlap ramps, warm start and blend), so the
     // two products agree far more tightly than the untiled comparison above:
-    // within 1e-3 of the range on >= 99.9% of the jointly valid cells.
+    // within 1e-3 of the range on >= 99.9% of the jointly valid cells. The one
+    // documented approximation, the hole wider than a tile (filled on the coarse
+    // grid), is excluded together with a margin the smoothing carries it into;
+    // it is held to a looser bound separately.
     Scene scene;
     constexpr int kTile = 128;
     add_feature_cloud(scene.chunk(), 600.0, 1.0, kTile);
@@ -390,9 +393,13 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
     const double range = hi - lo;
     ASSERT_GT(range, 0.0);
 
+    const double exclusion = 1.6 * static_cast<double>(kTile) + 0.25 * kTile;
+    const Eigen::Vector2d centre = off_dem.raster.grid.pixel_center(w / 2, h / 2);
     std::size_t compared = 0;
     std::size_t within = 0;
     double worst = 0.0;
+    std::size_t hole_cells = 0;
+    std::size_t hole_within = 0;
     for (std::size_t i = 0; i < count; ++i) {
         const float a = off_dem.raster.data[i];
         const float b = on_values[i];
@@ -401,8 +408,17 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
         if (!a_valid || !b_valid) {
             continue;
         }
-        ++compared;
+        const int col = static_cast<int>(i % static_cast<std::size_t>(w));
+        const int row = static_cast<int>(i / static_cast<std::size_t>(w));
         const double diff = std::fabs(static_cast<double>(a) - static_cast<double>(b));
+        if ((off_dem.raster.grid.pixel_center(col, row) - centre).norm() < exclusion) {
+            ++hole_cells;
+            if (diff <= 5e-2 * range) {
+                ++hole_within;
+            }
+            continue;
+        }
+        ++compared;
         worst = std::max(worst, diff);
         if (diff <= 1e-3 * range) {
             ++within;
@@ -412,8 +428,15 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
     const double fraction = static_cast<double>(within) / static_cast<double>(compared);
     std::cout << "[ measured ] DemTiled.OnMatchesOffTiledTgv: " << compared
               << " cells compared, " << fraction * 100.0 << "% within 1e-3 of the range, worst "
-              << worst << "\n";
+              << worst << " (range " << range << "); >tile hole region " << hole_cells
+              << " cells, "
+              << (hole_cells > 0 ? 100.0 * static_cast<double>(hole_within) /
+                                       static_cast<double>(hole_cells)
+                                 : 100.0)
+              << "% within 5e-2\n";
     EXPECT_GE(fraction, 0.999) << "store path differs from the in-memory tiled TGV";
+    EXPECT_GE(hole_within, static_cast<std::size_t>(0.95 * static_cast<double>(hole_cells)))
+        << "the >tile hole region differs from the in-memory fill";
 }
 
 TEST(DemTiled, OnMatchesOffCellSpreadMax) {
