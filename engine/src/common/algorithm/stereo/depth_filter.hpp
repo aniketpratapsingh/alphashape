@@ -14,6 +14,7 @@
 #include <Eigen/Core>
 
 #include "common/core/chunk.hpp"
+#include "common/core/depth_map_store.hpp"
 #include "model/camera/calibration.hpp"
 
 namespace alphashape::stereo {
@@ -30,6 +31,14 @@ struct DepthView {
     Calibration calibration;      // scaled to the map's resolution
     Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
     Eigen::Vector3d t = Eigen::Vector3d::Zero();
+    /// A NEIGHBOUR view may read its depths from an on-disk store instead of a
+    /// resident map: set `store` and `store_camera` and leave `map` null. The
+    /// filter only ever looks a neighbour's depth up one pixel at a time, so a
+    /// set of large maps never has to be held in memory for it. The reference
+    /// view always needs its map (the speckle pass is global). The store is
+    /// borrowed and must outlive the call.
+    const DepthMapStore* store = nullptr;
+    std::int32_t store_camera = -1;
 };
 
 /// How the filter treats a neighbour that sees a nearer surface than the one the

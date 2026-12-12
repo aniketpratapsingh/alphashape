@@ -639,6 +639,14 @@ struct LevelPlan {
     /// warm-started level uses the local variation of its inherited map, so its
     /// first sweeps search around the inherited plane instead of far from it.
     double span = 0.0;
+    /// Where this level's image sits in the whole image's grid at this level
+    /// (PatchMatchOptions::origin_x/y/whole_width reduced to the level): a pixel
+    /// (x, y) of the level image draws its random numbers as pixel
+    /// (origin_y + y) * whole_width + origin_x + x. whole_width 0 means the
+    /// image is the whole image, which keys a pixel by its own index.
+    int origin_x = 0;
+    int origin_y = 0;
+    int whole_width = 0;
     /// Called after every completed half-sweep with (done, total) counted in
     /// this level's own sweeps, so a caller can map them onto the whole
     /// pyramid's. May throw (a task's cancellation); the throw propagates and
@@ -658,6 +666,16 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
     if (count == 0) {
         throw ValueError("stereo::run_patch_match: reference image is empty");
     }
+    // The index a pixel's random stream is keyed by: its own index in the whole
+    // image (see LevelPlan::origin_x), which is the pixel's index here when this
+    // image is the whole image.
+    const auto stream_key = [&](int px, int py) -> std::int64_t {
+        if (plan.whole_width <= 0) {
+            return static_cast<std::int64_t>(py) * width + px;
+        }
+        return static_cast<std::int64_t>(plan.origin_y + py) * plan.whole_width +
+               plan.origin_x + px;
+    };
 
     // Cost selection (DP-03). The census cost is the ZNCC of the census
     // descriptor values in [0, 1] (census_values()), computed for the reference
@@ -915,7 +933,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
                 // depth then one random cone normal, drawn in that order so the
                 // keyed stream is not reordered (see the sweep loop's note).
                 if (best.depth <= 0.0) {
-                    RngStream rng(plan.seed, static_cast<std::int64_t>(p), kInitIteration, 0);
+                    RngStream rng(plan.seed, stream_key(x, y), kInitIteration, 0);
                     const double depth = random_depth(rng, depth_min, depth_max);
                     const Eigen::Vector3d normal = random_cone_normal(rng, b_p);
                     evaluate_hypothesis(ctx, local, depth, normal, depth_min, depth_max, b_p,
@@ -995,7 +1013,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
                         best.cost = static_cast<double>(result.cost[p]);
                         if (!(best.depth > 0.0)) {
                             // No incumbent yet: seed from a fresh random plane.
-                            RngStream rng(plan.seed, static_cast<std::int64_t>(p),
+                            RngStream rng(plan.seed, stream_key(px, py),
                                           static_cast<std::int64_t>(it), 0);
                             // Sequenced draws: two calls in one argument list are
                             // evaluated in an unspecified order (clang left to
@@ -1031,20 +1049,20 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
                             }
                             // Refinement: a fresh random plane, then the current
                             // plane perturbed in inverse depth and normal.
-                            RngStream rng(plan.seed, static_cast<std::int64_t>(p),
+                            RngStream rng(plan.seed, stream_key(px, py),
                                           static_cast<std::int64_t>(it), 0);
                             const double fresh_depth = random_depth(rng, depth_min, depth_max);
                             const Eigen::Vector3d fresh_normal = random_cone_normal(rng, b_p);
                             evaluate_hypothesis(ctx, local, fresh_depth, fresh_normal, depth_min,
                                                 depth_max, b_p, best);
 
-                            RngStream rng_d(plan.seed, static_cast<std::int64_t>(p),
+                            RngStream rng_d(plan.seed, stream_key(px, py),
                                             static_cast<std::int64_t>(it), 1);
                             const double inv_d = 1.0 / best.depth;
                             const double perturbed_inv =
                                 inv_d + (2.0 * rng_d.next() - 1.0) * depth_delta;
                             if (perturbed_inv > 0.0) {
-                                RngStream rng_n(plan.seed, static_cast<std::int64_t>(p),
+                                RngStream rng_n(plan.seed, stream_key(px, py),
                                                 static_cast<std::int64_t>(it), 2);
                                 const Eigen::Vector3d perturbed =
                                     perturb_normal(rng_n, best.normal, normal_angle);
@@ -1461,6 +1479,11 @@ PatchMatchResult run_patch_match(const PMView& reference, const std::vector<PMVi
                                     options.window_radius, configured_span / 64.0);
             span = std::min(configured_span, local_span);
         }
+        // A caller that searches a piece of a larger map supplies the radius the
+        // whole map gives, so the piece never derives it from its own extent.
+        if (level > 0 && static_cast<std::size_t>(level) <= options.level_spans.size()) {
+            span = options.level_spans[static_cast<std::size_t>(level) - 1];
+        }
 
         LevelPlan level_plan;
         level_plan.reference = &level_reference;
@@ -1469,6 +1492,10 @@ PatchMatchResult run_patch_match(const PMView& reference, const std::vector<PMVi
         level_plan.iterations = iterations;
         level_plan.warm = inherited.width > 0 ? &inherited : nullptr;
         level_plan.span = span;
+        level_plan.origin_x = options.origin_x >> from_finest;
+        level_plan.origin_y = options.origin_y >> from_finest;
+        level_plan.whole_width =
+            options.whole_width > 0 ? options.whole_width >> from_finest : 0;
         if (options.on_sweep) {
             level_plan.on_sweeps = [&](int done, int level_total) {
                 const int level_done = done_before + std::min(done, level_total);
@@ -1482,6 +1509,9 @@ PatchMatchResult run_patch_match(const PMView& reference, const std::vector<PMVi
 
         result = run_level(level_plan, options);
         done_before += 2 * std::max(iterations, 0);
+        if (options.stop_after_levels > 0 && level + 1 >= options.stop_after_levels) {
+            return result;
+        }
 
         if (level + 1 < level_count) {
             // Carry the map up to the NEXT level's resolution. Depth along a
