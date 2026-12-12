@@ -19,7 +19,6 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 #else
-#include <malloc.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #if defined(__GLIBC__)
@@ -292,14 +291,6 @@ std::uint64_t peak_resident_set_bytes() {
     // Linux and the BSDs report ru_maxrss in kilobytes.
     return static_cast<std::uint64_t>(usage.ru_maxrss) * 1024ULL;
 #endif
-#endif
-}
-
-void release_free_memory() {
-#if defined(__APPLE__)
-    malloc_zone_pressure_relief(nullptr, 0);
-#elif defined(__GLIBC__)
-    malloc_trim(0);
 #endif
 }
 
