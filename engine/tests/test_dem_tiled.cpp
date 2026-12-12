@@ -268,7 +268,7 @@ TEST(DemTiled, OnMatchesOff) {
         large_hole_cells > 0
             ? static_cast<double>(large_hole_within) / static_cast<double>(large_hole_cells)
             : 1.0;
-    std::cout << "[ measured ] DemTiled.OnMatchesOff: " << compared << " cells compared, "
+    std::cout << "[dem-tiled] OnMatchesOff: " << compared << " cells compared, "
               << fraction * 100.0 << "% within 1e-3 of the range, worst " << worst
               << "; coverage mismatch " << coverage_fraction * 100.0 << "%, support mismatch "
               << support_fraction * 100.0 << "%; large-hole " << large_hole_cells
@@ -340,7 +340,7 @@ TEST(DemTiled, OnMatchesOffTgv) {
     }
     ASSERT_GT(compared, 0U);
     const double fraction = static_cast<double>(within) / static_cast<double>(compared);
-    std::cout << "[ measured ] DemTiled.OnMatchesOffTgv: " << compared << " cells compared, "
+    std::cout << "[dem-tiled] OnMatchesOffTgv: " << compared << " cells compared, "
               << fraction * 100.0 << "% within 1e-2 of the range, worst " << worst << "\n";
     // The per-window TGV solve is the documented approximation: a window sees
     // its tile plus a one-tile halo, not the whole grid, so the regulariser's
@@ -427,7 +427,7 @@ TEST(DemTiled, OnMatchesOffTiledTgv) {
     }
     ASSERT_GT(compared, 0U);
     const double fraction = static_cast<double>(within) / static_cast<double>(compared);
-    std::cout << "[ measured ] DemTiled.OnMatchesOffTiledTgv: " << compared
+    std::cout << "[dem-tiled] OnMatchesOffTiledTgv: " << compared
               << " cells compared, " << fraction * 100.0 << "% within 1e-3 of the range, worst "
               << worst << " (range " << range << "); >tile hole region " << hole_cells
               << " cells, "
@@ -487,7 +487,7 @@ TEST(DemTiled, OnMatchesOffCellSpreadMax) {
             ++mismatch;
         }
     }
-    std::cout << "[ measured ] DemTiled.OnMatchesOffCellSpreadMax: " << flagged
+    std::cout << "[dem-tiled] OnMatchesOffCellSpreadMax: " << flagged
               << " flagged cells, " << mismatch << " flag mismatches\n";
     EXPECT_GT(flagged, 0U) << "the spread rule never fired";
     EXPECT_EQ(mismatch, 0U) << "the store path flagged different cells";
@@ -540,7 +540,7 @@ TEST(DemTiled, MemoryBounded4k) {
         });
     const auto elapsed = std::chrono::steady_clock::now() - start;
     const std::uint64_t peak = platform::peak_resident_set_bytes();
-    std::cout << "[ measured ] DemTiled.MemoryBounded4k phases (MB):" << phases.str() << "\n";
+    std::cout << "[dem-tiled] MemoryBounded4k phases (MB):" << phases.str() << "\n";
 
     ASSERT_TRUE(dem.store_backed());
     EXPECT_EQ(dem.raster.grid.width, 4096);
@@ -550,7 +550,7 @@ TEST(DemTiled, MemoryBounded4k) {
     const double baseline_mb = static_cast<double>(baseline) / (1024.0 * 1024.0);
     const double peak_mb = static_cast<double>(peak) / (1024.0 * 1024.0);
     const double growth_mb = peak_mb - baseline_mb;
-    std::cout << "[ measured ] DemTiled.MemoryBounded4k: " << seconds << " s, baseline RSS "
+    std::cout << "[dem-tiled] MemoryBounded4k: " << seconds << " s, baseline RSS "
               << baseline_mb << " MB, peak RSS " << peak_mb << " MB, growth " << growth_mb
               << " MB\n";
     RecordProperty("seconds", static_cast<int>(seconds));
@@ -585,7 +585,7 @@ TEST(DemTiled, SavesStreaming) {
     const int w = dem.raster.grid.width;
     const double tile_row_mb =
         static_cast<double>(w) * 256.0 * sizeof(float) / (1024.0 * 1024.0);
-    std::cout << "[ measured ] DemTiled.SavesStreaming: save growth " << growth_mb
+    std::cout << "[dem-tiled] SavesStreaming: save growth " << growth_mb
               << " MB (bound " << 2.0 * tile_row_mb + 64.0 << " MB)\n";
 #if !defined(ALPHASHAPE_SANITIZED_BUILD)
     EXPECT_LE(growth_mb, 2.0 * tile_row_mb + 64.0);
