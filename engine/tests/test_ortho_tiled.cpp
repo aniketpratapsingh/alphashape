@@ -611,7 +611,7 @@ TEST(OrthoTiled, StoreFillMatchesInMemoryFill) {
     EXPECT_GE(within_eight * 100, filled_store * 90U);
 }
 
-TEST(OrthoTiled, MemoryBounded) {
+static void run_memory_case(std::int64_t block_size, bool assert_model) {
     // A 4 x 4 camera block over a 8192 x 8192 output with out_of_core = on under
     // a 512 MiB budget: the resident set must not grow by more than the budget
     // across the build. The bound is on the growth, not the absolute peak.
@@ -636,6 +636,7 @@ TEST(OrthoTiled, MemoryBounded) {
     params.set("color_correction", ParamValue{std::string("none")});
     params.set("refine_seamlines", ParamValue{false});
     params.set("out_of_core", ParamValue{std::string("on")});
+    params.set("block_size", ParamValue{block_size});
 
     // The sampler's peak at the end of each stage, so a regression names the
     // phase whose resident set grew.
@@ -719,7 +720,7 @@ TEST(OrthoTiled, MemoryBounded) {
     std::cout << "[ortho-tiled] MemoryBounded predicted peak " << predicted_mb
               << " MB, measured growth " << growth_mb << " MB (ratio "
               << (predicted_mb > 0.0 ? growth_mb / predicted_mb : 0.0) << ")\n";
-    std::cout << "[ortho-tiled] MemoryBounded: " << asset.data->raster.grid.width << "x"
+    std::cout << "[ortho-tiled] MemoryBounded(block_size=" << block_size << "): " << asset.data->raster.grid.width << "x"
               << asset.data->raster.grid.height << " cells, " << scene.chunk->cameras().size()
               << " cameras, " << seconds << " s, baseline RSS " << to_mb(baseline)
               << " MB, peak RSS " << to_mb(peak) << " MB, growth " << growth_mb << " MB\n";
@@ -728,16 +729,28 @@ TEST(OrthoTiled, MemoryBounded) {
                   << to_mb(stage_peak) << " MB (growth " << to_mb(stage_peak) - to_mb(baseline)
                   << " MB)\n";
     }
-    RecordProperty("seconds", static_cast<int>(seconds));
+    ::testing::Test::RecordProperty("seconds", static_cast<int>(seconds));
 #if defined(ALPHASHAPE_SANITIZED_BUILD)
     (void)growth_mb;
 #else
     EXPECT_LE(growth_mb, 512.0) << "resident set grew by " << growth_mb << " MB";
     ASSERT_GT(predicted_mb, 0.0) << "the plan line carried no predicted peak";
-    EXPECT_LE(growth_mb, 1.15 * predicted_mb)
+    EXPECT_TRUE(!assert_model || growth_mb <= 1.15 * predicted_mb)
         << "the memory model under-predicts: measured " << growth_mb << " MB, predicted "
         << predicted_mb << " MB";
 #endif
+}
+
+TEST(OrthoTiled, MemoryBounded) {
+    // The planner's own block size (0 = automatic).
+    run_memory_case(0, true);
+}
+
+TEST(OrthoTiled, MemoryByBlockSize) {
+    // The same build with forced 256-cell blocks, run in its own process: if the
+    // growth falls with the window the unmodelled term is window-proportional,
+    // if it stays near the automatic run's it is a fixed overhead.
+    run_memory_case(256, false);
 }
 
 }  // namespace alphashape

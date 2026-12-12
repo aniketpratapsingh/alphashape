@@ -958,18 +958,23 @@ constexpr double kBytesPerNodeMap = 20.0;
 /// labels; the per-window seam/blend label buffers stay dense at 4 B/cell.
 constexpr double kBytesPerCellAssembledLabels = 0.5;
 
-/// What a store-backed run holds beyond the modelled window stages and labels.
+/// The resident set a store-backed block loop reaches beyond the modelled window
+/// stages and labels, measured and not yet byte-accounted.
 ///
-/// Part of it is accounted for: the output store's tile cache (16 MiB), one
-/// block's staged RGBA interior (up to 64 MiB) and the tile codec's buffers.
-/// The rest is MEASURED and UNEXPLAINED: on the 8200x8200, 16-camera build the
-/// resident-set growth was about 540 MB with 512-cell blocks (window 1.3 M cells)
-/// and about 690 MB with 1024-cell blocks (window 2.8 M cells), against a model
-/// of 0.33 GB and 0.54 GB. The two plans fit "window model + 300 MiB" to within
-/// the 1.15x the test asserts, i.e. a window-independent term of about 300 MiB
-/// (allocator slack, per-thread scratch and codec state that grow to the first
-/// heavy block and then stay), which this constant stands for. Replace it once
-/// the term is accounted for byte by byte.
+/// What the measurements show (8200x8200, 16 cameras, macOS): it is NOT a
+/// whole-grid buffer. The run-length labels are 0.65 MB at the end; nothing in
+/// the ortho path is sized by the output grid before or inside the block loop;
+/// and the resident set moves in steps at the blocks that first touch a heavier
+/// working set (+220 MB at the first block that rectifies cameras, later steps
+/// at blocks with 4-6 cameras, and a 90 MB DROP at one block), i.e. it follows
+/// the heaviest block's allocations, which the allocator keeps. So it is bounded
+/// by the window (block + margin), not by the output size. Two plans fit the
+/// model "window stages + this constant" to 1.15x: 512-cell blocks grew 540 MB
+/// against a model of 0.33 GB, 1024-cell blocks 690 MB against 0.54 GB.
+/// kStoreOutputReserveBytes keeps that name for the part that IS accounted (the
+/// store cache and a block's staged RGBA, about 110 MiB); the rest is this
+/// calibration. OrthoTiled.MemoryByBlockSize measures whether the residual
+/// shrinks with the window.
 constexpr double kStoreOutputReserveBytes = 300.0 * 1024.0 * 1024.0;
 
 /// Rectify stage. Tiles are cropped to their footprints, so this stage's cost
