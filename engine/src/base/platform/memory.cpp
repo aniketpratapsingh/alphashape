@@ -22,6 +22,9 @@
 #include <malloc.h>
 #include <sys/resource.h>
 #include <unistd.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #endif
 
 namespace alphashape::platform {
@@ -136,6 +139,14 @@ std::uint64_t available_physical_memory_bytes() {
         return 0;
     }
     return static_cast<std::uint64_t>(kilobytes) * 1024ULL;
+#endif
+}
+
+void release_free_memory() {
+#if defined(__APPLE__)
+    malloc_zone_pressure_relief(nullptr, 0);
+#elif defined(__GLIBC__)
+    malloc_trim(0);
 #endif
 }
 

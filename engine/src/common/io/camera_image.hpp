@@ -56,6 +56,15 @@ Calibration sensor_pipeline_calibration(const Sensor& sensor);
 Image load_camera_image(const Document& document, const Chunk& chunk,
                         const Camera& camera);
 
+/// The luminance of the frame linked to `camera`, reduced by `factor` (>= 1, as
+/// downsample_box takes it): exactly
+/// `downsample_box(load_camera_image(...).to_luminance(), factor)`. A plain
+/// digital frame is decoded already reduced (read_luminance_downscaled), so the
+/// full-resolution colour frame is never held; a film camera or a camera that
+/// selects a stored channel goes through load_camera_image, which resamples.
+FloatImage load_camera_luminance_downscaled(const Document& document, const Chunk& chunk,
+                                            const Camera& camera, int factor);
+
 /// Decode stored sample `channel` of the frame linked to `camera` (a multiband
 /// TIFF), then apply the same film-normalised resampling load_camera_image does.
 /// Use this instead of read_image_channel so a film camera's band plane is in

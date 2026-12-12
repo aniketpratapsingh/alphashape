@@ -29,6 +29,13 @@ std::uint64_t available_physical_memory_bytes();
 /// peak_resident_set_bytes()'s high-water mark.
 std::uint64_t current_resident_set_bytes();
 
+/// Ask the allocator to hand memory it holds but the program no longer uses back
+/// to the OS (glibc malloc_trim, macOS malloc_zone_pressure_relief; a no-op
+/// elsewhere). A long loop that allocates and frees large buffers per iteration
+/// calls this between iterations so the process's resident size follows what it
+/// actually uses instead of the high-water mark of its allocator.
+void release_free_memory();
+
 /// The fraction of physical memory a single task may plan to use. Planning
 /// against 100% would ignore the OS, the rest of the process (the document, the
 /// other assets) and whatever else the user is running.

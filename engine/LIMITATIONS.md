@@ -234,6 +234,7 @@ sections below give the engineering detail behind each item.
 
 - Point-cloud (Poisson) meshing needs the cloud filtered by confidence first; an
   unfiltered cloud produces floating blobs from weakly supported points.
+- Depth maps can live on disk (`depth_storage`), but TV-L1 meshing still needs every map in memory at once: BuildModel reads a stored set back under a memory reservation and refuses with a clear error when it does not fit. Meshing a set larger than the memory limit needs the point-cloud or height-field source. The cross-view filter reads neighbours pixel by pixel from the store but holds the reference map being filtered whole (the speckle pass labels connected regions); only `filter_mode` "disabled" runs strip by strip. A tiled search runs on the CPU (the GPU path searches whole maps) and covers frame cameras only; fisheye and spherical cameras are searched whole.
 - The TV-L1 fusion volume is held in memory in one piece. The automatic
   `volume_resolution` picks about eight depth-map pixel footprints per voxel
   (at least 128 voxels on the longest side, at most 1024) and backs off to keep
