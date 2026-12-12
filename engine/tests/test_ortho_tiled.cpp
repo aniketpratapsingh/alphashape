@@ -295,7 +295,7 @@ TEST(OrthoTiled, TiledMatchesWhole) {
 
     const int w = whole.raster.grid.width;
     const int h = whole.raster.grid.height;
-    const int bands = (h + kBand - 1) / kBand;
+    const int bands = static_cast<int>((h + kBand - 1) / kBand);
     ASSERT_GE(bands, 4) << "the grid must split into at least four bands";
 
     const GeoRaster<std::uint8_t> tiled_pixels = tiled.materialise();
