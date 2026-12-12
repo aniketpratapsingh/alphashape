@@ -958,6 +958,11 @@ constexpr double kBytesPerNodeMap = 20.0;
 /// labels; the per-window seam/blend label buffers stay dense at 4 B/cell.
 constexpr double kBytesPerCellAssembledLabels = 0.5;
 
+/// What a store-backed output holds beyond the window stages: the store's
+/// decoded-tile cache (16 MiB), one block's staged RGBA interior (up to 64 MiB
+/// at the largest block side) and the tile codec's buffers.
+constexpr double kStoreOutputReserveBytes = 96.0 * 1024.0 * 1024.0;
+
 /// Rectify stage. Tiles are cropped to their footprints, so this stage's cost
 /// is a footprint area plus one decoded photograph; only the grid labels are
 /// full-grid (and they are not allocated yet at that point).
@@ -2340,7 +2345,8 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
             estimate_peak_bytes(window_cells, window_footprint, input.has_node_map,
                                 input.photo_cells, input.ghosting_filter, input.seam_merge) +
             static_cast<double>(output_cells) *
-                (kBytesPerCellAssembledLabels + (input.store_backed_output ? 0.0 : 4.0));
+                (kBytesPerCellAssembledLabels + (input.store_backed_output ? 0.0 : 4.0)) +
+            (input.store_backed_output ? kStoreOutputReserveBytes : 0.0);
         const double filled =
             input.fill_holes
                 ? estimate_fill_holes_peak_bytes(output_cells, input.texture_fill,
@@ -3609,7 +3615,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         store_options.grid = grid;
         store_options.root = output_scratch->file("ortho");
         store_options.compression = 1;
-        store_options.memory_cache_bytes = 48ULL * 1024ULL * 1024ULL;
+        store_options.memory_cache_bytes = 16ULL * 1024ULL * 1024ULL;
         store_options.source = "BuildOrthomosaic out-of-core";
         output_store = std::make_shared<TiledRasterStore<std::uint8_t>>(
             TiledRasterStore<std::uint8_t>::create(store_options));
