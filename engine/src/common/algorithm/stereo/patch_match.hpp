@@ -114,6 +114,20 @@ struct PatchMatchOptions {
     /// Ignored by an explicit level count.
     int pyramid_min_size = 256;
     std::uint64_t seed = 1;
+    /// Tiling support (tiled_patch_match.hpp). When the reference image handed
+    /// to the search is a crop of a larger one, these say where the crop sits so
+    /// every pixel draws the random hypotheses it would have drawn in the whole
+    /// image: the per-pixel stream is keyed by the pixel's index in the WHOLE
+    /// image at each pyramid level, not by its index in the crop. `origin_*` is
+    /// the crop's top-left pixel in the whole image at the reference resolution
+    /// and must be a multiple of the pyramid's coarsest reduction (2^(levels-1))
+    /// so a halving of the crop lands on the whole image's halving;
+    /// `whole_width` is the whole image's width at the reference resolution.
+    /// The defaults (0, 0, 0 = "this image is the whole image") leave the search
+    /// exactly as it was.
+    int origin_x = 0;
+    int origin_y = 0;
+    int whole_width = 0;
     /// Optional per-sweep progress. Not part of a map's identity and never
     /// persisted; empty means "report nothing".
     SweepProgress on_sweep;
