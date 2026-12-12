@@ -83,6 +83,7 @@ add_executable(alphashape_tests
     test_marching_tetrahedra.cpp
     test_mesh_ops.cpp
     test_tv_fusion.cpp
+    test_out_of_core_volume.cpp
     test_tv_fusion_gpu.cpp
     test_tgv_mesh.cpp
     test_adaptive_cubes.cpp

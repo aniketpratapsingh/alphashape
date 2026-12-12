@@ -111,7 +111,10 @@ add_library(alphashape_algorithms STATIC
     stereo/fusion.cpp
     stereo/build_depth_maps_task.cpp
     stereo/build_point_cloud_task.cpp
+    mesh/histogram_ray.cpp
     mesh/tv_fusion.cpp
+    mesh/out_of_core_volume.cpp
+    mesh/brick_histogram.cpp
     mesh/tv_fusion_gpu.cpp
     mesh/tgv_functional.cpp
     mesh/adaptive_cubes.cpp
