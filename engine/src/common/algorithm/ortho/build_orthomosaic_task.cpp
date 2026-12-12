@@ -958,24 +958,22 @@ constexpr double kBytesPerNodeMap = 20.0;
 /// labels; the per-window seam/blend label buffers stay dense at 4 B/cell.
 constexpr double kBytesPerCellAssembledLabels = 0.5;
 
-/// The resident set a store-backed block loop reaches beyond the modelled window
-/// stages and labels, measured and not yet byte-accounted.
-///
-/// What the measurements show (8200x8200, 16 cameras, macOS): it is NOT a
-/// whole-grid buffer. The run-length labels are 0.65 MB at the end; nothing in
-/// the ortho path is sized by the output grid before or inside the block loop;
-/// and the resident set moves in steps at the blocks that first touch a heavier
-/// working set (+220 MB at the first block that rectifies cameras, later steps
-/// at blocks with 4-6 cameras, and a 90 MB DROP at one block), i.e. it follows
-/// the heaviest block's allocations, which the allocator keeps. So it is bounded
-/// by the window (block + margin), not by the output size. Two plans fit the
-/// model "window stages + this constant" to 1.15x: 512-cell blocks grew 540 MB
-/// against a model of 0.33 GB, 1024-cell blocks 690 MB against 0.54 GB.
-/// kStoreOutputReserveBytes keeps that name for the part that IS accounted (the
-/// store cache and a block's staged RGBA, about 110 MiB); the rest is this
-/// calibration. OrthoTiled.MemoryByBlockSize measures whether the residual
-/// shrinks with the window.
-constexpr double kStoreOutputReserveBytes = 300.0 * 1024.0 * 1024.0;
+/// What a store-backed run holds beyond the window stages and labels, all of it
+/// accounted for: the output store's tile cache (16 MiB), one block's staged RGBA
+/// interior (up to 64 MiB) and the tile codec's buffers (32 MiB).
+constexpr double kStoreOutputReserveBytes = 112.0 * 1024.0 * 1024.0;
+
+/// Working planes per camera per window cell, beyond the 8 B rectified tile the
+/// window model already counts: the coarse-level tiles (2.6 B), the label-first
+/// fine-region masks and the blend's per-tile mask, Gaussian and Laplacian planes
+/// (about 14 B), plus the allocator's retention of them. CALIBRATED: the 8200x8200,
+/// 16-camera build peaked at 500-550 MB with 512-cell blocks whose busiest window
+/// is reached by 6 cameras (the window model alone, with its 4-camera tile term,
+/// gives 0.33 GB), and the residual divided by cameras x window cells is about
+/// 24 B. It scales with the camera count of the busiest window, not with the
+/// output size. OrthoTiled.MemoryByBlockSize confirms it against forced
+/// 256-cell blocks.
+constexpr double kStoreBytesPerCameraWindowCell = 24.0;
 
 /// Rectify stage. Tiles are cropped to their footprints, so this stage's cost
 /// is a footprint area plus one decoded photograph; only the grid labels are
@@ -2294,6 +2292,47 @@ double max_window_footprint_cells(int grid_width, int grid_height, int block_cel
     return worst;
 }
 
+int max_window_cameras(int grid_width, int grid_height, int block_cells, int margin_cells,
+                       int columns, int rows,
+                       const std::vector<ortho::TileBounds>& camera_boxes) {
+    if (camera_boxes.empty() || grid_width <= 0 || grid_height <= 0 || columns <= 0 || rows <= 0) {
+        return 0;
+    }
+    const int side = std::max(1, block_cells);
+    const int margin = std::max(0, margin_cells);
+    int worst = 0;
+    for (int br = 0; br < rows; ++br) {
+        const int by0 = br * side;
+        const int by1 = std::min(grid_height, by0 + side);
+        if (by0 >= by1) {
+            continue;
+        }
+        const int wy0 = std::max(0, by0 - margin);
+        const int wy1 = std::min(grid_height, by1 + margin);
+        for (int bc = 0; bc < columns; ++bc) {
+            const int bx0 = bc * side;
+            const int bx1 = std::min(grid_width, bx0 + side);
+            if (bx0 >= bx1) {
+                continue;
+            }
+            const int wx0 = std::max(0, bx0 - margin);
+            const int wx1 = std::min(grid_width, bx1 + margin);
+            int count = 0;
+            for (const ortho::TileBounds& box : camera_boxes) {
+                if (box.width <= 0 || box.height <= 0) {
+                    continue;
+                }
+                if (std::max(box.x0, wx0) < std::min(box.x0 + box.width, wx1) &&
+                    std::max(box.y0, wy0) < std::min(box.y0 + box.height, wy1)) {
+                    ++count;
+                }
+            }
+            worst = std::max(worst, count);
+        }
+    }
+    return worst;
+}
+
 OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
     const std::uint64_t width = static_cast<std::uint64_t>(std::max(0, input.grid_width));
     const std::uint64_t height = static_cast<std::uint64_t>(std::max(0, input.grid_height));
@@ -2357,12 +2396,29 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
         // The fixed part: one window's stages plus the assembled raster, and the
         // assembled-grid fill_holes that runs after the last block. Whichever is
         // larger is the block's own peak; the cache comes on top of the larger.
+        // A store-backed run charges every camera that reaches the busiest window
+        // with its working planes (see kStoreBytesPerCameraWindowCell), using the
+        // TRUE maximum camera count over the blocks, from the footprints.
+        double per_camera_window_bytes = 0.0;
+        if (input.store_backed_output) {
+            int cameras_here = std::max(1, input.camera_count);
+            if (!input.camera_boxes.empty()) {
+                cameras_here = std::max(
+                    1, max_window_cameras(static_cast<int>(width), static_cast<int>(height), side,
+                                          out.margin_cells, out.columns, out.rows,
+                                          input.camera_boxes));
+            }
+            per_camera_window_bytes = static_cast<double>(window_cells) *
+                                      static_cast<double>(cameras_here) *
+                                      kStoreBytesPerCameraWindowCell;
+        }
         const double staged =
             estimate_peak_bytes(window_cells, window_footprint, input.has_node_map,
                                 input.photo_cells, input.ghosting_filter, input.seam_merge) +
             static_cast<double>(output_cells) *
                 (kBytesPerCellAssembledLabels + (input.store_backed_output ? 0.0 : 4.0)) +
-            (input.store_backed_output ? kStoreOutputReserveBytes : 0.0);
+            (input.store_backed_output ? kStoreOutputReserveBytes : 0.0) +
+            per_camera_window_bytes;
         const double filled =
             input.fill_holes
                 ? estimate_fill_holes_peak_bytes(output_cells, input.texture_fill,

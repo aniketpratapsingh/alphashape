@@ -63,12 +63,14 @@ grid.
   and valid coverage are identical, 89.5% of pixels are within 1 level of the
   whole-grid run, and the worst difference is 6 levels. One block over the grid
   and the `average` blend are byte-identical to the whole grid.
-- **Memory.** A store-backed run plans against the normal budget share. The
-  per-stage model plus a named 300 MiB constant (`kStoreOutputReserveBytes`)
-  predicts the peak to within the 1.15x `MemoryBounded` asserts; the constant
-  stands for a window-independent resident term that is measured but not yet
-  explained (the model alone runs 1.3-1.4x low). 256-cell blocks are allowed for
-  a store-backed run. The 8200x8200, 16-camera build runs in a few minutes.
+- **Memory.** A store-backed run plans against the normal budget share. Beyond
+  the per-stage window model it charges every camera that reaches the busiest
+  window with about 24 B per window cell (`kStoreBytesPerCameraWindowCell`) and
+  a fixed 112 MiB for the store cache and staging. The 24 B is a calibration:
+  on the 8200x8200, 16-camera build (window reached by up to 6 cameras) the
+  window model alone ran 1.3-1.5x low. The term scales with the camera count of
+  the busiest window and the window size, not with the output size. 256-cell
+  blocks are allowed for a store-backed run.
 - **The hole fill runs window by window from the store.** A hole deeper than a
   window's reach is completed from a coarse level capped at about 1 M cells
   (the in-memory fill allows 16 M), so such a hole is filled from a coarser

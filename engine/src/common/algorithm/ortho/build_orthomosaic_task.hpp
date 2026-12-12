@@ -304,6 +304,12 @@ double max_window_footprint_cells(int grid_width, int grid_height, int block_cel
                                   int margin_cells, int columns, int rows,
                                   const std::vector<ortho::TileBounds>& camera_boxes);
 
+/// The largest number of cameras whose predicted footprint box reaches any one
+/// block's window, over the same layout max_window_footprint_cells() walks.
+/// Returns 0 when `camera_boxes` is empty or the layout is degenerate.
+int max_window_cameras(int grid_width, int grid_height, int block_cells, int margin_cells,
+                       int columns, int rows, const std::vector<ortho::TileBounds>& camera_boxes);
+
 /// Build the chunk's orthomosaic from its DEM (surface_data = "elevation") or
 /// from a DSM derived from Chunk::model() (surface_data = "model").
 ///
