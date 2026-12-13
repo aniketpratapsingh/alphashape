@@ -241,6 +241,11 @@ sections below give the engineering detail behind each item.
   the grid near 1.5 GB; an explicit `volume_resolution` (up to 512) with
   `out_of_core` on goes finer. Automatic height-field
   cells are capped at 4 million, which coarsens the cell on very large blocks.
+- The out-of-core sweep holds a slab as wide as the whole lattice cross-section
+  and one brick layer tall, so a large lattice needs thin bricks under a small
+  budget: BuildModel picks a brick edge of 32, 16 or 8 voxels so that the slab
+  fits a third of the volume's share of the budget (three quarters of it). At 512
+  voxels a side that is 16 voxels under 1 GiB.
 - The out-of-core TV-L1 path (BuildModel `out_of_core`) differs from the
   in-memory one in a few documented ways. It runs on the CPU only (no GPU
   solver). The sweeps solve only the bricks that received a depth sample, plus

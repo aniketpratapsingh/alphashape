@@ -765,6 +765,27 @@ Progress scaled(const Progress& outer, const std::string& stage, double lo, doub
     return inner;
 }
 
+/// The largest brick edge (32, 16 or 8) whose sweep slab fits a third of the
+/// budget. A sweep slab spans the whole lattice cross-section and `edge` planes
+/// of the state and histogram words, so a large lattice under a small budget
+/// needs thinner bricks: without this a 512^3 lattice cannot sweep in 1 GiB.
+int choose_brick_edge(const Eigen::Vector3d& bbox_min, const Eigen::Vector3d& bbox_max,
+                      int resolution, std::uint64_t limit) {
+    if (limit == 0) {
+        return 32;
+    }
+    const GridSpec grid = make_grid(bbox_min, bbox_max, resolution);
+    const std::uint64_t plane_bytes = static_cast<std::uint64_t>(grid.nx) *
+                                      static_cast<std::uint64_t>(grid.ny) *
+                                      static_cast<std::uint64_t>(kSweepTvFields + kHistogramChannels) * 4U;
+    for (const int edge : {32, 16}) {
+        if (static_cast<std::uint64_t>(edge) * plane_bytes <= limit / 3U) {
+            return edge;
+        }
+    }
+    return 8;
+}
+
 }  // namespace
 
 OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<BrickCamera>& cameras,
@@ -780,18 +801,18 @@ OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<Bric
     if (!(options.lambda > 0.0)) {
         throw ValueError("fuse_out_of_core: lambda must be positive");
     }
-    // The volumes get a share of the budget (half of it, at least 12 MiB) rather
-    // than all of it: their caches and the sweep slab size themselves from the
-    // budget they are given, and the rest is left for the depth maps being read,
-    // the growing mesh and the decimation. The share is reserved from the
-    // caller's budget for the whole run.
+    // The volumes get a share of the budget (three quarters of it, at least
+    // 12 MiB) rather than all of it: their caches and the sweep slab size
+    // themselves from the budget they are given, and the rest is left for the
+    // depth maps being read, the growing mesh and the decimation. The share is
+    // reserved from the caller's budget for the whole run.
     constexpr std::uint64_t kMinShare = 12ULL * 1024ULL * 1024ULL;
     core::BudgetPermit share;
     std::unique_ptr<core::MemoryBudget> working;
     core::MemoryBudget* budget_ptr = &outer_budget;
     if (outer_budget.limit() != 0) {
         const std::uint64_t bytes = std::min(outer_budget.available_bytes(),
-                                             std::max(outer_budget.limit() / 2, kMinShare));
+                                             std::max(outer_budget.limit() / 4 * 3, kMinShare));
         share = outer_budget.reserve(bytes, progress, std::chrono::seconds(30));
         working = std::make_unique<core::MemoryBudget>(bytes, "out-of-core model");
         budget_ptr = working.get();
@@ -802,7 +823,7 @@ OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<Bric
     spec.bbox_min = bbox_min;
     spec.bbox_max = bbox_max;
     spec.level_resolution = options.resolution;
-    spec.brick = options.brick;
+    spec.brick = options.brick > 0 ? options.brick : choose_brick_edge(bbox_min, bbox_max, options.resolution, budget.limit());
     spec.layout = BrickLayout::Histogram;
 
     const std::uint64_t serial = g_scratch_counter.fetch_add(1);

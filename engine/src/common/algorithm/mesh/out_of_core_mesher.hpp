@@ -146,7 +146,8 @@ struct OocPhaseObserver {
 struct OocFusionOptions {
     /// Voxels along the longest bounding-box axis.
     int resolution = 128;
-    int brick = 32;
+    /// Brick edge in voxels; 0 picks 32, 16 or 8 so that a sweep slab fits the budget.
+    int brick = 0;
     /// As TvFusionOptions.
     double truncation_voxels = 3.0;
     double front_band = 3.0;
@@ -163,7 +164,7 @@ struct OocFusionOptions {
 /// depth maps are read through `reader` one camera at a time, so a store-backed
 /// set is never held whole. Throws ValueError for invalid inputs,
 /// CancelledError on a cancel request, core::BudgetError when the budget cannot
-/// hold even the brick cache. The volumes run on half of `budget` (reserved from
+/// hold even the brick cache. The volumes run on three quarters of `budget` (reserved from
 /// it for the call), leaving the rest for the caller's own data.
 OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<BrickCamera>& cameras,
                             const Eigen::Vector3d& bbox_min, const Eigen::Vector3d& bbox_max,

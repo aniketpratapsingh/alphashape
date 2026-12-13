@@ -652,7 +652,7 @@ TEST(OocMesh, MemoryBounded) {
     const std::uint64_t baseline = platform::current_resident_set_bytes();
     base::RssSampler overall(std::chrono::milliseconds(10), 65536);
     const auto started = std::chrono::steady_clock::now();
-    OocSurface surface = fuse(scene, fusion_options(kResolution, 32, 8, 5), budget, &observer);
+    OocSurface surface = fuse(scene, fusion_options(kResolution, 0, 8, 5), budget, &observer);
     const auto extracted = std::chrono::steady_clock::now();
     OocMeshStats stats;
     // As BuildModel does: decimation may use what the budget has left.
