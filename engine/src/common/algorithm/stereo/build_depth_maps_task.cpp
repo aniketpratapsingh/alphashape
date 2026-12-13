@@ -223,6 +223,11 @@ constexpr std::int64_t kMaxTileSize = 4096;
 /// Counts the tiles searched (test hook, see depth_map_tile_count()).
 std::atomic<std::uint64_t> g_tile_count{0};
 
+/// Neighbour views searched / dropped per tile (test hook, see
+/// depth_map_tile_neighbour_counts()).
+std::atomic<std::uint64_t> g_tile_neighbours_searched{0};
+std::atomic<std::uint64_t> g_tile_neighbours_pruned{0};
+
 /// A fresh directory for an on-disk depth-map set: under the project's cache
 /// directory when the document has one, otherwise under the system scratch
 /// parent. Unique per call, so two sets never share tiles.
@@ -332,6 +337,15 @@ std::uint64_t depth_map_search_count() { return g_search_count.load(); }
 std::uint64_t depth_map_tile_count() { return g_tile_count.load(); }
 
 void reset_depth_map_tile_count() { g_tile_count.store(0); }
+
+TileNeighbourCounts depth_map_tile_neighbour_counts() {
+    return {g_tile_neighbours_searched.load(), g_tile_neighbours_pruned.load()};
+}
+
+void reset_depth_map_tile_neighbour_counts() {
+    g_tile_neighbours_searched.store(0);
+    g_tile_neighbours_pruned.store(0);
+}
 
 void reset_depth_map_search_count() { g_search_count.store(0); }
 
@@ -1433,6 +1447,8 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                         for (const std::size_t index : keep) {
                             tile_neighbours.push_back(neighbours.views[index]);
                         }
+                        g_tile_neighbours_searched.fetch_add(keep.size());
+                        g_tile_neighbours_pruned.fetch_add(neighbours.views.size() - keep.size());
                     }
                     const std::vector<stereo::PMView>& tile_views =
                         prefilter_active ? tile_neighbours : neighbours.views;

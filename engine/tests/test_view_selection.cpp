@@ -362,6 +362,105 @@ TEST(ViewSelection, PrefilterAgrees) {
     EXPECT_GE(percent, 98.0);
 }
 
+TEST(ViewSelection, PrefilterAgreesWhereThePoolPrunes) {
+    // 500 cameras on a spherical cap; each track is seen only by the cameras within
+    // 12 degrees of a random direction on the cap (about 45 cameras), so a pair's score
+    // falls with its separation and the default 30-camera pool really prunes.
+    constexpr int kCameras = 500;
+    constexpr int kTracks = 700;
+    constexpr double kConeDeg = 12.0;
+    Chunk chunk;
+    std::vector<Vec3> directions;
+    for (int k = 0; k < kCameras; ++k) {
+        const double fraction = (static_cast<double>(k) + 0.5) / static_cast<double>(kCameras);
+        const double polar = 40.0 * kPi / 180.0 * std::sqrt(fraction);
+        const double azimuth = 2.399963229728653 * static_cast<double>(k);
+        const Vec3 direction(std::sin(polar) * std::cos(azimuth), std::sin(polar) * std::sin(azimuth),
+                             std::cos(polar));
+        directions.push_back(direction);
+        Camera camera;
+        camera.id = k + 1;
+        camera.enabled = true;
+        camera.pose = look_at_pose(20.0 * direction, Vec3::Zero());
+        chunk.cameras().push_back(camera);
+    }
+    std::mt19937_64 rng(131);
+    const auto unit = [](std::mt19937_64& g) { return alphashape::rng::uniform_real(g, -1.0, 1.0); };
+    const auto fraction01 = [](std::mt19937_64& g) { return alphashape::rng::uniform_real(g, 0.0, 1.0); };
+    const double cone_cos = std::cos(kConeDeg * kPi / 180.0);
+    for (int p = 0; p < kTracks; ++p) {
+        const double polar = 40.0 * kPi / 180.0 * std::sqrt(fraction01(rng));
+        const double azimuth = 2.0 * kPi * fraction01(rng);
+        const Vec3 centre(std::sin(polar) * std::cos(azimuth), std::sin(polar) * std::sin(azimuth),
+                          std::cos(polar));
+        Track track;
+        track.point = test_rng::draw3(rng, unit, unit, unit);
+        for (int k = 0; k < kCameras; ++k) {
+            if (directions[static_cast<std::size_t>(k)].dot(centre) >= cone_cos) {
+                track.observations.push_back(Observation{k + 1, static_cast<std::uint32_t>(p)});
+            }
+        }
+        chunk.tie_points().tracks.push_back(std::move(track));
+    }
+
+    ViewSelectionOptions off;
+    off.spatial_prefilter = SpatialPrefilter::Off;
+    ViewSelectionOptions on;
+    on.spatial_prefilter = SpatialPrefilter::On;
+    const std::map<std::int32_t, ViewNeighbourhood> exact = by_camera(select_views(chunk, off));
+    const std::map<std::int32_t, ViewNeighbourhood> narrowed = by_camera(select_views(chunk, on));
+    ASSERT_GT(exact.size(), 400U);
+
+    // Per camera: an all-pairs neighbour scoring strictly above the cut-off (the
+    // lowest score kept) must be in the narrowed set. Neighbours scoring exactly the
+    // cut-off are interchangeable, so they count as matched up to the number of
+    // cut-off-scoring neighbours the narrowed set holds.
+    std::size_t expected = 0;
+    std::size_t retained = 0;
+    std::size_t reported = 0;
+    for (const auto& [camera_id, row] : exact) {
+        const double cutoff = row.scores.back();
+        std::size_t tie_slots = 0;
+        std::size_t kept_strict = 0;
+        std::size_t strict = 0;
+        const auto found = narrowed.find(camera_id);
+        std::size_t narrowed_ties = 0;
+        if (found != narrowed.end()) {
+            for (const double score : found->second.scores) {
+                narrowed_ties += score == cutoff ? 1U : 0U;
+            }
+        }
+        for (std::size_t n = 0; n < row.neighbours.size(); ++n) {
+            ++expected;
+            if (row.scores[n] == cutoff) {
+                ++tie_slots;
+                continue;
+            }
+            ++strict;
+            const bool present =
+                found != narrowed.end() &&
+                std::find(found->second.neighbours.begin(), found->second.neighbours.end(),
+                          row.neighbours[n]) != found->second.neighbours.end();
+            kept_strict += present ? 1U : 0U;
+            if (!present && reported < 10) {
+                ++reported;
+                const Vec3 delta = 20.0 * (directions[static_cast<std::size_t>(camera_id - 1)] -
+                                           directions[static_cast<std::size_t>(row.neighbours[n] - 1)]);
+                std::printf("[prefilter-miss] camera %d lost neighbour %d (score %.0f, cutoff %.0f, "
+                            "centre distance %.2f)\n",
+                            camera_id, row.neighbours[n], row.scores[n], cutoff, delta.norm());
+            }
+        }
+        retained += kept_strict + std::min(tie_slots, narrowed_ties);
+        static_cast<void>(strict);
+    }
+    const double percent = 100.0 * static_cast<double>(retained) / static_cast<double>(expected);
+    std::printf("[prefilter-pruned-agreement] %zu of %zu neighbour slots retained (%.2f %%), "
+                "pool 30 of 499 cameras\n",
+                retained, expected, percent);
+    EXPECT_GE(percent, 98.0);
+}
+
 TEST(ViewSelection, PrefilterSpeed) {
     // 500 cameras on a spherical cap, every one observing every track: the all-pairs
     // path scores each track's 500 x 499 pairs, the narrowed path 30 candidates per
