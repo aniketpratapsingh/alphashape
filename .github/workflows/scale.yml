@@ -1,0 +1,239 @@
+name: Scale validation
+
+# Runs the whole pipeline on a block of 524 photographs (the OpenDroneMap data zoo,
+# 18 MP frames, CC0-1.0), stage by stage, under a 12 GB memory limit, and fails when
+# a stage peaks above its budget or leaves scratch files behind. It exists to measure
+# what the out-of-core work buys on a block of the size users actually process, on the
+# 16 GB machine a GitHub runner is.
+#
+#   gh workflow run scale.yml --ref <branch>
+#
+# Dispatch only: it costs several runner-hours and never runs on a pull request, a
+# push or a schedule. The photographs are downloaded at run time (never committed) and
+# verified against tools/scale/odm_zoo_images.txt. Only numbers and logs are uploaded.
+#
+# One job per stage, so each stays well under the 6 h job limit. The project (the .psx
+# and its .files tree, scratch excluded) travels between jobs as one zstd archive in an
+# artifact. The final job collects every stage's row into results.csv and judges it
+# with tools/scale/check_results.py against tools/scale/budgets.csv.
+#
+# The design target is a 16 GB machine; a runner has 16 GB in total and the operating
+# system needs part of it, so the budgets are scaled down to a 12 GB limit overall.
+# docs: engine/docs/scale-validation.md
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_images:
+        description: "Use only the first N photographs (0 = all 524); a small N is a smoke run"
+        type: string
+        default: "0"
+      keypoints:
+        description: "MatchPhotos keypoint_limit_per_mpx"
+        type: string
+        default: "250"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scale-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Check inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Validate the dispatch inputs
+        env:
+          MAX_IMAGES: ${{ inputs.max_images }}
+          KEYPOINTS: ${{ inputs.keypoints }}
+        run: |
+          # Dispatch inputs are untrusted text; only plain integers reach the scripts.
+          for value in "$MAX_IMAGES" "$KEYPOINTS"; do
+            printf '%s' "$value" | grep -Eq '^[0-9]{1,6}$' || {
+              echo "::error::inputs must be non-negative integers, got '$value'"; exit 1; }
+          done
+
+  build:
+    name: Build CLI
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # The release build of the CLI only: no GUI, no Python module, no Vulkan, no tests.
+      - name: Install build dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            build-essential cmake ninja-build ccache
+            libeigen3-dev libceres-dev libproj-dev proj-data zlib1g-dev libjpeg-dev
+            libpng-dev libtiff-dev
+          attempt-timeout: "240"
+          install-timeout: "420"
+
+      - name: Restore the compiler cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .ccache
+          key: scale-ccache-${{ github.sha }}
+          restore-keys: |
+            scale-ccache-
+
+      - name: Configure
+        run: |
+          cmake -S engine -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DALPHASHAPE_BUILD_TESTS=OFF \
+            -DALPHASHAPE_BUILD_PYTHON=OFF \
+            -DALPHASHAPE_BUILD_GUI=OFF \
+            -DALPHASHAPE_GPU=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build the CLI
+        run: cmake --build build --target alphashape-cli --parallel 4
+
+      - name: Smoke the binary
+        run: |
+          build/src/apps/cli/alphashape-cli --list-tasks
+          build/src/apps/cli/alphashape-cli --proj-info
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: scale-cli
+          path: build/src/apps/cli/alphashape-cli
+          retention-days: 3
+          if-no-files-found: error
+
+  align:
+    name: Stage align
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/scale-stage
+        with:
+          stage: align
+          max-images: ${{ inputs.max_images }}
+          keypoints: ${{ inputs.keypoints }}
+
+  depth:
+    name: Stage depth maps
+    needs: align
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/scale-stage
+        with:
+          stage: depth
+          previous-project: scale-project-align
+          max-images: ${{ inputs.max_images }}
+
+  cloud:
+    name: Stage point cloud
+    needs: depth
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/scale-stage
+        with:
+          stage: cloud
+          previous-project: scale-project-depth
+          max-images: ${{ inputs.max_images }}
+
+  mesh:
+    name: Stage mesh
+    needs: cloud
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/scale-stage
+        with:
+          stage: mesh
+          previous-project: scale-project-cloud
+          max-images: ${{ inputs.max_images }}
+
+  dem:
+    name: Stage DEM
+    needs: mesh
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/scale-stage
+        with:
+          stage: dem
+          previous-project: scale-project-mesh
+          max-images: ${{ inputs.max_images }}
+
+  ortho:
+    name: Stage orthomosaic
+    needs: dem
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: ./.github/actions/scale-stage
+        with:
+          stage: ortho
+          previous-project: scale-project-dem
+          max-images: ${{ inputs.max_images }}
+
+  results:
+    name: Results
+    needs: [build, align, depth, cloud, mesh, dem, ortho]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: scale-results-*
+          path: scale/in
+
+      - name: Collect and judge
+        run: |
+          mkdir -p scale/out
+          out=scale/out/results.csv
+          : > "$out"
+          shopt -s nullglob
+          header_written=0
+          for stage in align depth cloud mesh dem ortho; do
+            file="scale/in/scale-results-$stage/results.csv"
+            [ -f "$file" ] || continue
+            if [ "$header_written" -eq 0 ]; then head -n 1 "$file" > "$out"; header_written=1; fi
+            tail -n +2 "$file" >> "$out"
+          done
+          if [ "$header_written" -eq 0 ]; then
+            echo "::error::no stage produced a result"
+            exit 1
+          fi
+          cp tools/scale/budgets.csv scale/out/budgets.csv
+          # The stage logs' tails travel with the numbers, for a failed stage's diagnosis.
+          mkdir -p scale/out/log-tails
+          for log in scale/in/scale-results-*/logs/*.log; do
+            tail -n 200 "$log" > "scale/out/log-tails/$(basename "$log")"
+          done
+          cat "$out"
+          status=0
+          python3 -I tools/scale/check_results.py "$out" --markdown scale/out/summary.md || status=$?
+          cat scale/out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: scale-results
+          path: scale/out/
+          retention-days: 90
+          if-no-files-found: warn
