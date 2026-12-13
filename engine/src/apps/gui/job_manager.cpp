@@ -133,6 +133,21 @@ JobManager::State JobManager::state(JobId id) const {
 
 // --- Submitting and cancelling ---------------------------------------------------------------
 
+bool JobManager::can_resume(JobId id) const {
+    const std::optional<Job> found = job(id);
+    return found && found->state == State::Cancelled && found->params.declares("resume");
+}
+
+JobManager::JobId JobManager::resume(JobId id) {
+    if (!can_resume(id)) {
+        return 0;
+    }
+    const std::optional<Job> found = job(id);
+    Params params = found->params;
+    params.set("resume", ParamValue{true});
+    return submit(found->task.toStdString(), std::move(params), found->chunk_id);
+}
+
 JobManager::JobId JobManager::submit(const std::string& task_name, Params params,
                                      std::int32_t chunk_id) {
     if (shutting_down_) {

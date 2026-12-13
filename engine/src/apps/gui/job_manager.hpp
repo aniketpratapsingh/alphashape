@@ -86,6 +86,14 @@ public:
     /// Throws alphashape::Error only when the manager is shutting down.
     JobId submit(const std::string& task_name, Params params, std::int32_t chunk_id = -1);
 
+    /// True when job `id` ended Cancelled and its task can continue where it stopped: the task
+    /// declares a Bool `resume` parameter. A job that Failed keeps Retry instead.
+    bool can_resume(JobId id) const;
+    /// Queue the cancelled job `id` again with `resume` on and every other setting as it was
+    /// (same chunk). Returns the new job's id, or 0 when `can_resume(id)` is false. Throws
+    /// alphashape::Error only when the manager is shutting down.
+    JobId resume(JobId id);
+
     /// Ask the running job to stop. No-op when nothing runs. Queued jobs stay queued.
     void cancel();
     /// Cancel one job: a pending job is dropped at once, the running one is asked to stop.
