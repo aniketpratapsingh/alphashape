@@ -105,13 +105,28 @@ ScratchDir::ScratchDir(fs::path project_path, std::string job_id) {
     const fs::path parent = project_path.empty()
                                 ? system_scratch_parent()
                                 : project_scratch_parent(project_path);
-    root_ = parent / component;
-
     std::error_code ec;
-    fs::create_directories(root_, ec);
+    fs::create_directories(parent, ec);
     if (ec) {
-        throw Error("scratch: cannot create '" + platform::path_to_utf8(root_) +
+        throw Error("scratch: cannot create '" + platform::path_to_utf8(parent) +
                     "': " + ec.message());
+    }
+    // One tree per ScratchDir: two live ones with the same job id in one process
+    // (two out-of-core products built or loaded in a session) must not share a
+    // directory, or the later one overwrites the earlier one's tiles and the
+    // first to be destroyed removes the other's tree. create_directory reports
+    // whether it made the directory, so a taken name gets a numeric suffix.
+    root_ = parent / component;
+    for (int suffix = 1;; ++suffix) {
+        const bool created = fs::create_directory(root_, ec);
+        if (ec) {
+            throw Error("scratch: cannot create '" + platform::path_to_utf8(root_) +
+                        "': " + ec.message());
+        }
+        if (created) {
+            break;
+        }
+        root_ = parent / (component + "-" + std::to_string(suffix));
     }
     // The pid file lets a later process decide whether this tree is stale.
     std::ofstream pid_file(root_ / "pid", std::ios::trunc);

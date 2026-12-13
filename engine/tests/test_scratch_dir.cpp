@@ -75,6 +75,28 @@ TEST_F(ScratchTest, CreatesAndRemoves) {
     EXPECT_FALSE(fs::exists(root));
 }
 
+TEST_F(ScratchTest, SameJobIdGetsItsOwnTree) {
+    // Two live trees under one job id (two out-of-core products in one process)
+    // must be distinct directories, and destroying one must leave the other.
+    fs::path first_root;
+    fs::path second_root;
+    {
+        ScratchDir first(fs::path(), "twins");
+        first_root = first.path();
+        std::ofstream(first.file("tile.bin")) << "first";
+        {
+            ScratchDir second(fs::path(), "twins");
+            second_root = second.path();
+            EXPECT_NE(first_root, second_root);
+            EXPECT_TRUE(fs::is_directory(second_root));
+            EXPECT_FALSE(fs::exists(second_root / "tile.bin"));
+        }
+        EXPECT_FALSE(fs::exists(second_root));
+        EXPECT_TRUE(fs::exists(first_root / "tile.bin")) << "the first tree must survive";
+    }
+    EXPECT_FALSE(fs::exists(first_root));
+}
+
 TEST_F(ScratchTest, RejectsPathEscape) {
     ScratchDir scratch(fs::path(), "escape");
     EXPECT_THROW((void)scratch.file("../x"), ValueError);
