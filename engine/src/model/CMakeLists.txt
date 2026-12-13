@@ -12,6 +12,7 @@ add_library(alphashape_model STATIC
     cloud/cloud_ops.cpp
     cloud/normals.cpp
     cloud/point_attributes.cpp
+    cloud/point_cloud_store.cpp
     cloud/smoothing.cpp
     geo/geodesy.cpp
     mesh/marching_tetrahedra.cpp

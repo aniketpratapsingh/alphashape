@@ -132,7 +132,7 @@ void MergeAssetsTask::apply(Document& document, Params& params, const Progress& 
     if (ids.empty()) {
         if (clouds) {
             for (const PointCloudAsset& slot : chunk.point_clouds()) {
-                if (slot.enabled && slot.data && !slot.data->points.empty()) {
+                if (slot.enabled && slot.data && !slot.data->empty()) {
                     ids.push_back(slot.id);
                 }
             }
@@ -163,7 +163,8 @@ void MergeAssetsTask::apply(Document& document, Params& params, const Progress& 
             if (slot == nullptr || !slot->data) {
                 throw ValueError("MergeAssets: no point cloud with id " + std::to_string(id));
             }
-            inputs.push_back(cloud::MergeInput{slot->data.get(), &camera_map});
+            // merge_clouds reads the vectors, so a store-backed cloud is materialised.
+            inputs.push_back(cloud::MergeInput{&slot->data->full(), &camera_map});
         }
         PointCloud merged = cloud::merge_clouds(inputs, *mode, voxel_size);
         if (merged.points.empty()) {
@@ -237,7 +238,7 @@ void SplitPointCloudTask::apply(Document& document, Params& params, const Progre
     }
     const PointCloudAsset* slot =
         asset_id < 0 ? nullptr : find_asset(chunk.point_clouds(), static_cast<std::int32_t>(asset_id));
-    if (slot == nullptr || !slot->data || slot->data->points.empty()) {
+    if (slot == nullptr || !slot->data || slot->data->empty()) {
         throw ValueError("SplitPointCloud: there is no point cloud to split");
     }
 
@@ -245,14 +246,14 @@ void SplitPointCloudTask::apply(Document& document, Params& params, const Progre
     std::vector<LabelledCloud> parts;
     if (by == "blocks") {
         std::vector<cloud::CloudBlock> blocks = cloud::split_blocks(
-            *slot->data, static_cast<int>(blocks_x), static_cast<int>(blocks_y));
+            slot->data->full(), static_cast<int>(blocks_x), static_cast<int>(blocks_y));
         for (cloud::CloudBlock& block : blocks) {
             parts.push_back(LabelledCloud{std::move(block.cloud),
                                           slot->label + " (block " + std::to_string(block.ix) +
                                               "," + std::to_string(block.iy) + ")"});
         }
     } else {
-        cloud::RegionSplit split = cloud::split_by_region(*slot->data, chunk.region());
+        cloud::RegionSplit split = cloud::split_by_region(slot->data->full(), chunk.region());
         if (!split.inside.points.empty()) {
             parts.push_back(LabelledCloud{std::move(split.inside), slot->label + " (inside)"});
         }

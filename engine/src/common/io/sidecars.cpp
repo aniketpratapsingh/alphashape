@@ -20,6 +20,7 @@
 #include "base/io/scratch_dir.hpp"
 #include "base/utils/error.hpp"
 #include "model/cloud/point_attributes.hpp"
+#include "model/cloud/point_cloud_store.hpp"
 #include "model/raster/geotiff.hpp"
 #include "model/raster/tiled_raster_store.hpp"
 
@@ -583,7 +584,11 @@ std::vector<DepthMap> decode_depth_maps(const std::vector<std::uint8_t>& in) {
 // and older readers still open it; "APC2" is used only when needed. Both
 // revisions are read.
 // ---------------------------------------------------------------------------
-std::vector<std::uint8_t> encode_point_cloud(const PointCloud& cloud) {
+std::vector<std::uint8_t> encode_point_cloud(const PointCloud& source) {
+    // A store-backed cloud is read into memory first (the encoder holds the
+    // whole encoded file anyway); large clouds are written with
+    // write_point_cloud_file(), which streams.
+    const PointCloud& cloud = source.full();
     const bool apc2 = !cloud.classes.empty() || !cloud.selected.empty() ||
                       !cloud.source_camera.empty();
     if (apc2) {
@@ -999,18 +1004,91 @@ void write_depth_maps_file(const std::vector<DepthMap>& maps, const std::string&
 
 std::uint64_t encoded_point_cloud_size(const PointCloud& cloud) {
     std::uint64_t size = 4U + 4U + 1U;  // magic + count + flags
-    const std::uint64_t count = cloud.points.size();
+    const std::uint64_t count = cloud.size();
     size += count * 24U;  // 3 f64 positions
-    if (!cloud.normals.empty()) size += count * 3U * 4U;
-    if (!cloud.colours.empty()) size += count * 3U;
-    if (!cloud.confidence.empty()) size += count * 4U;
-    if (!cloud.classes.empty()) size += count;
-    if (!cloud.selected.empty()) size += count;
-    if (!cloud.source_camera.empty()) size += count * 4U;
+    if (cloud.has_normals()) size += count * 3U * 4U;
+    if (cloud.has_colours()) size += count * 3U;
+    if (cloud.has_confidence()) size += count * 4U;
+    if (cloud.has_classes()) size += count;
+    if (cloud.has_selected()) size += count;
+    if (cloud.has_source_camera()) size += count * 4U;
     return size;
 }
 
+namespace {
+
+/// write_point_cloud_file() for a store-backed cloud: the same bytes, produced
+/// one attribute block at a time with one pass over the store per block, so
+/// the cloud is never resident.
+void write_point_cloud_store_file(const PointCloud& cloud, const std::string& path) {
+    const PointCloudStore& store = *cloud.store;
+    if (store.size() > 0xFFFFFFFFULL) {
+        throw ProjectIOError("point cloud file: more than 2^32-1 points cannot be saved");
+    }
+    const bool apc2 = cloud.has_classes() || cloud.has_selected() || cloud.has_source_camera();
+    FileSink out(path);
+    out.put(apc2 ? kPointCloudMagic2 : kPointCloudMagic, 4);
+    out.put_u32(static_cast<std::uint32_t>(store.size()));
+    std::uint8_t flags = 0;
+    if (cloud.has_normals()) flags |= kCloudHasNormals;
+    if (cloud.has_colours()) flags |= kCloudHasColours;
+    if (cloud.has_confidence()) flags |= kCloudHasConfidence;
+    if (cloud.has_classes()) flags |= kCloudHasClasses;
+    if (cloud.has_selected()) flags |= kCloudHasSelected;
+    if (cloud.has_source_camera()) flags |= kCloudHasSourceCamera;
+    out.put_u8(flags);
+    constexpr std::size_t kChunk = 1U << 16U;
+    store.foreach_chunk(kChunk, [&out](const PointCloud& part, std::uint64_t) {
+        for (const Eigen::Vector3d& p : part.points) {
+            out.put_f64(p.x());
+            out.put_f64(p.y());
+            out.put_f64(p.z());
+        }
+    });
+    if (cloud.has_normals()) {
+        store.foreach_chunk(kChunk, [&out](const PointCloud& part, std::uint64_t) {
+            for (const Eigen::Vector3f& n : part.normals) {
+                out.put_f32(n.x());
+                out.put_f32(n.y());
+                out.put_f32(n.z());
+            }
+        });
+    }
+    if (cloud.has_colours()) {
+        store.foreach_chunk(kChunk, [&out](const PointCloud& part, std::uint64_t) {
+            out.put(part.colours.data(), part.colours.size());
+        });
+    }
+    if (cloud.has_confidence()) {
+        store.foreach_chunk(kChunk, [&out](const PointCloud& part, std::uint64_t) {
+            for (const float c : part.confidence) out.put_f32(c);
+        });
+    }
+    if (cloud.has_classes()) {
+        store.foreach_chunk(kChunk, [&out](const PointCloud& part, std::uint64_t) {
+            out.put(part.classes.data(), part.classes.size());
+        });
+    }
+    if (cloud.has_selected()) {
+        store.foreach_chunk(kChunk, [&out](const PointCloud& part, std::uint64_t) {
+            for (const std::uint8_t s : part.selected) out.put_u8(s != 0 ? 1U : 0U);
+        });
+    }
+    if (cloud.has_source_camera()) {
+        store.foreach_chunk(kChunk, [&out](const PointCloud& part, std::uint64_t) {
+            for (const std::int32_t c : part.source_camera) out.put_i32(c);
+        });
+    }
+    out.close();
+}
+
+}  // namespace
+
 void write_point_cloud_file(const PointCloud& cloud, const std::string& path) {
+    if (cloud.store_backed()) {
+        write_point_cloud_store_file(cloud, path);
+        return;
+    }
     const bool apc2 = !cloud.classes.empty() || !cloud.selected.empty() ||
                       !cloud.source_camera.empty();
     if (apc2) {
@@ -1125,6 +1203,139 @@ std::vector<DepthMap> decode_depth_maps_file(const std::string& path) {
 
 PointCloud decode_point_cloud_file(const std::string& path) {
     return decode_point_cloud(read_streamed_file(path));
+}
+
+PointCloud decode_point_cloud_file_streaming(const std::string& path,
+                                             std::uint64_t stream_threshold,
+                                             const std::string& project_path) {
+    std::error_code size_error;
+    const std::uintmax_t file_size =
+        std::filesystem::file_size(platform::path_from_utf8(path), size_error);
+    if (size_error || stream_threshold == 0 || file_size < stream_threshold) {
+        return decode_point_cloud_file(path);
+    }
+    std::ifstream head_in(platform::path_from_utf8(path), std::ios::binary);
+    std::uint8_t head[9];
+    head_in.read(reinterpret_cast<char*>(head), sizeof head);
+    if (!head_in || (std::memcmp(head, kPointCloudMagic2, 4) != 0 &&
+                     std::memcmp(head, kPointCloudMagic, 4) != 0)) {
+        throw ProjectIOError("point cloud file: bad header");
+    }
+    const bool is_apc2 = std::memcmp(head, kPointCloudMagic2, 4) == 0;
+    const std::uint64_t count = static_cast<std::uint64_t>(head[4]) |
+                                (static_cast<std::uint64_t>(head[5]) << 8U) |
+                                (static_cast<std::uint64_t>(head[6]) << 16U) |
+                                (static_cast<std::uint64_t>(head[7]) << 24U);
+    const std::uint8_t flags = head[8];
+    const std::uint8_t known = static_cast<std::uint8_t>(
+        kCloudHasNormals | kCloudHasColours | kCloudHasConfidence | (is_apc2 ? kCloudApc2Bits : 0));
+    if ((flags & ~known) != 0) {
+        throw ProjectIOError("point cloud file: unknown flag bits");
+    }
+    // Column layout: positions, normals, colours, confidence, classes, selected,
+    // source camera; each block follows the previous one.
+    struct Column {
+        std::uint8_t flag = 0;
+        std::uint32_t attribute = 0;
+        std::uint64_t width = 0;  // bytes per point
+        std::uint64_t offset = 0;
+    };
+    std::vector<Column> columns = {
+        {0, 0, 24, 0},
+        {kCloudHasNormals, cloud_attr::kNormals, 12, 0},
+        {kCloudHasColours, cloud_attr::kColours, 3, 0},
+        {kCloudHasConfidence, cloud_attr::kConfidence, 4, 0},
+        {kCloudHasClasses, cloud_attr::kClasses, 1, 0},
+        {kCloudHasSelected, cloud_attr::kSelected, 1, 0},
+        {kCloudHasSourceCamera, cloud_attr::kSourceCamera, 4, 0},
+    };
+    std::uint64_t cursor = 9;
+    std::uint32_t attributes = 0;
+    std::vector<Column> present;
+    for (Column& c : columns) {
+        if (c.flag != 0 && (flags & c.flag) == 0) {
+            continue;
+        }
+        c.offset = cursor;
+        cursor += count * c.width;
+        attributes |= c.attribute;
+        present.push_back(c);
+    }
+    if (cursor != file_size) {
+        throw ProjectIOError(cursor > file_size ? "point cloud file: truncated"
+                                                : "point cloud file: trailing bytes");
+    }
+
+    auto scratch = std::make_shared<ScratchDir>(project_path, "cloud-load");
+    PointCloudStore::Options store_options;
+    store_options.attributes = attributes;
+    store_options.order = PointCloudStore::Order::Insertion;
+    std::shared_ptr<PointCloudStore> store =
+        PointCloudStore::create(scratch->file("cloud"), 0, store_options);
+    std::vector<std::ifstream> streams;
+    streams.reserve(present.size());
+    for (const Column& c : present) {
+        streams.emplace_back(platform::path_from_utf8(path), std::ios::binary);
+        streams.back().seekg(static_cast<std::streamoff>(c.offset));
+        if (!streams.back()) {
+            throw ProjectIOError("point cloud file: cannot read '" + path + "'");
+        }
+    }
+    constexpr std::uint64_t kChunk = 1U << 16U;
+    std::vector<std::uint8_t> raw;
+    for (std::uint64_t first = 0; first < count; first += kChunk) {
+        const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(kChunk, count - first));
+        PointCloud part;
+        for (std::size_t k = 0; k < present.size(); ++k) {
+            const Column& c = present[k];
+            raw.resize(n * static_cast<std::size_t>(c.width));
+            streams[k].read(reinterpret_cast<char*>(raw.data()),
+                            static_cast<std::streamsize>(raw.size()));
+            if (!streams[k]) {
+                throw ProjectIOError("point cloud file: truncated");
+            }
+            ByteReader r(raw, 0, "point cloud file");
+            switch (c.attribute) {
+                case 0:
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const double x = r.f64();
+                        const double y = r.f64();
+                        const double z = r.f64();
+                        part.points.emplace_back(x, y, z);
+                    }
+                    break;
+                case cloud_attr::kNormals:
+                    for (std::size_t i = 0; i < n; ++i) {
+                        const float x = r.f32();
+                        const float y = r.f32();
+                        const float z = r.f32();
+                        part.normals.emplace_back(x, y, z);
+                    }
+                    break;
+                case cloud_attr::kColours:
+                    part.colours = raw;
+                    break;
+                case cloud_attr::kConfidence:
+                    for (std::size_t i = 0; i < n; ++i) part.confidence.push_back(r.f32());
+                    break;
+                case cloud_attr::kClasses:
+                    part.classes = raw;
+                    break;
+                case cloud_attr::kSelected:
+                    part.selected = raw;
+                    for (std::uint8_t& v : part.selected) v = v != 0 ? 1U : 0U;
+                    break;
+                case cloud_attr::kSourceCamera:
+                    for (std::size_t i = 0; i < n; ++i) part.source_camera.push_back(r.i32());
+                    break;
+                default:
+                    break;
+            }
+        }
+        store->append(part);
+    }
+    store->finalize();
+    return make_store_backed_cloud(std::move(store), std::move(scratch));
 }
 
 Mesh decode_mesh_file(const std::string& path) {

@@ -78,6 +78,7 @@
 #include "image/io/image_io.hpp"
 #include "model/camera/calibration.hpp"
 #include "model/cloud/normals.hpp"
+#include "model/cloud/point_cloud_store.hpp"
 #include "model/crs/coordinate_system.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
 #include "model/crs/geoid.hpp"
@@ -386,6 +387,77 @@ void require_in_memory_depth_maps(const alphashape::Chunk& chunk, const char* pr
                               "with depth_map_camera_ids and depth_map(camera_id)");
     }
 }
+
+/// One slice of a point cloud as the dict the Chunk.point_cloud_chunks()
+/// iterator yields: the same keys as Chunk.point_cloud (points, normals, colors,
+/// confidence, classes, selected) plus the slice's first index.
+py::dict point_cloud_slice_entry(const alphashape::PointCloud& part, std::uint64_t first) {
+    py::list points;
+    for (const Eigen::Vector3d& p : part.points) {
+        points.append(py::make_tuple(p.x(), p.y(), p.z()));
+    }
+    py::dict out;
+    out[py::str("first")] = py::int_(first);
+    out[py::str("points")] = std::move(points);
+    if (part.normals.empty()) {
+        out[py::str("normals")] = py::none();
+    } else {
+        py::list normals;
+        for (const Eigen::Vector3f& n : part.normals) {
+            normals.append(py::make_tuple(static_cast<double>(n.x()), static_cast<double>(n.y()),
+                                          static_cast<double>(n.z())));
+        }
+        out[py::str("normals")] = std::move(normals);
+    }
+    if (part.colours.empty()) {
+        out[py::str("colors")] = py::none();
+    } else {
+        py::list colours;
+        for (std::size_t i = 0; i + 2 < part.colours.size(); i += 3) {
+            colours.append(
+                py::make_tuple(part.colours[i], part.colours[i + 1], part.colours[i + 2]));
+        }
+        out[py::str("colors")] = std::move(colours);
+    }
+    if (part.confidence.empty()) {
+        out[py::str("confidence")] = py::none();
+    } else {
+        py::list confidence;
+        for (const float value : part.confidence) {
+            confidence.append(py::float_(static_cast<double>(value)));
+        }
+        out[py::str("confidence")] = std::move(confidence);
+    }
+    if (part.classes.empty()) {
+        out[py::str("classes")] = py::none();
+    } else {
+        py::list classes;
+        for (const std::uint8_t value : part.classes) {
+            classes.append(py::int_(static_cast<int>(value)));
+        }
+        out[py::str("classes")] = std::move(classes);
+    }
+    if (part.selected.empty()) {
+        out[py::str("selected")] = py::none();
+    } else {
+        py::list selected;
+        for (const std::uint8_t flag : part.selected) {
+            selected.append(py::bool_(flag != 0));
+        }
+        out[py::str("selected")] = std::move(selected);
+    }
+    return out;
+}
+
+/// Iterator over the active point cloud in slices of at most `max_points`. A
+/// store-backed cloud is read slice by slice from disk and is never resident
+/// whole; an in-memory cloud is sliced in place.
+struct PointCloudSliceIterator {
+    std::shared_ptr<alphashape::Chunk> chunk_keepalive;
+    std::shared_ptr<alphashape::PointCloud> cloud;
+    std::uint64_t max_points = 0;
+    std::uint64_t next_first = 0;
+};
 
 /// One depth map as the full dict both `depth_maps` and `active_depth_maps`
 /// expose. A single builder keeps the two properties identical.
@@ -3447,6 +3519,50 @@ void alphashape_python_bind_module(py::module_& m) {
     tie_point_filter.attr("ProjectionAccuracy") = 3;
     py::class_<TiePointsNamespace>(m, "TiePoints").attr("Filter") = tie_point_filter;
 
+    py::class_<PointCloudSliceIterator>(m, "PointCloudSliceIterator")
+        .def("__iter__", [](PointCloudSliceIterator& self) -> PointCloudSliceIterator& {
+            return self;
+        })
+        .def("__next__", [](PointCloudSliceIterator& self) {
+            const std::uint64_t total = self.cloud->size();
+            if (self.next_first >= total) {
+                throw py::stop_iteration();
+            }
+            const std::uint64_t first = self.next_first;
+            const std::uint64_t count = std::min<std::uint64_t>(self.max_points, total - first);
+            self.next_first += count;
+            if (self.cloud->store_backed()) {
+                return point_cloud_slice_entry(self.cloud->store->read_range(first, count), first);
+            }
+            alphashape::PointCloud part;
+            const std::size_t b = static_cast<std::size_t>(first);
+            const std::size_t e = static_cast<std::size_t>(first + count);
+            const alphashape::PointCloud& whole = *self.cloud;
+            part.points.assign(whole.points.begin() + static_cast<std::ptrdiff_t>(b),
+                               whole.points.begin() + static_cast<std::ptrdiff_t>(e));
+            if (!whole.normals.empty()) {
+                part.normals.assign(whole.normals.begin() + static_cast<std::ptrdiff_t>(b),
+                                    whole.normals.begin() + static_cast<std::ptrdiff_t>(e));
+            }
+            if (!whole.colours.empty()) {
+                part.colours.assign(whole.colours.begin() + static_cast<std::ptrdiff_t>(b * 3),
+                                    whole.colours.begin() + static_cast<std::ptrdiff_t>(e * 3));
+            }
+            if (!whole.confidence.empty()) {
+                part.confidence.assign(whole.confidence.begin() + static_cast<std::ptrdiff_t>(b),
+                                       whole.confidence.begin() + static_cast<std::ptrdiff_t>(e));
+            }
+            if (!whole.classes.empty()) {
+                part.classes.assign(whole.classes.begin() + static_cast<std::ptrdiff_t>(b),
+                                    whole.classes.begin() + static_cast<std::ptrdiff_t>(e));
+            }
+            if (!whole.selected.empty()) {
+                part.selected.assign(whole.selected.begin() + static_cast<std::ptrdiff_t>(b),
+                                     whole.selected.begin() + static_cast<std::ptrdiff_t>(e));
+            }
+            return point_cloud_slice_entry(part, first);
+        });
+
     py::class_<Chunk, std::shared_ptr<Chunk>>(m, "Chunk", py::dynamic_attr())
         .def_property_readonly("id", &Chunk::id)
         // Stable string identity, the key Document.chunks uses.
@@ -4736,6 +4852,29 @@ void alphashape_python_bind_module(py::module_& m) {
             const alphashape::MapView view(*reader, camera_id);
             return depth_map_entry(*view);
         }, py::arg("camera_id"))
+        // The active point cloud in slices of at most `max_points` points, as
+        // dicts shaped like point_cloud plus the slice's `first` index. A cloud
+        // kept on disk is read slice by slice, so this is the way to walk a
+        // cloud that does not fit in memory; point_cloud materialises it whole.
+        .def("point_cloud_chunks", [](std::shared_ptr<Chunk> c, std::int64_t max_points) {
+            if (max_points <= 0) {
+                throw py::value_error("max_points must be positive");
+            }
+            PointCloudSliceIterator it;
+            it.chunk_keepalive = c;
+            // A shared view of the payload: the asset's own object, so a store
+            // handle is kept alive by the iterator.
+            const alphashape::PointCloudAsset* slot = nullptr;
+            for (const alphashape::PointCloudAsset& candidate : c->point_clouds()) {
+                if (candidate.id == c->active_point_cloud_id()) {
+                    slot = &candidate;
+                }
+            }
+            it.cloud = slot != nullptr && slot->data ? slot->data
+                                                     : std::make_shared<alphashape::PointCloud>();
+            it.max_points = static_cast<std::uint64_t>(max_points);
+            return it;
+        }, py::arg("max_points") = 1000000)
         // The fused cloud. points is Nx3 float64; normals (Nx3), colours (Nx3
         // uint8) and confidence (N) are None when the task did not store them.
         // point_count is the length of points, so an empty cloud reports 0 even

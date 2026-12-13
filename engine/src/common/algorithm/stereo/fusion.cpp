@@ -5,13 +5,16 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
+#include <filesystem>
 #ifdef _OPENMP
 #include <omp.h>
 #include <optional>
 #endif
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "base/utils/error.hpp"
@@ -134,6 +137,71 @@ void push_colour(PointCloud& cloud, double mean) {
     cloud.colours.push_back(static_cast<std::uint8_t>(clamped));
 }
 
+
+/// Back-project rows [row_begin, row_end) of `map` into `out`, in row-major pixel
+/// order. Shared by the in-memory fusion (one call per map) and the out-of-core
+/// fusion (one call per band), so both produce the same samples in the same order.
+void back_project_rows(const FusionInput& in, const DepthMap& map, const Image* photo,
+                       bool want_colour, bool use_normals, float min_confidence, int row_begin,
+                       int row_end, std::vector<Sample>& out) {
+    const int ds = map.downscale;
+    const Eigen::Matrix3d Rt = in.R.transpose();
+    for (int j = row_begin; j < row_end; ++j) {
+        for (int ii = 0; ii < map.width; ++ii) {
+            const std::size_t idx =
+                static_cast<std::size_t>(j) * static_cast<std::size_t>(map.width) +
+                static_cast<std::size_t>(ii);
+            const float depth = map.depths[idx];
+            if (!(depth > 0.0F)) {  // -1 sentinel and 0 both mean "no depth"
+                continue;
+            }
+            // An UNFILTERED map carries no confidence buffer at all (a map
+            // checkpointed by a cancelled BuildDepthMaps, or a map that was
+            // never cross-view filtered). Treating that as confidence 0
+            // would silently drop every point of it under any
+            // min_confidence > 0, which is not what "unfiltered" means: the
+            // absence of a measurement is not a failing measurement. Such a
+            // map passes the filter untouched; BuildPointCloud logs a
+            // warning so the caller knows the filter could not judge it.
+            const bool unfiltered = map.confidence.empty();
+            const float conf = unfiltered ? 0.0F : map.confidence[idx];
+            if (!unfiltered && conf < min_confidence) {
+                continue;
+            }
+            // A repaired pixel IS a filtered one at low confidence; it passes
+            // the filter's gate only when min_confidence admits 0.25.
+
+            Sample s;
+            const Eigen::Vector2d centre(static_cast<double>(ii) + 0.5,
+                                         static_cast<double>(j) + 0.5);
+            const Eigen::Vector3d ray = in.calibration.unproject(centre);
+            const Eigen::Vector3d p_cam = static_cast<double>(depth) * ray;
+            s.position = Rt * (p_cam - in.t);
+
+            if (use_normals) {
+                const Eigen::Vector3f n_cam(map.normals[idx * 3 + 0],
+                                            map.normals[idx * 3 + 1],
+                                            map.normals[idx * 3 + 2]);
+                s.normal = (Rt * n_cam.cast<double>()).cast<float>();
+            }
+            s.repaired = !map.flags.empty() && (map.flags[idx] & kDepthRepairedFlag) != 0;
+            s.confidence = s.repaired ? static_cast<float>(kRepairedFusionWeight) : conf;
+            if (std::abs(in.calibration.f) > 1e-12) {
+                s.footprint = static_cast<float>(static_cast<double>(depth) / in.calibration.f);
+            }
+            if (want_colour) {
+                float c[3] = {0.0F, 0.0F, 0.0F};
+                block_colour(*photo, ii, j, ds, c);
+                s.colour[0] = c[0];
+                s.colour[1] = c[1];
+                s.colour[2] = c[2];
+                s.has_colour = true;
+            }
+            out.push_back(s);
+        }
+    }
+}
+
 }  // namespace
 
 /// The map one FusionInput describes: borrowed from `map`, or fetched from its
@@ -252,10 +320,15 @@ void validate_input(const FusionInput& in, const DepthMap* resolved, std::size_t
     }
 }
 
-PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionOptions& options) {
-    PointCloud cloud;
+/// What the inputs allow the fused cloud to carry.
+struct FusionPlan {
+    bool use_normals = false;
+    bool all_confidence = false;
+    bool coloured = false;
+};
 
-    // -- validate every input up front --------------------------------------
+/// Validate every input and decide which attributes the fused cloud carries.
+FusionPlan plan_fusion(const std::vector<FusionInput>& inputs, const FusionOptions& options) {
     bool any_normals = false;
     bool all_normals = !inputs.empty();
     bool all_confidence = !inputs.empty();
@@ -287,6 +360,21 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
     // colour. Emitting colours while some inputs are image-less would leave
     // those voxels black, so require an image everywhere.
     const bool coloured = options.colours && all_image;
+    FusionPlan plan;
+    plan.use_normals = use_normals;
+    plan.all_confidence = all_confidence;
+    plan.coloured = coloured;
+    return plan;
+}
+
+PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionOptions& options) {
+    PointCloud cloud;
+
+    // -- validate every input up front --------------------------------------
+    const FusionPlan plan = plan_fusion(inputs, options);
+    const bool use_normals = plan.use_normals;
+    const bool all_confidence = plan.all_confidence;
+    const bool coloured = plan.coloured;
 
     // -- choose the voxel size ----------------------------------------------
     double voxel = options.voxel_size;
@@ -333,7 +421,6 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
         // Valid: every input was resolved and validated above.
         const InputMap resolved(in);
         const DepthMap& map = *resolved.get();
-        const int ds = map.downscale;
         // On-demand photo: lives only for this iteration.
         Image loaded;
         const Image* photo = in.image;
@@ -349,61 +436,8 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
             std::count_if(map.depths.begin(), map.depths.end(),
                           [](float d) { return d > 0.0F; })));
 
-        const Eigen::Matrix3d Rt = in.R.transpose();
-        for (int j = 0; j < map.height; ++j) {
-            for (int ii = 0; ii < map.width; ++ii) {
-                const std::size_t idx =
-                    static_cast<std::size_t>(j) * static_cast<std::size_t>(map.width) +
-                    static_cast<std::size_t>(ii);
-                const float depth = map.depths[idx];
-                if (!(depth > 0.0F)) {  // -1 sentinel and 0 both mean "no depth"
-                    continue;
-                }
-                // An UNFILTERED map carries no confidence buffer at all (a map
-                // checkpointed by a cancelled BuildDepthMaps, or a map that was
-                // never cross-view filtered). Treating that as confidence 0
-                // would silently drop every point of it under any
-                // min_confidence > 0, which is not what "unfiltered" means: the
-                // absence of a measurement is not a failing measurement. Such a
-                // map passes the filter untouched; BuildPointCloud logs a
-                // warning so the caller knows the filter could not judge it.
-                const bool unfiltered = map.confidence.empty();
-                const float conf = unfiltered ? 0.0F : map.confidence[idx];
-                if (!unfiltered && conf < options.min_confidence) {
-                    continue;
-                }
-                // A repaired pixel IS a filtered one at low confidence; it passes
-                // the filter's gate only when min_confidence admits 0.25.
-
-                Sample s;
-                const Eigen::Vector2d centre(static_cast<double>(ii) + 0.5,
-                                             static_cast<double>(j) + 0.5);
-                const Eigen::Vector3d ray = in.calibration.unproject(centre);
-                const Eigen::Vector3d p_cam = static_cast<double>(depth) * ray;
-                s.position = Rt * (p_cam - in.t);
-
-                if (use_normals) {
-                    const Eigen::Vector3f n_cam(map.normals[idx * 3 + 0],
-                                                map.normals[idx * 3 + 1],
-                                                map.normals[idx * 3 + 2]);
-                    s.normal = (Rt * n_cam.cast<double>()).cast<float>();
-                }
-                s.repaired = !map.flags.empty() && (map.flags[idx] & kDepthRepairedFlag) != 0;
-                s.confidence = s.repaired ? static_cast<float>(kRepairedFusionWeight) : conf;
-                if (std::abs(in.calibration.f) > 1e-12) {
-                    s.footprint = static_cast<float>(static_cast<double>(depth) / in.calibration.f);
-                }
-                if (want_colour) {
-                    float c[3] = {0.0F, 0.0F, 0.0F};
-                    block_colour(*photo, ii, j, ds, c);
-                    s.colour[0] = c[0];
-                    s.colour[1] = c[1];
-                    s.colour[2] = c[2];
-                    s.has_colour = true;
-                }
-                out.push_back(s);
-            }
-        }
+        back_project_rows(in, map, photo, want_colour, use_normals, options.min_confidence,
+                          0, map.height, out);
         } catch (...) {
 #ifdef _OPENMP
 #pragma omp critical(fusion_failure)
@@ -475,6 +509,341 @@ PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionO
     }
 
     return cloud;
+}
+
+namespace {
+
+/// Visit the bit pattern of every footprint auto_voxel_size() would collect. A
+/// positive float's bit pattern orders like its value, so integer histograms of
+/// the bits select exact order statistics without holding the footprints.
+template <class Fn>
+void for_each_footprint_bits(const std::vector<FusionInput>& inputs, float min_confidence,
+                             Fn&& fn) {
+    for (const FusionInput& in : inputs) {
+        if (!(std::abs(in.calibration.f) > 1e-12)) {
+            continue;
+        }
+        const InputMap resolved(in);
+        const DepthMap& map = *resolved.get();
+        const bool unfiltered = map.confidence.empty();
+        for (std::size_t idx = 0; idx < map.depths.size(); ++idx) {
+            const float depth = map.depths[idx];
+            if (!(depth > 0.0F)) {
+                continue;
+            }
+            if (!unfiltered && map.confidence[idx] < min_confidence) {
+                continue;
+            }
+            const float footprint =
+                static_cast<float>(static_cast<double>(depth) / in.calibration.f);
+            if (footprint > 0.0F) {
+                std::uint32_t bits = 0;
+                std::memcpy(&bits, &footprint, sizeof bits);
+                fn(bits);
+            }
+        }
+    }
+}
+
+float float_from_bits(std::uint32_t bits) {
+    float value = 0.0F;
+    std::memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+/// auto_voxel_size() without the footprint vector: the same median, found with
+/// two histogram passes over the depth buffers.
+double auto_voxel_size_streaming(const std::vector<FusionInput>& inputs, float min_confidence) {
+    std::vector<std::uint64_t> high(65536, 0);
+    std::uint64_t total = 0;
+    for_each_footprint_bits(inputs, min_confidence, [&](std::uint32_t bits) {
+        ++high[bits >> 16U];
+        ++total;
+    });
+    if (total == 0) {
+        return 0.0;
+    }
+    const std::uint64_t mid = total / 2;
+    // The element at rank `mid` is the upper median; an even count also needs the
+    // one below it. Locate each rank's high bin and its offset within the bin.
+    struct Target {
+        std::uint64_t rank = 0;
+        std::uint32_t bin = 0;
+        std::uint64_t offset = 0;
+        std::uint32_t bits = 0;
+    };
+    std::vector<Target> targets(total % 2 == 0 ? 2 : 1);
+    targets.back().rank = mid;
+    if (total % 2 == 0) {
+        targets.front().rank = mid - 1;
+    }
+    for (Target& t : targets) {
+        std::uint64_t before = 0;
+        for (std::uint32_t b = 0; b < high.size(); ++b) {
+            if (t.rank < before + high[b]) {
+                t.bin = b;
+                t.offset = t.rank - before;
+                break;
+            }
+            before += high[b];
+        }
+    }
+    // One pass over the low halves of the bins that hold a target.
+    std::unordered_map<std::uint32_t, std::vector<std::uint64_t>> low;
+    for (const Target& t : targets) {
+        low.emplace(t.bin, std::vector<std::uint64_t>(65536, 0));
+    }
+    for_each_footprint_bits(inputs, min_confidence, [&](std::uint32_t bits) {
+        const auto it = low.find(bits >> 16U);
+        if (it != low.end()) {
+            ++it->second[bits & 0xFFFFU];
+        }
+    });
+    for (Target& t : targets) {
+        const std::vector<std::uint64_t>& hist = low.at(t.bin);
+        std::uint64_t before = 0;
+        for (std::uint32_t b = 0; b < hist.size(); ++b) {
+            if (t.offset < before + hist[b]) {
+                t.bits = (t.bin << 16U) | b;
+                break;
+            }
+            before += hist[b];
+        }
+    }
+    const float hi = float_from_bits(targets.back().bits);
+    if (total % 2 == 1) {
+        return static_cast<double>(hi);
+    }
+    const float lo = float_from_bits(targets.front().bits);
+    return 0.5 * (static_cast<double>(lo) + static_cast<double>(hi));
+}
+
+// One spooled sample: key (3 x i64), position (3 x f64), normal (3 x f32), colour
+// (3 x f32), confidence (f32), has_colour (u32).
+constexpr std::size_t kSpoolRecordBytes = 80;
+
+void pack_sample(const Sample& s, const VoxelKey& key, std::uint8_t* rec) {
+    const std::int64_t k[3] = {key.x, key.y, key.z};
+    std::memcpy(rec, k, 24);
+    const double p[3] = {s.position.x(), s.position.y(), s.position.z()};
+    std::memcpy(rec + 24, p, 24);
+    const float n[3] = {s.normal.x(), s.normal.y(), s.normal.z()};
+    std::memcpy(rec + 48, n, 12);
+    std::memcpy(rec + 60, s.colour, 12);
+    std::memcpy(rec + 72, &s.confidence, 4);
+    const std::uint32_t has = s.has_colour ? 1U : 0U;
+    std::memcpy(rec + 76, &has, 4);
+}
+
+Sample unpack_sample(const std::uint8_t* rec) {
+    Sample s;
+    double p[3];
+    std::memcpy(p, rec + 24, 24);
+    s.position = Eigen::Vector3d(p[0], p[1], p[2]);
+    float n[3];
+    std::memcpy(n, rec + 48, 12);
+    s.normal = Eigen::Vector3f(n[0], n[1], n[2]);
+    std::memcpy(s.colour, rec + 60, 12);
+    std::memcpy(&s.confidence, rec + 72, 4);
+    std::uint32_t has = 0;
+    std::memcpy(&has, rec + 76, 4);
+    s.has_colour = has != 0;
+    return s;
+}
+
+VoxelKey spool_key(const std::uint8_t* rec) {
+    std::int64_t k[3];
+    std::memcpy(k, rec, 24);
+    return VoxelKey{k[0], k[1], k[2]};
+}
+
+}  // namespace
+
+StoreFusionResult fuse_depth_maps_to_store(const std::vector<FusionInput>& inputs,
+                                           const StoreFusionOptions& so) {
+    namespace fs = std::filesystem;
+    const FusionOptions& options = so.fusion;
+    StoreFusionResult result;
+    const std::uint64_t budget = so.budget_bytes == 0 ? (256ULL << 20U) : so.budget_bytes;
+
+    const FusionPlan plan = plan_fusion(inputs, options);
+    std::uint32_t attributes = 0;
+    if (plan.use_normals) attributes |= cloud_attr::kNormals;
+    if (plan.coloured) attributes |= cloud_attr::kColours;
+    if (so.keep_confidence) attributes |= cloud_attr::kConfidence;
+
+    double voxel = options.voxel_size;
+    if (!(voxel > 0.0)) {
+        voxel = auto_voxel_size_streaming(inputs, options.min_confidence);
+    }
+    result.voxel_size = voxel;
+
+    PointCloudStore::Options store_options;
+    store_options.attributes = attributes;
+    store_options.order = PointCloudStore::Order::CellKey;
+    store_options.cell_size = voxel > 0.0 ? voxel : 1.0;
+    store_options.sorted_input = true;
+    result.store = PointCloudStore::create(so.store_root, budget, store_options);
+    if (!(voxel > 0.0)) {
+        result.store->finalize();  // no valid samples: an empty store
+        return result;
+    }
+
+    // -- back-project band by band into the sort -------------------------------
+    const fs::path spool_dir = so.store_root / "spool";
+    RecordSorter sorter(spool_dir, kSpoolRecordBytes, budget / 8);
+    std::size_t threads = 1;
+#ifdef _OPENMP
+    threads = static_cast<std::size_t>(std::max(1, omp_get_max_threads()));
+#endif
+    const std::size_t bands_per_batch = threads * 2U;
+    // Samples one batch of bands may hold: a sixteenth of the budget.
+    const std::uint64_t batch_samples =
+        std::max<std::uint64_t>(16384ULL * bands_per_batch, (budget / 16) / sizeof(Sample));
+    const std::size_t samples_per_band =
+        static_cast<std::size_t>(std::max<std::uint64_t>(1, batch_samples / bands_per_batch));
+
+    for (std::size_t input_index = 0; input_index < inputs.size(); ++input_index) {
+        const FusionInput& in = inputs[input_index];
+        const InputMap resolved(in);
+        const DepthMap& map = *resolved.get();
+        Image loaded;
+        const Image* photo = in.image;
+        if (plan.coloured && photo == nullptr && in.image_loader) {
+            loaded = in.image_loader();
+            validate_image(loaded, map,
+                           "stereo::fuse_depth_maps: input " + std::to_string(input_index) + ": ");
+            photo = &loaded;
+        }
+        const bool want_colour = plan.coloured && photo != nullptr;
+        const int band_rows = static_cast<int>(std::max<std::size_t>(
+            1, std::min<std::size_t>(static_cast<std::size_t>(map.height),
+                                     samples_per_band / static_cast<std::size_t>(map.width))));
+        for (int row0 = 0; row0 < map.height;) {
+            // One batch: consecutive bands, back-projected in parallel and spooled
+            // in band order, so the record order is the in-memory sample order.
+            std::vector<std::pair<int, int>> bands;
+            for (std::size_t b = 0; b < bands_per_batch && row0 < map.height; ++b) {
+                const int row1 = std::min(map.height, row0 + band_rows);
+                bands.emplace_back(row0, row1);
+                row0 = row1;
+            }
+            std::vector<std::vector<Sample>> per_band(bands.size());
+            std::exception_ptr failure;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic)
+#endif
+            for (std::int64_t b = 0; b < static_cast<std::int64_t>(bands.size()); ++b) {
+                try {
+                    back_project_rows(in, map, photo, want_colour, plan.use_normals,
+                                      options.min_confidence, bands[static_cast<std::size_t>(b)].first,
+                                      bands[static_cast<std::size_t>(b)].second,
+                                      per_band[static_cast<std::size_t>(b)]);
+                } catch (...) {
+#ifdef _OPENMP
+#pragma omp critical(fusion_store_failure)
+#endif
+                    {
+                        if (failure == nullptr) {
+                            failure = std::current_exception();
+                        }
+                    }
+                }
+            }
+            if (failure != nullptr) {
+                std::rethrow_exception(failure);
+            }
+            std::uint8_t rec[kSpoolRecordBytes];
+            for (const std::vector<Sample>& samples : per_band) {
+                for (const Sample& s : samples) {
+                    const VoxelKey key{floor_div(s.position.x(), voxel),
+                                       floor_div(s.position.y(), voxel),
+                                       floor_div(s.position.z(), voxel)};
+                    pack_sample(s, key, rec);
+                    sorter.add(rec);
+                }
+                result.samples += samples.size();
+            }
+        }
+        if (so.on_progress) {
+            so.on_progress(0.5 * static_cast<double>(input_index + 1) /
+                           static_cast<double>(inputs.size()));
+        }
+    }
+    result.spilled_runs = sorter.spilled_runs();
+
+    // -- reduce each voxel, in sample order, into the store ----------------------
+    std::unique_ptr<RecordSorter::Reader> reader = sorter.finish();
+    PointCloud batch;
+    std::vector<CloudCellKey> batch_keys;
+    constexpr std::size_t kBatchPoints = 1U << 16U;
+    const auto flush_batch = [&]() {
+        if (!batch.points.empty()) {
+            result.store->append(batch, batch_keys);
+            batch = PointCloud();
+            batch_keys.clear();
+        }
+    };
+    VoxelAccumulator acc;
+    VoxelKey current;
+    bool open = false;
+    const auto emit_voxel = [&]() {
+        const double inv = 1.0 / static_cast<double>(acc.count);
+        batch.points.push_back(acc.position_sum * inv);
+        if (plan.use_normals) {
+            Eigen::Vector3f n = acc.normal_sum;
+            const float norm = n.norm();
+            if (norm > 1e-12F) {
+                n /= norm;
+            } else {
+                n = Eigen::Vector3f::Zero();
+            }
+            batch.normals.push_back(n);
+        }
+        if (plan.coloured) {
+            const double denom =
+                acc.colour_count > 0 ? static_cast<double>(acc.colour_count) : 1.0;
+            push_colour(batch, acc.colour_sum[0] / denom);
+            push_colour(batch, acc.colour_sum[1] / denom);
+            push_colour(batch, acc.colour_sum[2] / denom);
+        }
+        const double conf =
+            plan.all_confidence ? acc.confidence_sum : static_cast<double>(acc.count);
+        batch.confidence.push_back(static_cast<float>(conf));
+        batch_keys.push_back(CloudCellKey{current.x, current.y, current.z});
+        if (batch.points.size() >= kBatchPoints) {
+            flush_batch();
+        }
+    };
+    std::uint8_t rec[kSpoolRecordBytes];
+    std::uint64_t reduced = 0;
+    while (reader->next(rec)) {
+        const VoxelKey key = spool_key(rec);
+        if (open && !(key == current)) {
+            emit_voxel();
+            acc = VoxelAccumulator();
+        }
+        current = key;
+        open = true;
+        accumulate(acc, unpack_sample(rec));
+        if (so.on_progress && (++reduced & 0xFFFFFU) == 0 && result.samples > 0) {
+            so.on_progress(0.5 + 0.5 * static_cast<double>(reduced) /
+                                     static_cast<double>(result.samples));
+        }
+    }
+    if (open) {
+        emit_voxel();
+    }
+    flush_batch();
+    result.store->finalize();
+    // Close the run files before removing them (Windows refuses otherwise).
+    reader.reset();
+    std::error_code ec;
+    fs::remove_all(spool_dir, ec);
+    if (so.on_progress) {
+        so.on_progress(1.0);
+    }
+    return result;
 }
 
 }  // namespace alphashape::stereo

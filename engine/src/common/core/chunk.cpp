@@ -455,12 +455,21 @@ PointCloud& Chunk::point_cloud() {
     if (slot == nullptr) {
         slot = &point_clouds_.front();
     }
-    return payload_of(*slot);
+    PointCloud& cloud = payload_of(*slot);
+    // A caller that takes the mutable accessor edits the vectors, so a
+    // store-backed cloud becomes an in-memory one here (logged by materialise).
+    cloud.ensure_in_memory();
+    return cloud;
 }
 
 const PointCloud& Chunk::point_cloud() const {
     const PointCloudAsset* slot = find_slot(point_clouds_, active_point_cloud_id_);
-    return slot == nullptr || !slot->data ? empty_point_cloud() : *slot->data;
+    if (slot == nullptr || !slot->data) {
+        return empty_point_cloud();
+    }
+    // Readers of the vectors get the whole cloud; a store-backed one is
+    // materialised once and cached on the cloud.
+    return slot->data->full();
 }
 
 Mesh& Chunk::model() {

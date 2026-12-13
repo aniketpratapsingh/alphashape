@@ -96,6 +96,59 @@ grid.
 - **The DEM surface is still copied.** `BuildOrthomosaic` reads the DEM through
   `full_raster()`, so a store-backed DEM is materialised once per build.
 
+## Out-of-core point cloud (`BuildPointCloud` `out_of_core`)
+
+`out_of_core = "on"` (or `"auto"` when the estimated point data exceeds 25% of the
+memory budget) fuses the depth maps into an on-disk `PointCloudStore` instead of
+one in-memory cloud. `auto` estimates 240 bytes per depth pixel (the voxel grid
+entry plus the result point, one point per pixel at worst) and keeps the
+in-memory path when the budget is unlimited or the estimate is below a quarter of
+it, so a cloud that fits is byte-identical to before.
+
+- **The store holds the same cloud.** Samples are back-projected band by band,
+  keyed by the same voxel cell as the in-memory decimation and spooled to an
+  external sort that keeps them in the order the in-memory fusion accumulates
+  them; each cell is then reduced with the same arithmetic. The points,
+  attributes and order are equal, not merely close (asserted with `==` in
+  `PointCloudStore.MatchesInMemoryFusion`).
+- **Disk cost.** The sort spools every back-projected sample before decimation, 80
+  bytes each, plus the 96-byte records of the result. A run over N depth pixels
+  can write up to about 80 N bytes of scratch (deleted when the fusion ends).
+- **Record layout.** 96 bytes: a 24-byte cell key, then position, normal, colour,
+  confidence, class, selection flag, source camera and the ten LAS-only
+  attributes. A store carries only the attribute blocks the cloud has. Files are
+  little-endian and not portable to big-endian hosts. A point cloud file saved
+  in a project (APC1/APC2) does not carry the LAS-only attributes, so a project
+  save and reload drops them for a store-backed cloud exactly as it does for an
+  in-memory one.
+- **`uniform_sampling` needs the whole cloud.** `"on"` refuses it and `"auto"`
+  stays in memory.
+- **Memory.** The sort run is an eighth of the budget, the sample bands a sixteenth (measured: 6.1 M points under a 512 MiB budget grew the resident set by 418 MB with a quarter-budget run, in 7.6 s);
+  the depth map and, with `point_colors`, the photograph being read are held whole
+  (one map and one photograph at a time).
+- **The automatic voxel size** is the median pixel footprint, found with two
+  histogram passes over the depth buffers, so it equals the in-memory value
+  without holding the footprints.
+
+Consumers of a store-backed cloud:
+
+- **Streamed (never resident):** `ExportPointCloud` to PLY and LAS/LAZ (a first
+  pass finds the bounds the LAS scale and offset resolve from), project save (one
+  pass per attribute block, byte-identical to the in-memory encoding), project
+  load (a cloud file at or above the streaming threshold loads into a store in
+  insertion order), and the Python `Chunk.point_cloud_chunks(max_points)`
+  iterator.
+- **Materialised with a logged warning:** everything that reads the vectors
+  through `Chunk::point_cloud()`: the const accessor caches one materialisation,
+  the mutable accessor converts the asset to an in-memory cloud first. This covers
+  point cleaning, filtering, selection, normals, smoothing, colourisation,
+  classification (ground, overlap, points), meshing from the cloud, DEM and
+  orthomosaic from the cloud, marker refinement, merge and split, the point-cloud
+  undo commands, the Python `point_cloud` property, and the GUI viewer and brush
+  (no decimated preview yet). None of these is converted to `foreach_chunk` in
+  this change; each loads the cloud it works on.
+- **Equality** of two clouds, where either is store-backed, materialises both.
+
 ## Store-backed DEM consumers
 
 A store-backed DEM keeps its heights on disk. Consumers that need the whole grid
