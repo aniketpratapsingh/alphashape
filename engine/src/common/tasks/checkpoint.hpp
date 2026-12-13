@@ -71,10 +71,14 @@ std::string hex64(std::uint64_t value);
 std::uint64_t params_fingerprint(const Params& params,
                                  const std::vector<std::string>& exclude = {"resume"});
 
-/// A hash over the chunk's inputs as metadata: every camera's id, enabled flag and
-/// pose, every sensor, and the id, label, size and meta of each depth-map set,
-/// point cloud, model, elevation and orthomosaic. Changing any of them changes the
-/// hash; pixel data is never read.
+/// A hash over the cameras and sensors as metadata: every camera's id, enabled flag
+/// and pose, every sensor's size and calibration. This is the whole input of a task
+/// that works from the photographs alone (dense matching).
+std::uint64_t camera_input_hash(const Chunk& chunk);
+
+/// camera_input_hash extended with the id, label, size and meta of each depth-map
+/// set, point cloud, model, elevation and orthomosaic, for the tasks that consume
+/// those products. Changing any of them changes the hash; pixel data is never read.
 std::uint64_t chunk_input_hash(const Chunk& chunk);
 
 /// The dedicated scratch directory of a resumable task: `resume-<task>-<params

@@ -103,8 +103,9 @@ void hash_slot(Fnv1a& hash, const Slot& slot) {
 
 }  // namespace
 
-std::uint64_t chunk_input_hash(const Chunk& chunk) {
-    Fnv1a hash;
+namespace {
+
+void hash_cameras(Fnv1a& hash, const Chunk& chunk) {
     hash.add(static_cast<std::uint64_t>(chunk.cameras().size()));
     for (const Camera& camera : chunk.cameras()) {
         hash.add(static_cast<std::int64_t>(camera.id));
@@ -122,6 +123,19 @@ std::uint64_t chunk_input_hash(const Chunk& chunk) {
         hash.add(sensor.calibration.f).add(sensor.calibration.cx).add(sensor.calibration.cy);
         hash.add(sensor.calibration.k1).add(sensor.calibration.k2).add(sensor.calibration.k3);
     }
+}
+
+}  // namespace
+
+std::uint64_t camera_input_hash(const Chunk& chunk) {
+    Fnv1a hash;
+    hash_cameras(hash, chunk);
+    return hash.value();
+}
+
+std::uint64_t chunk_input_hash(const Chunk& chunk) {
+    Fnv1a hash;
+    hash_cameras(hash, chunk);
     hash.add(static_cast<std::uint64_t>(chunk.depth_map_sets().size()));
     for (const DepthMapsAsset& slot : chunk.depth_map_sets()) {
         hash_slot(hash, slot);
@@ -158,9 +172,23 @@ std::uint64_t chunk_input_hash(const Chunk& chunk) {
 
 ScratchDir open_resume_scratch(const fs::path& project_path, const std::string& task,
                                std::uint64_t params_hash) {
-    std::string name = "resume-" + task + "-" + hex64(params_hash);
+    std::string base = "resume-" + task + "-" + hex64(params_hash);
     if (project_path.empty()) {
-        name += "-p" + std::to_string(platform::process_id());
+        base += "-p" + std::to_string(platform::process_id());
+    }
+    // The folder of an interrupted run holds a progress file and is reused. A folder
+    // without one is something else (a finished build whose store is now an asset's,
+    // or debris), so it is left alone and the next free name is used.
+    const fs::path parent = project_path.empty() ? system_scratch_parent()
+                                                 : project_scratch_parent(project_path);
+    std::string name = base;
+    for (int suffix = 1; suffix < 10000; ++suffix) {
+        std::error_code ec;
+        const fs::path candidate = parent / name;
+        if (!fs::exists(candidate, ec) || fs::exists(candidate / "progress.json", ec)) {
+            break;
+        }
+        name = base + "-" + std::to_string(suffix);
     }
     return ScratchDir::persistent(project_path, name);
 }

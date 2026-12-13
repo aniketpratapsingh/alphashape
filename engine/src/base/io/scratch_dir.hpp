@@ -108,6 +108,10 @@ public:
     /// Keep the tree after this object is destroyed, and log where it is.
     void keep();
 
+    /// Undo keep() or persistent(): the tree is removed again when this object goes
+    /// away. Used when a persistent tree becomes an asset's own store.
+    void unkeep() noexcept { keep_ = false; }
+
     /// Remove the tree now, whether or not keep() was called. The object stays
     /// valid but its root no longer exists; file() recreates parent directories
     /// on demand. Never throws.
