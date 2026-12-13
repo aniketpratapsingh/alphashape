@@ -136,6 +136,7 @@ add_executable(alphashape_tests
     test_multispectral_pages.cpp
     test_geotiff.cpp
     test_geotiff_cog.cpp
+    test_geotiff_overviews.cpp
     test_raster_calculator.cpp
     test_pansharpen.cpp
     test_export_raster.cpp

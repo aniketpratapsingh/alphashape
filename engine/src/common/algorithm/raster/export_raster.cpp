@@ -157,6 +157,7 @@ GeoTiffOptions geotiff_options(const CRS& crs, const RasterExportOptions& option
     out.jpeg_quality = options.jpeg_quality;
     out.cog = options.cog;
     out.overview_levels = options.overview_levels;
+    out.strip_height = options.strip_height;
     out.bigtiff = options.bigtiff;
     out.vertical_epsg = options.vertical_epsg;
     return out;
