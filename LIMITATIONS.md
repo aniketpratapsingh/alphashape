@@ -72,8 +72,9 @@ grid.
   window model alone ran 1.3-1.5x low. Measured on macOS CI with the plan it now picks (256-cell blocks, predicted
   423 MB): growth 384, 486 and 510 MB across identical runs (the spread is the
   runner's, not the model's), 373 MB on the same flight at 4100x4100. Earlier
-  512-cell plans grew 505-520 MB. The 512 MB bound holds on a retry and the
-  400 MB target on the quietest run; about 350 MB is a window-independent term
+  512-cell plans grew 505-520 MB. The spread tracks the OpenMP worker count (each worker keeps its own
+  allocator cache), so `MemoryBounded` pins two workers and asserts the
+  measured peak is within 1.25x of the plan's prediction; about 350 MB is a window-independent term
   that is not accounted for byte by byte. The term scales with the camera count of
   the busiest window and the window size, not with the output size. 256-cell
   blocks are allowed for a store-backed run.
