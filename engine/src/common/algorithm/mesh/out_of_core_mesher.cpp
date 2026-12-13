@@ -356,6 +356,10 @@ OocSurface extract_out_of_core_surface(const OutOfCoreVolume& volume, int level,
         field.spec.ny = by;
         field.spec.nz = bz;
         field.data.resize(field.spec.size());
+        std::vector<std::uint8_t> mask;
+        if (options.mask_radius < 0) {
+            mask.assign(field.data.size(), 1U);
+        }
         bool below = false;
         bool above = false;
         for (int z = 0; z < bz; ++z) {
@@ -366,6 +370,9 @@ OocSurface extract_out_of_core_surface(const OutOfCoreVolume& volume, int level,
                                             [(b.x0 + x) / edge - b.bx];
                     const float u = live ? word_to_float(words[i]) : iso + 1.0F;
                     field.data[i] = u;
+                    if (!live && !mask.empty()) {
+                        mask[i] = 0U;  // no surface across an inactive brick
+                    }
                     if (u < iso) {
                         below = true;
                     } else {
@@ -380,7 +387,6 @@ OocSurface extract_out_of_core_surface(const OutOfCoreVolume& volume, int level,
         }
 
         // Observed mask of the corner block.
-        std::vector<std::uint8_t> mask;
         if (options.mask_radius >= 0) {
             const int r = options.mask_radius;
             const int rx0 = std::max(0, b.x0 - r);
@@ -424,7 +430,7 @@ OocSurface extract_out_of_core_surface(const OutOfCoreVolume& volume, int level,
         }
 
         const Mesh block = extract_isosurface_with_edges(
-            field, iso, options.mask_radius >= 0 ? &mask : nullptr, edges);
+            field, iso, &mask, edges);
         if (block.faces.empty()) {
             finish_brick();
             return;

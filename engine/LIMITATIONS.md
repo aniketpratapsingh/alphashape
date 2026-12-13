@@ -252,8 +252,8 @@ sections below give the engineering detail behind each item.
   search inside each brick that is repeated over the bricks until it settles
   (not one global search, so a tie between two equally near measurements may
   resolve differently); a voxel no measurement reaches starts at +1. With
-  `interpolation` "extrapolated" a cube with a corner in an inactive brick sees
-  that corner as outside. The extracted mesh is assembled in memory: a surface
+  `interpolation` "extrapolated" a cube with a corner in an inactive brick is
+  skipped, so no surface is extracted outside the active bricks. The extracted mesh is assembled in memory: a surface
   too large for that cannot be returned, so the face count is bounded by memory
   even though the volume is not. When the mesh is over 2 million faces, or its
   decimation would not fit half of the free memory budget, it is decimated brick
