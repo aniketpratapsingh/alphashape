@@ -200,7 +200,7 @@ TEST(PointCloudStore, RoundTrip) {
     // A part that lacks an attribute the store carries is refused.
     auto strict = PointCloudStore::create(dir.path("strict"), 1U << 20U, options);
     PointCloud missing = slice(cloud, 0, 10);
-    missing.nir.clear();
+    missing.las_attributes.nir.clear();
     EXPECT_THROW(strict->append(missing), ValueError);
 
     // The store is the cloud: the store-backed PointCloud compares equal.
@@ -663,11 +663,14 @@ TEST(PointCloudStore, FusionIntoAStoreMatchesWithColoursAndSpills) {
         in.t = ps[k].t;
         in.image_loader = [k]() {
             Image image(192, 144, 3);
+            const unsigned kk = static_cast<unsigned>(k);
             for (int y = 0; y < 144; ++y) {
                 for (int x = 0; x < 192; ++x) {
-                    image.at(x, y, 0) = static_cast<std::uint8_t>((x * 5 + k * 31) % 256U);
-                    image.at(x, y, 1) = static_cast<std::uint8_t>((y * 3 + x) % 256U);
-                    image.at(x, y, 2) = static_cast<std::uint8_t>((x + y * 11 + k * 7) % 256U);
+                    const unsigned ux = static_cast<unsigned>(x);
+                    const unsigned uy = static_cast<unsigned>(y);
+                    image.at(x, y, 0) = static_cast<std::uint8_t>((ux * 5U + kk * 31U) % 256U);
+                    image.at(x, y, 1) = static_cast<std::uint8_t>((uy * 3U + ux) % 256U);
+                    image.at(x, y, 2) = static_cast<std::uint8_t>((ux + uy * 11U + kk * 7U) % 256U);
                 }
             }
             return image;
