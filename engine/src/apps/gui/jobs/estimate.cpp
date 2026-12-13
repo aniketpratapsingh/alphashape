@@ -18,9 +18,11 @@
 #include "base/platform/memory.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"
 #include "common/algorithm/match/preselection.hpp"
+#include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/frame.hpp"
+#include "common/core/out_of_core_policy.hpp"
 #include "common/core/types.hpp"
 
 namespace alphashape::gui {
@@ -57,6 +59,16 @@ std::optional<bool> param_bool(const Params& params, const std::string& name) {
     } catch (...) {
     }
     return std::nullopt;
+}
+
+std::string param_string(const Params& params, const std::string& name) {
+    try {
+        if (params.declares(name)) {
+            return params.get_string(name);
+        }
+    } catch (...) {
+    }
+    return {};
 }
 
 double percentile(const std::vector<double>& sorted, double fraction) {
@@ -524,6 +536,76 @@ bool needs_ram_warning(const Estimate& estimate, std::uint64_t budget) {
     }
     return static_cast<double>(estimate.peak_ram_bytes) >
            0.75 * static_cast<double>(budget);
+}
+
+MemoryPlan plan_memory(const std::string& task, const Params& params, const ChunkFacts& facts,
+                       std::uint64_t budget_bytes) {
+    MemoryPlan plan;
+    plan.budget_bytes = budget_bytes;
+    const bool is_dem = task == "BuildDem";
+    const bool is_cloud = task == "BuildPointCloud";
+    const bool is_depth = task == "BuildDepthMaps";
+    const bool is_ortho = task == "BuildOrthomosaic";
+    if (!is_dem && !is_cloud && !is_depth && !is_ortho) {
+        return plan;
+    }
+    plan.mode = param_string(params, is_depth ? "depth_storage" : "out_of_core");
+    if (plan.mode.empty()) {
+        plan.mode = "auto";
+    }
+    const WorkItem work = work_for(task, params, facts);
+    const std::string forced_on = is_depth ? "disk" : "on";
+    const std::string forced_off = is_depth ? "memory" : "off";
+
+    bool auto_applies = true;  // the task's "auto" rule can pick the out-of-core path
+    bool sized = false;        // the working set could be derived
+    if (is_dem) {
+        const std::uint64_t cells = static_cast<std::uint64_t>(std::max(0.0, work.product_pixels));
+        plan.working_set_bytes = core::dem_working_set_bytes(static_cast<std::size_t>(cells));
+        sized = cells > 0;
+        // refine_edges needs the whole grid: "auto" steps aside for it.
+        auto_applies = !param_bool(params, "refine_edges").value_or(false);
+    } else if (is_cloud) {
+        const std::uint64_t pixels =
+            static_cast<std::uint64_t>(std::max(0.0, facts.depth_map_pixels));
+        plan.working_set_bytes = pixels * core::kBytesPerFusionPixel;
+        sized = pixels > 0;
+        auto_applies = !param_bool(params, "uniform_sampling").value_or(false);
+    } else if (is_depth) {
+        const double pixels = work.cameras * work.megapixels * 1.0e6;
+        plan.working_set_bytes =
+            static_cast<std::uint64_t>(std::max(0.0, pixels)) * core::kBytesPerDepthMapPixel;
+        sized = pixels > 0.0;
+    } else {
+        const std::uint64_t cells = static_cast<std::uint64_t>(std::max(0.0, work.product_pixels));
+        double photo_cells = 0.0;
+        for (const ChunkFacts::CameraFacts& camera : facts.cameras) {
+            photo_cells = std::max(photo_cells, camera.pixels);
+        }
+        // The footprint is taken as the whole grid: the plan is a prediction, and
+        // the generous side keeps it from promising an in-memory run.
+        const double whole = ortho_whole_grid_peak_bytes(
+            cells, static_cast<double>(cells), false, photo_cells);
+        plan.working_set_bytes = whole > 0.0 ? static_cast<std::uint64_t>(whole) : 0;
+        sized = cells > 0;
+        // The exemplar hole fill needs the whole grid: "auto" steps aside for it.
+        auto_applies = !(param_bool(params, "fill_holes").value_or(true) &&
+                         param_string(params, "hole_fill_method") == "texture");
+    }
+
+    if (plan.mode == forced_on) {
+        plan.known = true;
+        plan.out_of_core = true;
+    } else if (plan.mode == forced_off) {
+        plan.known = true;
+        plan.out_of_core = false;
+    } else {
+        plan.known = sized;
+        plan.out_of_core =
+            sized && auto_applies &&
+            core::exceeds_quarter_budget(plan.working_set_bytes, budget_bytes);
+    }
+    return plan;
 }
 
 }  // namespace alphashape::gui

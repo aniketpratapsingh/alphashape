@@ -112,6 +112,11 @@ Preferences Preferences::load(const QSettings& settings) {
     p.vulkan_validation = read_bool(settings, pref_keys::kVulkanValidation, false);
     p.python_path = read_string(settings, pref_keys::kPythonPath).trimmed();
     p.basemap_enabled = read_bool(settings, pref_keys::kBasemapEnabled, false);
+    p.memory_limit_mb = read_int(settings, pref_keys::kMemoryLimitMb, p.memory_limit_mb,
+                                 kMinMemoryLimitMb, kMaxMemoryLimitMb);
+    p.scratch_soft_limit_mb =
+        read_int(settings, pref_keys::kScratchSoftLimitMb, p.scratch_soft_limit_mb,
+                 kMinScratchSoftLimitMb, kMaxScratchSoftLimitMb);
     return p;
 }
 
@@ -133,6 +138,8 @@ void Preferences::store(QSettings& settings) const {
     put(pref_keys::kVulkanValidation, vulkan_validation);
     put(pref_keys::kPythonPath, python_path);
     put(pref_keys::kBasemapEnabled, basemap_enabled);
+    put(pref_keys::kMemoryLimitMb, memory_limit_mb);
+    put(pref_keys::kScratchSoftLimitMb, scratch_soft_limit_mb);
 }
 
 bool Preferences::operator==(const Preferences& o) const {
@@ -142,7 +149,8 @@ bool Preferences::operator==(const Preferences& o) const {
            swap_left_button == o.swap_left_button && terrain_bindings == o.terrain_bindings &&
            wheel_step == o.wheel_step && log_level == o.log_level && cache_dir == o.cache_dir &&
            vulkan_validation == o.vulkan_validation && python_path == o.python_path &&
-           basemap_enabled == o.basemap_enabled;
+           basemap_enabled == o.basemap_enabled && memory_limit_mb == o.memory_limit_mb &&
+           scratch_soft_limit_mb == o.scratch_soft_limit_mb;
 }
 
 }  // namespace alphashape::gui

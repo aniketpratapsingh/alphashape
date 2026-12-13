@@ -47,6 +47,7 @@
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
+#include "common/core/out_of_core_policy.hpp"
 #include "image/io/image_io.hpp"
 
 namespace alphashape {
@@ -2247,6 +2248,13 @@ double estimate_block_peak_bytes(std::uint64_t window_cells, double window_footp
     return std::max(staged, filled) + static_cast<double>(photo_cache_bytes);
 }
 
+double ortho_whole_grid_peak_bytes(std::uint64_t cells, double footprint_cells,
+                                   bool has_node_map, double photo_cells, bool ghosting,
+                                   bool seam_merge) {
+    return estimate_peak_bytes(cells, footprint_cells, has_node_map, photo_cells, ghosting,
+                               seam_merge);
+}
+
 double max_window_footprint_cells(int grid_width, int grid_height, int block_cells,
                                   int margin_cells, int columns, int rows,
                                   const std::vector<ortho::TileBounds>& camera_boxes) {
@@ -3445,7 +3453,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 static_cast<std::uint64_t>(input.grid_height),
             input.footprint_cells, input.has_node_map, input.photo_cells,
             input.ghosting_filter, input.seam_merge);
-        return whole > 0.25 * static_cast<double>(input.budget_bytes);
+        return core::exceeds_quarter_budget(whole, input.budget_bytes);
     };
     // Plan with the output placement decided. A store-backed run is always
     // blocked (the single-piece path assembles one dense grid), so when the

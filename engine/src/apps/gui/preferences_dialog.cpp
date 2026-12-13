@@ -1,6 +1,8 @@
 #include "apps/gui/preferences_dialog.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <filesystem>
 #include <cmath>
 #include <string>
 
@@ -16,13 +18,18 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSettings>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include "apps/gui/jobs/memory_settings.hpp"
 #include "apps/gui/translations.hpp"
+#include "base/io/scratch_dir.hpp"
+#include "base/platform/memory.hpp"
+#include "common/core/memory_budget.hpp"
 #include "apps/gui/model_manager_page.hpp"
 
 namespace alphashape::gui {
@@ -379,6 +386,67 @@ QWidget* PreferencesDialog::build_advanced_tab() {
     python_path_->setText(prefs_.python_path);
     form->addRow(tr("Python path:"), python_path_);
 
+    memory_limit_ = new QSpinBox(page);
+    memory_limit_->setObjectName(QStringLiteral("preferences.memory_limit"));
+    memory_limit_->setRange(kMinMemoryLimitMb, kMaxMemoryLimitMb);
+    memory_limit_->setSingleStep(256);
+    memory_limit_->setSuffix(tr(" MB"));
+    memory_limit_->setSpecialValueText(tr("Automatic"));
+    memory_limit_->setValue(prefs_.memory_limit_mb);
+    memory_limit_->setToolTip(tr("The most memory a job may plan to use. Automatic picks a share "
+                                 "of the machine's memory. Applies to jobs started after the "
+                                 "change."));
+    form->addRow(tr("Memory limit:"), memory_limit_);
+    memory_note_ = new QLabel(page);
+    memory_note_->setObjectName(QStringLiteral("preferences.memory_note"));
+    memory_note_->setWordWrap(true);
+    if (memory_limit_overridden_by_environment()) {
+        memory_note_->setText(
+            tr("The environment variable ALPHASHAPE_MEMORY_LIMIT_MB is set to %1 MB and "
+               "overrides this setting.")
+                .arg(memory_limit_environment_mb()));
+    } else if (prefs_.memory_limit_mb == 0) {
+        memory_note_->setText(
+            tr("Automatic: about %1 on this machine.")
+                .arg(QString::fromStdString(platform::format_gb(
+                    static_cast<double>(core::default_limit_bytes())))));
+    }
+    form->addRow(QString(), memory_note_);
+
+    scratch_soft_limit_ = new QSpinBox(page);
+    scratch_soft_limit_->setObjectName(QStringLiteral("preferences.scratch_soft_limit"));
+    scratch_soft_limit_->setRange(kMinScratchSoftLimitMb, kMaxScratchSoftLimitMb);
+    scratch_soft_limit_->setSingleStep(1024);
+    scratch_soft_limit_->setSuffix(tr(" MB"));
+    scratch_soft_limit_->setValue(prefs_.scratch_soft_limit_mb);
+    scratch_soft_limit_->setToolTip(tr("A job whose scratch folder grows past this size logs a "
+                                       "warning (it keeps running)."));
+    form->addRow(tr("Scratch soft limit:"), scratch_soft_limit_);
+
+    auto* scratch_row = new QHBoxLayout();
+    clear_scratch_ = new QPushButton(tr("Clear scratch..."), page);
+    clear_scratch_->setObjectName(QStringLiteral("preferences.clear_scratch"));
+    clear_scratch_->setToolTip(tr("Remove scratch folders left behind by jobs that no longer "
+                                  "run. A running job's folder is never removed."));
+    scratch_status_ = new QLabel(page);
+    scratch_status_->setObjectName(QStringLiteral("preferences.scratch_status"));
+    scratch_row->addWidget(clear_scratch_);
+    scratch_row->addWidget(scratch_status_, 1);
+    form->addRow(tr("Scratch folders:"), scratch_row);
+
+    connect(memory_limit_, qOverload<int>(&QSpinBox::valueChanged), this, [this]() { commit(); });
+    connect(scratch_soft_limit_, qOverload<int>(&QSpinBox::valueChanged), this,
+            [this]() { commit(); });
+    connect(clear_scratch_, &QPushButton::clicked, this, [this]() {
+        const QString title = tr("Clear scratch");
+        const QString text = tr("Remove scratch folders left behind by jobs that are no longer "
+                                "running? A running job's folder is kept.");
+        const bool go = confirm_ ? confirm_(title, text)
+                                 : QMessageBox::question(this, title, text) == QMessageBox::Yes;
+        if (go) {
+            clear_scratch();
+        }
+    });
     connect(log_level_, &QComboBox::currentIndexChanged, this, [this]() { commit(); });
     connect(cache_dir_, &QLineEdit::editingFinished, this, [this]() { commit(); });
     connect(python_path_, &QLineEdit::editingFinished, this, [this]() { commit(); });
@@ -447,6 +515,23 @@ void PreferencesDialog::update_gpu_note() {
     gpu_note_->setText(text);
 }
 
+std::size_t PreferencesDialog::clear_scratch() {
+    // Ten minutes of quiet first: a folder a job is creating right now has no pid file for a
+    // moment, and one that old with no live owner is a leftover.
+    constexpr std::chrono::seconds kQuiet(600);
+    const std::vector<std::filesystem::path> parents =
+        scratch_parents_ ? scratch_parents_()
+                         : std::vector<std::filesystem::path>{system_scratch_parent()};
+    std::size_t removed = 0;
+    for (const std::filesystem::path& parent : parents) {
+        removed += purge_stale_scratch(parent, kQuiet);
+    }
+    scratch_status_->setText(removed == 0 ? tr("No stale scratch folders found.")
+                                          : tr("Removed %n stale scratch folder(s).", nullptr,
+                                               static_cast<int>(removed)));
+    return removed;
+}
+
 void PreferencesDialog::commit() {
     if (loading_) {
         return;
@@ -463,6 +548,8 @@ void PreferencesDialog::commit() {
     prefs_.cache_dir = cache_dir_->text().trimmed();
     prefs_.vulkan_validation = validation_->isChecked();
     prefs_.python_path = python_path_->text().trimmed();
+    prefs_.memory_limit_mb = memory_limit_->value();
+    prefs_.scratch_soft_limit_mb = scratch_soft_limit_->value();
     prefs_.store(settings_);
     settings_.sync();
     // The mask is process-wide state of the GPU layer; every other value is applied by

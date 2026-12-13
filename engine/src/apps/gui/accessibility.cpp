@@ -485,7 +485,8 @@ QList<QList<QWidget*>> AccessibilityController::focus_groups() const {
         QTabWidget* tabs = window_.central_tabs();
         add({tabs->findChild<QTabBar*>(), tabs->currentWidget()});
     }
-    add({dock_root("dock.photos"), dock_root("dock.log"), dock_root("dock.console")});
+    add({dock_root("dock.photos"), dock_root("dock.log"), dock_root("dock.console"),
+         dock_root("dock.queue")});
     add({dock_root("dock.properties"), dock_root("dock.reference")});
     add({window_.statusBar()});
     return groups;
@@ -539,6 +540,7 @@ QList<QWidget*> AccessibilityController::pane_ring() const {
     add_dock("dock.photos");
     add_dock("dock.log");
     add_dock("dock.console");
+    add_dock("dock.queue");
     add_dock("dock.properties");
     add_dock("dock.reference");
     ring.append(window_.statusBar());

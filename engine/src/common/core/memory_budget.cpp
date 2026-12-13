@@ -33,6 +33,8 @@ std::uint64_t limit_override_bytes() {
 
 }  // namespace
 
+std::uint64_t memory_limit_override_bytes() { return limit_override_bytes(); }
+
 std::uint64_t default_limit_bytes() {
     const std::uint64_t override_bytes = limit_override_bytes();
     if (override_bytes != 0) {
@@ -112,8 +114,9 @@ BudgetPermit MemoryBudget::reserve(std::uint64_t bytes, const Progress& progress
     // A request larger than the whole limit can never fit, even when empty.
     if (limit_ != 0 && bytes > limit_) {
         throw BudgetError("memory budget exhausted: need " +
-                          platform::format_gb(static_cast<double>(bytes)) + ", have " +
-                          platform::format_gb(static_cast<double>(available_bytes_locked())));
+                              platform::format_gb(static_cast<double>(bytes)) + ", have " +
+                              platform::format_gb(static_cast<double>(available_bytes_locked())),
+                          bytes, limit_);
     }
 
     while (true) {
@@ -127,8 +130,10 @@ BudgetPermit MemoryBudget::reserve(std::uint64_t bytes, const Progress& progress
         }
         if (std::chrono::steady_clock::now() >= deadline) {
             throw BudgetError("memory budget exhausted: need " +
-                              platform::format_gb(static_cast<double>(bytes)) + ", have " +
-                              platform::format_gb(static_cast<double>(available_bytes_locked())));
+                                  platform::format_gb(static_cast<double>(bytes)) + ", have " +
+                                  platform::format_gb(
+                                      static_cast<double>(available_bytes_locked())),
+                              bytes, limit_);
         }
         // Wake at least every kPollInterval to re-check cancellation, and
         // sooner when a release notifies us.

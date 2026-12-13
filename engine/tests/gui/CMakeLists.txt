@@ -24,6 +24,7 @@ add_executable(alphashape_gui_tests
     test_gui_app.cpp
     test_jobs.cpp
     test_estimates.cpp
+    test_jobs_memory.cpp
     test_task_dialog.cpp
     test_align_gui.cpp
     test_calibration_dialog.cpp

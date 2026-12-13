@@ -4,6 +4,7 @@
 #include <exception>
 #include <map>
 #include <memory>
+#include <filesystem>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -44,6 +45,7 @@
 #include "apps/gui/export_controller.hpp"
 #include "apps/gui/help_browser.hpp"
 #include "apps/gui/docks/console_pane.hpp"
+#include "apps/gui/docks/queue_pane.hpp"
 #include "apps/gui/log_pane.hpp"
 #include "apps/gui/marker_tools_dialogs.hpp"
 #include "apps/gui/match_graph_dialog.hpp"
@@ -67,6 +69,8 @@
 #include "apps/gui/workspace_model.hpp"
 #include "apps/gui/workspace_pane.hpp"
 #include "apps/gui/workflow.hpp"
+#include "base/io/scratch_dir.hpp"
+#include "common/core/document.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
 #include "apps/gui/reference_pane.hpp"
 #endif
@@ -86,7 +90,7 @@ namespace {
 constexpr const char* kGeometryKey = "window/geometry";
 constexpr const char* kStateKey = "window/state";
 /// Bump when the set of docks changes, so an old saved layout is ignored instead of misapplied.
-constexpr int kLayoutVersion = 2;
+constexpr int kLayoutVersion = 3;
 constexpr const char* kRepositoryUrl = "https://github.com/aniketpratapsingh/alphashape";
 constexpr const char* kProjectFilter = "alphashape projects (*.psx);;All files (*)";
 
@@ -388,6 +392,7 @@ void MainWindow::create_docks() {
     photos_dock_ = make_dock(this, QStringLiteral("dock.photos"), tr("Photos"), tr("Photos"));
     log_dock_ = make_dock(this, QStringLiteral("dock.log"), tr("Log"), tr("Log"));
     console_dock_ = make_dock(this, QStringLiteral("dock.console"), tr("Console"), tr("Console"));
+    queue_dock_ = make_dock(this, QStringLiteral("dock.queue"), tr("Queue"), tr("Queue"));
 
     // The four panes replace their placeholders. The selection object is shared by all of them:
     // the tree publishes what is selected, the Properties sheet describes it, and the Photos
@@ -402,6 +407,9 @@ void MainWindow::create_docks() {
     photos_pane_ = new PhotosPane(app_, *selection_, photos_dock_);
     log_pane_ = new LogPane(app_, log_dock_);
     console_pane_ = new ConsolePane(app_, console_dock_);
+    queue_pane_ = new QueuePane(app_, queue_dock_);
+    connect(queue_pane_, &QueuePane::retry_requested, this,
+            [this](quint64 id) { retry_with_lower_settings(id); });
 
     // Each pane replaces its placeholder widget (which existed so the dock had the right
     // minimum size before the pane landed).
@@ -418,6 +426,7 @@ void MainWindow::create_docks() {
         {photos_dock_, photos_pane_},
         {log_dock_, log_pane_},
         {console_dock_, console_pane_},
+        {queue_dock_, queue_pane_},
     };
     for (const Pane& pane : panes) {
         delete pane.dock->widget();
@@ -438,6 +447,7 @@ void MainWindow::apply_default_layout() {
         {photos_dock_, Qt::BottomDockWidgetArea},
         {log_dock_, Qt::BottomDockWidgetArea},
         {console_dock_, Qt::BottomDockWidgetArea},
+        {queue_dock_, Qt::BottomDockWidgetArea},
     };
     for (const auto& item : placement) {
         item.dock->setFloating(false);
@@ -450,6 +460,7 @@ void MainWindow::apply_default_layout() {
     properties_dock_->raise();
     tabifyDockWidget(photos_dock_, log_dock_);
     tabifyDockWidget(log_dock_, console_dock_);
+    tabifyDockWidget(console_dock_, queue_dock_);
     photos_dock_->raise();
     resizeDocks({workspace_dock_, properties_dock_}, {268, 320}, Qt::Horizontal);
     resizeDocks({photos_dock_}, {160}, Qt::Vertical);
@@ -704,6 +715,7 @@ void MainWindow::create_actions() {
         {photos_dock_, QStringLiteral("photos")},
         {log_dock_, QStringLiteral("log")},
         {console_dock_, QStringLiteral("console")},
+        {queue_dock_, QStringLiteral("queue")},
     };
     for (const auto& toggle : toggles) {
         toggle.first->toggleViewAction()->setObjectName(
@@ -760,7 +772,7 @@ void MainWindow::create_menus() {
 #if defined(ALPHASHAPE_USE_PROJ)
     docked.append(reference_dock_);
 #endif
-    docked << photos_dock_ << log_dock_ << console_dock_;
+    docked << photos_dock_ << log_dock_ << console_dock_ << queue_dock_;
     for (QDockWidget* pane : docked) {
         view->addAction(pane->toggleViewAction());
     }
@@ -2006,6 +2018,14 @@ void MainWindow::reset_layout() {
     apply_default_layout();
 }
 
+void MainWindow::retry_with_lower_settings(quint64 job_id) {
+    const std::optional<JobManager::Job> job = app_.jobs().job(job_id);
+    if (!job || workflow_ == nullptr) {
+        return;
+    }
+    workflow_->run(job->task.toStdString(), lower_memory_presets(job->task.toStdString(), job->params));
+}
+
 QDockWidget* MainWindow::dock(const QString& object_name) const {
     return findChild<QDockWidget*>(object_name);
 }
@@ -2065,6 +2085,18 @@ void MainWindow::show_preferences() {
             [this](const Preferences& prefs) { app_.apply_preferences(prefs); });
     connect(&dialog, &PreferencesDialog::theme_requested, this,
             [this](ThemeMode mode) { app_.set_theme(mode); });
+    dialog.set_scratch_parents_provider([this]() {
+        std::vector<std::filesystem::path> parents{system_scratch_parent()};
+        // The project's own scratch folder; the path is not read while a job holds the document.
+        if (!app_.jobs().busy()) {
+            const std::string path =
+                app_.read_document([](const Document& document) { return document.path(); });
+            if (!path.empty()) {
+                parents.push_back(project_scratch_parent(path));
+            }
+        }
+        return parents;
+    });
     dialog.exec();
 }
 

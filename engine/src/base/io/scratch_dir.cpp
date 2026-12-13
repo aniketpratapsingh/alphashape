@@ -1,6 +1,7 @@
 #include "base/io/scratch_dir.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <fstream>
 #include <system_error>
@@ -56,6 +57,8 @@ bool is_safe_relative(const std::string& name) {
     return true;
 }
 
+std::atomic<std::uint64_t> g_default_soft_limit{ScratchDir::kDefaultSoftLimit};
+
 /// The pid recorded in `dir/pid`, or 0 when the file is missing or unreadable.
 long long read_pid_file(const fs::path& dir) {
     std::ifstream in(dir / "pid");
@@ -68,6 +71,14 @@ long long read_pid_file(const fs::path& dir) {
 }
 
 }  // namespace
+
+std::uint64_t ScratchDir::default_soft_limit() {
+    return g_default_soft_limit.load();
+}
+
+void ScratchDir::set_default_soft_limit(std::uint64_t bytes) {
+    g_default_soft_limit.store(bytes == 0 ? kDefaultSoftLimit : bytes);
+}
 
 fs::path system_scratch_parent() {
     return platform::path_from_utf8(platform::temp_directory()) / "alphashape-scratch";
@@ -210,13 +221,13 @@ void ScratchDir::remove_tree() noexcept {
     }
 }
 
-std::size_t purge_stale_scratch(const fs::path& scratch_parent) {
+std::size_t purge_stale_scratch(const fs::path& scratch_parent, std::chrono::seconds min_age) {
     std::error_code ec;
     if (!fs::is_directory(scratch_parent, ec)) {
         return 0;
     }
     const fs::file_time_type cutoff =
-        fs::file_time_type::clock::now() - std::chrono::hours(24);
+        fs::file_time_type::clock::now() - min_age;
     std::size_t removed = 0;
     for (fs::directory_iterator it(scratch_parent, ec), end; it != end; it.increment(ec)) {
         if (ec) {

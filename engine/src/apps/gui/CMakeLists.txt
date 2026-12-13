@@ -16,6 +16,9 @@ add_library(alphashape_gui_lib STATIC
     job_manager.cpp
     jobs/estimate.cpp
     jobs/estimate_model.cpp
+    jobs/memory_settings.cpp
+    jobs/queue_model.cpp
+    jobs/scratch_usage.cpp
     task_dialog.cpp
     calibration_dialog.cpp
     preferences.cpp
@@ -60,6 +63,7 @@ add_library(alphashape_gui_lib STATIC
     properties_pane.cpp
     log_pane.cpp
     docks/console_pane.cpp
+    docks/queue_pane.cpp
     python_host.cpp
     model_tools.cpp
     assign_image_dialog.cpp

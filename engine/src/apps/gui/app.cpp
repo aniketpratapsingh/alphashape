@@ -16,6 +16,7 @@
 #include <QtGlobal>
 
 #include "apps/gui/crash_handler.hpp"
+#include "apps/gui/jobs/memory_settings.hpp"
 #include "apps/gui/translations.hpp"
 #include "base/io/scratch_dir.hpp"
 #include "base/platform/env.hpp"
@@ -186,6 +187,12 @@ void GuiApp::put_preferences_in_effect(const Preferences& prefs) {
         }
         store_recent_files();
         Q_EMIT recent_files_changed();
+    }
+
+    // The limits are read by a task when it starts, so a change made while a job runs waits for
+    // the next one (JobManager applies them again as it starts each job).
+    if (!jobs_.busy()) {
+        apply_memory_settings(prefs.memory_limit_mb, prefs.scratch_soft_limit_mb);
     }
 
     gpu::set_device_mask(prefs.gpu_mask);

@@ -43,6 +43,8 @@ MemoryStats process_memory();
 class BudgetError : public alphashape::BudgetError {
 public:
     explicit BudgetError(const std::string& what) : alphashape::BudgetError(what) {}
+    BudgetError(const std::string& what, std::uint64_t need_bytes, std::uint64_t budget_bytes)
+        : alphashape::BudgetError(what, need_bytes, budget_bytes) {}
 };
 
 class MemoryBudget;
@@ -132,6 +134,10 @@ private:
     std::uint64_t in_use_ = 0;
     std::string name_;
 };
+
+/// The ALPHASHAPE_MEMORY_LIMIT_MB override in bytes, or 0 when the variable is unset or does
+/// not parse as a positive integer. Read fresh on every call.
+std::uint64_t memory_limit_override_bytes();
 
 /// The default limit: ALPHASHAPE_MEMORY_LIMIT_MB when it parses as a positive
 /// integer, otherwise platform::memory_budget_bytes(). Read fresh on every call

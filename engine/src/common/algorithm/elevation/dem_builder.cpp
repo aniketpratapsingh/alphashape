@@ -28,6 +28,7 @@
 #include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/core/budget_tile_gate.hpp"
+#include "common/core/out_of_core_policy.hpp"
 #include "common/io/camera_image.hpp"
 #include "model/camera/calibration.hpp"
 #include "model/raster/tiled_raster_store.hpp"
@@ -948,10 +949,7 @@ std::uint64_t estimated_working_set_bytes(std::size_t cells) {
     // f, u, weights (9 float fields) plus the TGV solver's per-tile double state
     // (about 12 doubles per cell of one tile, but the whole-grid path holds the
     // full grid's worth). Count 9 floats + 12 doubles per cell.
-    constexpr std::uint64_t kFloatFields = 9;
-    constexpr std::uint64_t kDoubleFields = 12;
-    return static_cast<std::uint64_t>(cells) *
-           (kFloatFields * sizeof(float) + kDoubleFields * sizeof(double));
+    return core::dem_working_set_bytes(cells);
 }
 
 /// Whether the store-backed path should run for a grid of `cells` cells.
@@ -986,8 +984,7 @@ bool choose_out_of_core(const DemOptions& options, std::size_t cells) {
     if (limit == 0) {
         return false;  // no budget: keep the in-memory path
     }
-    const std::uint64_t working = estimated_working_set_bytes(cells);
-    return working > limit / 4;
+    return core::exceeds_quarter_budget(estimated_working_set_bytes(cells), limit);
 }
 
 /// The per-cell fusion of one tile's accumulators, shared by the in-memory and

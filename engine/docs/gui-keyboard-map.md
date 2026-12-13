@@ -13,13 +13,13 @@ Add a row when you add a shortcut; there is no other list to update.
 
 | Id | Keys | What it does |
 |---|---|---|
-| `shortcut.pane.next` | F6 | Focus the next pane: Workspace, centre view, Photos / Log / Console, Properties / Reference, status strip |
+| `shortcut.pane.next` | F6 | Focus the next pane: Workspace, centre view, Photos / Log / Console / Queue, Properties / Reference, status strip |
 | `shortcut.pane.previous` | Shift+F6 | Focus the previous pane |
 | `shortcut.tab.next` | Ctrl+Tab | Next centre tab (Model, Photo). On macOS this is Control+Tab; Command+Tab belongs to the system |
 | `shortcut.tab.previous` | Ctrl+Shift+Tab | Previous centre tab (Control+Shift+Tab on macOS) |
 
 Tab and Shift+Tab walk the focus chain: menu bar, Workspace, centre view, Photos / Log /
-Console, Properties / Reference, status strip. Alt plus the underlined letter opens a menu
+Console / Queue, Properties / Reference, status strip. Alt plus the underlined letter opens a menu
 (File, Edit, View, Workflow, Tools, Help); arrow keys move within it and Enter runs the entry.
 
 ## Project and editing
