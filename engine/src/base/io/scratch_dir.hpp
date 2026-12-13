@@ -16,6 +16,14 @@
 // created until a ScratchDir is constructed, so opening or saving a project
 // never adds a `scratch/` directory to its `.files` tree.
 //
+// A resumable task keeps its tree across runs instead: ScratchDir::persistent()
+// opens (creating on first use) a directory with a caller-chosen, deterministic
+// name, and the tree stays on disk until discard() is called. Such a tree holds a
+// `progress.json` (see common/tasks/checkpoint.hpp); the startup sweep leaves a
+// tree whose progress file is younger than the resume keep time (7 days) alone,
+// even when its owner is long gone, so an interrupted job can be resumed after
+// the application was restarted.
+//
 // purge_stale_scratch() is the startup sweep: it removes child directories of a
 // scratch parent that are older than a day and whose owner is gone.
 
@@ -61,6 +69,20 @@ public:
     ScratchDir(std::filesystem::path project_path, std::string job_id);
     ~ScratchDir();
 
+    /// Open the directory `<scratch parent>/<name>` (the project's scratch parent,
+    /// or the system one when `project_path` is empty), creating it when it does
+    /// not exist and reusing it, with whatever it holds, when it does. `name` is
+    /// sanitised like a job id. Unlike the constructor's trees this one is kept
+    /// when the object goes out of scope; discard() removes it. Throws Error when
+    /// it cannot be created.
+    static ScratchDir persistent(std::filesystem::path project_path, const std::string& name);
+
+    /// Adopt `directory` (created when missing) as a tree that is kept until
+    /// discard(). The directory is used as given: no pid file is written and the
+    /// name is not sanitised, so a task can nest the trees of several
+    /// OutOfCoreVolumes under one persistent root.
+    static ScratchDir adopt(std::filesystem::path directory);
+
     ScratchDir(ScratchDir&& other) noexcept;
     ScratchDir& operator=(ScratchDir&& other) noexcept;
     ScratchDir(const ScratchDir&) = delete;
@@ -86,11 +108,18 @@ public:
     /// Keep the tree after this object is destroyed, and log where it is.
     void keep();
 
+    /// Remove the tree now, whether or not keep() was called. The object stays
+    /// valid but its root no longer exists; file() recreates parent directories
+    /// on demand. Never throws.
+    void discard() noexcept;
+
     /// Remove regular files under the root that were not modified within
     /// `age`. Directories are left in place; symlinks are not followed.
     void collect(std::chrono::seconds age);
 
 private:
+    struct KeptTag {};
+    ScratchDir(KeptTag, std::filesystem::path root);
     void remove_tree() noexcept;
 
     std::filesystem::path root_;
@@ -105,8 +134,11 @@ private:
 /// it has no `pid` file or the pid it names is not a live process, so the tree
 /// of a running job is never removed whatever its age. Symlinks are never
 /// followed and non-directory entries are ignored. Returns the number of
-/// directories removed. Never throws.
+/// directories removed. A directory that holds a `progress.json` modified within
+/// `resume_keep` (7 days by default) is a resumable job's tree and is kept
+/// whatever its age or owner; pass zero to remove those too. Never throws.
 std::size_t purge_stale_scratch(const std::filesystem::path& scratch_parent,
-                                std::chrono::seconds min_age = std::chrono::hours(24));
+                                std::chrono::seconds min_age = std::chrono::hours(24),
+                                std::chrono::seconds resume_keep = std::chrono::hours(24 * 7));
 
 }  // namespace alphashape
