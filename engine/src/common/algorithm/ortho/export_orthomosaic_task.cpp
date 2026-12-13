@@ -37,7 +37,7 @@ void ExportOrthomosaicTask::declare_params(Params& params) const {
     params.declare({"tile_size", ParamType::Int, std::int64_t{256},
                     "Tile edge in pixels (a multiple of 16) when tiled."});
     params.declare({"compression", ParamType::String, std::string{},
-                    "Pixel compression: none, deflate, lzw or jpeg (jpeg: 8-bit grey/RGB "
+                    "Pixel compression: none, deflate, lzw, packbits or jpeg (jpeg: 8-bit grey/RGB "
                     "only). Empty keeps the historical Deflate."});
     params.declare({"jpeg_quality", ParamType::Int, std::int64_t{90},
                     "JPEG quality 1..100 when compression is jpeg."});
@@ -47,6 +47,10 @@ void ExportOrthomosaicTask::declare_params(Params& params) const {
                     "Internal overview levels (each half the previous). 0 = none, "
                     "N = N levels, -1 = until the smallest fits one tile. Non-zero "
                     "implies the Cloud-Optimized layout."});
+    params.declare({"strip_height", ParamType::Int, std::int64_t{0},
+                    "Rows per strip. 0 keeps the layout chosen by `tiled`; N > 0 writes a "
+                    "stripped GeoTIFF with N rows per strip. With overview_levels the "
+                    "strips and the overviews are streamed, so memory stays bounded."});
     params.declare({"bigtiff", ParamType::Bool, false,
                     "Force a BigTIFF container (automatic above 4 GB)."});
     params.declare({"world_file", ParamType::Bool, false,
@@ -134,6 +138,7 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
     options.jpeg_quality = static_cast<int>(params.get_int("jpeg_quality"));
     options.cog = params.get_bool("cog");
     options.overview_levels = static_cast<int>(params.get_int("overview_levels"));
+    options.strip_height = static_cast<int>(params.get_int("strip_height"));
     options.bigtiff = params.get_bool("bigtiff");
     const bool alpha = params.get_bool("alpha");
     const bool world_file = params.get_bool("world_file");
@@ -153,7 +158,8 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
     // materialises it once, with a warning that names the size.
     const bool stream_store = orthomosaic.store_backed() && !target.requested() &&
                               format == "geotiff" && !options.cog &&
-                              options.overview_levels == 0;
+                              (options.overview_levels == 0 ||
+                               options.compression != GeoTiffCompression::Jpeg);
     const GeoRaster<std::uint8_t> raster =
         stream_store ? GeoRaster<std::uint8_t>{}
                      : elevation::reproject_for_export(orthomosaic.full_raster(),

@@ -6,6 +6,7 @@
 #include "base/io/geotiff_tags.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <cctype>
 #include <cmath>
 #include <memory>
@@ -24,8 +26,10 @@
 #include <vector>
 
 #include <tiffio.h>
+#include <zlib.h>
 
 #include "base/utils/error.hpp"
+#include "model/raster/lzw.hpp"
 
 namespace alphashape {
 namespace {
@@ -313,6 +317,9 @@ std::uint16_t resolve_codec(const GeoTiffOptions& options, bool is_float, int ch
         case GeoTiffCompression::Lzw:
             code = COMPRESSION_LZW;
             break;
+        case GeoTiffCompression::Packbits:
+            code = COMPRESSION_PACKBITS;
+            break;
         case GeoTiffCompression::Jpeg:
             code = COMPRESSION_JPEG;
             if (is_float || (channels != 1 && channels != 3)) {
@@ -361,6 +368,8 @@ void apply_common_tags(TIFF* tif, int width, int height, const GeoTiffOptions& o
     if (options.tiled) {
         TIFFSetField(tif, TIFFTAG_TILEWIDTH, options.tile_size);
         TIFFSetField(tif, TIFFTAG_TILELENGTH, options.tile_size);
+    } else if (options.strip_height > 0) {
+        TIFFSetField(tif, TIFFTAG_ROWSPERSTRIP, static_cast<std::uint32_t>(options.strip_height));
     }
     TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, static_cast<std::uint32_t>(width));
     TIFFSetField(tif, TIFFTAG_IMAGELENGTH, static_cast<std::uint32_t>(height));
@@ -390,6 +399,18 @@ TIFF* open_for_write(const std::string& path, std::uint64_t raw_bytes, TiffOpene
 // level) and then streamed, as raw compressed tiles, into the final file next
 // to hand-built directories. Only one tile is held in memory at a time.
 // ---------------------------------------------------------------------------
+
+/// A requested strip height means a stripped layout, whatever `tiled` says.
+GeoTiffOptions normalized_options(const GeoTiffOptions& requested) {
+    if (requested.strip_height < 0) {
+        throw ValueError("GeoTIFF: strip_height must not be negative");
+    }
+    GeoTiffOptions options = requested;
+    if (options.strip_height > 0) {
+        options.tiled = false;
+    }
+    return options;
+}
 
 bool uses_cog_layout(const GeoTiffOptions& options) {
     return options.cog || options.overview_levels != 0;
@@ -496,7 +517,8 @@ IfdEntry raw_entry(std::uint32_t tag, std::uint16_t type, const std::uint8_t* da
 struct CogLevel {
     int width = 0;
     int height = 0;
-    std::vector<IfdEntry> entries;  // everything except TileOffsets/TileByteCounts
+    std::vector<IfdEntry> entries;  // everything except the offset/byte-count arrays
+    bool stripped = false;          // strips instead of tiles
     std::vector<std::uint64_t> byte_counts;
 };
 
@@ -505,11 +527,13 @@ std::vector<IfdEntry> assemble_entries(const CogLevel& level, bool big,
                                        const std::vector<std::uint64_t>& tile_offsets) {
     std::vector<IfdEntry> all = level.entries;
     IfdEntry offsets;
-    offsets.tag = static_cast<std::uint16_t>(TIFFTAG_TILEOFFSETS);
+    offsets.tag = static_cast<std::uint16_t>(level.stripped ? TIFFTAG_STRIPOFFSETS
+                                                            : TIFFTAG_TILEOFFSETS);
     offsets.type = big ? kTypeLong8 : kTypeLong;
     offsets.count = level.byte_counts.size();
     IfdEntry counts;
-    counts.tag = static_cast<std::uint16_t>(TIFFTAG_TILEBYTECOUNTS);
+    counts.tag = static_cast<std::uint16_t>(level.stripped ? TIFFTAG_STRIPBYTECOUNTS
+                                                           : TIFFTAG_TILEBYTECOUNTS);
     counts.type = offsets.type;
     counts.count = level.byte_counts.size();
     const std::size_t width = big ? 8U : 4U;
@@ -1033,6 +1057,494 @@ void write_cog(const std::string& path, const T* base, const RasterGrid& grid, i
     }
 }
 
+// ---------------------------------------------------------------------------
+// Streaming strip writer with overviews
+//
+// The base image arrives as bands of full-width rows from a provider. Every
+// row is also fed to a chain of overview levels: two rows of level k make one
+// row of level k+1 (a nodata-aware 2x2 mean), so each level holds one strip and
+// at most one pending row, whatever the raster size. A finished strip is
+// compressed and appended to the file at once; the directories (base image
+// first, then the reduced-resolution subfiles) are written into a block
+// reserved at the front once every strip offset is known.
+// ---------------------------------------------------------------------------
+
+/// Overview levels of the streaming strip writer for `options.overview_levels`
+/// (> 0 = exactly N, < 0 = as many halvings as keep the smaller level at 256
+/// pixels or more on its longer edge).
+int strip_overview_count(const GeoTiffOptions& options, int width, int height) {
+    constexpr int kMaxLevels = 30;
+    if (options.overview_levels > kMaxLevels) {
+        throw ValueError("GeoTIFF: too many overview levels requested");
+    }
+    if (options.overview_levels >= 0) {
+        return options.overview_levels;
+    }
+    int count = 0;
+    int edge = std::max(width, height);
+    while (count < kMaxLevels && (edge + 1) / 2 >= 256) {
+        edge = (edge + 1) / 2;
+        ++count;
+    }
+    return count;
+}
+
+/// One output row of the next level from two rows of this one (`b` is null for
+/// the odd last row). Float and 16-bit cells equal to nodata (and NaN floats)
+/// do not contribute; a block with no valid cell becomes nodata (0 without
+/// one). 8-bit RGBA colour is alpha-weighted, like the whole-raster reduction.
+template <typename T>
+void halve_pair(const T* a, const T* b, int w, int channels, const std::optional<double>& nodata,
+                T* out) {
+    const int ow = (w + 1) / 2;
+    const std::size_t ch = static_cast<std::size_t>(channels);
+    [[maybe_unused]] const T nd = nodata.has_value() ? static_cast<T>(*nodata) : T{0};
+    for (int x = 0; x < ow; ++x) {
+        const T* px[4] = {nullptr, nullptr, nullptr, nullptr};
+        std::size_t n = 0;
+        for (const T* row : {a, b}) {
+            if (row == nullptr) {
+                continue;
+            }
+            for (int dx = 0; dx < 2; ++dx) {
+                const int xx = 2 * x + dx;
+                if (xx < w) {
+                    px[n++] = row + static_cast<std::size_t>(xx) * ch;
+                }
+            }
+        }
+        T* dst = out + static_cast<std::size_t>(x) * ch;
+        [[maybe_unused]] std::uint32_t alpha_sum = 0;
+        if constexpr (std::is_same<T, std::uint8_t>::value) {
+            if (channels == 4) {
+                for (std::size_t i = 0; i < n; ++i) {
+                    alpha_sum += static_cast<std::uint32_t>(px[i][3]);
+                }
+            }
+        }
+        for (std::size_t c = 0; c < ch; ++c) {
+            if constexpr (std::is_same<T, float>::value) {
+                double sum = 0.0;
+                int count = 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const float v = px[i][c];
+                    // "Equals nodata" written without ==, which -Wfloat-equal dislikes.
+                    if (std::isnan(v) || (nodata.has_value() && !(v < nd) && !(v > nd))) {
+                        continue;
+                    }
+                    sum += static_cast<double>(v);
+                    ++count;
+                }
+                dst[c] = count > 0 ? static_cast<float>(sum / static_cast<double>(count)) : nd;
+            } else if constexpr (std::is_same<T, std::uint16_t>::value) {
+                std::uint32_t sum = 0;
+                std::uint32_t count = 0;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const std::uint16_t v = px[i][c];
+                    if (nodata.has_value() && v == nd) {
+                        continue;
+                    }
+                    sum += v;
+                    ++count;
+                }
+                dst[c] = count > 0 ? static_cast<std::uint16_t>((sum + count / 2U) / count) : nd;
+            } else {
+                std::uint32_t sum = 0;
+                if (channels == 4 && c < 3 && alpha_sum > 0) {
+                    for (std::size_t i = 0; i < n; ++i) {
+                        sum += static_cast<std::uint32_t>(px[i][c]) *
+                               static_cast<std::uint32_t>(px[i][3]);
+                    }
+                    dst[c] = static_cast<std::uint8_t>((sum + alpha_sum / 2U) / alpha_sum);
+                } else {
+                    for (std::size_t i = 0; i < n; ++i) {
+                        sum += static_cast<std::uint32_t>(px[i][c]);
+                    }
+                    const auto count = static_cast<std::uint32_t>(n);
+                    dst[c] = static_cast<std::uint8_t>((sum + count / 2U) / count);
+                }
+            }
+        }
+    }
+}
+
+/// TIFF predictor 2 on one row, in place (wrapping per-channel differences).
+template <typename T>
+void horizontal_predict_row(T* row, int width, int channels) {
+    const std::size_t ch = static_cast<std::size_t>(channels);
+    for (std::size_t i = static_cast<std::size_t>(width) * ch; i-- > ch;) {
+        row[i] = static_cast<T>(row[i] - row[i - ch]);
+    }
+}
+
+/// TIFF predictor 3 on one row of floats: the bytes are regrouped into planes
+/// of equal significance (most significant first), then differenced.
+void floating_predict_row(const float* row, int width, int channels, std::uint8_t* out) {
+    const std::size_t ch = static_cast<std::size_t>(channels);
+    const std::size_t samples = static_cast<std::size_t>(width) * ch;
+    for (std::size_t i = 0; i < samples; ++i) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, row + i, sizeof(bits));
+        out[i] = static_cast<std::uint8_t>((bits >> 24U) & 0xFFU);
+        out[samples + i] = static_cast<std::uint8_t>((bits >> 16U) & 0xFFU);
+        out[2U * samples + i] = static_cast<std::uint8_t>((bits >> 8U) & 0xFFU);
+        out[3U * samples + i] = static_cast<std::uint8_t>(bits & 0xFFU);
+    }
+    for (std::size_t i = 4U * samples; i-- > ch;) {
+        out[i] = static_cast<std::uint8_t>(out[i] - out[i - ch]);
+    }
+}
+
+/// TIFF PackBits of one row (runs of 2..128 repeats, literals of 1..128).
+void packbits_row(const std::uint8_t* src, std::size_t n, std::vector<std::uint8_t>& out) {
+    std::size_t i = 0;
+    while (i < n) {
+        std::size_t run = 1;
+        while (i + run < n && src[i + run] == src[i] && run < 128) {
+            ++run;
+        }
+        if (run >= 2) {
+            out.push_back(static_cast<std::uint8_t>(257U - run));
+            out.push_back(src[i]);
+            i += run;
+            continue;
+        }
+        const std::size_t start = i;
+        std::size_t len = 0;
+        while (i < n && len < 128) {
+            if (i + 1 < n && src[i] == src[i + 1]) {
+                break;
+            }
+            ++i;
+            ++len;
+        }
+        out.push_back(static_cast<std::uint8_t>(len - 1U));
+        out.insert(out.end(), src + start, src + start + len);
+    }
+}
+
+template <typename T>
+class StripPyramid {
+public:
+    using RowProvider = std::function<void(int y0, int rows, T* out)>;
+
+    StripPyramid(std::ofstream& out, std::uint64_t position, int width, int height, int channels,
+                 int strip_rows, std::size_t n_levels, std::uint16_t codec,
+                 const std::optional<double>& nodata)
+        : out_(out), position_(position), channels_(channels), codec_(codec), nodata_(nodata) {
+        int w = width;
+        int h = height;
+        levels_.resize(n_levels);
+        for (Level& level : levels_) {
+            level.w = w;
+            level.h = h;
+            level.rps = std::min(strip_rows, h);
+            level.strip.resize(static_cast<std::size_t>(level.rps) * static_cast<std::size_t>(w) *
+                               static_cast<std::size_t>(channels));
+            level.pending.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(channels));
+            level.reduced.resize(static_cast<std::size_t>((w + 1) / 2) *
+                                 static_cast<std::size_t>(channels));
+            level.offsets.reserve(static_cast<std::size_t>((h + level.rps - 1) / level.rps));
+            w = (w + 1) / 2;
+            h = (h + 1) / 2;
+        }
+    }
+
+    std::uint64_t position() const { return position_; }
+    const std::vector<std::uint64_t>& offsets(std::size_t k) const { return levels_[k].offsets; }
+    const std::vector<std::uint64_t>& counts(std::size_t k) const { return levels_[k].counts; }
+
+    /// Streams the whole base image from `provider`.
+    void run(const RowProvider& provider) {
+        Level& base = levels_[0];
+        const std::size_t row = static_cast<std::size_t>(base.w) * static_cast<std::size_t>(channels_);
+        std::vector<T> band(static_cast<std::size_t>(base.rps) * row);
+        for (int y0 = 0; y0 < base.h; y0 += base.rps) {
+            const int rows = std::min(base.rps, base.h - y0);
+            provider(y0, rows, band.data());
+            for (int r = 0; r < rows; ++r) {
+                push_row(0, band.data() + static_cast<std::size_t>(r) * row);
+            }
+        }
+        // An odd last row of a level still makes a row of the next one.
+        for (std::size_t k = 0; k + 1 < levels_.size(); ++k) {
+            Level& level = levels_[k];
+            if (level.has_pending) {
+                halve_pair<T>(level.pending.data(), nullptr, level.w, channels_, nodata_,
+                              level.reduced.data());
+                level.has_pending = false;
+                push_row(k + 1, level.reduced.data());
+            }
+        }
+    }
+
+private:
+    struct Level {
+        int w = 0;
+        int h = 0;
+        int rps = 0;
+        int rows_in = 0;
+        int in_strip = 0;
+        bool has_pending = false;
+        std::vector<T> strip;
+        std::vector<T> pending;
+        std::vector<T> reduced;
+        std::vector<std::uint64_t> offsets;
+        std::vector<std::uint64_t> counts;
+    };
+
+    void push_row(std::size_t k, const T* row) {
+        Level& level = levels_[k];
+        const std::size_t row_samples = static_cast<std::size_t>(level.w) *
+                                        static_cast<std::size_t>(channels_);
+        std::copy(row, row + row_samples,
+                  level.strip.begin() + static_cast<std::ptrdiff_t>(
+                                            static_cast<std::size_t>(level.in_strip) * row_samples));
+        ++level.in_strip;
+        ++level.rows_in;
+        if (level.in_strip == level.rps || level.rows_in == level.h) {
+            flush_strip(level);
+        }
+        if (k + 1 >= levels_.size()) {
+            return;
+        }
+        if (!level.has_pending) {
+            std::copy(row, row + row_samples, level.pending.begin());
+            level.has_pending = true;
+            return;
+        }
+        halve_pair<T>(level.pending.data(), row, level.w, channels_, nodata_, level.reduced.data());
+        level.has_pending = false;
+        push_row(k + 1, level.reduced.data());
+    }
+
+    void flush_strip(Level& level) {
+        const std::size_t row_samples = static_cast<std::size_t>(level.w) *
+                                        static_cast<std::size_t>(channels_);
+        const std::size_t rows = static_cast<std::size_t>(level.in_strip);
+        level.in_strip = 0;
+        const bool predicted = codec_ == COMPRESSION_ADOBE_DEFLATE || codec_ == COMPRESSION_LZW;
+        const std::uint8_t* raw = nullptr;
+        const std::size_t raw_size = rows * row_samples * sizeof(T);
+        if constexpr (std::is_same<T, float>::value) {
+            if (predicted) {
+                scratch_.resize(raw_size);
+                for (std::size_t r = 0; r < rows; ++r) {
+                    floating_predict_row(level.strip.data() + r * row_samples, level.w, channels_,
+                                         scratch_.data() + r * row_samples * sizeof(float));
+                }
+                raw = scratch_.data();
+            }
+        } else {
+            if (predicted) {
+                for (std::size_t r = 0; r < rows; ++r) {
+                    horizontal_predict_row<T>(level.strip.data() + r * row_samples, level.w,
+                                              channels_);
+                }
+            }
+        }
+        if (raw == nullptr) {
+            raw = reinterpret_cast<const std::uint8_t*>(level.strip.data());
+        }
+
+        const std::uint8_t* payload = raw;
+        std::size_t payload_size = raw_size;
+        if (codec_ == COMPRESSION_LZW) {
+            packed_ = lzw::encode(raw, raw_size);
+            payload = packed_.data();
+            payload_size = packed_.size();
+        } else if (codec_ == COMPRESSION_ADOBE_DEFLATE) {
+            uLongf bound = compressBound(static_cast<uLong>(raw_size));
+            packed_.resize(static_cast<std::size_t>(bound));
+            if (compress2(packed_.data(), &bound, raw, static_cast<uLong>(raw_size),
+                          Z_DEFAULT_COMPRESSION) != Z_OK) {
+                throw ProjectIOError("GeoTIFF: deflate failed on a strip");
+            }
+            payload = packed_.data();
+            payload_size = static_cast<std::size_t>(bound);
+        } else if (codec_ == COMPRESSION_PACKBITS) {
+            packed_.clear();
+            const std::size_t row_bytes = row_samples * sizeof(T);
+            for (std::size_t r = 0; r < rows; ++r) {
+                packbits_row(raw + r * row_bytes, row_bytes, packed_);
+            }
+            payload = packed_.data();
+            payload_size = packed_.size();
+        }
+        level.offsets.push_back(position_);
+        level.counts.push_back(payload_size);
+        out_.write(reinterpret_cast<const char*>(payload), static_cast<std::streamsize>(payload_size));
+        position_ += payload_size;
+    }
+
+    std::ofstream& out_;
+    std::uint64_t position_;
+    int channels_;
+    std::uint16_t codec_;
+    std::optional<double> nodata_;
+    std::vector<Level> levels_;
+    std::vector<std::uint8_t> scratch_;
+    std::vector<std::uint8_t> packed_;
+};
+
+/// Rows per strip when the caller did not choose: about 1 MiB of raw samples.
+int default_strip_rows(int width, int height, int channels, std::size_t sample_bytes) {
+    const std::size_t row_bytes = static_cast<std::size_t>(width) *
+                                  static_cast<std::size_t>(channels) * sample_bytes;
+    const std::size_t rows = std::max<std::size_t>(1, (std::size_t{1} << 20) / row_bytes);
+    return static_cast<int>(std::min<std::size_t>(rows, static_cast<std::size_t>(height)));
+}
+
+template <typename T>
+void write_strip_pyramid(const std::string& path, const RasterGrid& grid, int channels,
+                         const GeoTiffOptions& options, std::uint16_t codec,
+                         const typename StripPyramid<T>::RowProvider& provider) {
+    constexpr bool kIsFloat = std::is_same<T, float>::value;
+    constexpr bool kIsU16 = std::is_same<T, std::uint16_t>::value;
+    constexpr int kBits = static_cast<int>(sizeof(T) * 8U);
+    constexpr std::uint16_t kSampleFormat = kIsFloat ? SAMPLEFORMAT_IEEEFP : SAMPLEFORMAT_UINT;
+    if (std::endian::native != std::endian::little) {
+        throw ProjectIOError("GeoTIFF: the streaming strip writer needs a little-endian host");
+    }
+    if (codec == COMPRESSION_JPEG) {
+        throw ValueError(
+            "GeoTIFF: JPEG compression needs the tiled layout; overviews written as strips "
+            "support none, deflate, lzw and packbits");
+    }
+    if (options.strip_height < 0) {
+        throw ValueError("GeoTIFF: strip_height must not be negative");
+    }
+    const int strip_rows = options.strip_height > 0
+                               ? options.strip_height
+                               : default_strip_rows(grid.width, grid.height, channels, sizeof(T));
+    const int overviews = strip_overview_count(options, grid.width, grid.height);
+    const std::size_t n_levels = static_cast<std::size_t>(overviews) + 1U;
+
+    // Level geometry and the directories' fixed shape (the offsets and byte
+    // counts are placeholders until the strips are written).
+    std::vector<CogLevel> levels(n_levels);
+    {
+        int w = grid.width;
+        int h = grid.height;
+        for (std::size_t k = 0; k < n_levels; ++k) {
+            if (k > 0 && levels[k - 1].width <= 1 && levels[k - 1].height <= 1) {
+                throw ValueError("GeoTIFF: the raster is too small for that many overview levels");
+            }
+            levels[k].width = w;
+            levels[k].height = h;
+            levels[k].stripped = true;
+            const int rps = std::min(strip_rows, h);
+            levels[k].byte_counts.assign(static_cast<std::size_t>((h + rps - 1) / rps), 0);
+            w = (w + 1) / 2;
+            h = (h + 1) / 2;
+        }
+    }
+
+    const GeoKeyEncoding geo = build_geo_keys(options);
+    const std::uint16_t predictor = predictor_for(codec, kIsFloat);
+    const auto samples = static_cast<std::uint16_t>(channels);
+    for (std::size_t k = 0; k < n_levels; ++k) {
+        CogLevel& level = levels[k];
+        const int rps = std::min(strip_rows, level.height);
+        std::vector<IfdEntry>& entries = level.entries;
+        if (k > 0) {
+            entries.push_back(long_entry(TIFFTAG_SUBFILETYPE, FILETYPE_REDUCEDIMAGE));
+        }
+        entries.push_back(long_entry(TIFFTAG_IMAGEWIDTH, static_cast<std::uint32_t>(level.width)));
+        entries.push_back(
+            long_entry(TIFFTAG_IMAGELENGTH, static_cast<std::uint32_t>(level.height)));
+        entries.push_back(shorts_entry(
+            TIFFTAG_BITSPERSAMPLE,
+            std::vector<std::uint16_t>(samples, static_cast<std::uint16_t>(kBits))));
+        entries.push_back(shorts_entry(TIFFTAG_COMPRESSION, std::vector<std::uint16_t>{codec}));
+        const bool grey = channels == 1 || kIsFloat || kIsU16;
+        entries.push_back(shorts_entry(
+            TIFFTAG_PHOTOMETRIC,
+            std::vector<std::uint16_t>{static_cast<std::uint16_t>(grey ? PHOTOMETRIC_MINISBLACK
+                                                                       : PHOTOMETRIC_RGB)}));
+        entries.push_back(shorts_entry(
+            TIFFTAG_ORIENTATION,
+            std::vector<std::uint16_t>{static_cast<std::uint16_t>(ORIENTATION_TOPLEFT)}));
+        entries.push_back(
+            shorts_entry(TIFFTAG_SAMPLESPERPIXEL, std::vector<std::uint16_t>{samples}));
+        entries.push_back(long_entry(TIFFTAG_ROWSPERSTRIP, static_cast<std::uint32_t>(rps)));
+        entries.push_back(shorts_entry(
+            TIFFTAG_PLANARCONFIG,
+            std::vector<std::uint16_t>{static_cast<std::uint16_t>(PLANARCONFIG_CONTIG)}));
+        if (predictor != PREDICTOR_NONE) {
+            entries.push_back(
+                shorts_entry(TIFFTAG_PREDICTOR, std::vector<std::uint16_t>{predictor}));
+        }
+        if (!kIsFloat && !kIsU16 && channels == 4) {
+            entries.push_back(shorts_entry(
+                TIFFTAG_EXTRASAMPLES,
+                std::vector<std::uint16_t>{static_cast<std::uint16_t>(EXTRASAMPLE_UNASSALPHA)}));
+        }
+        entries.push_back(shorts_entry(TIFFTAG_SAMPLEFORMAT,
+                                       std::vector<std::uint16_t>(samples, kSampleFormat)));
+        if (k == 0) {
+            entries.push_back(doubles_entry(kTagModelPixelScale,
+                                            {grid.pixel_size_x, grid.pixel_size_y, 0.0}));
+            entries.push_back(doubles_entry(
+                kTagModelTiepoint, {0.0, 0.0, 0.0, grid.origin_x, grid.origin_y, 0.0}));
+            entries.push_back(shorts_entry(kTagGeoKeyDirectory, geo.keys));
+            if (!geo.ascii.empty()) {
+                entries.push_back(ascii_entry(kTagGeoAsciiParams, geo.ascii));
+            }
+            if (options.nodata.has_value()) {
+                char buffer[64];
+                std::snprintf(buffer, sizeof(buffer), "%.17g", *options.nodata);
+                entries.push_back(ascii_entry(kTagGdalNodata, buffer));
+            }
+        }
+    }
+
+    std::uint64_t raw_total = 0;
+    for (const CogLevel& level : levels) {
+        raw_total += static_cast<std::uint64_t>(level.width) *
+                     static_cast<std::uint64_t>(level.height) *
+                     static_cast<std::uint64_t>(channels) * sizeof(T);
+    }
+    const bool big = options.bigtiff || raw_total > (std::uint64_t{7} << 29);
+    CogLayout layout = compute_layout(levels, big);
+
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        throw ProjectIOError("GeoTIFF: cannot open '" + path + "' for writing");
+    }
+    // The directories go in front once the strips have been placed.
+    const std::vector<char> reserved(static_cast<std::size_t>(layout.data_start), '\0');
+    out.write(reserved.data(), static_cast<std::streamsize>(reserved.size()));
+
+    StripPyramid<T> pyramid(out, layout.data_start, grid.width, grid.height, channels, strip_rows,
+                            n_levels, codec, options.nodata);
+    pyramid.run(provider);
+    if (!big && pyramid.position() > std::uint64_t{0xFFFFFFFFU}) {
+        throw ValueError("GeoTIFF: the strips no longer fit a classic TIFF; set bigtiff");
+    }
+    for (std::size_t k = 0; k < n_levels; ++k) {
+        layout.tile_offset[k] = pyramid.offsets(k);
+        levels[k].byte_counts = pyramid.counts(k);
+    }
+    const std::vector<std::uint8_t> head = serialize_head(levels, layout);
+    out.seekp(0);
+    out.write(reinterpret_cast<const char*>(head.data()), static_cast<std::streamsize>(head.size()));
+    out.flush();
+    if (!out) {
+        throw ProjectIOError("GeoTIFF: failed to write '" + path + "'");
+    }
+}
+
+/// Provider over a raster held in memory.
+template <typename T>
+typename StripPyramid<T>::RowProvider buffer_rows(const T* base, int width, int channels) {
+    const std::size_t row = static_cast<std::size_t>(width) * static_cast<std::size_t>(channels);
+    return [base, row](int y0, int rows, T* out) {
+        const T* src = base + static_cast<std::size_t>(y0) * row;
+        std::copy(src, src + static_cast<std::size_t>(rows) * row, out);
+    };
+}
+
 }  // namespace
 
 GeoTiffCompression parse_geotiff_compression(const std::string& name) {
@@ -1052,15 +1564,19 @@ GeoTiffCompression parse_geotiff_compression(const std::string& name) {
     if (lower == "lzw") {
         return GeoTiffCompression::Lzw;
     }
+    if (lower == "packbits") {
+        return GeoTiffCompression::Packbits;
+    }
     if (lower == "jpeg") {
         return GeoTiffCompression::Jpeg;
     }
     throw ValueError("GeoTIFF: unknown compression '" + name +
-                     "' (use none, deflate, lzw or jpeg)");
+                     "' (use none, deflate, lzw, packbits or jpeg)");
 }
 
 void write_geotiff(const std::string& path, const GeoRaster<float>& raster,
-                   const GeoTiffOptions& options) {
+                   const GeoTiffOptions& requested) {
+    const GeoTiffOptions options = normalized_options(requested);
     validate_grid(raster.grid, "float raster");
     if (raster.channels != 1) {
         throw ValueError("GeoTIFF: float GeoTIFF must have exactly one band (a DEM)");
@@ -1076,6 +1592,11 @@ void write_geotiff(const std::string& path, const GeoRaster<float>& raster,
     }
 
     const std::uint16_t codec = resolve_codec(options, true, 1);
+    if (options.overview_levels != 0 && options.strip_height > 0) {
+        write_strip_pyramid<float>(path, raster.grid, 1, options, codec,
+                                   buffer_rows<float>(raster.data.data(), raster.grid.width, 1));
+        return;
+    }
     if (uses_cog_layout(options)) {
         write_cog(path, raster.data.data(), raster.grid, 1, options, codec);
         return;
@@ -1145,7 +1666,8 @@ void write_geotiff(const std::string& path, const GeoRaster<float>& raster,
 
 void write_geotiff_float_streaming(const std::string& path, const RasterGrid& grid,
                                    const GeoTiffWindowReader& read_window,
-                                   const GeoTiffOptions& options) {
+                                   const GeoTiffOptions& requested) {
+    const GeoTiffOptions options = normalized_options(requested);
     validate_grid(grid, "float raster");
     if (!read_window) {
         throw ValueError("GeoTIFF: a streaming write needs a window reader");
@@ -1154,7 +1676,16 @@ void write_geotiff_float_streaming(const std::string& path, const RasterGrid& gr
         throw ValueError("GeoTIFF: tile_size must be a positive multiple of 16");
     }
     const std::uint16_t codec = resolve_codec(options, true, 1);
-    if (uses_cog_layout(options)) {
+    if (options.overview_levels != 0) {
+        // Overviews stream as strips; rows come from the window reader.
+        const int width = grid.width;
+        write_strip_pyramid<float>(path, grid, 1, options, codec,
+                                   [&read_window, width](int y0, int rows, float* out) {
+                                       read_window(0, y0, width, rows, out);
+                                   });
+        return;
+    }
+    if (options.cog) {
         // The COG layout needs the whole raster to lay out the directories; a
         // store-backed DEM is written as an ordinary tiled GeoTIFF instead.
         throw ValueError("GeoTIFF: a streaming write cannot use the Cloud-Optimized layout");
@@ -1217,7 +1748,8 @@ void write_geotiff_float_streaming(const std::string& path, const RasterGrid& gr
 
 void write_geotiff_multiband(const std::string& path,
                              const std::vector<GeoRaster<float>>& bands,
-                             const GeoTiffOptions& options) {
+                             const GeoTiffOptions& requested) {
+    const GeoTiffOptions options = normalized_options(requested);
     if (bands.empty()) {
         throw ValueError("GeoTIFF: a multiband raster needs at least one band");
     }
@@ -1315,7 +1847,8 @@ void write_geotiff_multiband(const std::string& path,
 }
 
 void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raster,
-                   const GeoTiffOptions& options) {
+                   const GeoTiffOptions& requested) {
+    const GeoTiffOptions options = normalized_options(requested);
     validate_grid(raster.grid, "8-bit raster");
     if (raster.channels != 1 && raster.channels != 3 && raster.channels != 4) {
         throw ValueError("GeoTIFF: 8-bit GeoTIFF must have 1, 3 or 4 channels");
@@ -1331,6 +1864,12 @@ void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raste
     }
 
     const std::uint16_t codec = resolve_codec(options, false, raster.channels);
+    if (options.overview_levels != 0 && options.strip_height > 0) {
+        write_strip_pyramid<std::uint8_t>(
+            path, raster.grid, raster.channels, options, codec,
+            buffer_rows<std::uint8_t>(raster.data.data(), raster.grid.width, raster.channels));
+        return;
+    }
     if (uses_cog_layout(options)) {
         write_cog(path, raster.data.data(), raster.grid, raster.channels, options, codec);
         return;
@@ -1410,7 +1949,8 @@ void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raste
 
 void write_geotiff_u8_streaming(const std::string& path, const RasterGrid& grid, int channels,
                                 const GeoTiffWindowReaderU8& read_window,
-                                const GeoTiffOptions& options) {
+                                const GeoTiffOptions& requested) {
+    const GeoTiffOptions options = normalized_options(requested);
     validate_grid(grid, "8-bit raster");
     if (channels != 1 && channels != 3 && channels != 4) {
         throw ValueError("GeoTIFF: 8-bit GeoTIFF must have 1, 3 or 4 channels");
@@ -1422,7 +1962,15 @@ void write_geotiff_u8_streaming(const std::string& path, const RasterGrid& grid,
         throw ValueError("GeoTIFF: tile_size must be a positive multiple of 16");
     }
     const std::uint16_t codec = resolve_codec(options, false, channels);
-    if (uses_cog_layout(options)) {
+    if (options.overview_levels != 0) {
+        const int width = grid.width;
+        write_strip_pyramid<std::uint8_t>(path, grid, channels, options, codec,
+                                          [&read_window, width](int y0, int rows, std::uint8_t* out) {
+                                              read_window(0, y0, width, rows, out);
+                                          });
+        return;
+    }
+    if (options.cog) {
         throw ValueError("GeoTIFF: a streaming write cannot use the Cloud-Optimized layout");
     }
 
@@ -1492,7 +2040,8 @@ void write_geotiff_u8_streaming(const std::string& path, const RasterGrid& grid,
 }
 
 void write_geotiff(const std::string& path, const GeoRaster<std::uint16_t>& raster,
-                   const GeoTiffOptions& options) {
+                   const GeoTiffOptions& requested) {
+    const GeoTiffOptions options = normalized_options(requested);
     validate_grid(raster.grid, "16-bit raster");
     if (raster.channels < 1 || raster.channels > 8) {
         throw ValueError("GeoTIFF: 16-bit GeoTIFF must have 1 to 8 channels");
@@ -1510,6 +2059,12 @@ void write_geotiff(const std::string& path, const GeoRaster<std::uint16_t>& rast
     const std::uint16_t codec = resolve_codec(options, false, raster.channels);
     if (codec == COMPRESSION_JPEG) {
         throw ValueError("GeoTIFF: JPEG compression is 8-bit only; a 16-bit raster cannot use it");
+    }
+    if (options.overview_levels != 0 && options.strip_height > 0) {
+        write_strip_pyramid<std::uint16_t>(
+            path, raster.grid, raster.channels, options, codec,
+            buffer_rows<std::uint16_t>(raster.data.data(), raster.grid.width, raster.channels));
+        return;
     }
     if (uses_cog_layout(options)) {
         write_cog(path, raster.data.data(), raster.grid, raster.channels, options, codec);

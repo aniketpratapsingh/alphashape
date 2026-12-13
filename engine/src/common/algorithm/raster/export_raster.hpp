@@ -65,10 +65,11 @@ struct RasterExportOptions {
     // -- GeoTIFF layout -----------------------------------------------------
     bool tiled = true;
     int tile_size = 256;
-    std::string compression;  ///< none, deflate, lzw, jpeg; empty = Deflate
+    std::string compression;  ///< none, deflate, lzw, packbits, jpeg; empty = Deflate
     int jpeg_quality = 90;
     bool cog = false;
     int overview_levels = 0;
+    int strip_height = 0;  ///< rows per strip; 0 = the `tiled` layout
     bool bigtiff = false;
     int vertical_epsg = 0;
     bool world_file = false;

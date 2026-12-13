@@ -988,6 +988,12 @@ jobs:
             xvfb xauth libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-randr0
             libxcb-render-util0 libxcb-xinerama0 libxkbcommon-x11-0 libxcb-xkb1
 
+      # Overviews.ExternalValidator reads the written file back with gdalinfo; it skips when the
+      # tool is missing, so only the lane that holds it pays for the install.
+      - name: GDAL and libtiff tools (GeoTIFF validator test)
+        if: matrix.lane == 'heavy-geotiff-overviews'
+        run: .github/ci/apt-install.sh gdal-bin libtiff-tools
+
       - name: Install Qt 6.8 (GUI)
         uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06  # v4.5.0
         env:
