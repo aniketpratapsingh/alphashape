@@ -213,7 +213,16 @@ TEST_F(JobsMemory, BudgetErrorSurfaced) {
     JobQueueModel* model = pane->model();
 
     Params params = params_for("BudgetHogTask");
+    std::fprintf(stderr, "[budget-test] before submit\n");
     const quint64 id = app().jobs().submit("BudgetHogTask", params);
+    std::fprintf(stderr, "[budget-test] submitted %llu\n", static_cast<unsigned long long>(id));
+    for (int i = 0; i < 200 && app().jobs().busy(); ++i) {
+        alphashape::gui::testing::pump(100);
+        if (i % 20 == 0) {
+            const auto state = app().jobs().state(id);
+            std::fprintf(stderr, "[budget-test] waiting, state %d\n", static_cast<int>(state));
+        }
+    }
     wait_idle();
     std::fprintf(stderr, "[budget-test] step3\n");
 
