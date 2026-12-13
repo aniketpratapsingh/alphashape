@@ -624,6 +624,7 @@ TEST(OocMesh, MemoryBounded) {
     const Scene scene = sphere_scene(10, 480, 700.0);
     core::MemoryBudget budget(kBudget, "ooc-mesh-512");
 
+    const std::uint64_t baseline = platform::current_resident_set_bytes();
     struct PhaseRecord {
         std::string name;
         double seconds = 0.0;
@@ -634,13 +635,19 @@ TEST(OocMesh, MemoryBounded) {
     std::chrono::steady_clock::time_point phase_start;
     std::uint64_t phase_baseline = 0;
     OocPhaseObserver observer;
-    observer.begin = [&](const std::string&) {
+    observer.begin = [&](const std::string& name) {
         phase_baseline = platform::current_resident_set_bytes();
+        std::cout << "[ooc-mesh] boundary phase=" << name << " event=begin rss_growth_mib="
+                  << (phase_baseline > baseline ? phase_baseline - baseline : 0) / kMiB
+                  << std::endl;
         phase_start = std::chrono::steady_clock::now();
         sampler = std::make_unique<base::RssSampler>(std::chrono::milliseconds(10), 65536);
     };
     observer.end = [&](const std::string& name) {
         sampler->stop();
+        const std::uint64_t now = platform::current_resident_set_bytes();
+        std::cout << "[ooc-mesh] boundary phase=" << name << " event=end rss_growth_mib="
+                  << (now > baseline ? now - baseline : 0) / kMiB << std::endl;
         PhaseRecord record;
         record.name = name;
         record.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - phase_start).count();
@@ -649,7 +656,6 @@ TEST(OocMesh, MemoryBounded) {
         sampler.reset();
     };
 
-    const std::uint64_t baseline = platform::current_resident_set_bytes();
     base::RssSampler overall(std::chrono::milliseconds(10), 65536);
     const auto started = std::chrono::steady_clock::now();
     OocSurface surface = fuse(scene, fusion_options(kResolution, 0, 8, 5), budget, &observer);

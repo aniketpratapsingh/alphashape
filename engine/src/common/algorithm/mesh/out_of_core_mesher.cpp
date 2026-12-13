@@ -13,6 +13,7 @@
 
 #include "base/algorithm/voxel_grid.hpp"
 #include "base/io/scratch_dir.hpp"
+#include "base/platform/memory.hpp"
 #include "base/utils/error.hpp"
 #include "model/mesh/decimate.hpp"
 #include "model/mesh/marching_tetrahedra.hpp"
@@ -743,6 +744,9 @@ public:
         }
     }
     ~Phase() {
+        // Hand freed pages back to the system so the next phase starts from the
+        // memory the run actually holds.
+        platform::release_free_memory();
         if (observer_ != nullptr && observer_->end) {
             observer_->end(name_);
         }
@@ -856,6 +860,7 @@ OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<Bric
         state.emplace(make_sweep_volume(histogram, 0, SweepFunctional::TV, state_scratch, budget,
                                         word_to_float(kUnassigned)));
     }
+    platform::release_free_memory();  // the histogram volume is gone by now
     {
         const Phase phase(observer, "initialise");
         fill_unmeasured_field(*state, 0, scaled(progress, "build_volume", 0.2, 0.25));
