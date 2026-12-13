@@ -321,6 +321,176 @@ TEST(OocSweep, TvMatchesInMemory) {
     EXPECT_EQ(outside, 0U);
 }
 
+/// Activate every brick next to an active one (26-neighbourhood).
+void dilate_active_bricks(OutOfCoreVolume& volume) {
+    const VolumeDims bc = volume.brick_count(0);
+    std::vector<std::uint8_t> before(bc.total(), 0U);
+    for (int bz = 0; bz < bc.z; ++bz) {
+        for (int by = 0; by < bc.y; ++by) {
+            for (int bx = 0; bx < bc.x; ++bx) {
+                before[volume.brick_linear(0, bx, by, bz)] =
+                    volume.brick_active(0, bx, by, bz) ? 1U : 0U;
+            }
+        }
+    }
+    for (int bz = 0; bz < bc.z; ++bz) {
+        for (int by = 0; by < bc.y; ++by) {
+            for (int bx = 0; bx < bc.x; ++bx) {
+                if (before[volume.brick_linear(0, bx, by, bz)] == 0U) {
+                    continue;
+                }
+                for (int dz = -1; dz <= 1; ++dz) {
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int x = bx + dx;
+                            const int y = by + dy;
+                            const int z = bz + dz;
+                            if (x >= 0 && y >= 0 && z >= 0 && x < bc.x && y < bc.y && z < bc.z) {
+                                volume.set_brick_active(0, x, y, z, true);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct SparseStats {
+    std::size_t active_bricks = 0;
+    std::size_t total_bricks = 0;
+    std::size_t near_voxels = 0;
+    std::size_t crossings_outside = 0;
+    double range = 0.0;
+    double max_active = 0.0;
+    double max_near_iso = 0.0;
+    double sign_match = 0.0;
+};
+
+/// The TV sweep on the real active set (the bricks the accumulation marked,
+/// dilated by one brick, plus `extra_dilations` more rings) against the
+/// in-memory solver on the whole grid, from the same initial field.
+SparseStats sparse_case(int extra_dilations) {
+    ScratchDir hist_scratch({}, "sweep-sparse-hist");
+    ScratchDir sweep_scratch({}, "sweep-sparse-state");
+    core::MemoryBudget budget(512 * kMiB, "sweep-sparse");
+    OutOfCoreVolume histogram = sphere_histogram(128, 32, 8, 160, 200.0, hist_scratch, budget);
+    for (int i = 0; i < extra_dilations; ++i) {
+        dilate_active_bricks(histogram);
+    }
+    SparseStats stats;
+    const VolumeDims bc = histogram.brick_count(0);
+    stats.active_bricks = histogram.active_brick_count(0);
+    stats.total_bricks = bc.total();
+    const auto brick_is_active = [&](int x, int y, int z) {
+        return histogram.brick_active(0, x / 32, y / 32, z / 32);
+    };
+
+    constexpr double kLambda = 1.0;
+    constexpr int kIterations = 50;
+    OutOfCoreVolume state =
+        make_sweep_volume(histogram, 0, SweepFunctional::TV, sweep_scratch, budget);
+    run_sweeps(state, 0, SweepFunctional::TV, kIterations, kLambda);
+    const std::vector<float> streamed = read_sweep_field(state, 0);
+
+    TvFusionOptions options;
+    options.iterations = kIterations;
+    options.lambda = kLambda;
+    const VolumeResult dense =
+        detail::tv_l1_fusion_solve(dense_setup(state, 1.0F), options);
+    const std::vector<float>& reference = dense.field.data;
+    const GridSpec g = state.grid(0);
+
+    // Voxels that sit on a sign change of the in-memory field.
+    std::vector<std::uint8_t> crossing(g.size(), 0U);
+    for (int z = 0; z < g.nz; ++z) {
+        for (int y = 0; y < g.ny; ++y) {
+            for (int x = 0; x < g.nx; ++x) {
+                const bool neg = reference[g.index(x, y, z)] < 0.0F;
+                const bool hit = (x + 1 < g.nx && (reference[g.index(x + 1, y, z)] < 0.0F) != neg) ||
+                                 (y + 1 < g.ny && (reference[g.index(x, y + 1, z)] < 0.0F) != neg) ||
+                                 (z + 1 < g.nz && (reference[g.index(x, y, z + 1)] < 0.0F) != neg);
+                if (hit) {
+                    crossing[g.index(x, y, z)] = 1U;
+                    if (!brick_is_active(x, y, z)) {
+                        ++stats.crossings_outside;
+                    }
+                }
+            }
+        }
+    }
+    float lo = std::numeric_limits<float>::max();
+    float hi = std::numeric_limits<float>::lowest();
+    for (const float v : reference) {
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+    }
+    stats.range = static_cast<double>(hi) - static_cast<double>(lo);
+    std::size_t matching = 0;
+    for (int z = 0; z < g.nz; ++z) {
+        for (int y = 0; y < g.ny; ++y) {
+            for (int x = 0; x < g.nx; ++x) {
+                if (!brick_is_active(x, y, z)) {
+                    continue;
+                }
+                const std::size_t i = g.index(x, y, z);
+                const double diff = std::abs(static_cast<double>(streamed[i]) -
+                                             static_cast<double>(reference[i]));
+                stats.max_active = std::max(stats.max_active, diff);
+                // Within one voxel of the iso-surface: a crossing in the 3x3x3 block.
+                bool near = false;
+                for (int dz = -1; dz <= 1 && !near; ++dz) {
+                    for (int dy = -1; dy <= 1 && !near; ++dy) {
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const int nx = x + dx;
+                            const int ny = y + dy;
+                            const int nz = z + dz;
+                            if (g.contains(nx, ny, nz) && crossing[g.index(nx, ny, nz)] != 0U) {
+                                near = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (near) {
+                    ++stats.near_voxels;
+                    stats.max_near_iso = std::max(stats.max_near_iso, diff);
+                    matching += ((streamed[i] < 0.0F) == (reference[i] < 0.0F)) ? 1U : 0U;
+                }
+            }
+        }
+    }
+    stats.sign_match = stats.near_voxels > 0 ? static_cast<double>(matching) /
+                                                   static_cast<double>(stats.near_voxels)
+                                             : 0.0;
+    std::cout << "[ooc-sweep-sparse] extra_dilations=" << extra_dilations
+              << " active_bricks=" << stats.active_bricks << "/" << stats.total_bricks
+              << " u_range=" << stats.range << " max_du_active=" << stats.max_active
+              << " max_du_near_iso=" << stats.max_near_iso
+              << " near_voxels=" << stats.near_voxels << " sign_match=" << stats.sign_match
+              << " crossings_outside_active=" << stats.crossings_outside << std::endl;
+    return stats;
+}
+
+bool sparse_ok(const SparseStats& s) {
+    return s.near_voxels > 0 && s.sign_match >= 0.999 && s.crossings_outside == 0 &&
+           s.max_active <= 1e-5 * s.range;
+}
+
+TEST(OocSweep, TvMatchesInMemorySparse) {
+    const SparseStats stats = sparse_case(0);
+    ASSERT_GT(stats.range, 1.0);
+    EXPECT_LT(stats.active_bricks, stats.total_bricks) << "the active set must be sparse";
+    EXPECT_GT(stats.near_voxels, 0U);
+    EXPECT_GE(stats.sign_match, 0.999);
+    EXPECT_EQ(stats.crossings_outside, 0U);
+    EXPECT_LE(stats.max_active, 1e-5 * stats.range);
+    if (!sparse_ok(stats)) {
+        // The documented fallback: one more ring of bricks; reported, not asserted.
+        (void)sparse_case(1);
+    }
+}
+
 /// The streamed field after `sweeps` sweeps of a small sphere scene.
 std::vector<float> small_run(SweepFunctional functional, int bands, int sweeps) {
     ScratchDir hist_scratch({}, "sweep-small-hist");

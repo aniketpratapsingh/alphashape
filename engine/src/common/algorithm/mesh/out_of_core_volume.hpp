@@ -31,6 +31,11 @@
 //   occupancy_L<l>.bin       one bit per brick (LSB first, z-major, then y, x)
 //   stats_L<l>.bin           per brick: float min, float max (+inf/-inf = unset)
 //   L<l>/b_<bx>_<by>_<bz>.brk  "BRK1" header + zlib stream of the words
+//   L<l>/b_<bx>_<by>_<bz>.st   sweep layouts only: the solver-state words of the
+//                              brick, raw (no compression), 16-byte header. The
+//                              .brk then holds just the ten histogram words, and
+//                              a sweep, which only changes the state, rewrites
+//                              only the .st file.
 // Every file is written to a temporary name and renamed into place.
 //
 // Memory. Resident bricks are held in an LRU cache whose size is a fraction of

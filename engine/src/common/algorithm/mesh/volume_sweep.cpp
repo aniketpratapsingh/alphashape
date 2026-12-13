@@ -108,6 +108,14 @@ int log2_of(int edge) {
 }  // namespace
 
 double standard_sweep_step(SweepFunctional functional) {
+    // Chambolle-Pock converges when tau * sigma * |K|^2 < 1. For TV, K is the 3D
+    // forward-difference gradient, |K|^2 <= 12, so 1/sqrt(12) is the boundary.
+    // For TGV-2, K(u, w) = (grad u - w, E w): |grad|^2 <= 12, |E|^2 <= 12 (each
+    // entry of E is a combination of forward differences, each of norm <= 2),
+    // and the -I coupling adds at most 1 to the norm, so |K| <= sqrt(12) + 1 and
+    // |K|^2 < 19.93. At the Nyquist frequency the stacked operator reaches 16,
+    // above 12: tau = sigma = 1/sqrt(12) would break the condition, so TGV uses
+    // 1/sqrt(20).
     return functional == SweepFunctional::TGV ? 1.0 / std::sqrt(20.0) : 1.0 / std::sqrt(12.0);
 }
 
