@@ -2119,6 +2119,82 @@ GeoRaster<std::uint8_t> read_geotiff_u8(const std::string& path) {
     return raster;
 }
 
+GeoTiffInfo read_geotiff_u8_streaming(const std::string& path,
+                                      const GeoTiffU8WindowWriter& write_window) {
+    if (!write_window) {
+        throw ValueError("GeoTIFF: a streaming read needs a window writer");
+    }
+    TiffOpener opener;
+    TiffCloser close;
+    close.tif = opener.open(path, "r");
+    TIFF* tif = close.tif;
+
+    const ReadLayout layout = read_layout(tif, path);
+    if (layout.is_float || layout.bits_per_sample != 8) {
+        throw ProjectIOError("'" + path + "': not an 8-bit GeoTIFF");
+    }
+    const GeoTiffInfo info = read_geotiff_info(path);
+    const std::size_t pixel_bytes = static_cast<std::size_t>(layout.channels);
+
+    if (layout.tiled) {
+        const tmsize_t tile_size = TIFFTileSize(tif);
+        const tmsize_t tile_row = TIFFTileRowSize(tif);
+        if (tile_size <= 0 || tile_row <= 0) {
+            throw ProjectIOError("'" + path + "': tiled TIFF with unusable tile size");
+        }
+        if (static_cast<std::size_t>(tile_row) <
+            static_cast<std::size_t>(layout.tile_width) * pixel_bytes) {
+            throw ProjectIOError("'" + path + "': tile row is smaller than its pixels");
+        }
+        std::vector<std::uint8_t> tile(static_cast<std::size_t>(tile_size));
+        std::vector<std::uint8_t> window;
+        for (int y = 0; y < layout.height; y += layout.tile_height) {
+            for (int x = 0; x < layout.width; x += layout.tile_width) {
+                if (TIFFReadTile(tif, tile.data(), static_cast<std::uint32_t>(x),
+                                 static_cast<std::uint32_t>(y), 0, 0) < 0) {
+                    throw ProjectIOError("'" + path + "': failed to read a tile");
+                }
+                const int copy_w = std::min(layout.tile_width, layout.width - x);
+                const int copy_h = std::min(layout.tile_height, layout.height - y);
+                const std::size_t copy_bytes = static_cast<std::size_t>(copy_w) * pixel_bytes;
+                window.assign(copy_bytes * static_cast<std::size_t>(copy_h), 0);
+                for (int ty = 0; ty < copy_h; ++ty) {
+                    std::memcpy(window.data() + static_cast<std::size_t>(ty) * copy_bytes,
+                                tile.data() + static_cast<std::size_t>(ty) *
+                                                  static_cast<std::size_t>(tile_row),
+                                copy_bytes);
+                }
+                write_window(x, y, copy_w, copy_h, window.data());
+            }
+        }
+        return info;
+    }
+
+    const tmsize_t scanline = TIFFScanlineSize(tif);
+    const std::size_t row_bytes = static_cast<std::size_t>(layout.width) * pixel_bytes;
+    if (scanline <= 0 || static_cast<std::size_t>(scanline) > row_bytes) {
+        throw ProjectIOError("'" + path + "': unusable scanline size");
+    }
+    // Deliver the rows in bands of about 4 MiB: a window per row would make the
+    // store rewrite each of its tiles once per row.
+    const int band_rows = static_cast<int>(std::clamp<std::size_t>(
+        (std::size_t{4} << 20U) / std::max<std::size_t>(row_bytes, 1U), 1U,
+        static_cast<std::size_t>(layout.height)));
+    std::vector<std::uint8_t> band(row_bytes * static_cast<std::size_t>(band_rows));
+    for (int y = 0; y < layout.height; y += band_rows) {
+        const int rows = std::min(band_rows, layout.height - y);
+        for (int r = 0; r < rows; ++r) {
+            if (TIFFReadScanline(tif, band.data() + static_cast<std::size_t>(r) * row_bytes,
+                                 static_cast<std::uint32_t>(y + r), 0) < 0) {
+                throw ProjectIOError("'" + path + "': failed to read scanline " +
+                                     std::to_string(y + r));
+            }
+        }
+        write_window(0, y, layout.width, rows, band.data());
+    }
+    return info;
+}
+
 GeoRaster<std::uint16_t> read_geotiff_u16(const std::string& path) {
     TiffOpener opener;
     TiffCloser close;

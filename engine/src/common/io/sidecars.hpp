@@ -270,6 +270,15 @@ void write_orthomosaic_geotiff(const Orthomosaic& ortho, const std::string& path
 /// Decode an orthomosaic from a GeoTIFF already on disk.
 Orthomosaic decode_orthomosaic_file(const std::string& path);
 
+/// Decode an orthomosaic GeoTIFF, loading it into a TiledRasterStore when its
+/// RGBA payload is at least `stream_threshold` bytes (0 = always in memory). The
+/// store lives in a ScratchDir under `project_path` (empty = system temp) and is
+/// owned by the returned Orthomosaic. A small one decodes exactly as
+/// decode_orthomosaic_file() does.
+Orthomosaic decode_orthomosaic_file_streaming(const std::string& path,
+                                              std::uint64_t stream_threshold,
+                                              const std::string& project_path);
+
 /// The optional 16-bit spectral bands of an orthomosaic, written as one
 /// multi-band 16-bit GeoTIFF side file. `write_ortho_bands_geotiff` is a no-op
 /// when `ortho.bands` is empty (an ordinary orthomosaic has no such file).

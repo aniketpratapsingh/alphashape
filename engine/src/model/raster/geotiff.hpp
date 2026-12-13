@@ -159,6 +159,17 @@ GeoTiffInfo read_geotiff_float_streaming(const std::string& path,
 /// unsigned integer.
 GeoRaster<std::uint8_t> read_geotiff_u8(const std::string& path);
 
+/// Reads an 8-bit GeoTIFF tile by tile (or in bands of scanlines for a stripped
+/// file), handing each window's pixels to `write_window(x0, y0, w, h, data)`
+/// (row-major, channel-interleaved, w*h*channels samples) instead of building the
+/// whole grid, so a raster larger than memory can be loaded into a store.
+/// Returns the file's header info (grid, CRS, channel count). Throws
+/// ProjectIOError if the file is not 8-bit unsigned integer.
+using GeoTiffU8WindowWriter =
+    std::function<void(int x0, int y0, int w, int h, const std::uint8_t* data)>;
+GeoTiffInfo read_geotiff_u8_streaming(const std::string& path,
+                                      const GeoTiffU8WindowWriter& write_window);
+
 /// Reads a 16-bit unsigned GeoTIFF with 1 to 8 channels. Throws ProjectIOError
 /// if the file is not 16-bit unsigned integer.
 GeoRaster<std::uint16_t> read_geotiff_u16(const std::string& path);

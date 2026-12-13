@@ -1,6 +1,7 @@
 #include "common/core/chunk.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -573,10 +574,23 @@ void Elevation::read_window(int x0, int y0, int w, int h, float* out) const {
     }
 }
 
+namespace {
+std::atomic<std::uint64_t> g_elevation_materialise_count{0};
+}  // namespace
+
+std::uint64_t Elevation::materialise_count() {
+    return g_elevation_materialise_count.load(std::memory_order_relaxed);
+}
+
+void Elevation::reset_materialise_count() {
+    g_elevation_materialise_count.store(0, std::memory_order_relaxed);
+}
+
 GeoRaster<float> Elevation::materialise() const {
     if (store == nullptr) {
         return raster;
     }
+    g_elevation_materialise_count.fetch_add(1, std::memory_order_relaxed);
     GeoRaster<float> out;
     out.grid = raster.grid;
     out.channels = 1;

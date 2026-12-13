@@ -5,9 +5,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -115,7 +117,8 @@ double median_of(std::vector<double> values) {
 /// Bilinear, nodata-aware height sample on a raster grid (the same rule the
 /// orthorectifier uses); returns `nodata` when nothing valid contributes or the
 /// point is off the grid.
-double sample_grid(const GeoRaster<float>& raster, float nodata, double x, double y) {
+template <typename Raster>
+double sample_grid(const Raster& raster, float nodata, double x, double y) {
     const RasterGrid& grid = raster.grid;
     const Eigen::Vector2d c = grid.to_pixel(x, y);
     const double cf = c.x() - 0.5;
@@ -159,6 +162,377 @@ double median_height(const GeoRaster<float>& raster, float nodata) {
     }
     return median_of(std::move(heights));
 }
+
+// -- a store-backed DEM, read without materialising it ------------------------
+//
+// A DEM that lives in an on-disk store is never copied into one grid. The run
+// reads (a) the whole-surface statistics it needs by streaming row bands once,
+// (b) the few scattered samples the automatic cell measurement needs through a
+// small tile cache, and (c) one window per processing block, wide enough that
+// the block's rectification sees the same heights the whole raster would give.
+
+/// Rows of a streamed DEM read at once: about 16 MiB of heights.
+int dem_band_rows(const RasterGrid& grid) {
+    constexpr std::size_t kBandBytes = std::size_t{16} << 20U;
+    const std::size_t row_bytes = sizeof(float) * static_cast<std::size_t>(std::max(grid.width, 1));
+    return static_cast<int>(std::clamp<std::size_t>(kBandBytes / row_bytes, 1U,
+                                                    static_cast<std::size_t>(std::max(grid.height, 1))));
+}
+
+/// Calls `visit(first_row, rows, data)` for consecutive row bands of `dem`
+/// (row-major, `rows * width` heights), top to bottom, each band read once.
+template <typename Visit>
+void for_each_dem_band(const Elevation& dem, Visit&& visit) {
+    const RasterGrid& grid = dem.raster.grid;
+    if (grid.width <= 0 || grid.height <= 0) {
+        return;
+    }
+    const int band_rows = dem_band_rows(grid);
+    std::vector<float> band(static_cast<std::size_t>(band_rows) *
+                            static_cast<std::size_t>(grid.width));
+    for (int y = 0; y < grid.height; y += band_rows) {
+        const int rows = std::min(band_rows, grid.height - y);
+        dem.read_window(0, y, grid.width, rows, band.data());
+        visit(y, rows, band.data());
+    }
+}
+
+/// The lowest and highest valid height of a streamed DEM. `finite_only` selects
+/// the validity rule: false is surface_height_range's (not nodata, not NaN),
+/// true is the automatic-cell measurement's (not nodata, finite).
+struct StreamedRange {
+    double lowest = std::numeric_limits<double>::infinity();
+    double highest = -std::numeric_limits<double>::infinity();
+};
+
+StreamedRange streamed_height_range(const Elevation& dem, bool finite_only) {
+    StreamedRange range;
+    const float nodata = dem.nodata;
+    for_each_dem_band(dem, [&](int, int rows, const float* data) {
+        const std::size_t count =
+            static_cast<std::size_t>(rows) * static_cast<std::size_t>(dem.raster.grid.width);
+        for (std::size_t i = 0; i < count; ++i) {
+            const float h = data[i];
+            if (h == nodata || (finite_only ? !std::isfinite(h) : std::isnan(h))) {
+                continue;
+            }
+            range.lowest = std::min(range.lowest, static_cast<double>(h));
+            range.highest = std::max(range.highest, static_cast<double>(h));
+        }
+    });
+    return range;
+}
+
+/// ortho::surface_height_percentile over a streamed DEM: the same every-k-th
+/// linear cell subsample (k = 1 up to 1e6 cells), the same rank, so the value is
+/// the one the in-memory raster gives.
+double streamed_height_percentile(const Elevation& dem, double fraction) {
+    if (!(fraction >= 0.0) || !(fraction <= 1.0) || !std::isfinite(fraction)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    constexpr std::size_t kMaxSamples = 1000000;
+    const RasterGrid& grid = dem.raster.grid;
+    const std::size_t width = static_cast<std::size_t>(std::max(grid.width, 0));
+    const std::size_t cells = width * static_cast<std::size_t>(std::max(grid.height, 0));
+    const std::size_t stride = cells > kMaxSamples ? (cells + kMaxSamples - 1) / kMaxSamples : 1;
+    const float nodata = dem.nodata;
+    std::vector<double> samples;
+    samples.reserve(cells / stride + 1);
+    std::size_t next = 0;  // the next linear index to take
+    for_each_dem_band(dem, [&](int first_row, int rows, const float* data) {
+        const std::size_t begin = static_cast<std::size_t>(first_row) * width;
+        const std::size_t end = begin + static_cast<std::size_t>(rows) * width;
+        for (; next < end; next += stride) {
+            const float h = data[next - begin];
+            if (h == nodata || std::isnan(h)) {
+                continue;
+            }
+            samples.push_back(static_cast<double>(h));
+        }
+    });
+    if (samples.empty()) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    const std::size_t rank = static_cast<std::size_t>(
+        std::min<double>(fraction * static_cast<double>(samples.size() - 1),
+                         static_cast<double>(samples.size() - 1)));
+    std::nth_element(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(rank),
+                     samples.end());
+    return samples[rank];
+}
+
+/// A monotone 32-bit key for a float: key order equals numeric order (NaN is
+/// never keyed).
+std::uint32_t float_order_key(float value) {
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof bits);
+    return (bits & 0x80000000U) != 0U ? ~bits : (bits | 0x80000000U);
+}
+
+float float_from_order_key(std::uint32_t key) {
+    const std::uint32_t bits = (key & 0x80000000U) != 0U ? (key & 0x7FFFFFFFU) : ~key;
+    float value = 0.0F;
+    std::memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+/// median_height over a streamed DEM, exactly: the valid (not nodata, finite)
+/// heights' median by two counting passes over their order keys (the top 16 bits
+/// pick the bucket holding each wanted rank, the low 16 bits place it), so no
+/// sample array is ever built.
+double streamed_median_height(const Elevation& dem) {
+    const float nodata = dem.nodata;
+    const auto valid = [nodata](float h) { return h != nodata && std::isfinite(h); };
+    std::vector<std::uint64_t> upper(65536, 0);
+    std::uint64_t total = 0;
+    for_each_dem_band(dem, [&](int, int rows, const float* data) {
+        const std::size_t count =
+            static_cast<std::size_t>(rows) * static_cast<std::size_t>(dem.raster.grid.width);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (valid(data[i])) {
+                ++upper[float_order_key(data[i]) >> 16U];
+                ++total;
+            }
+        }
+    });
+    if (total == 0) {
+        return 0.0;
+    }
+    // The 0-based ranks median_of reads: the middle one, plus the one below it
+    // for an even count.
+    const std::uint64_t mid = total / 2;
+    std::vector<std::uint64_t> ranks;
+    if (total % 2 == 0) {
+        ranks.push_back(mid - 1);
+    }
+    ranks.push_back(mid);
+    struct Wanted {
+        std::uint32_t bucket = 0;
+        std::uint64_t within = 0;  // rank inside the bucket
+    };
+    std::vector<Wanted> wanted;
+    for (const std::uint64_t rank : ranks) {
+        std::uint64_t seen = 0;
+        for (std::uint32_t bucket = 0; bucket < upper.size(); ++bucket) {
+            if (rank < seen + upper[bucket]) {
+                wanted.push_back({bucket, rank - seen});
+                break;
+            }
+            seen += upper[bucket];
+        }
+    }
+    std::vector<std::uint32_t> lower_buckets;
+    for (const Wanted& w : wanted) {
+        if (std::find(lower_buckets.begin(), lower_buckets.end(), w.bucket) ==
+            lower_buckets.end()) {
+            lower_buckets.push_back(w.bucket);
+        }
+    }
+    std::vector<std::vector<std::uint64_t>> lower(lower_buckets.size(),
+                                                  std::vector<std::uint64_t>(65536, 0));
+    for_each_dem_band(dem, [&](int, int rows, const float* data) {
+        const std::size_t count =
+            static_cast<std::size_t>(rows) * static_cast<std::size_t>(dem.raster.grid.width);
+        for (std::size_t i = 0; i < count; ++i) {
+            if (!valid(data[i])) {
+                continue;
+            }
+            const std::uint32_t key = float_order_key(data[i]);
+            for (std::size_t b = 0; b < lower_buckets.size(); ++b) {
+                if ((key >> 16U) == lower_buckets[b]) {
+                    ++lower[b][key & 0xFFFFU];
+                }
+            }
+        }
+    });
+    std::vector<double> values;
+    for (const Wanted& w : wanted) {
+        const std::size_t b = static_cast<std::size_t>(
+            std::find(lower_buckets.begin(), lower_buckets.end(), w.bucket) -
+            lower_buckets.begin());
+        std::uint64_t seen = 0;
+        for (std::uint32_t low = 0; low < 65536U; ++low) {
+            if (w.within < seen + lower[b][low]) {
+                values.push_back(static_cast<double>(
+                    float_from_order_key((w.bucket << 16U) | low)));
+                break;
+            }
+            seen += lower[b][low];
+        }
+    }
+    if (values.size() != ranks.size()) {
+        return 0.0;  // unreachable: every rank lies inside the counted total
+    }
+    // Even count: the mean of the two middle samples; odd: the middle one.
+    return values.size() == 2 ? 0.5 * (values[0] + values[1]) : values[0];
+}
+
+/// Random single-cell reads of a store-backed DEM through a small LRU of square
+/// chunks, for the few scattered samples the automatic cell measurement takes.
+/// It has the `grid` / `at(col, row)` shape sample_grid() reads, so the very
+/// same sampler runs on it as on an in-memory raster.
+class StreamedDemCells {
+public:
+    explicit StreamedDemCells(const Elevation& dem) : grid(dem.raster.grid), dem_(dem) {}
+
+    const RasterGrid grid;
+
+    float at(int col, int row) const {
+        if (!grid.contains_pixel(col, row)) {
+            return dem_.nodata;
+        }
+        const int cx = col / kSide;
+        const int cy = row / kSide;
+        const std::uint64_t key =
+            (static_cast<std::uint64_t>(cy) << 32U) | static_cast<std::uint64_t>(cx);
+        const std::lock_guard<std::mutex> lock(mutex_);
+        auto found = index_.find(key);
+        if (found == index_.end()) {
+            Block block;
+            block.key = key;
+            block.x0 = cx * kSide;
+            block.width = std::min(kSide, grid.width - block.x0);
+            const int y0 = cy * kSide;
+            const int height = std::min(kSide, grid.height - y0);
+            block.data.resize(static_cast<std::size_t>(block.width) *
+                              static_cast<std::size_t>(height));
+            dem_.read_window(block.x0, y0, block.width, height, block.data.data());
+            chunks_.push_front(std::move(block));
+            found = index_.emplace(key, chunks_.begin()).first;
+            while (chunks_.size() > kMaxChunks) {
+                index_.erase(chunks_.back().key);
+                chunks_.pop_back();
+            }
+        } else {
+            chunks_.splice(chunks_.begin(), chunks_, found->second);
+        }
+        const Block& hit = *found->second;
+        return hit.data[static_cast<std::size_t>(row - cy * kSide) *
+                            static_cast<std::size_t>(hit.width) +
+                        static_cast<std::size_t>(col - hit.x0)];
+    }
+
+private:
+    static constexpr int kSide = 256;
+    static constexpr std::size_t kMaxChunks = 64;  // 16 MiB
+
+    struct Block {
+        std::uint64_t key = 0;
+        int x0 = 0;
+        int width = 0;
+        std::vector<float> data;
+    };
+
+    const Elevation& dem_;
+    mutable std::mutex mutex_;
+    mutable std::list<Block> chunks_;
+    mutable std::unordered_map<std::uint64_t, std::list<Block>::iterator> index_;
+};
+
+/// A rectangle of the plane frame, in the grid's own units.
+struct PlaneBox {
+    double min_x = 0.0;
+    double max_x = 0.0;
+    double min_y = 0.0;
+    double max_y = 0.0;
+};
+
+/// The plane-frame box of a grid.
+PlaneBox plane_box_of(const RasterGrid& grid) {
+    PlaneBox box;
+    box.min_x = grid.origin_x;
+    box.max_x = grid.origin_x + static_cast<double>(grid.width) * grid.pixel_size_x;
+    box.max_y = grid.origin_y;
+    box.min_y = grid.origin_y - static_cast<double>(grid.height) * grid.pixel_size_y;
+    return box;
+}
+
+/// `region` grown to everything an occlusion march from a cell inside it can
+/// read. A ray runs from the ground point P toward the camera centre C and is
+/// dropped once its height passes `highest + tolerance` (see orthorectify()), so
+/// it covers the fraction f = (highest + tolerance - P.z) / (C.z - P.z) of the
+/// way to C. That fraction only grows as P gets lower and P.z >= `lowest`, so
+/// f <= (highest + tolerance - lowest) / (C.z - lowest) for a camera above the
+/// ceiling, and 1 for one below it (the ray then runs to the camera). The point a
+/// ray reaches is (1 - f) P + f C, so the box is the hull of the region and of
+/// that map applied to it. The caller adds its own few-cell pad for the bilinear
+/// footprint, the normal's neighbours and the step.
+PlaneBox march_reach_box(const PlaneBox& region, const std::vector<Eigen::Vector3d>& centres,
+                         double lowest, double highest, double tolerance) {
+    PlaneBox box = region;
+    const double ceiling = highest + tolerance;
+    for (const Eigen::Vector3d& c : centres) {
+        double f = 1.0;
+        if (c.z() > ceiling && c.z() > lowest) {
+            f = std::min(1.0, (ceiling - lowest) / (c.z() - lowest) * 1.0001 + 1e-9);
+        }
+        box.min_x = std::min(box.min_x, (1.0 - f) * region.min_x + f * c.x());
+        box.max_x = std::max(box.max_x, (1.0 - f) * region.max_x + f * c.x());
+        box.min_y = std::min(box.min_y, (1.0 - f) * region.min_y + f * c.y());
+        box.max_y = std::max(box.max_y, (1.0 - f) * region.max_y + f * c.y());
+    }
+    return box;
+}
+
+/// Reads the DEM window one processing block needs from a store-backed DEM, as a
+/// GeoRaster on a grid whose origin is shifted onto the window (so the
+/// orthorectifier's own sampling runs on it unchanged). The window is clipped to
+/// the DEM, so its edges that coincide with the DEM's are the DEM's own edges.
+class StreamedSurfaceWindows {
+public:
+    explicit StreamedSurfaceWindows(const Elevation& dem) : dem_(dem) {}
+
+    /// The heights covering `box` plus `pad_cells` DEM cells on every side. The
+    /// reference is valid until the next read().
+    const GeoRaster<float>& read(const PlaneBox& box, int pad_cells) {
+        const RasterGrid& g = dem_.raster.grid;
+        const double width = static_cast<double>(g.width);
+        const double height = static_cast<double>(g.height);
+        const auto clamp_cell = [](double v, double hi) {
+            if (!std::isfinite(v)) {
+                return v > 0.0 ? hi : 0.0;
+            }
+            return std::clamp(v, 0.0, hi);
+        };
+        const double pad = static_cast<double>(pad_cells);
+        const double col_lo = clamp_cell(std::floor((box.min_x - g.origin_x) / g.pixel_size_x) - pad,
+                                         width);
+        const double col_hi = clamp_cell(std::ceil((box.max_x - g.origin_x) / g.pixel_size_x) + pad,
+                                         width);
+        const double row_lo = clamp_cell(std::floor((g.origin_y - box.max_y) / g.pixel_size_y) - pad,
+                                         height);
+        const double row_hi = clamp_cell(std::ceil((g.origin_y - box.min_y) / g.pixel_size_y) + pad,
+                                         height);
+        int x0 = static_cast<int>(col_lo);
+        int y0 = static_cast<int>(row_lo);
+        int w = static_cast<int>(col_hi) - x0;
+        int h = static_cast<int>(row_hi) - y0;
+        window_.channels = 1;
+        if (w <= 0 || h <= 0) {
+            // The block lies off the DEM: one nodata cell keeps the raster
+            // non-empty and every sample on it reads "no ground".
+            x0 = 0;
+            y0 = 0;
+            w = 1;
+            h = 1;
+            window_.data.assign(1, dem_.nodata);
+        } else {
+            window_.data.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
+            dem_.read_window(x0, y0, w, h, window_.data.data());
+        }
+        window_.grid.width = w;
+        window_.grid.height = h;
+        window_.grid.pixel_size_x = g.pixel_size_x;
+        window_.grid.pixel_size_y = g.pixel_size_y;
+        window_.grid.origin_x = g.origin_x + static_cast<double>(x0) * g.pixel_size_x;
+        window_.grid.origin_y = g.origin_y - static_cast<double>(y0) * g.pixel_size_y;
+        return window_;
+    }
+
+private:
+    const Elevation& dem_;
+    GeoRaster<float> window_;
+};
 
 /// The largest cell count an output grid may have. RasterGrid holds int
 /// dimensions, so a single side above this (or a product above it) would
@@ -3062,7 +3436,27 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     }
 
     // -- the surface raster and the output grid ------------------------------
-    GeoRaster<float> surface = dem.full_raster();
+    // A store-backed DEM is not copied into one raster when every consumer of
+    // the surface can read it window by window: the run then keeps only the DEM's
+    // grid in `surface` (no heights) and takes its statistics by streaming the
+    // store, its automatic cell from a small tile cache and each processing
+    // block's heights from a window read (see StreamedSurfaceWindows). The
+    // whole-surface consumers -- reprojecting the DEM into another CRS, a mesh or
+    // cloud surface, roof-edge work and the per-camera colour model -- still need
+    // the full raster and materialise it as before.
+    const bool reprojects_surface = !dem.empty() && dem.crs.is_set() && options.crs.is_set() &&
+                                    frame.epsg() != options.crs.epsg;
+    const bool streamed_surface = dem.store_backed() && options.surface == "elevation" &&
+                                  !reprojects_surface && !options.roof_edge_interpolation &&
+                                  !options.seam_roof_edges &&
+                                  options.colour == ColourMode::None;
+    GeoRaster<float> surface;
+    if (streamed_surface) {
+        surface.grid = dem.raster.grid;
+        surface.channels = 1;
+    } else {
+        surface = dem.full_raster();
+    }
     float surface_nodata = dem.nodata;
     // The DTO naming the surface's CRS, so a model-surface DSM is rasterised
     // into the same plane the frame uses.
@@ -3139,48 +3533,56 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // "camera height / focal") is what makes an oblique flight come out right:
     // a 45-degree camera photographs a footprint about twice as long along the
     // line of sight as a nadir one at the same height.
-    const auto measure_gsd_metres = [&](const GeoRaster<float>& raster, float nodata,
-                                        double plane_y) {
-        if (raster.empty()) {
-            return 0.0;
-        }
-        const Eigen::Vector2d metres_per_unit = frame.metres_per_plane_unit(plane_y);
-        if (!(metres_per_unit.x() > 0.0) || !(metres_per_unit.y() > 0.0)) {
-            return 0.0;
-        }
-        // Work in metres relative to the first camera HORIZONTALLY, so a UTM
-        // northing in the millions does not cost precision in the ray march.
-        // The vertical stays absolute: it is a height above the surface, not a
-        // large offset, and the surface sampler returns the same datum.
-        const Eigen::Vector3d origin = plane_centres.front();
-        std::vector<ortho::FootprintCamera> metric;
-        metric.reserve(cameras.size());
-        for (std::size_t i = 0; i < cameras.size(); ++i) {
-            const Eigen::Vector3d offset = plane_centres[i] - origin;
-            ortho::FootprintCamera camera;
-            camera.centre = Eigen::Vector3d(offset.x() * metres_per_unit.x(),
-                                            offset.y() * metres_per_unit.y(),
-                                            plane_centres[i].z());
-            // R^T (0,0,1) is the camera's viewing axis in the chunk-local frame,
-            // which is metric: use it unchanged. (The plane's horizontal scale
-            // applies to POSITIONS, not to this local-frame direction.)
-            camera.direction = cameras[i].R.transpose() * Eigen::Vector3d(0, 0, 1);
-            camera.focal_px = cameras[i].calibration.f;
-            metric.push_back(camera);
-        }
-        const ortho::SurfaceHeight height =
-            [&raster, nodata, origin, metres_per_unit](double x, double y) {
-                const double h = sample_grid(raster, nodata,
-                                             origin.x() + x / metres_per_unit.x(),
-                                             origin.y() + y / metres_per_unit.y());
+    // `sample` reads the surface height at a plane-frame point (the raster's
+    // bilinear rule; the nodata sentinel when nothing valid is there) and
+    // `lowest` is the surface's lowest finite height; both come from an in-memory
+    // raster or from the streamed DEM, so the measurement is the same either way.
+    const auto measure_gsd_with =
+        [&](const RasterGrid& raster_grid, const std::function<double(double, double)>& sample,
+            double lowest, float nodata, double plane_y) {
+            const Eigen::Vector2d metres_per_unit = frame.metres_per_plane_unit(plane_y);
+            if (!(metres_per_unit.x() > 0.0) || !(metres_per_unit.y() > 0.0)) {
+                return 0.0;
+            }
+            // Work in metres relative to the first camera HORIZONTALLY, so a UTM
+            // northing in the millions does not cost precision in the ray march.
+            // The vertical stays absolute: it is a height above the surface, not a
+            // large offset, and the surface sampler returns the same datum.
+            const Eigen::Vector3d origin = plane_centres.front();
+            std::vector<ortho::FootprintCamera> metric;
+            metric.reserve(cameras.size());
+            for (std::size_t i = 0; i < cameras.size(); ++i) {
+                const Eigen::Vector3d offset = plane_centres[i] - origin;
+                ortho::FootprintCamera camera;
+                camera.centre = Eigen::Vector3d(offset.x() * metres_per_unit.x(),
+                                                offset.y() * metres_per_unit.y(),
+                                                plane_centres[i].z());
+                // R^T (0,0,1) is the camera's viewing axis in the chunk-local frame,
+                // which is metric: use it unchanged. (The plane's horizontal scale
+                // applies to POSITIONS, not to this local-frame direction.)
+                camera.direction = cameras[i].R.transpose() * Eigen::Vector3d(0, 0, 1);
+                camera.focal_px = cameras[i].calibration.f;
+                metric.push_back(camera);
+            }
+            const ortho::SurfaceHeight height = [&sample, nodata, origin,
+                                                 metres_per_unit](double x, double y) {
+                const double h = sample(origin.x() + x / metres_per_unit.x(),
+                                        origin.y() + y / metres_per_unit.y());
                 // The raster's nodata sentinel is a finite number; the march
                 // needs NaN so "unknown" is never mistaken for ground.
                 return h == static_cast<double>(nodata) ? std::numeric_limits<double>::quiet_NaN()
                                                         : h;
             };
-        const double stride =
-            std::max(raster.grid.pixel_size_x * metres_per_unit.x(),
-                     raster.grid.pixel_size_y * metres_per_unit.y());
+            const double stride =
+                std::max(raster_grid.pixel_size_x * metres_per_unit.x(),
+                         raster_grid.pixel_size_y * metres_per_unit.y());
+            return ortho::median_ground_sample_distance(metric, height, stride, lowest);
+        };
+    const auto measure_gsd_metres = [&](const GeoRaster<float>& raster, float nodata,
+                                        double plane_y) {
+        if (raster.empty()) {
+            return 0.0;
+        }
         // The true surface minimum bounds the ray march, so a camera on a ridge
         // above a valley still finds the ground.
         double lowest = std::numeric_limits<double>::quiet_NaN();
@@ -3190,13 +3592,29 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                                : static_cast<double>(h);
             }
         }
-        return ortho::median_ground_sample_distance(metric, height, stride, lowest);
+        return measure_gsd_with(
+            raster.grid,
+            [&raster, nodata](double x, double y) { return sample_grid(raster, nodata, x, y); },
+            lowest, nodata, plane_y);
     };
-    const auto plane_resolution_for = [&frame](double gsd_metres,
-                                               const GeoRaster<float>& raster) {
-        const double plane_y = raster.empty()
-                                   ? 0.0
-                                   : raster.grid.pixel_center(0, raster.grid.height / 2).y();
+    // The same measurement on the streamed DEM: the minimum by streaming the
+    // store once, the samples through a small tile cache.
+    const auto measure_streamed_gsd_metres = [&](double plane_y) {
+        const StreamedRange range = streamed_height_range(dem, /*finite_only=*/true);
+        const double lowest = std::isfinite(range.lowest)
+                                  ? range.lowest
+                                  : std::numeric_limits<double>::quiet_NaN();
+        const StreamedDemCells cells(dem);
+        const float nodata = dem.nodata;
+        return measure_gsd_with(
+            dem.raster.grid,
+            [&cells, nodata](double x, double y) { return sample_grid(cells, nodata, x, y); },
+            lowest, nodata, plane_y);
+    };
+    const auto plane_resolution_for = [&frame](double gsd_metres, const RasterGrid& raster_grid,
+                                               bool raster_present) {
+        const double plane_y =
+            raster_present ? raster_grid.pixel_center(0, raster_grid.height / 2).y() : 0.0;
         const Eigen::Vector2d metres_per_unit = frame.metres_per_plane_unit(plane_y);
         const double unit_m = std::max(metres_per_unit.x(), metres_per_unit.y());
         double cell = unit_m > 0.0 ? gsd_metres / unit_m : gsd_metres;
@@ -3207,27 +3625,29 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // ortho even when the photographs resolved 0.4 m, quadrupling the run
         // for no visible gain. An eighth of the DEM cell only catches a
         // measurement that is wrong by an order of magnitude.
-        if (!raster.empty()) {
-            cell = std::max(cell, 0.125 * std::max(raster.grid.pixel_size_x,
-                                                   raster.grid.pixel_size_y));
+        if (raster_present) {
+            cell = std::max(cell, 0.125 * std::max(raster_grid.pixel_size_x,
+                                                   raster_grid.pixel_size_y));
         }
         return cell;
     };
 
     // What the photographs themselves resolve, in metres. Kept for the memory
     // message: a run that has to be coarsened should say what it was aiming for.
+    const bool have_surface = streamed_surface || !surface.empty();
     double measured_gsd_metres = 0.0;
     double resolution = options.resolution;  // plane units; 0 = automatic
     if (!(resolution > 0.0)) {
-        if (surface.empty() && options.surface == "elevation") {
+        if (!have_surface && options.surface == "elevation") {
             throw ValueError("BuildOrthomosaic: the chunk has no elevation model");
         }
-        if (!surface.empty()) {
+        if (have_surface) {
             const double plane_y = surface.grid.pixel_center(0, surface.grid.height / 2).y();
-            const double gsd = measure_gsd_metres(surface, surface_nodata, plane_y);
+            const double gsd = streamed_surface ? measure_streamed_gsd_metres(plane_y)
+                                                : measure_gsd_metres(surface, surface_nodata, plane_y);
             if (gsd > 0.0) {
                 measured_gsd_metres = gsd;
-                resolution = plane_resolution_for(gsd, surface);
+                resolution = plane_resolution_for(gsd, surface.grid, true);
             } else {
                 // No camera's principal axis reaches this DEM (a narrow
                 // reconstruction strip, say). The DEM's own cell is the honest
@@ -3278,7 +3698,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                                      0, dsm.raster.grid.height / 2)
                                                      .y());
             if (gsd > 0.0) {
-                const double cell = plane_resolution_for(gsd, dsm.raster);
+                const double cell =
+                    plane_resolution_for(gsd, dsm.raster.grid, !dsm.raster.empty());
                 if (std::abs(cell / dsm.raster.grid.pixel_size_x - 1.0) > 0.05) {
                     dsm_options.resolution = cell;
                     dsm = elevation::build_dem(*chunk, dsm_options, [&](double fraction) {
@@ -3329,7 +3750,14 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
 
     const std::uint64_t budget = platform::memory_budget_bytes();
     const double photo_cells = largest_photograph_cells(cameras);
-    const HeightRange heights = surface_height_range(surface, surface_nodata);
+    HeightRange heights;
+    if (streamed_surface) {
+        const StreamedRange streamed = streamed_height_range(dem, /*finite_only=*/false);
+        heights.lowest = streamed.lowest;
+        heights.highest = streamed.highest;
+    } else {
+        heights = surface_height_range(surface, surface_nodata);
+    }
 
     // -- decode scale --------------------------------------------------------
     // When the output cell is much coarser than the photographs' own ground
@@ -3353,7 +3781,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // silently disable the scaled decode for the whole run. A non-finite
     // percentile (a surface with no valid sample) falls back to the highest
     // sample, and an invalid range to 0 ("no scaling").
-    const double surface_high = ortho::surface_height_percentile(surface, surface_nodata, 0.99);
+    const double surface_high = streamed_surface
+                                    ? streamed_height_percentile(dem, 0.99)
+                                    : ortho::surface_height_percentile(surface, surface_nodata, 0.99);
     const double finest_ground_pixel = finest_ground_pixel_metres(
         cameras, plane_centres,
         std::isfinite(surface_high) ? surface_high : (heights.valid() ? heights.highest : 0.0));
@@ -3661,7 +4091,10 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
 
     // The plane->local fallback height is a whole-DEM median: scanned once here
     // and handed to each block's map, instead of once per block.
-    const double fallback_height = frame.is_local() ? 0.0 : median_height(surface, surface_nodata);
+    const double fallback_height =
+        frame.is_local() ? 0.0
+                         : (streamed_surface ? streamed_median_height(dem)
+                                             : median_height(surface, surface_nodata));
 
     // The DEM's own valid height range, measured once and handed to every
     // rectification: without it orthorectify() rescans the whole DEM for the
@@ -3678,8 +4111,19 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // visibility, which is the default and leaves every output byte unchanged.
     const Mesh* const mesh_for_visibility =
         options.mesh_visibility ? &source_chunk.model() : nullptr;
+    // A streamed surface builds the pyramid of each block's own DEM window in the
+    // block loop instead; the whole-surface one would be a DEM-sized copy.
     const ortho::OcclusionMaxPyramid occlusion_pyramid =
-        ortho::build_occlusion_max_pyramid(surface, surface_nodata);
+        streamed_surface ? ortho::OcclusionMaxPyramid{}
+                         : ortho::build_occlusion_max_pyramid(surface, surface_nodata);
+    std::optional<StreamedSurfaceWindows> surface_windows;
+    if (streamed_surface) {
+        surface_windows.emplace(dem);
+    }
+    // The cells beyond a block's own window that its rectification reads: the
+    // bilinear sample's neighbours, the surface normal's neighbours, the
+    // pyramid's 2x2 nodes and the march step's rounding.
+    constexpr int kSurfaceWindowPadCells = 4;
 
     // The ortho grid and the DEM share a plane: in a Geographic frame both are
     // in degrees, so heights divide by degrees. The orthorectifier's occlusion
@@ -3907,10 +4351,31 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     if (!frame.is_local() && plan.block_cells > 0) {
         lattice.origin_x = grid.origin_x;
         lattice.origin_y = grid.origin_y;
-        lattice.anchor = plane_to_local_anchor(frame, grid, surface, surface_nodata,
-                                              fallback_height);
+        if (streamed_surface) {
+            // The anchor samples the surface at the grid's first node only.
+            PlaneBox anchor_box;
+            anchor_box.min_x = anchor_box.max_x = grid.origin_x;
+            anchor_box.min_y = anchor_box.max_y = grid.origin_y;
+            lattice.anchor = plane_to_local_anchor(frame, grid,
+                                                   surface_windows->read(anchor_box, 3),
+                                                   surface_nodata, fallback_height);
+        } else {
+            lattice.anchor = plane_to_local_anchor(frame, grid, surface, surface_nodata,
+                                                  fallback_height);
+        }
         block_lattice = lattice;
     }
+
+    // The heights a plane->local node map over `node_window` samples. An
+    // in-memory surface is the run's own raster; a streamed one is read for the
+    // window (and only when the frame needs a node map at all). The reference is
+    // valid until the next call.
+    const auto map_surface_for = [&](const RasterGrid& node_window) -> const GeoRaster<float>& {
+        if (!streamed_surface || frame.is_local()) {
+            return surface;
+        }
+        return surface_windows->read(plane_box_of(node_window), kSurfaceWindowPadCells);
+    };
 
     const int columns = std::max(1, plan.columns);
     const int rows = std::max(1, plan.rows);
@@ -4097,7 +4562,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             block_lattice->row_offset = wy0;
         }
         const auto probe_map =
-            make_plane_to_local(frame, window, surface, surface_nodata, fallback_height,
+            make_plane_to_local(frame, window, map_surface_for(window), surface_nodata,
+                                fallback_height,
                                 block_lattice.has_value() ? &*block_lattice : nullptr);
         const Eigen::Vector2d probe_metres =
             frame.metres_per_plane_unit(window.pixel_center(0, window.height / 2).y());
@@ -4266,7 +4732,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         cell_lattice.col_offset = wx0;
         cell_lattice.row_offset = wy0;
         const std::function<Eigen::Vector3d(const Eigen::Vector3d&)> to_local =
-            make_plane_to_local(frame, window, surface, surface_nodata, fallback_height,
+            make_plane_to_local(frame, window, map_surface_for(window), surface_nodata,
+                                fallback_height,
                                 block_lattice.has_value() ? &*block_lattice : nullptr);
         const Eigen::Vector2d metres_per_unit = frame.metres_per_plane_unit(
             window.pixel_center(0, window.height / 2).y());
@@ -4275,6 +4742,29 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // is what makes a block cheap: their tiles would be empty anyway.
         const std::vector<std::size_t> block_cameras =
             cameras_reaching(window, to_local, metres_per_unit);
+
+        // The surface this block rectifies on. An in-memory run uses its one
+        // raster and pyramid; a streamed run reads the DEM window the block's
+        // rays can touch -- the window grown by how far an occlusion march from
+        // it toward each of its cameras can reach -- and builds that window's own
+        // max pyramid (the skip is exact for any pyramid of the window, so the
+        // output is the same bytes).
+        const GeoRaster<float>* block_surface = &surface;
+        const ortho::OcclusionMaxPyramid* block_pyramid = &occlusion_pyramid;
+        ortho::OcclusionMaxPyramid streamed_pyramid;
+        if (streamed_surface) {
+            std::vector<Eigen::Vector3d> reaching_centres;
+            reaching_centres.reserve(block_cameras.size());
+            for (const std::size_t slot : block_cameras) {
+                reaching_centres.push_back(plane_centres[slot]);
+            }
+            const PlaneBox reach = march_reach_box(plane_box_of(window), reaching_centres,
+                                                   surface_range.lowest, surface_range.highest,
+                                                   occlusion_tolerance);
+            block_surface = &surface_windows->read(reach, kSurfaceWindowPadCells);
+            streamed_pyramid = ortho::build_occlusion_max_pyramid(*block_surface, surface_nodata);
+            block_pyramid = &streamed_pyramid;
+        }
 
         // Keep the frames the NEXT block will want (serpentine order: the
         // block to the right, or -- at a row end -- the block directly below
@@ -4597,9 +5087,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 camera.image_frame_height = view.frame_height;
                 const auto rectify_started = std::chrono::steady_clock::now();
                 coarse_tiles[k] = ortho::orthorectify(
-                    surface, surface_nodata, coarse, camera, static_cast<int>(k),
+                    *block_surface, surface_nodata, coarse, camera, static_cast<int>(k),
                     occlusion_tolerance, true, &surface_range, nullptr, support,
-                    &occlusion_pyramid);
+                    block_pyramid);
                 t_rectify += seconds_between(rectify_started, std::chrono::steady_clock::now());
                 if (options.colour == ColourMode::Gain) {
                     ortho::apply_gain(coarse_tiles[k], gains[block_cameras[k]]);
@@ -4770,9 +5260,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 sub_lattice.col_offset = wx0 + region.x0;
                 sub_lattice.row_offset = wy0 + region.y0;
                 ortho::OrthoTile sub_tile = ortho::orthorectify(
-                    surface, surface_nodata, sub, camera, static_cast<int>(k),
+                    *block_surface, surface_nodata, sub, camera, static_cast<int>(k),
                     occlusion_tolerance, true, &surface_range, &sub_lattice, support,
-                    &occlusion_pyramid);
+                    block_pyramid);
                 // Place the sub-tile into the window tile: its x0/y0 are relative
                 // to the sub-grid, so add the region origin. Intersect with the
                 // tile's own footprint crop (the sub-tile is already cropped to
@@ -4792,10 +5282,10 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 tile.bands = std::move(sub_tile.bands);
             } else {
                 tiles[k] = ortho::orthorectify(
-                    surface, surface_nodata, window, camera, static_cast<int>(k),
+                    *block_surface, surface_nodata, window, camera, static_cast<int>(k),
                     occlusion_tolerance, true, &surface_range,
                     plan.block_cells > 0 ? &cell_lattice : nullptr, support,
-                    &occlusion_pyramid);
+                    block_pyramid);
             }
             t_rectify += seconds_between(rectify_started, std::chrono::steady_clock::now());
             // Apply the camera's precomputed correction to the tile just

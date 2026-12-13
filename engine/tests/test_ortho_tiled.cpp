@@ -30,6 +30,7 @@
 #include <omp.h>
 #endif
 
+#include "base/io/scratch_dir.hpp"
 #include "base/platform/env.hpp"
 #include "base/platform/memory.hpp"
 #include "base/platform/temp.hpp"
@@ -612,6 +613,239 @@ TEST(OrthoTiled, StoreFillMatchesInMemoryFill) {
     EXPECT_EQ(filled_store, filled_memory) << "the coarse cap changed which cells are filled";
     EXPECT_GT(filled_store, 400000U);
     EXPECT_GE(within_eight * 100, filled_store * 90U);
+}
+
+
+namespace {
+
+/// Scoped ProjectIO stream threshold (restored on destruction).
+class ScopedStreamThreshold {
+public:
+    explicit ScopedStreamThreshold(std::uint64_t bytes) : previous_(ProjectIO::stream_threshold()) {
+        ProjectIO::set_stream_threshold(bytes);
+    }
+    ~ScopedStreamThreshold() { ProjectIO::set_stream_threshold(previous_); }
+    ScopedStreamThreshold(const ScopedStreamThreshold&) = delete;
+    ScopedStreamThreshold& operator=(const ScopedStreamThreshold&) = delete;
+
+private:
+    std::uint64_t previous_;
+};
+
+/// A smooth relief over the scene's flat DEM: two broad swells and a ridge a few
+/// metres high, so a window read that dropped cells would change the heights the
+/// rays see.
+void add_relief(Elevation& dem) {
+    const RasterGrid& grid = dem.raster.grid;
+    for (int row = 0; row < grid.height; ++row) {
+        for (int col = 0; col < grid.width; ++col) {
+            const double x = grid.origin_x + (static_cast<double>(col) + 0.5) * grid.pixel_size_x;
+            const double y = grid.origin_y - (static_cast<double>(row) + 0.5) * grid.pixel_size_y;
+            const double ridge = std::exp(-0.02 * (x - 20.0) * (x - 20.0));
+            dem.raster.at(col, row) = static_cast<float>(
+                1.5 * std::sin(0.11 * x) * std::cos(0.09 * y) + 2.5 * ridge);
+        }
+    }
+}
+
+/// Moves the DEM's heights from `raster.data` into an on-disk tiled store (small
+/// tiles, so the scene spans many of them) and drops the in-memory copy.
+void make_store_backed(Elevation& dem) {
+    TiledRasterOptions<float> options;
+    options.tile_size = 64;
+    options.channels = 1;
+    options.grid = dem.raster.grid;
+    dem.store_scratch = std::make_shared<ScratchDir>(fs::path{}, "ortho-tiled-dem");
+    options.root = dem.store_scratch->file("dem");
+    options.source = "test DEM";
+    dem.store = std::make_shared<TiledRasterStore<float>>(TiledRasterStore<float>::create(options));
+    dem.store->write_window(0, 0, dem.raster.grid.width, dem.raster.grid.height,
+                            dem.raster.data.data());
+    dem.raster.data.clear();
+    dem.raster.data.shrink_to_fit();
+}
+
+}  // namespace
+
+TEST(OrthoTiled, StoreBackedDemNotMaterialised) {
+    // A store-backed DEM under an out-of-core build is read window by window: the
+    // build never materialises it (no whole-DEM copy, counted by the Elevation
+    // hook) and the product equals the same build over the same heights held in
+    // memory, byte for byte. The relief makes the rays' heights matter, and the
+    // 192-cell blocks make the grid span several DEM windows.
+    Scene scene{SceneSpec{}};
+    add_relief(scene.chunk->elevation());
+
+    Params in_memory_params = ortho_params(kSmallCell, "on", false, 0, 192);
+    scene.build(in_memory_params);
+    const Orthomosaic in_memory = *newest_asset(scene).data;
+    ASSERT_TRUE(in_memory.store_backed());
+    const std::vector<std::uint8_t> expected = in_memory.materialise().data;
+    const std::vector<std::int32_t> expected_labels = read_labels(in_memory);
+
+    make_store_backed(scene.chunk->elevation());
+    ASSERT_TRUE(scene.chunk->elevation().store_backed());
+    ASSERT_TRUE(scene.chunk->elevation().raster.data.empty());
+
+    Elevation::reset_materialise_count();
+    Params streamed_params = ortho_params(kSmallCell, "on", false, 0, 192);
+    scene.build(streamed_params);
+    const std::uint64_t materialised = Elevation::materialise_count();
+    EXPECT_EQ(materialised, 0U) << "the build materialised the store-backed DEM";
+    EXPECT_FALSE(scene.chunk->elevation().materialised_cache);
+
+    const Orthomosaic& streamed = *newest_asset(scene).data;
+    ASSERT_TRUE(streamed.store_backed());
+    ASSERT_EQ(streamed.raster.grid, in_memory.raster.grid);
+    const std::vector<std::uint8_t> got = streamed.materialise().data;
+    EXPECT_EQ(got, expected) << "a windowed DEM read changed the product";
+    EXPECT_EQ(read_labels(streamed), expected_labels);
+
+    // The automatic cell measures the surface through the streamed DEM too: the
+    // same grid as the in-memory DEM's, still without a materialisation.
+    Params auto_params = ortho_params(0.0, "on", false, 0, 192);
+    scene.build(auto_params);
+    const Orthomosaic automatic = *newest_asset(scene).data;
+    EXPECT_EQ(Elevation::materialise_count(), 0U);
+    scene.chunk->elevation().ensure_in_memory();  // counts as one materialisation, by design
+    scene.build(auto_params);
+    const Orthomosaic automatic_in_memory = *newest_asset(scene).data;
+    EXPECT_EQ(automatic.raster.grid, automatic_in_memory.raster.grid);
+    EXPECT_EQ(automatic.materialise().data, automatic_in_memory.materialise().data);
+    std::cout << "[ortho-tiled] StoreBackedDemNotMaterialised: " << got.size() / 4U
+              << " cells equal to the in-memory DEM, materialise count " << materialised << "\n";
+}
+
+TEST(OrthoTiled, LargeOrthoLoadsAsStore) {
+    // A store-backed orthomosaic above the project stream threshold is saved,
+    // then loaded back into a store instead of one in-memory raster: the loaded
+    // asset is store-backed, its pixels equal the original's, and the resident
+    // set grows by no more than 64 MiB plus two tiles across the load.
+    constexpr int kSide = 5000;                       // 100 MB of RGBA
+    constexpr std::uint64_t kThreshold = 32ULL << 20U;  // well under the grid's payload
+    constexpr double kBoundMb = 64.0 + 2.0;           // 64 MiB + two 1 MiB tiles
+    ScopedStreamThreshold threshold(kThreshold);
+
+    const fs::path dir = fs::path(platform::unique_temp_path("alphashape_ortho_load_", ""));
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    const std::string project = (dir / "large_ortho.psx").string();
+
+    RasterGrid grid;
+    grid.width = kSide;
+    grid.height = kSide;
+    grid.origin_x = 100.0;
+    grid.origin_y = 200.0;
+    grid.pixel_size_x = 0.25;
+    grid.pixel_size_y = 0.25;
+    const auto pattern = [](int x, int y, std::uint8_t* px) {
+        px[0] = static_cast<std::uint8_t>(((x >> 1) + (y >> 3)) & 0xFF);
+        px[1] = static_cast<std::uint8_t>((x * 3 + y) & 0xFF);
+        px[2] = static_cast<std::uint8_t>(((x ^ y) >> 2) & 0xFF);
+        px[3] = static_cast<std::uint8_t>((x % 97 == 0 && y % 89 == 0) ? 0 : 255);
+    };
+    auto original_scratch = std::make_shared<ScratchDir>(fs::path{}, "ortho-load-original");
+    std::shared_ptr<TiledRasterStore<std::uint8_t>> original;
+    {
+        TiledRasterOptions<std::uint8_t> options;
+        options.tile_size = 512;
+        options.channels = 4;
+        options.grid = grid;
+        options.root = original_scratch->file("ortho");
+        options.compression = 1;
+        options.memory_cache_bytes = 16ULL * 1024ULL * 1024ULL;
+        options.source = "test orthomosaic";
+        original = std::make_shared<TiledRasterStore<std::uint8_t>>(
+            TiledRasterStore<std::uint8_t>::create(options));
+        constexpr int kBand = 256;
+        std::vector<std::uint8_t> band(static_cast<std::size_t>(kSide) * kBand * 4U);
+        for (int y0 = 0; y0 < kSide; y0 += kBand) {
+            const int rows = std::min(kBand, kSide - y0);
+            for (int r = 0; r < rows; ++r) {
+                for (int x = 0; x < kSide; ++x) {
+                    pattern(x, y0 + r,
+                            band.data() + (static_cast<std::size_t>(r) * kSide +
+                                           static_cast<std::size_t>(x)) * 4U);
+                }
+            }
+            original->write_window(0, y0, kSide, rows, band.data());
+        }
+    }
+    {
+        Document document;
+        Chunk& chunk = document.workspace().add_chunk("large");
+        document.set_active_chunk_id(chunk.id());
+        Orthomosaic ortho;
+        ortho.raster.grid = grid;
+        ortho.raster.channels = 4;
+        ortho.store = original;
+        ortho.store_scratch = original_scratch;
+        ortho.labels = RunLengthLabels(kSide, kSide, -1);
+        ortho.surface = "elevation";
+        chunk.orthomosaic() = ortho;
+        ASSERT_TRUE(chunk.orthomosaic().store_backed());
+        ProjectIO::save(document, project);
+    }
+    ASSERT_TRUE(fs::exists(project));
+
+    const std::uint64_t baseline = platform::current_resident_set_bytes();
+    std::shared_ptr<Document> loaded;
+    std::uint64_t peak = 0;
+    {
+        base::RssSampler sampler(std::chrono::milliseconds(10), 65536);
+        loaded = ProjectIO::load(project);
+        peak = std::max(sampler.peak(), platform::current_resident_set_bytes());
+        sampler.stop();
+    }
+    const double growth_mb = to_mb(peak) - to_mb(baseline);
+    std::cout << "[ortho-tiled] LargeOrthoLoadsAsStore: " << kSide << "x" << kSide
+              << " cells, load RSS growth " << growth_mb << " MB (bound " << kBoundMb << " MB)\n";
+
+    const Chunk& loaded_chunk = *loaded->workspace().chunks().front();
+    const Orthomosaic& got = loaded_chunk.orthomosaic();
+    ASSERT_TRUE(got.store_backed()) << "a large orthomosaic must load into a store";
+    EXPECT_TRUE(got.raster.data.empty());
+    EXPECT_FALSE(got.materialised_cache);
+    EXPECT_EQ(got.raster.grid, grid);
+    EXPECT_EQ(got.raster.channels, 4);
+    ASSERT_EQ(got.labels.size(), static_cast<std::size_t>(kSide) * static_cast<std::size_t>(kSide));
+#if defined(ALPHASHAPE_SANITIZED_BUILD)
+    (void)growth_mb;
+#else
+    EXPECT_LE(growth_mb, kBoundMb) << "the load grew the resident set by " << growth_mb << " MB";
+#endif
+
+    // Every pixel equals the original's, compared band by band.
+    std::vector<std::uint8_t> a(static_cast<std::size_t>(kSide) * 256U * 4U);
+    std::vector<std::uint8_t> b(a.size());
+    std::size_t mismatched_bands = 0;
+    for (int y0 = 0; y0 < kSide; y0 += 256) {
+        const int rows = std::min(256, kSide - y0);
+        original->read_window(0, y0, kSide, rows, std::uint8_t{0}, a.data());
+        got.read_window(0, y0, kSide, rows, b.data());
+        const std::size_t bytes = static_cast<std::size_t>(rows) * kSide * 4U;
+        mismatched_bands += std::equal(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(bytes),
+                                       b.begin())
+                                ? 0U
+                                : 1U;
+    }
+    EXPECT_EQ(mismatched_bands, 0U);
+    EXPECT_FALSE(got.materialised_cache) << "the comparison must not materialise the grid";
+
+    // The same project below the threshold still loads in memory, byte for byte
+    // as before.
+    {
+        ScopedStreamThreshold huge(static_cast<std::uint64_t>(kSide) * kSide * 4ULL + 1ULL);
+        std::shared_ptr<Document> small_path = ProjectIO::load(project);
+        const Chunk& small_chunk = *small_path->workspace().chunks().front();
+        const Orthomosaic& in_memory = small_chunk.orthomosaic();
+        EXPECT_FALSE(in_memory.store_backed());
+        ASSERT_EQ(in_memory.raster.data.size(), static_cast<std::size_t>(kSide) * kSide * 4U);
+        original->read_window(0, 0, kSide, 256, std::uint8_t{0}, a.data());
+        EXPECT_TRUE(std::equal(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(kSide) * 256 * 4,
+                               in_memory.raster.data.begin()));
+    }
+    fs::remove_all(dir, ec);
 }
 
 static void run_memory_case(std::int64_t block_size, bool assert_model, double resolution = 0.08,

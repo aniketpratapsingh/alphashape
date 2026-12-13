@@ -2212,7 +2212,8 @@ void read_orthomosaics(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
             // there, so the whole raster is never held as a second copy.
             sidecar::ScopedScratchFile scratch("ortho_read", context.scratch_dir);
             source.extract_to_file(*path, scratch.path());
-            Orthomosaic mosaic = sidecar::decode_orthomosaic_file(scratch.path());
+            Orthomosaic mosaic = sidecar::decode_orthomosaic_file_streaming(
+                scratch.path(), context.stream_threshold, context.project_dir);
             mosaic.surface = attr_or(e, "blendingMode", std::string());
             const RasterGrid& g = mosaic.raster.grid;
             if (g.width != parse_int(require_attr(e, "width")) ||
