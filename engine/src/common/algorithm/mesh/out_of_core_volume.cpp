@@ -321,7 +321,9 @@ struct OutOfCoreVolume::Impl {
                static_cast<std::uint64_t>(edge);
     }
     /// Bytes of the compressed file's payload before compression.
-    std::uint64_t file_payload_bytes() const { return voxels_per_brick() * file_channels * 4U; }
+    std::uint64_t file_payload_bytes() const {
+        return voxels_per_brick() * static_cast<std::uint64_t>(file_channels) * 4U;
+    }
     std::uint64_t state_payload_bytes() const {
         return voxels_per_brick() * static_cast<std::uint64_t>(channels - file_channels) * 4U;
     }
