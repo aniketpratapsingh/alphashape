@@ -369,12 +369,14 @@ struct SparseStats {
 
 /// The TV sweep on the real active set (the bricks the accumulation marked,
 /// dilated by one brick, plus `extra_dilations` more rings) against the
-/// in-memory solver on the whole grid, from the same initial field.
+/// in-memory solver on the whole grid, from the same initial field. Bricks are
+/// 8 voxels wide so that the active set is sparse: the box corners and the
+/// interior of the sphere stay inactive.
 SparseStats sparse_case(int extra_dilations) {
     ScratchDir hist_scratch({}, "sweep-sparse-hist");
     ScratchDir sweep_scratch({}, "sweep-sparse-state");
     core::MemoryBudget budget(512 * kMiB, "sweep-sparse");
-    OutOfCoreVolume histogram = sphere_histogram(128, 32, 8, 160, 200.0, hist_scratch, budget);
+    OutOfCoreVolume histogram = sphere_histogram(128, 8, 8, 160, 200.0, hist_scratch, budget);
     for (int i = 0; i < extra_dilations; ++i) {
         dilate_active_bricks(histogram);
     }
@@ -383,7 +385,7 @@ SparseStats sparse_case(int extra_dilations) {
     stats.active_bricks = histogram.active_brick_count(0);
     stats.total_bricks = bc.total();
     const auto brick_is_active = [&](int x, int y, int z) {
-        return histogram.brick_active(0, x / 32, y / 32, z / 32);
+        return histogram.brick_active(0, x / 8, y / 8, z / 8);
     };
 
     constexpr double kLambda = 1.0;
