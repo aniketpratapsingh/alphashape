@@ -5,7 +5,7 @@ name: Sanitizers
 # (-fno-sanitize-recover=undefined). Third-party and deliberate-at-exit leaks are suppressed
 # narrowly in engine/cmake/sanitizers/lsan.supp; nothing is disabled globally.
 #
-# One job builds the instrumented tree, then a matrix runs ctest slices of it: stride shards of the
+# One job builds the instrumented tree, then a matrix runs ctest slices of it: duration-balanced shards of the
 # light tests (the heavy lanes of .github/ci/test-lanes.json are excluded) plus one lane for the three
 # GPU pipeline tests that take 5-20 minutes each when instrumented.
 
@@ -16,6 +16,8 @@ on:
   pull_request:
     paths:
       - .github/workflows/sanitizers.yml
+      - .github/ci/plan_shards.py
+      - .github/ci/sanitizer-timings.json
       - engine/cmake/sanitizers/**
       - engine/CMakeLists.txt
       - engine/tests/CMakeLists.txt
@@ -111,12 +113,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { lane: light-1-of-6, index: 1, total: 6 }
-          - { lane: light-2-of-6, index: 2, total: 6 }
-          - { lane: light-3-of-6, index: 3, total: 6 }
-          - { lane: light-4-of-6, index: 4, total: 6 }
-          - { lane: light-5-of-6, index: 5, total: 6 }
-          - { lane: light-6-of-6, index: 6, total: 6 }
+          - { lane: light-1-of-8, index: 1, total: 8 }
+          - { lane: light-2-of-8, index: 2, total: 8 }
+          - { lane: light-3-of-8, index: 3, total: 8 }
+          - { lane: light-4-of-8, index: 4, total: 8 }
+          - { lane: light-5-of-8, index: 5, total: 8 }
+          - { lane: light-6-of-8, index: 6, total: 8 }
+          - { lane: light-7-of-8, index: 7, total: 8 }
+          - { lane: light-8-of-8, index: 8, total: 8 }
           - { lane: slow-gpu, index: 0, total: 0 }
     steps:
       # The build tree holds absolute paths, so the checkout location must match the build job.
@@ -173,12 +177,17 @@ jobs:
           INDEX: ${{ matrix.index }}
           TOTAL: ${{ matrix.total }}
         run: |
-          # Same heavy-test list build.yml uses; those multi-minute pipelines are too slow instrumented.
-          heavy=$(jq -r '[.heavy[].tests[]] | map(gsub("\\."; "\\.")) | join("|")' .github/ci/test-lanes.json)
+          # Light tests are packed into shards by recorded duration (.github/ci/plan_shards.py,
+          # times in .github/ci/sanitizer-timings.json); the heavy lanes of test-lanes.json are
+          # excluded because those multi-minute pipelines are too slow instrumented.
           if [ "$INDEX" = 0 ]; then
             args=(-R "$SLOW_TESTS")
           else
-            args=(-E "^($heavy)\$|$SLOW_TESTS" -I "$INDEX,,$TOTAL")
+            ctest --test-dir build -N > ctest-list.txt
+            sel=$(python3 -I .github/ci/plan_shards.py plan --ctest-list ctest-list.txt \
+              --lanes .github/ci/test-lanes.json --timings .github/ci/sanitizer-timings.json \
+              --slow-regex "$SLOW_TESTS" --index "$INDEX" --total "$TOTAL")
+            args=(-R "$sel")
           fi
           printf '%s\n' "${args[@]}"
           ctest --test-dir build -N "${args[@]}" | tail -3
