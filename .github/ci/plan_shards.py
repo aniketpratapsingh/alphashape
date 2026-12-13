@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Split the light ctest tests of the sanitizer workflow into duration-balanced shards.
 
-Plan (inside a built tree; prints a ctest -I argument for one shard):
+Plan (inside a built tree; prints a ctest -R regex for one shard):
     plan_shards.py plan --ctest-list list.txt --lanes .github/ci/test-lanes.json \
         --timings .github/ci/sanitizer-timings.json --slow-regex "$SLOW_TESTS" --index 3 --total 8
 
@@ -55,8 +55,9 @@ def plan(a):
     assert flat == sorted(i for i, _ in tests), "a test is missing from or repeated across the shards"
     for k, (w, ids) in enumerate(shards, 1):
         print(f"shard {k}/{a.total}: {len(ids)} tests, weight {w / 60:.1f} min", file=sys.stderr)
-    ids = sorted(shards[a.index - 1][1])
-    print(",,," + ",".join(map(str, ids)))
+    names = {i: n for i, n in tests}
+    mine = sorted(names[i] for i in shards[a.index - 1][1])
+    print("^(" + "|".join(re.escape(n) for n in mine) + ")$")
 
 
 def refresh(a):

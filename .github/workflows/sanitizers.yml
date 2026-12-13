@@ -187,7 +187,7 @@ jobs:
             sel=$(python3 -I .github/ci/plan_shards.py plan --ctest-list ctest-list.txt \
               --lanes .github/ci/test-lanes.json --timings .github/ci/sanitizer-timings.json \
               --slow-regex "$SLOW_TESTS" --index "$INDEX" --total "$TOTAL")
-            args=(-I "$sel")
+            args=(-R "$sel")
           fi
           printf '%s\n' "${args[@]}"
           ctest --test-dir build -N "${args[@]}" | tail -3
