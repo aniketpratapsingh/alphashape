@@ -65,7 +65,8 @@ struct PositionEqual {
 /// vertex caches, so the whole extraction shares one lookup table.
 class IsoExtractor {
 public:
-    IsoExtractor(const VoxelGrid<float>& field, float iso) : field_(&field), iso_(iso) {}
+    IsoExtractor(const VoxelGrid<float>& field, float iso, std::vector<IsoEdge>* edges)
+        : field_(&field), iso_(iso), edges_(edges) {}
 
     Mesh run(const std::vector<std::uint8_t>* mask) {
         const GridSpec& spec = field_->spec;
@@ -75,11 +76,38 @@ public:
                 for (int y = 0; y + 1 < spec.ny; ++y)
                     for (int x = 0; x + 1 < spec.nx; ++x) cube(spec, x, y, z, mask);
         }
-        remove_unreferenced_vertices(mesh_);
+        if (edges_ == nullptr) {
+            remove_unreferenced_vertices(mesh_);
+        } else {
+            compact_with_edges();
+        }
         return std::move(mesh_);
     }
 
 private:
+    /// remove_unreferenced_vertices, keeping `edges_` parallel to the vertices.
+    /// Surviving vertices keep their relative order.
+    void compact_with_edges() {
+        std::vector<std::uint8_t> used(mesh_.vertices.size(), 0U);
+        for (const Eigen::Vector3i& face : mesh_.faces) {
+            for (int k = 0; k < 3; ++k) used[static_cast<std::size_t>(face[k])] = 1U;
+        }
+        std::vector<int> remap(mesh_.vertices.size(), -1);
+        std::vector<Eigen::Vector3d> vertices;
+        std::vector<IsoEdge> edges;
+        for (std::size_t v = 0; v < mesh_.vertices.size(); ++v) {
+            if (used[v] == 0U) continue;
+            remap[v] = static_cast<int>(vertices.size());
+            vertices.push_back(mesh_.vertices[v]);
+            edges.push_back((*edges_)[v]);
+        }
+        for (Eigen::Vector3i& face : mesh_.faces) {
+            for (int k = 0; k < 3; ++k) face[k] = remap[static_cast<std::size_t>(face[k])];
+        }
+        mesh_.vertices.swap(vertices);
+        edges_->swap(edges);
+    }
+
     /// Load one cube's eight corner samples. Returns without extracting when a
     /// masked corner trims the cube, or when no tetrahedron can cross.
     void cube(const GridSpec& spec, int x, int y, int z, const std::vector<std::uint8_t>* mask) {
@@ -210,6 +238,7 @@ private:
         if (existing == position_vertex_.end()) {
             mesh_.vertices.push_back(p);
             position_vertex_.emplace(p, id);
+            if (edges_ != nullptr) edges_->push_back(IsoEdge{lo, hi});
         }
         edge_vertex_.emplace(key, id);
         return id;
@@ -217,6 +246,7 @@ private:
 
     const VoxelGrid<float>* field_;
     float iso_;
+    std::vector<IsoEdge>* edges_;
     Mesh mesh_;
     /// Grid edge (min,max corner index) -> vertex id.
     std::unordered_map<std::uint64_t, int> edge_vertex_;
@@ -239,7 +269,20 @@ Mesh extract_isosurface(const VoxelGrid<float>& field, float iso,
     if (mask != nullptr && mask->size() != field.spec.size()) {
         throw ValueError("extract_isosurface: mask size does not match the grid spec");
     }
-    return IsoExtractor(field, iso).run(mask);
+    return IsoExtractor(field, iso, nullptr).run(mask);
+}
+
+Mesh extract_isosurface_with_edges(const VoxelGrid<float>& field, float iso,
+                                   const std::vector<std::uint8_t>* mask,
+                                   std::vector<IsoEdge>& edges) {
+    if (field.data.size() != field.spec.size()) {
+        throw ValueError("extract_isosurface: field data size does not match the grid spec");
+    }
+    if (mask != nullptr && mask->size() != field.spec.size()) {
+        throw ValueError("extract_isosurface: mask size does not match the grid spec");
+    }
+    edges.clear();
+    return IsoExtractor(field, iso, &edges).run(mask);
 }
 
 }  // namespace alphashape

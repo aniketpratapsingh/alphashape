@@ -15,6 +15,7 @@
 // is left untouched. `label` names the new asset; an error anywhere leaves the
 // chunk unchanged.
 
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -42,6 +43,13 @@ std::pair<Eigen::Vector3d, Eigen::Vector3d> build_model_bbox(const Chunk& chunk,
 /// grid), at most 1024, and reduced until the dense grid's working set fits a
 /// 1.5 GB budget.
 int choose_auto_volume_resolution(const Eigen::Vector3d& extent, double pixel_footprint);
+
+/// Test hook: how many BuildModel runs in this process took the brick-streamed
+/// (out_of_core) TV-L1 path. Shows which path a run chose without reading logs.
+std::uint64_t build_model_out_of_core_runs();
+
+/// Test hook: reset build_model_out_of_core_runs() to 0.
+void reset_build_model_out_of_core_runs();
 
 class BuildModelTask : public AbstractTask {
 public:

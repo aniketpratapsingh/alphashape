@@ -9,7 +9,9 @@
 // collapse is the quadric error at the chosen position.
 
 #include <cstddef>
+#include <cstdint>
 #include <limits>
+#include <vector>
 
 #include "model/mesh/mesh.hpp"
 
@@ -24,6 +26,10 @@ struct DecimateOptions {
     /// Upper bound on a single collapse's quadric error (a squared distance);
     /// collapses costing more than this are rejected.
     double max_error = std::numeric_limits<double>::infinity();
+    /// Optional, one byte per vertex: a non-zero entry pins that vertex. A
+    /// collapse never removes or moves a pinned vertex. Null (the default) pins
+    /// nothing. Must have vertices.size() entries when set.
+    const std::vector<std::uint8_t>* locked_vertices = nullptr;
 };
 
 /// Garland–Heckbert quadric edge collapse. The link condition is enforced, so a

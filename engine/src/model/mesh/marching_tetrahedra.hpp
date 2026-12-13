@@ -29,4 +29,20 @@ namespace alphashape {
 Mesh extract_isosurface(const VoxelGrid<float>& field, float iso,
                         const std::vector<std::uint8_t>* mask = nullptr);
 
+/// The grid edge a vertex of the surface lies on: the flat indices (see
+/// GridSpec::index) of its two corner voxels, lo < hi. The corners may be
+/// face or body diagonals of a cube, since every cube is split into tetrahedra.
+struct IsoEdge {
+    std::uint64_t lo = 0;
+    std::uint64_t hi = 0;
+};
+
+/// As extract_isosurface, and additionally fills `edges` with one entry per
+/// vertex of the returned mesh (parallel to Mesh::vertices). A vertex that sits
+/// exactly on a corner voxel and was reached from several edges reports the
+/// first of them. The mesh is identical to extract_isosurface's.
+Mesh extract_isosurface_with_edges(const VoxelGrid<float>& field, float iso,
+                                   const std::vector<std::uint8_t>* mask,
+                                   std::vector<IsoEdge>& edges);
+
 }  // namespace alphashape
