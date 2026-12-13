@@ -3291,8 +3291,15 @@ struct AssetRetention<ModelAsset> {
         docxml::sidecar::put_u32(out, static_cast<std::uint32_t>(slot.source_id));
         docxml::sidecar::put_u32(out,
                                  static_cast<std::uint32_t>(slot.textures.size()));
-        for (const Image& page : slot.textures) {
-            put_image(out, page);
+        if (slot.has_store_pages()) {
+            // The snapshot owns whole images; compose the disk-backed pages one by one.
+            for (std::size_t page = 0; page < slot.textures.size(); ++page) {
+                put_image(out, slot.texture_page(page));
+            }
+        } else {
+            for (const Image& page : slot.textures) {
+                put_image(out, page);
+            }
         }
         put_blob(out, PayloadCodec<Mesh>::encode(*slot.data));
         return out;
@@ -3513,6 +3520,7 @@ protected:
         ModelAsset& slot = chunk.add_model(label_);
         slot.data = model_.data ? model_.data : std::make_shared<Mesh>();
         slot.textures = std::move(model_.textures);
+        slot.page_stores = std::move(model_.page_stores);
         slot.source_id = model_.source_id;
         inserted_id_ = slot.id;
     }
@@ -3526,6 +3534,7 @@ protected:
             if (slot.id == inserted_id_) {
                 model_.data = std::move(slot.data);
                 model_.textures = std::move(slot.textures);
+                model_.page_stores = std::move(slot.page_stores);
             }
         }
         slots.erase(std::remove_if(slots.begin(), slots.end(),
@@ -3575,6 +3584,7 @@ protected:
         slot_id_ = slot->id;
         previous_data_ = slot->data;
         previous_textures_ = slot->textures;
+        previous_page_stores_ = slot->page_stores;
         previous_source_ = slot->source_id;
     }
 
@@ -3582,6 +3592,7 @@ protected:
         ModelAsset* slot = slot_in(document);
         slot->data = after_.data;
         slot->textures = after_.textures;
+        slot->page_stores = after_.page_stores;
         slot->source_id = after_.source_id;
     }
 
@@ -3592,6 +3603,7 @@ protected:
         }
         slot->data = previous_data_;
         slot->textures = previous_textures_;
+        slot->page_stores = previous_page_stores_;
         slot->source_id = previous_source_;
     }
 
@@ -3606,6 +3618,7 @@ private:
     std::int32_t slot_id_ = -1;
     std::shared_ptr<Mesh> previous_data_;
     std::vector<Image> previous_textures_;
+    std::vector<std::shared_ptr<TexturePageSource>> previous_page_stores_;
     std::int64_t previous_source_ = -1;
 };
 

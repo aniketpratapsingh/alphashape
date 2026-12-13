@@ -49,6 +49,7 @@
     { "name": "ooc-volume", "tests": ["OocVolume.CreationBounded"] },
     { "name": "ooc-sweep", "tests": ["OocSweep.MemoryBounded"] },
     { "name": "ooc-mesh", "tests": ["OocMesh.MatchesInMemory", "OocMesh.MemoryBounded"] },
+    { "name": "tiled-bake", "tests": ["TiledBake.MemoryBounded"] },
     { "name": "zip-stream-large", "tests": ["ZipStream.Zip64LargeEntry", "ZipStream.StreamingSaveBounded"] }
   ]
 }

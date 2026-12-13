@@ -554,8 +554,25 @@ public:
     /// the mesh's uv_faces index the single page baked by the texturing stage,
     /// so every UV in [0,1]^2 addresses model_textures()[0]. Declared as a
     /// vector so multi-page atlases need no format migration later.
+    ///
+    /// Both accessors compose any disk-backed page into memory first (with a
+    /// logged size warning), so they always return whole images. A consumer that
+    /// can work page by page reads active_model_slot()->texture_page(i) instead.
     std::vector<Image>& model_textures();
     const std::vector<Image>& model_textures() const;
+
+    /// The ACTIVE model's slot, or nullptr when there is none. Gives access to
+    /// the disk-backed texture pages without materialising them.
+    ModelAsset* active_model_slot();
+    const ModelAsset* active_model_slot() const;
+
+    /// Number of texture pages of the ACTIVE model, counting disk-backed ones,
+    /// without composing any of them.
+    std::size_t model_texture_page_count() const;
+
+    /// Remove every texture page of the ACTIVE model, disk-backed ones included,
+    /// without composing them first.
+    void drop_model_textures();
 
     /// Normal / occlusion / displacement maps of the ACTIVE model, one entry per
     /// kind, each with one page per colour page. Empty when none were baked.

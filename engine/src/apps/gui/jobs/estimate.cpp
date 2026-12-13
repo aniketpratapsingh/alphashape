@@ -546,7 +546,8 @@ MemoryPlan plan_memory(const std::string& task, const Params& params, const Chun
     const bool is_cloud = task == "BuildPointCloud";
     const bool is_depth = task == "BuildDepthMaps";
     const bool is_ortho = task == "BuildOrthomosaic";
-    if (!is_dem && !is_cloud && !is_depth && !is_ortho) {
+    const bool is_texture = task == "BuildTexture";
+    if (!is_dem && !is_cloud && !is_depth && !is_ortho && !is_texture) {
         return plan;
     }
     plan.mode = param_string(params, is_depth ? "depth_storage" : "out_of_core");
@@ -576,6 +577,14 @@ MemoryPlan plan_memory(const std::string& task, const Params& params, const Chun
         plan.working_set_bytes =
             static_cast<std::uint64_t>(std::max(0.0, pixels)) * core::kBytesPerDepthMapPixel;
         sized = pixels > 0.0;
+    } else if (is_texture) {
+        // One page's in-memory bake; the page store holds a tile at a time.
+        const std::int64_t side = param_int(params, "texture_size").value_or(4096);
+        plan.working_set_bytes =
+            core::texture_bake_working_set_bytes(static_cast<std::uint64_t>(std::max<std::int64_t>(side, 0)));
+        sized = side > 0;
+        // Natural blending needs the whole page: "auto" steps aside for it.
+        auto_applies = param_string(params, "blending_mode") != "natural";
     } else {
         const std::uint64_t cells = static_cast<std::uint64_t>(std::max(0.0, work.product_pixels));
         double photo_cells = 0.0;

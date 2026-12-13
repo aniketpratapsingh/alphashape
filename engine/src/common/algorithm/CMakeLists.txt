@@ -156,6 +156,8 @@ add_library(alphashape_algorithms STATIC
     texture/ghosting.cpp
     texture/focus_filter.cpp
     texture/bake.cpp
+    texture/page_store.cpp
+    texture/tiled_bake.cpp
     texture/page_layout.cpp
     texture/multispectral.cpp
     texture/uv_mapping_modes.cpp

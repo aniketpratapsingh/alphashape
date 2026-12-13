@@ -183,7 +183,12 @@ std::string texture_path_for(const std::string& obj_path) {
 /// OBJ is written with no material library and no texture coordinates.
 void write_model_obj(const std::string& obj_path, const Mesh& mesh, const ModelAsset& asset,
                      const Chunk& chunk, const ExportOptions& options) {
-    const std::vector<Image>& pages = asset.textures;
+    // A disk-backed page is composed here (an OBJ export writes whole PNGs).
+    std::vector<Image> composed_pages;
+    if (asset.has_store_pages()) {
+        composed_pages = asset.texture_pages();
+    }
+    const std::vector<Image>& pages = asset.has_store_pages() ? composed_pages : asset.textures;
     const bool has_page = !pages.empty() && !pages[0].empty();
     if (options.save_texture && pages.size() > 1 && mesh.uv_page.size() == mesh.faces.size()) {
         // Several pages: one PNG per page named with its UDIM tile, one material per page.

@@ -124,6 +124,7 @@ add_executable(alphashape_tests
     test_rasterize.cpp
     test_face_views.cpp
     test_bake.cpp
+    test_tiled_bake.cpp
     test_pyramid.cpp
     test_texture_types.cpp
     test_natural_blending.cpp

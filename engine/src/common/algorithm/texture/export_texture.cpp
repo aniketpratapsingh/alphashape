@@ -169,27 +169,34 @@ void ExportTextureTask::apply(Document& document, Params& params, const Progress
     if (chunk == nullptr) {
         throw Error("ExportTexture needs an active chunk");
     }
-    const std::vector<Image>& pages = chunk->model_textures();
-    if (pages.empty()) {
+    // Read the slot, not model_textures(): a disk-backed page is composed one at a
+    // time below instead of all at once.
+    const ModelAsset* slot = chunk->active_model_slot();
+    const std::size_t page_total = slot == nullptr ? 0 : slot->textures.size();
+    if (page_total == 0) {
         throw Error("No texture");
     }
+    const auto page_is_stored = [slot](std::size_t page) {
+        return page < slot->page_stores.size() && slot->page_stores[page] != nullptr;
+    };
     // A multispectral model carries one page group per band; name its files per
     // band so a band's pages sort together. An ordinary model keeps the
     // historical naming exactly.
     const int band_count = texturing::recorded_band_count(*chunk);
     std::vector<std::pair<int, std::string>> files;
-    if (band_count > 0 && pages.size() % static_cast<std::size_t>(band_count) == 0) {
-        const int page_count = static_cast<int>(pages.size()) / band_count;
+    if (band_count > 0 && page_total % static_cast<std::size_t>(band_count) == 0) {
+        const int page_count = static_cast<int>(page_total) / band_count;
         files = texturing::multispectral_export_paths(
             path, format, static_cast<int>(params.get_int("page")), band_count, page_count,
             params.get_bool("save_udim"));
     } else {
         files = texturing::texture_export_paths(
             path, format, static_cast<int>(params.get_int("page")),
-            static_cast<int>(pages.size()), params.get_bool("save_udim"));
+            static_cast<int>(page_total), params.get_bool("save_udim"));
     }
     for (const auto& entry : files) {
-        if (pages[static_cast<std::size_t>(entry.first)].empty()) {
+        const auto page = static_cast<std::size_t>(entry.first);
+        if (!page_is_stored(page) && slot->textures[page].empty()) {
             throw Error("ExportTexture: page " + std::to_string(entry.first) + " is empty");
         }
     }
@@ -197,8 +204,14 @@ void ExportTextureTask::apply(Document& document, Params& params, const Progress
     progress.update("write", 0.0);
     std::size_t done = 0;
     for (const auto& entry : files) {
-        write_image_file(entry.second, pages[static_cast<std::size_t>(entry.first)], nullptr, format,
-                         options);
+        const auto page = static_cast<std::size_t>(entry.first);
+        if (page_is_stored(page)) {
+            // One page composed at a time; it is released before the next.
+            const Image composed = slot->texture_page(page);
+            write_image_file(entry.second, composed, nullptr, format, options);
+        } else {
+            write_image_file(entry.second, slot->textures[page], nullptr, format, options);
+        }
         ++done;
         progress.update("write", static_cast<double>(done) / static_cast<double>(files.size()));
     }

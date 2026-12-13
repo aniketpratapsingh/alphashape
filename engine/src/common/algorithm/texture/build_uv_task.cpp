@@ -252,9 +252,9 @@ void BuildUVTask::apply(Document& document, Params& params, const Progress& prog
     // texture can never be shown or exported against coordinates it no longer
     // matches. Baking is a separate BuildTexture run. (The declared parameters
     // are recorded into the chunk meta by run_task itself.)
-    const std::size_t stale_pages = source_chunk.model_textures().size();
+    const std::size_t stale_pages = source_chunk.model_texture_page_count();
     chunk->model() = std::move(mesh);
-    chunk->model_textures().clear();
+    chunk->drop_model_textures();
     chunk->model_texture_maps().clear();
 
     if (Log::enabled(LogLevel::Info)) {
