@@ -163,7 +163,8 @@ struct OocFusionOptions {
 /// depth maps are read through `reader` one camera at a time, so a store-backed
 /// set is never held whole. Throws ValueError for invalid inputs,
 /// CancelledError on a cancel request, core::BudgetError when the budget cannot
-/// hold even the brick cache.
+/// hold even the brick cache. The volumes run on half of `budget` (reserved from
+/// it for the call), leaving the rest for the caller's own data.
 OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<BrickCamera>& cameras,
                             const Eigen::Vector3d& bbox_min, const Eigen::Vector3d& bbox_max,
                             const OocFusionOptions& options, core::MemoryBudget& budget,

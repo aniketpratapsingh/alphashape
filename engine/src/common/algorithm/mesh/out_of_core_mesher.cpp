@@ -769,7 +769,7 @@ Progress scaled(const Progress& outer, const std::string& stage, double lo, doub
 
 OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<BrickCamera>& cameras,
                             const Eigen::Vector3d& bbox_min, const Eigen::Vector3d& bbox_max,
-                            const OocFusionOptions& options, core::MemoryBudget& budget,
+                            const OocFusionOptions& options, core::MemoryBudget& outer_budget,
                             const Progress& progress, const OocPhaseObserver* observer) {
     if (cameras.empty()) {
         throw ValueError("fuse_out_of_core: at least one camera is required");
@@ -780,6 +780,24 @@ OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<Bric
     if (!(options.lambda > 0.0)) {
         throw ValueError("fuse_out_of_core: lambda must be positive");
     }
+    // The volumes get a share of the budget (half of it, at least 12 MiB) rather
+    // than all of it: their caches and the sweep slab size themselves from the
+    // budget they are given, and the rest is left for the depth maps being read,
+    // the growing mesh and the decimation. The share is reserved from the
+    // caller's budget for the whole run.
+    constexpr std::uint64_t kMinShare = 12ULL * 1024ULL * 1024ULL;
+    core::BudgetPermit share;
+    std::unique_ptr<core::MemoryBudget> working;
+    core::MemoryBudget* budget_ptr = &outer_budget;
+    if (outer_budget.limit() != 0) {
+        const std::uint64_t bytes = std::min(outer_budget.available_bytes(),
+                                             std::max(outer_budget.limit() / 2, kMinShare));
+        share = outer_budget.reserve(bytes, progress, std::chrono::seconds(30));
+        working = std::make_unique<core::MemoryBudget>(bytes, "out-of-core model");
+        budget_ptr = working.get();
+    }
+    core::MemoryBudget& budget = *budget_ptr;
+
     VolumeSpec spec;
     spec.bbox_min = bbox_min;
     spec.bbox_max = bbox_max;
