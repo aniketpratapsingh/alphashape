@@ -7,7 +7,6 @@
 
 #include <atomic>
 #include <chrono>
-#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -15,6 +14,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -124,6 +124,9 @@ protected:
         registry_.register_task(std::make_shared<BudgetHogTask>());
         Chunk& added = app().document().workspace().add_chunk("Chunk 1");
         app().document().set_active_chunk_id(added.id());
+        // A failed job reports through the window's error handler, whose default is a modal box.
+        window().set_error_handler(
+            [this](const QString& title, const QString& message) { errors_.emplace_back(title, message); });
     }
     void TearDown() override {
         release_->open();
@@ -143,6 +146,7 @@ protected:
     std::shared_ptr<Gate> release_;
     std::shared_ptr<std::atomic<bool>> started_;
     TaskRegistry registry_;
+    std::vector<std::pair<QString, QString>> errors_;
     QByteArray saved_env_;
     bool had_env_ = false;
 };
@@ -200,31 +204,19 @@ TEST_F(JobsMemory, RssColumnUpdates) {
 
 TEST_F(JobsMemory, BudgetErrorSurfaced) {
     app().jobs().set_registry(&registry_);
-    std::fprintf(stderr, "[budget-test] step1\n");
     // A tiny budget, through the preference the user would set.
     Preferences prefs = app().preferences();
     prefs.memory_limit_mb = 64;
     app().apply_preferences(prefs);
     ASSERT_EQ(core::MemoryBudget::global().limit(), 64 * kMiB);
-    std::fprintf(stderr, "[budget-test] step2\n");
 
     QueuePane* pane = window().queue_pane();
     ASSERT_NE(pane, nullptr);
     JobQueueModel* model = pane->model();
 
     Params params = params_for("BudgetHogTask");
-    std::fprintf(stderr, "[budget-test] before submit\n");
     const quint64 id = app().jobs().submit("BudgetHogTask", params);
-    std::fprintf(stderr, "[budget-test] submitted %llu\n", static_cast<unsigned long long>(id));
-    for (int i = 0; i < 200 && app().jobs().busy(); ++i) {
-        alphashape::gui::testing::pump(100);
-        if (i % 20 == 0) {
-            const auto state = app().jobs().state(id);
-            std::fprintf(stderr, "[budget-test] waiting, state %d\n", static_cast<int>(state));
-        }
-    }
     wait_idle();
-    std::fprintf(stderr, "[budget-test] step3\n");
 
     const int row = model->row_of(id);
     ASSERT_GE(row, 0);
@@ -242,7 +234,6 @@ TEST_F(JobsMemory, BudgetErrorSurfaced) {
                  QString::fromStdString(platform::format_gb(static_cast<double>(64 * kMiB))));
     EXPECT_EQ(cell(*model, row, JobQueueModel::StatusColumn), expected);
     EXPECT_TRUE(model->data(model->index(row, 0), JobQueueModel::BudgetExceededRole).toBool());
-    std::fprintf(stderr, "[budget-test] step4\n");
 
     // The retry action is offered for this job, and announces it.
     std::vector<quint64> retried;
@@ -250,11 +241,9 @@ TEST_F(JobsMemory, BudgetErrorSurfaced) {
                      [&retried](quint64 requested) { retried.push_back(requested); });
     EXPECT_FALSE(pane->retry_button()->isEnabled());
     ASSERT_TRUE(pane->select_job(id));
-    std::fprintf(stderr, "[budget-test] step5\n");
     EXPECT_TRUE(pane->retry_button()->isEnabled());
     pane->retry_button()->click();
     ASSERT_EQ(retried.size(), 1U);
-    std::fprintf(stderr, "[budget-test] step6\n");
     EXPECT_EQ(retried.front(), id);
 }
 
