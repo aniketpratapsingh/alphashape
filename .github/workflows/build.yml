@@ -992,9 +992,7 @@ jobs:
       # tool is missing, so only the lane that holds it pays for the install.
       - name: GDAL and libtiff tools (GeoTIFF validator test)
         if: matrix.lane == 'heavy-geotiff-overviews'
-        uses: ./.github/actions/apt-install
-        with:
-          packages: gdal-bin libtiff-tools
+        run: .github/ci/apt-install.sh gdal-bin libtiff-tools
 
       - name: Install Qt 6.8 (GUI)
         uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06  # v4.5.0
