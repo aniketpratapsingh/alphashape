@@ -207,6 +207,16 @@ class TestDashboardArgumentValidation(unittest.TestCase):
         self.assertEqual(params["filter_mode"][1], "moderate")
         self.assertEqual(params["max_neighbors"][1], "8")
 
+    def test_spatial_prefilter_params_default_to_auto(self):
+        params = alphashape.task_params("BuildDepthMaps")
+        self.assertEqual(params["spatial_prefilter"][1], "auto")
+        self.assertEqual(params["candidate_pool"][1], "30")
+
+    def test_unknown_spatial_prefilter_is_a_value_error(self):
+        doc, chunk = dense_document()
+        with self.assertRaises(alphashape.ValueError):
+            doc.run_task("BuildDepthMaps", spatial_prefilter="bogus")
+
     def test_unknown_keyword_is_an_invalid_argument(self):
         doc, chunk = dense_document()
         with self.assertRaises(alphashape.InvalidArgumentError) as ctx:
