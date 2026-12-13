@@ -95,3 +95,28 @@ skipped unless `ALPHASHAPE_SCALE_DATA` names a results CSV:
 Select them with `ctest -L scale`. The same budgets are applied by
 `tools/scale/check_results.py`, which the workflow uses (the workflow does not
 build the test binary).
+
+## Measured results
+
+First run on `main` (workflow run 49162778584, 4-vCPU GitHub runner, 12 GB
+limit). Every budget was met and no stage left scratch behind, but **the run did
+not exercise the full block**: `AlignCameras` registered only 13 of the 524
+photographs (RMS 0.93 px; georeferenced from the 13 with RMS 19.4 m), so every
+later stage worked on 13 cameras. The memory numbers below therefore describe a
+13-camera block, not a 524-camera one, and say nothing yet about the out-of-core
+paths at the intended size.
+
+| stage | seconds | peak MB | budget MB | scratch left | result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| align (524 photographs, 13 registered) | 6721 | 3453 | 6144 | 0 | met |
+| depth maps (13 maps, downscale 4) | 695 | 780 | 8192 | 0 | met |
+| point cloud (613,358 points) | 15 | 762 | 8192 | 0 | met |
+| mesh (17,929 faces, out of core) | 21 | 623 | 2048 | 0 | met |
+| DEM (992 x 1298 cells) | 54 | 881 | 1536 | 0 | met |
+| orthomosaic | 761 | 1475 | 2048 | 0 | met |
+
+The alignment stage took 1 h 52 min of the run; the align peak (3.4 GB) is the
+only figure measured against the full 524-photograph input. A meaningful scale
+measurement of the later stages needs the block to register (for example with
+different `MatchPhotos` settings through `SCALE_SET_MatchPhotos`, or after the
+alignment itself is improved).
