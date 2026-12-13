@@ -667,7 +667,7 @@ struct PointCloudStore::Impl {
         const std::uint32_t mask = options.attributes;
         const std::size_t n = part.points.size();
         namespace a = cloud_attr;
-        const auto need = [n](bool ok, const char* what) {
+        const auto need = [](bool ok, const char* what) {
             if (!ok) {
                 throw ValueError(std::string("PointCloudStore: the part lacks ") + what +
                                  " the store carries");
