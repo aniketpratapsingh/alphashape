@@ -206,6 +206,8 @@ struct CandidateGreater {
 struct Workspace {
     Mesh* mesh = nullptr;
     bool preserve_boundary = true;
+    /// Null, or one flag per vertex; a collapse touching a flagged vertex is refused.
+    const std::vector<std::uint8_t>* locked = nullptr;
     double max_error = 0.0;
 
     /// Working copy of the positions — a collapse moves a vertex here without
@@ -320,6 +322,9 @@ Candidate Workspace::make_candidate(Index a, Index b) const {
 }
 
 bool Workspace::collapse(Index u, Index v) {
+    if (locked != nullptr && ((*locked)[u] != 0U || (*locked)[v] != 0U)) {
+        return false;
+    }
     // --- Find the faces shared by u and v ----------------------------------
     // Manifold mesh: an interior edge has two, a boundary edge one. Anything
     // else is not a collapsible edge.
@@ -527,6 +532,10 @@ std::size_t decimate_quadric(Mesh& mesh, const DecimateOptions& options) {
         }
     }
 
+    if (options.locked_vertices != nullptr && options.locked_vertices->size() != vertex_count) {
+        throw ValueError("decimate_quadric: locked_vertices must have one entry per vertex");
+    }
+
     // Nothing asked for, or nothing removable.
     if (vertex_count == 0 || face_count == 0) {
         return face_count;
@@ -547,6 +556,7 @@ std::size_t decimate_quadric(Mesh& mesh, const DecimateOptions& options) {
     Workspace ws;
     ws.mesh = &mesh;
     ws.preserve_boundary = options.preserve_boundary;
+    ws.locked = options.locked_vertices;
     ws.max_error = options.max_error;
     ws.target = options.target_faces;
     ws.live_faces = face_count;

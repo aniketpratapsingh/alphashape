@@ -481,6 +481,10 @@ Params fusion_params() {
     params.set("vertex_colors", ParamValue{false});
     params.set("vertex_confidence", ParamValue{false});
     params.set("volume_resolution", ParamValue{std::int64_t{32}});
+    // These tests exercise the in-memory fusion's materialisation of a stored
+    // set; the brick-streamed path (out_of_core "auto" would pick it under the
+    // tiny limit below) is covered by test_octree_meshing.cpp.
+    params.set("out_of_core", ParamValue{std::string{"off"}});
     return params;
 }
 

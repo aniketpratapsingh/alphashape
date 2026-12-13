@@ -113,6 +113,7 @@ add_library(alphashape_algorithms STATIC
     stereo/build_point_cloud_task.cpp
     mesh/histogram_ray.cpp
     mesh/tv_fusion.cpp
+    mesh/out_of_core_mesher.cpp
     mesh/out_of_core_volume.cpp
     mesh/brick_histogram.cpp
     mesh/volume_halo_cache.cpp

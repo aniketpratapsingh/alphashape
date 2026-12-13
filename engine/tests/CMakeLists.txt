@@ -85,6 +85,7 @@ add_executable(alphashape_tests
     test_tv_fusion.cpp
     test_out_of_core_volume.cpp
     test_octree_sweep.cpp
+    test_octree_meshing.cpp
     test_tv_fusion_gpu.cpp
     test_tgv_mesh.cpp
     test_adaptive_cubes.cpp

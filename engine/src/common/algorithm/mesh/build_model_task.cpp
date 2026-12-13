@@ -15,12 +15,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -34,6 +36,7 @@
 #include "common/algorithm/mesh/block_model.hpp"
 #include "common/algorithm/mesh/graph_cuts_source.hpp"
 #include "common/algorithm/mesh/height_field.hpp"
+#include "common/algorithm/mesh/out_of_core_mesher.hpp"
 #include "common/algorithm/mesh/poisson.hpp"
 #include "common/algorithm/mesh/tgv_functional.hpp"
 #include "common/algorithm/mesh/tv_fusion_gpu.hpp"
@@ -272,6 +275,8 @@ struct ResolvedOptions {
     bool volumetric_masks = false;
     std::int64_t mask_carve_dilation = 0;
     std::int64_t min_carve_votes = 2;
+    /// out_of_core: "auto", "off" or "on" -- the brick-streamed TV-L1 path.
+    std::string out_of_core = "auto";
     bool ooc_tgv_mesh = false;  ///< extract with adaptive_cubes (opt-in)
     std::int64_t ooc_tgv_level = 0;
     std::int64_t ooc_block_voxels = 64;
@@ -491,7 +496,8 @@ meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
                                                    const Eigen::Vector3d& bbox_min,
                                                    const Eigen::Vector3d& bbox_max,
                                                    const ResolvedOptions& resolved,
-                                                   const Progress& progress) {
+                                                   const Progress& progress,
+                                                   std::int64_t resolution) {
     const std::unique_ptr<DepthMapReader> reader = DepthMapReader::for_chunk(chunk);
     FusionViewSet set = collect_fusion_views(chunk, *reader);
     if (set.views.empty()) {
@@ -505,8 +511,7 @@ meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
     const ResidentMaps resident = materialise_stored_maps_impl(set, progress);
     (void)resident;  // owns the maps (and the reservation) the views now point into
     meshing::TvFusionOptions options;
-    options.max_resolution = static_cast<int>(
-        resolve_volume_resolution(resolved, bbox_min, bbox_max, median_pixel_footprint(set)));
+    options.max_resolution = static_cast<int>(resolution);
     // Device path with an automatic per-build CPU fallback (M10). The GPU run
     // differs from the CPU only in arithmetic precision (float32 vs double) and
     // in stopping at a settle threshold; see LIMITATIONS.md. The alternative
@@ -520,6 +525,155 @@ meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
         carve_volume_with_masks(chunk, set, volume, resolved, progress);
     }
     return volume;
+}
+
+/// The decimation target for a surface of `extracted_faces` faces.
+std::size_t face_target(const ResolvedOptions& resolved, std::size_t extracted_faces) {
+    if (resolved.face_count == "low") {
+        return static_cast<std::size_t>(static_cast<double>(extracted_faces) * kFaceCountLow);
+    }
+    if (resolved.face_count == "medium") {
+        return static_cast<std::size_t>(static_cast<double>(extracted_faces) * kFaceCountMedium);
+    }
+    if (resolved.face_count == "high") {
+        return static_cast<std::size_t>(static_cast<double>(extracted_faces) * kFaceCountHigh);
+    }
+    return static_cast<std::size_t>(resolved.face_count_custom);  // "custom"
+}
+
+std::atomic<std::uint64_t> g_out_of_core_runs{0};
+
+/// How the depth-map volume will be built.
+struct DepthFusionPlan {
+    bool out_of_core = false;
+    std::int64_t resolution = 0;
+    std::string reason;
+};
+
+/// Share of the memory budget the in-memory volume may predict to before
+/// out_of_core "auto" switches to the brick-streamed path.
+constexpr double kAutoOutOfCoreShare = 0.25;
+
+/// Choose the resolution and the path (in-memory or brick-streamed) for the
+/// depth-map volume.
+DepthFusionPlan plan_depth_fusion(const Chunk& chunk, const DepthMapReader& reader,
+                                  const Eigen::Vector3d& bbox_min,
+                                  const Eigen::Vector3d& bbox_max,
+                                  const ResolvedOptions& resolved) {
+    const FusionViewSet set = collect_fusion_views(chunk, reader);
+    if (set.views.empty()) {
+        throw ValueError("No depth maps");
+    }
+    DepthFusionPlan plan;
+    plan.resolution = resolve_volume_resolution(resolved, bbox_min, bbox_max,
+                                                median_pixel_footprint(set));
+    const bool eligible = !resolved.alternative_functional && !resolved.volumetric_masks &&
+                          !resolved.ooc_tgv_mesh;
+    if (resolved.out_of_core == "off" || !eligible) {
+        plan.reason = resolved.out_of_core == "off" ? "out_of_core is off"
+                                                    : "the options need the in-memory volume";
+        return plan;
+    }
+    if (resolved.out_of_core == "on") {
+        plan.out_of_core = true;
+        plan.reason = "out_of_core is on";
+        return plan;
+    }
+    // auto: the in-memory estimate against a quarter of the active budget.
+    core::MemoryBudget* budget = core::current_budget();
+    if (budget == nullptr) {
+        budget = &core::MemoryBudget::global();
+    }
+    const GridSpec grid = make_grid(bbox_min, bbox_max, static_cast<int>(plan.resolution));
+    double estimate = static_cast<double>(grid.size()) * kBytesPerVoxel;
+    for (std::size_t i = 0; i < set.maps.size(); ++i) {
+        if (set.maps[i] != nullptr) {
+            continue;
+        }
+        const DepthMapInfo* info = reader.info(set.camera_ids[i]);
+        if (info != nullptr) {
+            estimate += static_cast<double>(resident_map_bytes(info->width, info->height));
+        }
+    }
+    const std::uint64_t limit = budget->limit();
+    if (limit != 0 && estimate > kAutoOutOfCoreShare * static_cast<double>(limit)) {
+        plan.out_of_core = true;
+        plan.reason = "the in-memory estimate of " +
+                      std::to_string(static_cast<std::uint64_t>(estimate / (1024.0 * 1024.0))) +
+                      " MiB exceeds a quarter of the " +
+                      std::to_string(limit / (1024ULL * 1024ULL)) + " MiB memory budget";
+    } else {
+        plan.reason = "the in-memory estimate fits the memory budget";
+    }
+    return plan;
+}
+
+/// The mesh of the depth maps by brick-streamed TV-L1 fusion and extraction.
+Mesh build_mesh_out_of_core(const Document& document, const Chunk& chunk,
+                            const DepthMapReader& reader, const Eigen::Vector3d& bbox_min,
+                            const Eigen::Vector3d& bbox_max, std::int64_t resolution,
+                            const ResolvedOptions& resolved, const Progress& progress) {
+    const FusionViewSet set = collect_fusion_views(chunk, reader);
+    std::vector<meshing::BrickCamera> cameras;
+    cameras.reserve(set.views.size());
+    for (std::size_t i = 0; i < set.views.size(); ++i) {
+        meshing::BrickCamera camera;
+        camera.camera_id = set.camera_ids[i];
+        camera.calibration = set.calibrations[i];
+        camera.R = set.rotations[i];
+        camera.t = set.translations[i];
+        cameras.push_back(std::move(camera));
+    }
+    const meshing::TvFusionOptions defaults;
+    meshing::OocFusionOptions options;
+    options.resolution = static_cast<int>(resolution);
+    options.truncation_voxels = defaults.truncation_voxels;
+    options.front_band = defaults.front_band;
+    options.pixel_step = defaults.pixel_step;
+    options.lambda = defaults.lambda;
+    options.iterations = defaults.iterations;
+    switch (resolved.interpolation) {
+        case Interpolation::Disabled:
+            options.mask_radius = 1;
+            break;
+        case Interpolation::Enabled:
+            options.mask_radius = 1 + kInterpolationDilateVoxels;
+            break;
+        case Interpolation::Extrapolated:
+        default:
+            options.mask_radius = -1;
+            break;
+    }
+    options.project_path = document.path();
+    core::MemoryBudget* budget = core::current_budget();
+    if (budget == nullptr) {
+        budget = &core::MemoryBudget::global();
+    }
+    g_out_of_core_runs.fetch_add(1);
+    meshing::OocSurface surface =
+        meshing::fuse_out_of_core(reader, cameras, bbox_min, bbox_max, options, *budget, progress);
+    progress.update("build_volume", 1.0);
+    progress.update("extract_surface", 0.5);
+
+    meshing::OocFinishOptions finish;
+    finish.small_component_fraction = kRemoveSmallFraction;
+    finish.memory_bytes = budget->limit() == 0 ? 0 : budget->available_bytes();
+    const std::size_t extracted = surface.mesh.faces.size();
+    meshing::OocMeshStats stats;
+    Mesh mesh = meshing::finish_out_of_core_surface(
+        std::move(surface),
+        [&](std::size_t faces) { return face_target(resolved, faces); }, finish, &stats);
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "BuildModel: out-of-core extraction visited " << stats.bricks
+                            << " bricks, " << extracted << " faces extracted, "
+                            << (stats.per_brick_decimation ? "decimated brick by brick"
+                                                           : "decimated as one mesh");
+    }
+    if (mesh.empty()) {
+        throw ValueError("BuildModel: the reconstruction volume produced no surface; "
+                         "try a larger volume_resolution or a different source_data");
+    }
+    return mesh;
 }
 
 /// The triangulated tie points as a point cloud with outward normals: a plane
@@ -598,17 +752,7 @@ const std::vector<std::uint8_t>* resolve_mask(const meshing::VolumeResult& volum
 void clean_extracted(Mesh& mesh, const ResolvedOptions& resolved) {
     remove_small_components(mesh, kRemoveSmallFraction);
 
-    const std::size_t extracted_faces = mesh.faces.size();
-    std::size_t target = extracted_faces;
-    if (resolved.face_count == "low") {
-        target = static_cast<std::size_t>(static_cast<double>(extracted_faces) * kFaceCountLow);
-    } else if (resolved.face_count == "medium") {
-        target = static_cast<std::size_t>(static_cast<double>(extracted_faces) * kFaceCountMedium);
-    } else if (resolved.face_count == "high") {
-        target = static_cast<std::size_t>(static_cast<double>(extracted_faces) * kFaceCountHigh);
-    } else {  // "custom"
-        target = static_cast<std::size_t>(resolved.face_count_custom);
-    }
+    const std::size_t target = face_target(resolved, mesh.faces.size());
 
     // Never decimate up: a target above the extracted count is already met.
     if (target < mesh.faces.size()) {
@@ -910,6 +1054,16 @@ void BuildModelTask::declare_params(Params& params) const {
     ooc_block_voxels.minimum = std::int64_t{1};
     ooc_block_voxels.maximum = std::int64_t{1024};
     params.declare(ooc_block_voxels);
+    ParamSpec out_of_core{
+        "out_of_core", ParamType::String, std::string("auto"),
+        "Depth maps with the TV-L1 fusion: \"off\" builds the volume in memory, \"on\" "
+        "streams it brick by brick through scratch files (so a volume and a depth-map set "
+        "larger than memory can be meshed), and \"auto\" (the default) switches on only "
+        "when the in-memory volume would exceed a quarter of the memory budget. The "
+        "out-of-core path needs ooc_functional \"tv\" and no volumetric_masks or "
+        "ooc_tgv_mesh; \"on\" refuses them and \"auto\" stays in memory."};
+    out_of_core.choices = {"auto", "off", "on"};
+    params.declare(out_of_core);
     params.declare({"vertex_colors", ParamType::Bool, true,
                     "Colour the mesh vertices from the source images."});
     params.declare({"vertex_confidence", ParamType::Bool, true,
@@ -1117,6 +1271,24 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
                              "combined with surface_type \"height_field\" or algorithm "
                              "\"graph_cuts\"");
         }
+        r.out_of_core = params.get_string("out_of_core");
+        if (r.out_of_core != "auto" && r.out_of_core != "off" && r.out_of_core != "on") {
+            throw ValueError("BuildModel: out_of_core must be \"auto\", \"off\" or \"on\" "
+                             "(got \"" +
+                             r.out_of_core + "\")");
+        }
+        if (r.out_of_core == "on") {
+            if (r.source != SourceData::DepthMaps || r.height_field || r.graph_cuts) {
+                throw ValueError("BuildModel: out_of_core=\"on\" streams the TV-L1 fusion of "
+                                 "depth maps; it needs source_data \"depth_maps\" and "
+                                 "surface_type \"arbitrary\"");
+            }
+            if (r.alternative_functional || r.volumetric_masks || r.ooc_tgv_mesh) {
+                throw ValueError("BuildModel: out_of_core=\"on\" does not support "
+                                 "ooc_functional other than \"tv\", volumetric_masks or "
+                                 "ooc_tgv_mesh; use out_of_core=\"off\"");
+            }
+        }
         r.vertex_colors = params.get_bool("vertex_colors");
         r.vertex_confidence = params.get_bool("vertex_confidence");
         return r;
@@ -1221,8 +1393,23 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
         // -- build the volume ------------------------------------------------
         progress.update("build_volume", 0.0);
         meshing::VolumeResult volume;
+        bool streamed = false;
         if (resolved.source == SourceData::DepthMaps) {
-            volume = build_volume_from_depth_maps(*chunk, box.first, box.second, resolved, progress);
+            const DepthFusionPlan plan =
+                plan_depth_fusion(*chunk, *depth_reader, box.first, box.second, resolved);
+            if (Log::enabled(LogLevel::Info)) {
+                log(LogLevel::Info) << "BuildModel: TV-L1 fusion path "
+                                    << (plan.out_of_core ? "out-of-core" : "in-memory") << " ("
+                                    << plan.reason << ")";
+            }
+            if (plan.out_of_core) {
+                mesh = build_mesh_out_of_core(document, *chunk, *depth_reader, box.first,
+                                              box.second, plan.resolution, resolved, progress);
+                streamed = true;
+            } else {
+                volume = build_volume_from_depth_maps(*chunk, box.first, box.second, resolved,
+                                                      progress, plan.resolution);
+            }
         } else if (resolved.source == SourceData::PointCloud) {
             // The cloud has no footprint of its own; use the depth maps' when
             // the chunk still has them (otherwise the automatic choice is 128).
@@ -1245,7 +1432,9 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
 
         // -- extract, clean up, decimate -------------------------------------
         progress.update("extract_surface", 0.0);
-        mesh = extract_and_clean(volume, resolved);
+        if (!streamed) {
+            mesh = extract_and_clean(volume, resolved);
+        }
         extracted_faces = mesh.faces.size();
         progress.update("extract_surface", 1.0);
     }
@@ -1311,6 +1500,10 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
                             << asset.label << "'";
     }
 }
+
+std::uint64_t build_model_out_of_core_runs() { return g_out_of_core_runs.load(); }
+
+void reset_build_model_out_of_core_runs() { g_out_of_core_runs.store(0); }
 
 }  // namespace alphashape
 

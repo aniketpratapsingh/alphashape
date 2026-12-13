@@ -234,13 +234,39 @@ sections below give the engineering detail behind each item.
 
 - Point-cloud (Poisson) meshing needs the cloud filtered by confidence first; an
   unfiltered cloud produces floating blobs from weakly supported points.
-- Depth maps can live on disk (`depth_storage`), but TV-L1 meshing still needs every map in memory at once: BuildModel reads a stored set back under a memory reservation and refuses with a clear error when it does not fit. Meshing a set larger than the memory limit needs the point-cloud or height-field source. The cross-view filter reads neighbours pixel by pixel from the store but holds the reference map being filtered whole (the speckle pass labels connected regions); only `filter_mode` "disabled" runs strip by strip. A tiled search runs on the CPU (the GPU path searches whole maps) and covers frame cameras only; fisheye and spherical cameras are searched whole.
-- The TV-L1 fusion volume is held in memory in one piece. The automatic
+- Depth maps can live on disk (`depth_storage`). The in-memory TV-L1 meshing reads a stored set back under a memory reservation and refuses with a clear error when it does not fit; `out_of_core` "auto" (the BuildModel default) takes the brick-streamed path instead when the in-memory volume plus the stored maps would exceed a quarter of the memory budget, and that path reads the maps one camera at a time. The cross-view filter reads neighbours pixel by pixel from the store but holds the reference map being filtered whole (the speckle pass labels connected regions); only `filter_mode` "disabled" runs strip by strip. A tiled search runs on the CPU (the GPU path searches whole maps) and covers frame cameras only; fisheye and spherical cameras are searched whole.
+- The in-memory TV-L1 fusion volume is held in one piece. The automatic
   `volume_resolution` picks about eight depth-map pixel footprints per voxel
   (at least 128 voxels on the longest side, at most 1024) and backs off to keep
-  the grid near 1.5 GB, so a very large region is still meshed coarser than its
-  depth maps; going finer needs an out-of-core octree. Automatic height-field
+  the grid near 1.5 GB; an explicit `volume_resolution` (up to 512) with
+  `out_of_core` on goes finer. Automatic height-field
   cells are capped at 4 million, which coarsens the cell on very large blocks.
+- The out-of-core sweep holds a slab as wide as the whole lattice cross-section
+  and one brick layer tall, so a large lattice needs thin bricks under a small
+  budget: BuildModel picks a brick edge of 32, 16 or 8 voxels so that the slab
+  fits a third of the volume's share of the budget (three quarters of it). At 512
+  voxels a side that is 16 voxels under 1 GiB.
+- The out-of-core TV-L1 path (BuildModel `out_of_core`) differs from the
+  in-memory one in a few documented ways. It runs on the CPU only (no GPU
+  solver). The sweeps solve only the bricks that received a depth sample, plus
+  one ring of neighbours; a neighbour in an inactive brick is treated as the edge
+  of the lattice (the dual field stops there), where the in-memory solver would
+  keep smoothing across it, so the field differs slightly near the outer rim of
+  the active region, away from the surface. The initial value of an unmeasured
+  voxel is the value of its nearest measured voxel, found by a breadth-first
+  search inside each brick that is repeated over the bricks until it settles
+  (not one global search, so a tie between two equally near measurements may
+  resolve differently); a voxel no measurement reaches starts at +1. With
+  `interpolation` "extrapolated" a cube with a corner in an inactive brick is
+  skipped, so no surface is extracted outside the active bricks. The extracted mesh is assembled in memory: a surface
+  too large for that cannot be returned, so the face count is bounded by memory
+  even though the volume is not. When the mesh is over 2 million faces, or its
+  decimation would not fit half of the free memory budget, it is decimated brick
+  by brick: each brick's faces are simplified as their own mesh with every vertex
+  shared with another brick pinned, so the seams stay identical and the surface
+  stays watertight, but pinned vertices cannot collapse, so the result can stay
+  above a small face target (more so with small bricks), and small components
+  are dropped after decimation instead of before it.
 - Height-field surface type and TGV regularisation for meshing are not built.
 - Poisson at 128 voxels takes ~7 s; a multigrid solver would speed it up.
 - Python returns mesh arrays as plain lists.
