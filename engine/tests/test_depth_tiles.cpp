@@ -276,6 +276,72 @@ TEST(DepthTiles, MatchesWhole) {
     EXPECT_LE(coverage_fraction, 0.001);
 }
 
+// -- DepthTiles.PrefilterTilePruning -----------------------------------------
+
+TEST(DepthTiles, PrefilterTilePruning) {
+    Document plain = aerial_document();
+    Document pruned = aerial_document();
+
+    // Both runs search 240 x 180 maps in 64-pixel tiles (12 per map), unfiltered so the maps are the
+    // raw search; they differ only in spatial_prefilter. The fixture has fewer cameras
+    // than the default candidate pool, so both choose the same camera-level neighbours
+    // and the on run differs from the off run only by per-tile neighbour pruning.
+    DepthRun run;
+    run.filter_mode = "disabled";
+    run.downscale = 2;
+    run.tile_size = 64;
+
+    reset_depth_map_tile_count();
+    reset_depth_map_tile_neighbour_counts();
+    run_depth(plain, run);
+    const std::uint64_t plain_tiles = depth_map_tile_count();
+    EXPECT_GE(plain_tiles, 4U);
+    const TileNeighbourCounts off_counts = depth_map_tile_neighbour_counts();
+    EXPECT_EQ(off_counts.searched, 0U) << "prefilter off: no per-tile pruning";
+    EXPECT_EQ(off_counts.pruned, 0U);
+
+    Params params = depth_params(run);
+    params.set("spatial_prefilter", ParamValue{std::string("on")});
+    reset_depth_map_tile_count();
+    reset_depth_map_tile_neighbour_counts();
+    run_task(builtin_registry(), pruned, "BuildDepthMaps", params);
+    const TileNeighbourCounts counts = depth_map_tile_neighbour_counts();
+    EXPECT_EQ(depth_map_tile_count(), plain_tiles);
+    std::cout << "[tile-pruning] tiles=" << plain_tiles << " neighbours_searched=" << counts.searched
+              << " neighbours_pruned=" << counts.pruned << std::endl;
+    // Every neighbour is either searched on a tile or pruned from it, and a pruned
+    // neighbour is not searched there.
+    EXPECT_GT(counts.pruned, 0U) << "no tile dropped any neighbour";
+    EXPECT_GT(counts.searched, 0U);
+
+    const std::vector<DepthMap> a = read_all_maps(*plain.active_chunk());
+    const std::vector<DepthMap> b = read_all_maps(*pruned.active_chunk());
+    ASSERT_EQ(a.size(), b.size());
+    ASSERT_FALSE(a.empty());
+    std::size_t joint = 0;
+    std::size_t same = 0;
+    for (std::size_t m = 0; m < a.size(); ++m) {
+        ASSERT_EQ(a[m].camera_id, b[m].camera_id);
+        ASSERT_EQ(a[m].depths.size(), b[m].depths.size());
+        for (std::size_t p = 0; p < a[m].depths.size(); ++p) {
+            if (a[m].depths[p] > 0.0F && b[m].depths[p] > 0.0F) {
+                ++joint;
+                const double rel = std::abs(static_cast<double>(a[m].depths[p]) -
+                                            static_cast<double>(b[m].depths[p])) /
+                                   static_cast<double>(a[m].depths[p]);
+                if (rel <= 1e-3) {
+                    ++same;
+                }
+            }
+        }
+    }
+    ASSERT_GT(joint, 0U);
+    const double fraction = static_cast<double>(same) / static_cast<double>(joint);
+    std::cout << "[tile-pruning] jointly_valid=" << joint << " within_1e-3=" << fraction
+              << std::endl;
+    EXPECT_GE(fraction, 0.99);
+}
+
 // -- DepthTiles.Auto* --------------------------------------------------------
 
 constexpr int kSmallDownscale = 4;  // 480x360 photos -> 120x90 maps

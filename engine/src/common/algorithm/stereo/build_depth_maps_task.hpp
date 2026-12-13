@@ -97,4 +97,14 @@ std::uint64_t depth_map_tile_count();
 /// Test hook: reset depth_map_tile_count() to 0.
 void reset_depth_map_tile_count();
 
+/// Test hook: over every tile searched with the spatial prefilter on, how many
+/// neighbour views the tiles searched and how many they dropped because the
+/// neighbour cannot see the tile. Zero when the prefilter is off.
+struct TileNeighbourCounts {
+    std::uint64_t searched = 0;
+    std::uint64_t pruned = 0;
+};
+TileNeighbourCounts depth_map_tile_neighbour_counts();
+void reset_depth_map_tile_neighbour_counts();
+
 }  // namespace alphashape

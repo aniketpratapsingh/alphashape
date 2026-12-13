@@ -88,6 +88,10 @@
 namespace alphashape {
 namespace {
 
+// A tile keeps its own neighbour subset only when at least this many neighbours
+// can see it; otherwise it uses the camera's whole set.
+constexpr std::size_t kMinTileNeighbours = 2;
+
 constexpr int kMaxNeighborsExclusive = 256;
 
 /// Upper bound on repair_max_area. A hole this large at the working resolution
@@ -219,6 +223,11 @@ constexpr std::int64_t kMaxTileSize = 4096;
 /// Counts the tiles searched (test hook, see depth_map_tile_count()).
 std::atomic<std::uint64_t> g_tile_count{0};
 
+/// Neighbour views searched / dropped per tile (test hook, see
+/// depth_map_tile_neighbour_counts()).
+std::atomic<std::uint64_t> g_tile_neighbours_searched{0};
+std::atomic<std::uint64_t> g_tile_neighbours_pruned{0};
+
 /// A fresh directory for an on-disk depth-map set: under the project's cache
 /// directory when the document has one, otherwise under the system scratch
 /// parent. Unique per call, so two sets never share tiles.
@@ -329,6 +338,15 @@ std::uint64_t depth_map_tile_count() { return g_tile_count.load(); }
 
 void reset_depth_map_tile_count() { g_tile_count.store(0); }
 
+TileNeighbourCounts depth_map_tile_neighbour_counts() {
+    return {g_tile_neighbours_searched.load(), g_tile_neighbours_pruned.load()};
+}
+
+void reset_depth_map_tile_neighbour_counts() {
+    g_tile_neighbours_searched.store(0);
+    g_tile_neighbours_pruned.store(0);
+}
+
 void reset_depth_map_search_count() { g_search_count.store(0); }
 
 void BuildDepthMapsTask::declare_params(Params& params) const {
@@ -361,6 +379,28 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
     max_neighbors.minimum = std::int64_t{1};
     max_neighbors.maximum = static_cast<std::int64_t>(kMaxNeighborsExclusive) - 1;
     params.declare(max_neighbors);
+
+    // Large blocks: scoring every camera pair costs more than the squared number of
+    // cameras observing each tie point, so above a few hundred cameras the choice of
+    // neighbours is narrowed to cameras that are spatially close first.
+    ParamSpec spatial_prefilter{
+        "spatial_prefilter", ParamType::String, std::string{"auto"},
+        "Narrow each reference camera's neighbour candidates to the cameras closest to it "
+        "(by distance relative to the capture distance and viewing direction) before "
+        "counting shared tie points: \"on\", \"off\", or \"auto\" (default), which turns it "
+        "on only above 200 aligned cameras so smaller projects choose neighbours exactly as "
+        "before. When on and the search runs in tiles, each tile also drops neighbours that "
+        "cannot see it."};
+    spatial_prefilter.choices = {"auto", "off", "on"};
+    params.declare(spatial_prefilter);
+
+    ParamSpec candidate_pool{"candidate_pool", ParamType::Int, std::int64_t{30},
+                             "Spatial candidates kept per reference camera when "
+                             "spatial_prefilter is on (default 30). The neighbours are chosen "
+                             "among these; keep it above max_neighbors."};
+    candidate_pool.minimum = std::int64_t{1};
+    candidate_pool.maximum = std::int64_t{1000};
+    params.declare(candidate_pool);
 
     // On by default: a finished map is expensive, and a re-run after a cancel
     // should continue rather than start over. Only a map whose downscale AND
@@ -541,6 +581,8 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     const bool filter_mask = params.get_bool("filter_mask");
     const std::int64_t tile_size_value = params.get_int("tile_size");
     const std::string storage_text = params.get_string("depth_storage");
+    const std::string prefilter_text = params.get_string("spatial_prefilter");
+    const std::int64_t candidate_pool_value = params.get_int("candidate_pool");
 
     if (tile_size_value < 0 || tile_size_value > kMaxTileSize ||
         (tile_size_value > 0 && tile_size_value < 64)) {
@@ -549,6 +591,12 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     }
     if (storage_text != "auto" && storage_text != "memory" && storage_text != "disk") {
         throw ValueError("depth_storage must be \"auto\", \"memory\" or \"disk\"");
+    }
+    if (prefilter_text != "auto" && prefilter_text != "on" && prefilter_text != "off") {
+        throw ValueError("spatial_prefilter must be \"auto\", \"on\" or \"off\"");
+    }
+    if (candidate_pool_value < 1 || candidate_pool_value > 1000) {
+        throw ValueError("candidate_pool must be in [1, 1000]");
     }
     if (downscale_value <= 0) {
         throw ValueError("Downscale must be positive");
@@ -662,6 +710,13 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     // -- neighbourhoods and reference-camera centres -------------------------
     stereo::ViewSelectionOptions selection;
     selection.max_neighbors = static_cast<int>(max_neighbors);
+    selection.candidate_pool = static_cast<int>(candidate_pool_value);
+    selection.spatial_prefilter = prefilter_text == "on"    ? stereo::SpatialPrefilter::On
+                                  : prefilter_text == "off" ? stereo::SpatialPrefilter::Off
+                                                            : stereo::SpatialPrefilter::Auto;
+    // The per-tile neighbour refinement below belongs to the same large-project
+    // mode: it runs only when the narrowed selection does.
+    const bool prefilter_active = stereo::spatial_prefilter_active(*chunk, selection);
     std::vector<stereo::ViewNeighbourhood> neighbourhoods = stereo::select_views(*chunk, selection);
     if (neighbourhoods.empty()) {
         throw ValueError("BuildDepthMaps: no camera has usable neighbour views");
@@ -1314,17 +1369,18 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             // no-op for a run in which nothing is masked. Applied to a whole
             // result or to one tile's crop alike.
             const auto mask_filter = [&](const stereo::PMView& view,
+                                         const std::vector<stereo::PMView>& view_neighbours,
                                          const stereo::PatchMatchOptions& view_options,
                                          stereo::PatchMatchResult& view_result) {
                 bool any_mask = view.masked != nullptr;
-                for (const stereo::PMView& nb : neighbours.views) {
+                for (const stereo::PMView& nb : view_neighbours) {
                     any_mask = any_mask || nb.masked != nullptr;
                 }
                 if (!any_mask) {
                     return;
                 }
                 const std::vector<float> fraction = stereo::masked_support_fraction(
-                    view, neighbours.views, view_result, view_options);
+                    view, view_neighbours, view_result, view_options);
                 for (std::size_t p = 0; p < fraction.size(); ++p) {
                     if (view_result.depth[p] > 0.0F && fraction[p] >= 0.5F) {
                         view_result.depth[p] = -1.0F;
@@ -1373,12 +1429,45 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                     };
                     const stereo::TileRect& rect = rects[t];
                     const stereo::PatchMatchTile tile(reference, rect, options);
-                    const stereo::PatchMatchOptions tile_options = tile.options(options);
+                    stereo::PatchMatchOptions tile_options = tile.options(options);
+                    // With the narrowed selection on, a tile searches only the
+                    // neighbours that can see it (the camera-level set when too few
+                    // can). Off, every tile uses the camera's whole set, as before.
+                    std::vector<stereo::PMView> tile_neighbours;
+                    if (prefilter_active) {
+                        std::vector<stereo::TileViewGeometry> geometry;
+                        geometry.reserve(neighbours.views.size());
+                        for (const stereo::PMView& nb : neighbours.views) {
+                            geometry.push_back({nb.calibration, nb.R, nb.t});
+                        }
+                        const std::vector<std::size_t> keep = stereo::neighbours_overlapping_tile(
+                            {reference.calibration, reference.R, reference.t}, rect.x0, rect.y0,
+                            rect.x1, rect.y1, options.depth_min, options.depth_max, geometry,
+                            kMinTileNeighbours);
+                        for (const std::size_t index : keep) {
+                            tile_neighbours.push_back(neighbours.views[index]);
+                        }
+                        g_tile_neighbours_searched.fetch_add(keep.size());
+                        g_tile_neighbours_pruned.fetch_add(neighbours.views.size() - keep.size());
+                    }
+                    const std::vector<stereo::PMView>& tile_views =
+                        prefilter_active ? tile_neighbours : neighbours.views;
+                    if (prefilter_active && best_k == 0) {
+                        // The default best_k is half the neighbour count. A tile that
+                        // dropped neighbours that could not see it must still average
+                        // the same number of best costs the camera's full set would,
+                        // not half of the smaller set: the dropped views were never
+                        // among the best, so this keeps the tile's result what the
+                        // whole set gives.
+                        const std::size_t full = neighbours.views.size();
+                        tile_options.best_k = static_cast<int>(
+                            std::min((full + 1U) / 2U, tile_views.size()));
+                    }
                     stereo::PatchMatchResult crop =
-                        stereo::run_patch_match(tile.view(), neighbours.views, tile_options);
+                        stereo::run_patch_match(tile.view(), tile_views, tile_options);
                     g_tile_count.fetch_add(1);
                     if (filter_mask) {
-                        mask_filter(tile.view(), tile_options, crop);
+                        mask_filter(tile.view(), tile_views, tile_options, crop);
                     }
                     stereo::PatchMatchResult core = tile.extract_core(crop);
                     if (use_disk) {
@@ -1430,7 +1519,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                     log_self_check(result, cpu_result);
                 }
                 if (filter_mask) {
-                    mask_filter(reference, options, result);
+                    mask_filter(reference, neighbours.views, options, result);
                 }
             }
             const double seconds =
