@@ -10,7 +10,9 @@
 //
 // The tree lives under the project when the caller has one
 // (`<project>.files/scratch/<job-id>-<pid>/`) and under the system temporary
-// directory otherwise (`<temp>/alphashape-scratch/<job-id>-<pid>/`). Nothing is
+// directory otherwise (`<temp>/alphashape-scratch/<job-id>-<pid>/`); a second
+// live ScratchDir with the same job id in the same process gets a numeric suffix
+// (`<job-id>-<pid>-1`, ...) so two trees never share a directory. Nothing is
 // created until a ScratchDir is constructed, so opening or saving a project
 // never adds a `scratch/` directory to its `.files` tree.
 //

@@ -92,9 +92,26 @@ grid.
   transforms and non-GeoTIFF or reprojected exports, the Python `data` and
   `pixels()` accessors, the GUI preview and raster calculator. `ExportOrthomosaic`
   to a plain GeoTIFF and project save stream from the store; loading a saved
-  orthomosaic reads it into memory.
-- **The DEM surface is still copied.** `BuildOrthomosaic` reads the DEM through
-  `full_raster()`, so a store-backed DEM is materialised once per build.
+  orthomosaic whose RGBA payload is at least the project stream threshold (256 MiB
+  by default) streams it into a store too, and a smaller one loads into memory.
+- **A store-backed DEM is read window by window, with exceptions.** The build
+  streams the store for the height range, the 99th-percentile height and the
+  median height, measures the automatic cell through a 16 MiB tile cache, and
+  reads for each block the DEM window the block's rays can touch: the block's
+  window (margin included) grown by how far an occlusion march toward each of its
+  cameras can travel, plus four DEM cells. The march covers at most the fraction
+  `(highest + tolerance - lowest) / (camera height - lowest)` of the way to a
+  camera that flies above the DEM's highest point, so a nadir flight over modest
+  relief adds a few cells, while a camera at or below the DEM's highest point adds
+  the whole distance to it. Each window gets its own occlusion pyramid. Window
+  grids are shifted onto the window origin, so a sample's cell coordinates can
+  differ from the whole raster's in the last bit of a double; the test scene
+  (dyadic cell and origin) is byte-identical, and a real DEM can only differ where
+  a colour sits within about 1e-12 pixels of a rounding boundary. These still
+  materialise the DEM (once, with the logged warning): reprojecting it into
+  another CRS, `surface_data` of `model` or `point_cloud`, `color_correction` of
+  `gain` or `affine` (the estimators rectify the whole grid at a coarse step),
+  `roof_edge_interpolation` and `seam_roof_edges`.
 
 ## Out-of-core point cloud (`BuildPointCloud` `out_of_core`)
 

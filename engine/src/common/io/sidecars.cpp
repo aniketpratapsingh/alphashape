@@ -1602,6 +1602,52 @@ Orthomosaic decode_orthomosaic_file(const std::string& path) {
     return ortho;
 }
 
+Orthomosaic decode_orthomosaic_file_streaming(const std::string& path,
+                                              std::uint64_t stream_threshold,
+                                              const std::string& project_path) {
+    const GeoTiffInfo info = read_geotiff_info(path);
+    if (info.is_float || info.channels != 4) {
+        throw ProjectIOError("orthomosaic GeoTIFF is not an 8-bit RGBA raster");
+    }
+    const std::uint64_t payload = static_cast<std::uint64_t>(info.grid.width) *
+                                  static_cast<std::uint64_t>(info.grid.height) * 4U;
+    if (stream_threshold == 0 || payload < stream_threshold) {
+        return decode_orthomosaic_file(path);
+    }
+    // Large orthomosaic: stream the tiles into a store instead of building the
+    // whole grid. The store lives in a ScratchDir owned by the returned
+    // Orthomosaic, with the same tiling and codec level a store-backed build uses.
+    auto scratch = std::make_shared<ScratchDir>(project_path, "ortho-load");
+    TiledRasterOptions<std::uint8_t> store_options;
+    store_options.tile_size = 512;
+    store_options.channels = 4;
+    store_options.grid = info.grid;
+    store_options.root = scratch->file("ortho");
+    store_options.compression = 1;
+    store_options.memory_cache_bytes = 16ULL * 1024ULL * 1024ULL;
+    store_options.source = "loaded orthomosaic";
+    TiledRasterStore<std::uint8_t> store = TiledRasterStore<std::uint8_t>::create(store_options);
+    read_geotiff_u8_streaming(
+        path, [&store](int x0, int y0, int w, int h, const std::uint8_t* data) {
+            store.write_window(x0, y0, w, h, data);
+        });
+    Orthomosaic ortho;
+    ortho.raster.grid = info.grid;
+    ortho.raster.channels = 4;
+    ortho.store = std::make_shared<TiledRasterStore<std::uint8_t>>(std::move(store));
+    ortho.store_scratch = scratch;
+#if defined(ALPHASHAPE_USE_PROJ)
+    if (info.crs.has_value()) {
+        ortho.crs = CRS(*info.crs);
+    } else {
+        ortho.set_epsg(info.epsg);
+    }
+#else
+    ortho.set_epsg(info.epsg);
+#endif
+    return ortho;
+}
+
 void write_ortho_bands_geotiff(const Orthomosaic& ortho, const std::string& path) {
     if (ortho.bands.empty()) {
         return;

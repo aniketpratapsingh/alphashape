@@ -4,7 +4,7 @@
   "heavy_on_pr": ["macos"],
   "heavy": [
     { "name": "dem-tiled", "tests": ["DemTiled.MemoryBounded4k", "DemTiled.SavesStreaming"] },
-    { "name": "ortho-tiled", "tests": ["OrthoTiled.MemoryBounded", "OrthoTiled.MemoryByBlockSize", "OrthoTiled.MemoryByOutputSize", "OrthoTiled.StoreFillMatchesInMemoryFill"] },
+    { "name": "ortho-tiled", "tests": ["OrthoTiled.MemoryBounded", "OrthoTiled.MemoryByBlockSize", "OrthoTiled.MemoryByOutputSize", "OrthoTiled.StoreFillMatchesInMemoryFill", "OrthoTiled.LargeOrthoLoadsAsStore"] },
     { "name": "cloud-store", "tests": ["PointCloudStore.MemoryBounded"] },
     { "name": "ortho-truth", "tests": ["BuildOrthomosaic.MatchesTruthOrtho"] },
     { "name": "ortho-surface", "tests": ["BuildOrthomosaic.ModelSurface", "BuildOrthomosaic.ModelSurfaceTakesTheRequestedCrsWithoutReprojectingTheDem", "BuildOrthomosaic.ReprojectsOntoDemCrs", "ExportOrthomosaic.WritesGeoTiff", "ExportOrthomosaic.ReprojectionKeepsEveryColour"] },

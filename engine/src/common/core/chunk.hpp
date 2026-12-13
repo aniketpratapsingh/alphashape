@@ -318,6 +318,14 @@ struct Elevation {
     /// read_window() where a window suffices.
     GeoRaster<float> materialise() const;
 
+    /// How many times a store-backed DEM was materialised into memory by
+    /// materialise() (which full_raster() and ensure_in_memory() go through)
+    /// since the process started or reset_materialise_count() was last called.
+    /// Test and diagnostics only: a consumer that is meant to stay windowed is
+    /// asserted to leave it unchanged.
+    static std::uint64_t materialise_count();
+    static void reset_materialise_count();
+
     /// A reference to the full grid, materialising a store-backed DEM into an
     /// internal cache on first call (and logging a warning with the size). This
     /// is the accessor a consumer that truly needs the whole grid uses; it keeps
