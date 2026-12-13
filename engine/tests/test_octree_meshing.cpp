@@ -348,7 +348,9 @@ TEST(OocMesh, NoDuplicateVertices) {
 TEST(OocMesh, WatertightOnSphere) {
     const Scene scene = sphere_scene(8, 128, 160.0);
     core::MemoryBudget budget(256 * kMiB, "ooc-mesh-closed");
-    const OocSurface surface = fuse(scene, fusion_options(64, 16, 15, 1), budget);
+    const OocSurface surface = fuse(scene, fusion_options(64, 16, 15, 5), budget);
+    // mask_radius 5 is BuildModel's default ("enabled" interpolation): it bridges
+    // the few unmeasured voxels where no camera saw the sphere.
     const MeshTopology raw = analyse_topology(surface.mesh);
     std::cout << "[ooc-mesh-closed] faces=" << surface.mesh.faces.size()
               << " boundary_edges=" << raw.boundary_edges
@@ -404,7 +406,7 @@ TEST(OocMesh, DeterministicBuild) {
 TEST(OocMesh, PerBrickDecimationFallback) {
     const Scene scene = sphere_scene(8, 128, 160.0);
     core::MemoryBudget budget(256 * kMiB, "ooc-mesh-perbrick");
-    const OocSurface surface = fuse(scene, fusion_options(64, 16, 15, 1), budget);
+    const OocSurface surface = fuse(scene, fusion_options(64, 16, 15, 5), budget);
     ASSERT_GT(surface.mesh.faces.size(), 2000U);
     ASSERT_GT(surface.brick_face_end.size(), 8U);
 
