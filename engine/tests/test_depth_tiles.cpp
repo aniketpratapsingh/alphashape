@@ -282,12 +282,13 @@ TEST(DepthTiles, PrefilterTilePruning) {
     Document plain = aerial_document();
     Document pruned = aerial_document();
 
-    // Both runs search in 64-pixel tiles (48 per map), unfiltered so the maps are the
+    // Both runs search 240 x 180 maps in 64-pixel tiles (12 per map), unfiltered so the maps are the
     // raw search; they differ only in spatial_prefilter. The fixture has fewer cameras
     // than the default candidate pool, so both choose the same camera-level neighbours
     // and the on run differs from the off run only by per-tile neighbour pruning.
     DepthRun run;
     run.filter_mode = "disabled";
+    run.downscale = 2;
     run.tile_size = 64;
 
     reset_depth_map_tile_count();

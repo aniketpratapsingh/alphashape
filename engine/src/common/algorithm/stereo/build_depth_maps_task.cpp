@@ -1429,7 +1429,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                     };
                     const stereo::TileRect& rect = rects[t];
                     const stereo::PatchMatchTile tile(reference, rect, options);
-                    const stereo::PatchMatchOptions tile_options = tile.options(options);
+                    stereo::PatchMatchOptions tile_options = tile.options(options);
                     // With the narrowed selection on, a tile searches only the
                     // neighbours that can see it (the camera-level set when too few
                     // can). Off, every tile uses the camera's whole set, as before.
@@ -1452,6 +1452,17 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                     }
                     const std::vector<stereo::PMView>& tile_views =
                         prefilter_active ? tile_neighbours : neighbours.views;
+                    if (prefilter_active && best_k == 0) {
+                        // The default best_k is half the neighbour count. A tile that
+                        // dropped neighbours that could not see it must still average
+                        // the same number of best costs the camera's full set would,
+                        // not half of the smaller set: the dropped views were never
+                        // among the best, so this keeps the tile's result what the
+                        // whole set gives.
+                        const std::size_t full = neighbours.views.size();
+                        tile_options.best_k = static_cast<int>(
+                            std::min((full + 1U) / 2U, tile_views.size()));
+                    }
                     stereo::PatchMatchResult crop =
                         stereo::run_patch_match(tile.view(), tile_views, tile_options);
                     g_tile_count.fetch_add(1);
