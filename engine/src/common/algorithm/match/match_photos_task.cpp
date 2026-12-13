@@ -382,6 +382,17 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     for (const KeypointSet& set : keypoint_sets) {
         set_of[set.camera_id] = &set;
     }
+    if (Log::enabled(LogLevel::Info) && !camera_ids.empty()) {
+        std::vector<std::size_t> counts;
+        for (const std::int32_t id : camera_ids) {
+            const auto it = set_of.find(id);
+            counts.push_back(it == set_of.end() ? 0 : it->second->keypoints.size());
+        }
+        std::sort(counts.begin(), counts.end());
+        log(LogLevel::Info) << "MatchPhotos: " << camera_ids.size() << " camera(s), keypoints per image min "
+                            << counts.front() << ", median " << counts[counts.size() / 2]
+                            << ", max " << counts.back();
+    }
 
     // -- preselect candidate pairs ------------------------------------------
     progress.update("preselect", 0.0);
@@ -443,6 +454,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         candidates = match::unfiltered_pairs(camera_ids);  // warns when large
     }
 
+    const std::size_t reference_candidates = candidates.size();
     // Generic prematch only ever keeps a subset of its candidates, so with
     // reference preselection on as well the result is the intersection of the
     // two candidate sets.
@@ -468,12 +480,20 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                          candidates.end());
     }
     progress.update("preselect", 1.0);
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "MatchPhotos: preselection " << reference_candidates
+                            << " candidate pair(s) before the generic prematch, " << candidates.size()
+                            << " to match";
+    }
 
     // -- match each candidate pair, geometrically verified with RANSAC --------
     progress.update("match", 0.0);
     const std::size_t pair_count = candidates.size();
     std::vector<std::optional<PairMatches>> matched(pair_count);
     std::vector<std::string> match_errors(pair_count);
+    // Why a pair was not kept: 1 too few putative matches, 2 geometric verification
+    // failed or left too few inliers, 3 masks left too few; 0 kept.
+    std::vector<std::uint8_t> reject_reason(pair_count, 0);
 
     if (pair_count > 0) {
         const std::ptrdiff_t total = static_cast<std::ptrdiff_t>(pair_count);
@@ -496,6 +516,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                     const std::vector<KeypointMatch> putative = match::match_descriptors(
                         set_a.descriptors, set_b.descriptors, match::MatchOptions{});
                     if (putative.size() < kMinPairInliers) {
+                        reject_reason[index] = 1;
                         continue;  // matched[index] stays nullopt
                     }
 
@@ -519,6 +540,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                     const sfm::EssentialResult essential =
                         sfm::estimate_essential_ransac(b_a, b_b, options);
                     if (!essential.success || essential.inlier_count < kMinPairInliers) {
+                        reject_reason[index] = 2;
                         continue;
                     }
 
@@ -556,6 +578,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         result.matches.push_back(putative[k]);
                     }
                     if (result.matches.size() < kMinPairInliers) {
+                        reject_reason[index] = 3;
                         continue;
                     }
                     sort_pairs_matches(result.matches);  // sorted by index_a
@@ -576,6 +599,27 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         }
     }
     progress.update("match", 1.0);
+    if (Log::enabled(LogLevel::Info) && pair_count > 0) {
+        std::size_t few_putative = 0, failed_geometry = 0, masked = 0, kept = 0;
+        std::vector<std::size_t> inliers;
+        for (std::size_t i = 0; i < pair_count; ++i) {
+            few_putative += reject_reason[i] == 1;
+            failed_geometry += reject_reason[i] == 2;
+            masked += reject_reason[i] == 3;
+            if (matched[i].has_value()) {
+                ++kept;
+                inliers.push_back(matched[i]->matches.size());
+            }
+        }
+        std::sort(inliers.begin(), inliers.end());
+        log(LogLevel::Info) << "MatchPhotos: " << kept << "/" << pair_count << " pair(s) verified ("
+                            << few_putative << " with too few putative matches, " << failed_geometry
+                            << " failing the epipolar check, " << masked << " lost to masks)"
+                            << (inliers.empty() ? std::string{}
+                                                : ", inliers per verified pair min " +
+                                                      std::to_string(inliers.front()) + ", median " +
+                                                      std::to_string(inliers[inliers.size() / 2]));
+    }
 
     // -- merge with existing pairs (or replace) ------------------------------
     std::vector<PairMatches> all_matches;
@@ -765,6 +809,38 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         match::compact_keypoints(keypoint_sets, all_matches, tracks);
     }
     progress.update("finalize", 1.0);
+    if (Log::enabled(LogLevel::Info)) {
+        // Connected components of the verified view graph: the alignment can only
+        // ever register one component.
+        std::unordered_map<std::int32_t, std::int32_t> parent;
+        for (const std::int32_t id : camera_ids) parent[id] = id;
+        const auto find = [&parent](std::int32_t x) {
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        };
+        for (const PairMatches& pair : all_matches) {
+            if (parent.count(pair.camera_a) == 0 || parent.count(pair.camera_b) == 0) continue;
+            parent[find(pair.camera_a)] = find(pair.camera_b);
+        }
+        std::unordered_map<std::int32_t, std::size_t> sizes;
+        for (const std::int32_t id : camera_ids) ++sizes[find(id)];
+        std::size_t largest = 0;
+        for (const auto& entry : sizes) largest = std::max(largest, entry.second);
+        std::size_t observed_cameras = 0;
+        {
+            std::unordered_set<std::int32_t> seen;
+            for (const Track& track : tracks)
+                for (const Observation& o : track.observations) seen.insert(o.camera_id);
+            observed_cameras = seen.size();
+        }
+        log(LogLevel::Info) << "MatchPhotos: " << all_matches.size() << " verified pair(s), "
+                            << tracks.size() << " track(s) seen by " << observed_cameras
+                            << " camera(s); view graph has " << sizes.size()
+                            << " component(s), largest " << largest << " camera(s)";
+    }
 
     // -- commit atomically: every stage succeeded, so the chunk may change ----
     TiePoints& tie_points = chunk->tie_points();

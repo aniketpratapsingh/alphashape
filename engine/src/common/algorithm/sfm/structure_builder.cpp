@@ -1084,6 +1084,15 @@ bool choose_initial_pair(Scene& s) {
         }
     }
 
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "AlignCameras: initial pair search over " << candidates.size()
+                            << " candidate pair(s), "
+                            << (have_parallax_best ? "chose a pair with parallax"
+                                                   : (have_any_best ? "no pair reached the parallax floor"
+                                                                    : "no pair verified"))
+                            << ", median parallax " << (have_any_best ? any_parallax * 180.0 / kPi : 0.0)
+                            << " deg (best), inliers " << par_inliers;
+    }
     if (have_parallax_best) {
         s.index_a = par_a;
         s.index_b = par_b;
@@ -1196,6 +1205,15 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
 
     // Step 3: register cameras.
     std::size_t since_ba = 0;
+    std::size_t points_filtered = 0;     // points cleared by filter_points, summed
+    std::size_t resection_failures = 0;  // resections attempted and rejected, summed
+    const std::size_t seed_registered = registered_count(s);
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "AlignCameras: " << s.ncams << " camera(s), " << s.ntracks
+                            << " track(s), " << input.matches.size() << " pair(s); started with "
+                            << seed_registered << " registered, " << point_count(s)
+                            << " point(s)";
+    }
     while (true) {
         if (cancelled && cancelled()) {
             throw CancelledError("cancelled");
@@ -1220,6 +1238,7 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         }
         if (!resect_camera(s, best)) {
             s.failed[best] = 1;  // failed for this round; try the next camera
+            ++resection_failures;
             continue;
         }
         // A successful registration starts a new round: cameras that could not
@@ -1254,7 +1273,44 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         if (ran_ba && options.post_ba_filters) {
             apply_post_ba_filters(s);
         }
+        const std::size_t points_before = point_count(s);
         filter_points(s);
+        points_filtered += points_before - point_count(s);
+        if (Log::enabled(LogLevel::Info) && (registered_now % 25 == 0)) {
+            log(LogLevel::Info) << "AlignCameras: " << registered_now << " registered, "
+                                << point_count(s) << " point(s), " << resection_failures
+                                << " failed resection(s), " << points_filtered
+                                << " point(s) filtered so far";
+        }
+    }
+    if (Log::enabled(LogLevel::Info)) {
+        // Why the cameras left over were not registered: too few triangulated
+        // points seen (and how many saw none) or a rejected resection.
+        std::size_t no_points = 0, few_points = 0, rejected = 0, no_tracks = 0;
+        for (std::size_t c = 0; c < s.ncams; ++c) {
+            if (s.registered[c] != 0) {
+                continue;
+            }
+            if (s.cam_tracks[c].empty()) {
+                ++no_tracks;
+            }
+            const std::size_t count = resection_point_count(s, c);
+            if (s.failed[c] != 0) {
+                ++rejected;
+            } else if (count == 0) {
+                ++no_points;
+            } else {
+                ++few_points;
+            }
+        }
+        log(LogLevel::Info) << "AlignCameras: registration stopped at " << registered_count(s)
+                            << "/" << s.ncams << " (" << (registered_count(s) - seed_registered)
+                            << " added by resection, " << resection_failures
+                            << " resection(s) rejected, " << points_filtered
+                            << " point(s) filtered); unregistered: " << no_tracks
+                            << " without tracks, " << no_points << " seeing no triangulated point, "
+                            << few_points << " seeing fewer than " << options.min_resection_points
+                            << ", " << rejected << " failing resection";
     }
 
     // Step 4: final BA, final filter, RMS.
