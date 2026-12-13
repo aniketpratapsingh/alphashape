@@ -64,6 +64,13 @@ VolumeResult tv_l1_fusion(const std::vector<FusionView>& views, const Eigen::Vec
 
 namespace detail {
 
+/// Minimise 0.5 (u - v)^2 + a * sum_k h_k |u - c_k| over u, clamped to [-1, 1]:
+/// the proximal step of the L1 histogram data term. `c` is strictly increasing
+/// (the bin centres) and `h` holds one non-negative weight per bin; `a` is the
+/// primal step times the data weight. Exposed so the brick-streaming solver
+/// (out_of_core_volume.hpp) applies the same update as the in-memory one.
+double tv_l1_prox(double v, double a, const double* h, const std::vector<double>& c);
+
 /// The histogram integration and surface initialisation of tv_l1_fusion: the
 /// grid, the per-voxel histograms normalised to probabilities, the dilated
 /// observed mask, and the breadth-first nearest-neighbour initial field. Exposed

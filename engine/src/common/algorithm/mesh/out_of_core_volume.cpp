@@ -63,7 +63,17 @@ double bits_double(std::uint64_t b) {
 bool is_power_of_two(int v) { return v >= 1 && (v & (v - 1)) == 0; }
 
 int channels_of(BrickLayout layout) {
-    return layout == BrickLayout::Histogram ? kHistogramChannels : 1;
+    switch (layout) {
+        case BrickLayout::Histogram:
+            return kHistogramChannels;
+        case BrickLayout::HistogramTv:
+            return kHistogramChannels + kSweepTvFields;
+        case BrickLayout::HistogramTgv:
+            return kHistogramChannels + kSweepTgvFields;
+        case BrickLayout::Field:
+            break;
+    }
+    return 1;
 }
 
 // -- manifest -----------------------------------------------------------------
@@ -188,7 +198,8 @@ struct OutOfCoreVolume::Impl {
     };
     struct Entry {
         std::vector<std::uint32_t> words;
-        bool dirty = false;
+        bool dirty = false;        // the compressed histogram file is out of date
+        bool dirty_state = false;  // the raw solver-state file is out of date
         core::BudgetPermit permit;
         std::list<std::uint64_t>::iterator lru;
     };
@@ -198,6 +209,9 @@ struct OutOfCoreVolume::Impl {
     core::MemoryBudget* budget = nullptr;
     int edge = 32;
     int channels = 1;
+    /// Words per voxel kept in the compressed .brk file: all of them, except in
+    /// the sweep layouts, whose trailing solver-state words live raw in a .st file.
+    int file_channels = 1;
     GridSpec base_grid;
     std::vector<Level> levels;
     std::uint64_t cap_bytes = kDefaultCacheBytes;
@@ -224,13 +238,18 @@ struct OutOfCoreVolume::Impl {
         if (!is_power_of_two(spec.brick) || spec.brick < 8 || spec.brick > 128) {
             throw ValueError("OutOfCoreVolume: brick must be a power of two in [8, 128]");
         }
-        if (spec.layout != BrickLayout::Field && spec.layout != BrickLayout::Histogram) {
+        if (spec.layout != BrickLayout::Field && spec.layout != BrickLayout::Histogram &&
+            spec.layout != BrickLayout::HistogramTv && spec.layout != BrickLayout::HistogramTgv) {
             throw ValueError("OutOfCoreVolume: unknown brick layout");
         }
         root = root_dir;
         budget = &b;
         edge = spec.brick;
         channels = channels_of(spec.layout);
+        file_channels = (spec.layout == BrickLayout::HistogramTv ||
+                         spec.layout == BrickLayout::HistogramTgv)
+                            ? kHistogramChannels
+                            : channels;
         base_grid = make_grid(spec.bbox_min, spec.bbox_max, spec.level_resolution);
         levels.assign(static_cast<std::size_t>(spec.levels), Level{});
         for (int l = 0; l < spec.levels; ++l) {
@@ -247,7 +266,10 @@ struct OutOfCoreVolume::Impl {
         brick_bytes = static_cast<std::uint64_t>(edge) * static_cast<std::uint64_t>(edge) *
                       static_cast<std::uint64_t>(edge) * static_cast<std::uint64_t>(channels) * 4U;
         const std::uint64_t limit = budget->limit();
-        cap_bytes = limit > 0 ? std::min(kDefaultCacheBytes, limit / 4U) : kDefaultCacheBytes;
+        // A sweep layout re-reads and re-writes every brick of a slab, so it may use a
+        // larger share of the budget: one brick layer then stays resident.
+        const std::uint64_t share = file_channels != channels ? 3U : 4U;
+        cap_bytes = limit > 0 ? std::min(kDefaultCacheBytes, limit / share) : kDefaultCacheBytes;
         cap_bytes = std::max(cap_bytes, 2U * brick_bytes);
     }
 
@@ -288,19 +310,97 @@ struct OutOfCoreVolume::Impl {
                 ".brk");
     }
 
+    fs::path state_path(int l, int bx, int by, int bz) const {
+        fs::path path = brick_path(l, bx, by, bz);
+        path.replace_extension(".st");
+        return path;
+    }
+
+    std::uint64_t voxels_per_brick() const {
+        return static_cast<std::uint64_t>(edge) * static_cast<std::uint64_t>(edge) *
+               static_cast<std::uint64_t>(edge);
+    }
+    /// Bytes of the compressed file's payload before compression.
+    std::uint64_t file_payload_bytes() const {
+        return voxels_per_brick() * static_cast<std::uint64_t>(file_channels) * 4U;
+    }
+    std::uint64_t state_payload_bytes() const {
+        return voxels_per_brick() * static_cast<std::uint64_t>(channels - file_channels) * 4U;
+    }
+
     // ---- brick files ---------------------------------------------------------
+    /// The solver-state words of a brick, raw (uncompressed): a 16-byte header,
+    /// then edge^3 * (channels - file_channels) words per voxel.
+    void write_state_file(int l, std::size_t lin, const std::vector<std::uint32_t>& words) const {
+        const Level& level = level_at(l);
+        int bx = 0;
+        int by = 0;
+        int bz = 0;
+        coords_of(level, lin, bx, by, bz);
+        const std::size_t state = static_cast<std::size_t>(channels - file_channels);
+        const std::size_t voxels = static_cast<std::size_t>(voxels_per_brick());
+        std::vector<std::uint8_t> file(16U + voxels * state * 4U);
+        std::memcpy(file.data(), "BST1", 4);
+        put_u32(file.data() + 4, static_cast<std::uint32_t>(spec.layout));
+        put_u32(file.data() + 8, static_cast<std::uint32_t>(edge));
+        put_u32(file.data() + 12, 0U);
+        for (std::size_t v = 0; v < voxels; ++v) {
+            std::memcpy(file.data() + 16U + v * state * 4U,
+                        words.data() + v * static_cast<std::size_t>(channels) +
+                            static_cast<std::size_t>(file_channels),
+                        state * 4U);
+        }
+        const fs::path path = state_path(l, bx, by, bz);
+        std::error_code ec;
+        fs::create_directories(path.parent_path(), ec);
+        write_file_atomic(path, file.data(), file.size());
+    }
+
+    void read_state_file(int l, std::size_t lin, std::vector<std::uint32_t>& words) const {
+        const Level& level = level_at(l);
+        int bx = 0;
+        int by = 0;
+        int bz = 0;
+        coords_of(level, lin, bx, by, bz);
+        const fs::path path = state_path(l, bx, by, bz);
+        const std::vector<std::uint8_t> file = read_file(path);
+        if (file.size() != 16U + state_payload_bytes() || std::memcmp(file.data(), "BST1", 4) != 0 ||
+            get_u32(file.data() + 4) != static_cast<std::uint32_t>(spec.layout) ||
+            get_u32(file.data() + 8) != static_cast<std::uint32_t>(edge)) {
+            throw ProjectIOError("brick volume: bad solver-state file " + path.string());
+        }
+        const std::size_t state = static_cast<std::size_t>(channels - file_channels);
+        const std::size_t voxels = static_cast<std::size_t>(voxels_per_brick());
+        for (std::size_t v = 0; v < voxels; ++v) {
+            std::memcpy(words.data() + v * static_cast<std::size_t>(channels) +
+                            static_cast<std::size_t>(file_channels),
+                        file.data() + 16U + v * state * 4U, state * 4U);
+        }
+    }
+
     void write_brick_file(int l, std::size_t lin, const std::vector<std::uint32_t>& words) const {
         const Level& level = level_at(l);
         int bx = 0;
         int by = 0;
         int bz = 0;
         coords_of(level, lin, bx, by, bz);
-        const uLong raw_bytes = static_cast<uLong>(words.size() * 4U);
+        std::vector<std::uint32_t> packed;
+        if (file_channels != channels) {
+            const std::size_t voxels = static_cast<std::size_t>(voxels_per_brick());
+            packed.resize(voxels * static_cast<std::size_t>(file_channels));
+            for (std::size_t v = 0; v < voxels; ++v) {
+                std::memcpy(packed.data() + v * static_cast<std::size_t>(file_channels),
+                            words.data() + v * static_cast<std::size_t>(channels),
+                            static_cast<std::size_t>(file_channels) * 4U);
+            }
+        }
+        const std::vector<std::uint32_t>& payload = file_channels != channels ? packed : words;
+        const uLong raw_bytes = static_cast<uLong>(payload.size() * 4U);
         uLongf capacity = compressBound(raw_bytes);
         std::vector<std::uint8_t> file(kHeaderBytes + capacity);
         uLongf produced = capacity;
         const int status = compress2(file.data() + kHeaderBytes, &produced,
-                                     reinterpret_cast<const Bytef*>(words.data()), raw_bytes, 1);
+                                     reinterpret_cast<const Bytef*>(payload.data()), raw_bytes, 1);
         if (status != Z_OK) {
             throw ProjectIOError("brick volume: compression failed");
         }
@@ -340,16 +440,30 @@ struct OutOfCoreVolume::Impl {
             throw ProjectIOError("brick volume: brick header does not match " + path.string());
         }
         const std::uint64_t raw_bytes = get_u64(file.data() + 32);
-        if (raw_bytes != brick_bytes) {
+        if (raw_bytes != file_payload_bytes()) {
             throw ProjectIOError("brick volume: unexpected payload size in " + path.string());
         }
         words.assign(static_cast<std::size_t>(brick_bytes / 4U), 0U);
+        std::vector<std::uint32_t> packed;
+        std::uint32_t* target = words.data();
+        if (file_channels != channels) {
+            packed.assign(static_cast<std::size_t>(raw_bytes / 4U), 0U);
+            target = packed.data();
+        }
         uLongf out_size = static_cast<uLongf>(raw_bytes);
         const int status =
-            uncompress(reinterpret_cast<Bytef*>(words.data()), &out_size,
+            uncompress(reinterpret_cast<Bytef*>(target), &out_size,
                        file.data() + kHeaderBytes, static_cast<uLong>(file.size() - kHeaderBytes));
         if (status != Z_OK || out_size != raw_bytes) {
             throw ProjectIOError("brick volume: corrupt payload in " + path.string());
+        }
+        if (file_channels != channels) {
+            const std::size_t voxels = static_cast<std::size_t>(voxels_per_brick());
+            for (std::size_t v = 0; v < voxels; ++v) {
+                std::memcpy(words.data() + v * static_cast<std::size_t>(channels),
+                            packed.data() + v * static_cast<std::size_t>(file_channels),
+                            static_cast<std::size_t>(file_channels) * 4U);
+            }
         }
     }
 
@@ -361,6 +475,9 @@ struct OutOfCoreVolume::Impl {
         const std::size_t lin = static_cast<std::size_t>(key & ((1ULL << 48U) - 1U));
         if (it->second.dirty) {
             write_brick_file(l, lin, it->second.words);
+        }
+        if (it->second.dirty_state) {
+            write_state_file(l, lin, it->second.words);
         }
         lru.pop_back();
         cache.erase(it);
@@ -391,6 +508,9 @@ struct OutOfCoreVolume::Impl {
         } else {
             entry.words.assign(static_cast<std::size_t>(brick_bytes / 4U), 0U);
         }
+        if (file_channels != channels && fs::exists(state_path(l, bx, by, bz), ec)) {
+            read_state_file(l, lin, entry.words);
+        }
         lru.push_front(key);
         entry.lru = lru.begin();
         const_cast<Impl*>(this)->resident_bytes += brick_bytes;
@@ -416,10 +536,13 @@ struct OutOfCoreVolume::Impl {
     }
 
     template <typename T>
-    void transfer(int l, int x0, int y0, int z0, int nx, int ny, int nz, T* data, bool write) {
+    void transfer(int l, int x0, int y0, int z0, int nx, int ny, int nz, T* data, bool write,
+                  int first = 0, int count = -1) {
         Level& level = level_at(l);
         check_box(level, x0, y0, z0, nx, ny, nz);
         const std::size_t ch = static_cast<std::size_t>(channels);
+        const std::size_t span = count < 0 ? ch : static_cast<std::size_t>(count);
+        const std::size_t offset = static_cast<std::size_t>(first);
         for (int bz = z0 / edge; bz <= (z0 + nz - 1) / edge; ++bz) {
             for (int by = y0 / edge; by <= (y0 + ny - 1) / edge; ++by) {
                 for (int bx = x0 / edge; bx <= (x0 + nx - 1) / edge; ++bx) {
@@ -439,11 +562,17 @@ struct OutOfCoreVolume::Impl {
                     const int gz1 = std::min(z0 + nz, (bz + 1) * edge);
                     Entry& entry = acquire(l, lin);
                     if (write) {
-                        entry.dirty = true;
+                        // Only the files whose channels the window touches go stale.
+                        if (offset < static_cast<std::size_t>(file_channels)) {
+                            entry.dirty = true;
+                        }
+                        if (offset + span > static_cast<std::size_t>(file_channels)) {
+                            entry.dirty_state = true;
+                        }
                         level.smin[lin] = std::numeric_limits<float>::infinity();
                         level.smax[lin] = -std::numeric_limits<float>::infinity();
                     }
-                    const std::size_t run = static_cast<std::size_t>(gx1 - gx0) * ch;
+                    const std::size_t voxels_in_run = static_cast<std::size_t>(gx1 - gx0);
                     for (int z = gz0; z < gz1; ++z) {
                         for (int y = gy0; y < gy1; ++y) {
                             const std::size_t brick_voxel =
@@ -457,12 +586,27 @@ struct OutOfCoreVolume::Impl {
                                  static_cast<std::size_t>(y - y0)) *
                                     static_cast<std::size_t>(nx) +
                                 static_cast<std::size_t>(gx0 - x0);
-                            std::uint32_t* brick_ptr = entry.words.data() + brick_voxel * ch;
-                            T* block_ptr = data + block_voxel * ch;
-                            if (write) {
-                                std::memcpy(brick_ptr, block_ptr, run * 4U);
+                            std::uint32_t* brick_ptr =
+                                entry.words.data() + brick_voxel * ch + offset;
+                            T* block_ptr = data + block_voxel * span;
+                            if (span == ch) {
+                                // Every channel: the run is contiguous on both sides.
+                                const std::size_t run = voxels_in_run * ch;
+                                if (write) {
+                                    std::memcpy(brick_ptr, block_ptr, run * 4U);
+                                } else {
+                                    std::memcpy(block_ptr, brick_ptr, run * 4U);
+                                }
                             } else {
-                                std::memcpy(block_ptr, brick_ptr, run * 4U);
+                                for (std::size_t i = 0; i < voxels_in_run; ++i) {
+                                    if (write) {
+                                        std::memcpy(brick_ptr + i * ch, block_ptr + i * span,
+                                                    span * 4U);
+                                    } else {
+                                        std::memcpy(block_ptr + i * span, brick_ptr + i * ch,
+                                                    span * 4U);
+                                    }
+                                }
                             }
                         }
                     }
@@ -481,6 +625,15 @@ struct OutOfCoreVolume::Impl {
             const std::size_t lin = static_cast<std::size_t>(pair.first & ((1ULL << 48U) - 1U));
             write_brick_file(l, lin, pair.second.words);
             pair.second.dirty = false;
+        }
+        for (auto& pair : cache) {
+            if (!pair.second.dirty_state) {
+                continue;
+            }
+            const int l = static_cast<int>(pair.first >> 48U);
+            const std::size_t lin = static_cast<std::size_t>(pair.first & ((1ULL << 48U) - 1U));
+            write_state_file(l, lin, pair.second.words);
+            pair.second.dirty_state = false;
         }
         std::error_code ec;
         fs::create_directories(root, ec);
@@ -687,6 +840,7 @@ void OutOfCoreVolume::set_brick_active(int level, int bx, int by, int bz, bool a
     impl_->drop(level, lin);
     std::error_code ec;
     fs::remove(impl_->brick_path(level, bx, by, bz), ec);
+    fs::remove(impl_->state_path(level, bx, by, bz), ec);
     lv.smin[lin] = std::numeric_limits<float>::infinity();
     lv.smax[lin] = -std::numeric_limits<float>::infinity();
 }
@@ -731,7 +885,7 @@ void OutOfCoreVolume::write_block(int level, int x0, int y0, int z0, int nx, int
 
 std::vector<std::uint32_t> OutOfCoreVolume::read_counts(int level, int x0, int y0, int z0, int nx,
                                                         int ny, int nz) const {
-    if (impl_->spec.layout != BrickLayout::Histogram) {
+    if (impl_->spec.layout == BrickLayout::Field) {
         throw ValueError("OutOfCoreVolume::read_counts: the volume holds a float field");
     }
     const std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
@@ -746,7 +900,7 @@ std::vector<std::uint32_t> OutOfCoreVolume::read_counts(int level, int x0, int y
 
 void OutOfCoreVolume::write_counts(int level, int x0, int y0, int z0, int nx, int ny, int nz,
                                    const std::vector<std::uint32_t>& values) {
-    if (impl_->spec.layout != BrickLayout::Histogram) {
+    if (impl_->spec.layout == BrickLayout::Field) {
         throw ValueError("OutOfCoreVolume::write_counts: the volume holds a float field");
     }
     const std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
@@ -759,9 +913,54 @@ void OutOfCoreVolume::write_counts(int level, int x0, int y0, int z0, int nx, in
     impl_->transfer<std::uint32_t>(level, x0, y0, z0, nx, ny, nz, copy.data(), true);
 }
 
+std::vector<std::uint32_t> OutOfCoreVolume::read_words(int level, int x0, int y0, int z0, int nx,
+                                                       int ny, int nz, int first_channel,
+                                                       int channel_count) const {
+    if (impl_->spec.layout == BrickLayout::Field) {
+        throw ValueError("OutOfCoreVolume::read_words: the volume holds a float field");
+    }
+    if (first_channel < 0 || channel_count < 1 ||
+        first_channel + channel_count > impl_->channels) {
+        throw ValueError("OutOfCoreVolume::read_words: channel window is outside the layout");
+    }
+    const std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    impl_->check_box(impl_->level_at(level), x0, y0, z0, nx, ny, nz);
+    std::vector<std::uint32_t> out(static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) *
+                                       static_cast<std::size_t>(nz) *
+                                       static_cast<std::size_t>(channel_count),
+                                   0U);
+    impl_->transfer<std::uint32_t>(level, x0, y0, z0, nx, ny, nz, out.data(), false,
+                                   first_channel, channel_count);
+    return out;
+}
+
+void OutOfCoreVolume::write_words(int level, int x0, int y0, int z0, int nx, int ny, int nz,
+                                  int first_channel, int channel_count,
+                                  const std::vector<std::uint32_t>& values) {
+    if (impl_->spec.layout == BrickLayout::Field) {
+        throw ValueError("OutOfCoreVolume::write_words: the volume holds a float field");
+    }
+    if (first_channel < 0 || channel_count < 1 ||
+        first_channel + channel_count > impl_->channels) {
+        throw ValueError("OutOfCoreVolume::write_words: channel window is outside the layout");
+    }
+    const std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
+    impl_->check_box(impl_->level_at(level), x0, y0, z0, nx, ny, nz);
+    if (values.size() != static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) *
+                             static_cast<std::size_t>(nz) *
+                             static_cast<std::size_t>(channel_count)) {
+        throw ValueError("OutOfCoreVolume::write_words: value count does not match the block");
+    }
+    std::vector<std::uint32_t> copy = values;
+    impl_->transfer<std::uint32_t>(level, x0, y0, z0, nx, ny, nz, copy.data(), true,
+                                   first_channel, channel_count);
+}
+
+core::MemoryBudget& OutOfCoreVolume::memory_budget() const { return *impl_->budget; }
+
 void OutOfCoreVolume::accumulate(int level, int bx, int by, int bz, const std::uint32_t* slots,
                                  std::size_t count) {
-    if (impl_->spec.layout != BrickLayout::Histogram) {
+    if (impl_->spec.layout == BrickLayout::Field) {
         throw ValueError("OutOfCoreVolume::accumulate: the volume holds a float field");
     }
     const std::lock_guard<std::recursive_mutex> lock(impl_->mutex);
@@ -869,7 +1068,7 @@ std::uint64_t OutOfCoreVolume::disk_bytes() {
     std::error_code ec;
     for (fs::recursive_directory_iterator it(impl_->root, ec), end; !ec && it != end;
          it.increment(ec)) {
-        if (it->is_regular_file(ec) && it->path().extension() == ".brk") {
+        if (it->is_regular_file(ec) && (it->path().extension() == ".brk" || it->path().extension() == ".st")) {
             total += static_cast<std::uint64_t>(it->file_size(ec));
         }
     }

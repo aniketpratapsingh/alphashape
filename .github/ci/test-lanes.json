@@ -46,6 +46,7 @@
     { "name": "ortho-update", "tests": ["UpdateOrthomosaic.NothingChangedCopiesEveryBlock", "UpdateOrthomosaic.SeamEditReusesTheLocalReblend", "UpdateOrthomosaic.DisabledCameraIsDroppedFromTheLabels", "UpdateOrthomosaic.ChangedCameraRegeneratesTheBlocksItSees", "UpdateOrthomosaic.RejectsMissingBaseAndLayer", "ResetOrthomosaic.DiscardsTheEditsAndRestoresAutomaticSeams", "ResetOrthomosaic.FullRebuildReproducesTheOriginalBuild", "UpdateOrthomosaic.UndoAndSaveReload"] },
     { "name": "depth-store-stream", "tests": ["DepthReaders.StoreSaveLoadStreams"] },
     { "name": "ooc-volume", "tests": ["OocVolume.CreationBounded"] },
+    { "name": "ooc-sweep", "tests": ["OocSweep.MemoryBounded"] },
     { "name": "zip-stream-large", "tests": ["ZipStream.Zip64LargeEntry", "ZipStream.StreamingSaveBounded"] }
   ]
 }
