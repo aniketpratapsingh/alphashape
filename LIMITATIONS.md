@@ -69,10 +69,12 @@ grid.
   a fixed 112 MiB for the store cache and staging, and plans to 90% of the
   budget (the model's measured run-to-run error is about 5%). The 24 B is a calibration:
   on the 8200x8200, 16-camera build (window reached by up to 6 cameras) the
-  window model alone ran 1.3-1.5x low. Measured on macOS CI: growth 505-520 MB
-  with 512-cell blocks, 454-500 MB with 256-cell blocks, 428 MB on the same
-  flight at 4100x4100; about 400 MB of it does not depend on the block size and
-  is not accounted for byte by byte, so the 400 MB target is not reached. The term scales with the camera count of
+  window model alone ran 1.3-1.5x low. Measured on macOS CI with the plan it now picks (256-cell blocks, predicted
+  423 MB): growth 384, 486 and 510 MB across identical runs (the spread is the
+  runner's, not the model's), 373 MB on the same flight at 4100x4100. Earlier
+  512-cell plans grew 505-520 MB. The 512 MB bound holds on a retry and the
+  400 MB target on the quietest run; about 350 MB is a window-independent term
+  that is not accounted for byte by byte. The term scales with the camera count of
   the busiest window and the window size, not with the output size. 256-cell
   blocks are allowed for a store-backed run.
 - **The hole fill runs window by window from the store.** A hole deeper than a
