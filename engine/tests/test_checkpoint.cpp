@@ -3,19 +3,38 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <system_error>
 #include <vector>
 
+#include <Eigen/Core>
+
+#include "dense_fixture.hpp"
+
 #include "base/io/scratch_dir.hpp"
 #include "base/platform/temp.hpp"
+#include "base/utils/error.hpp"
+#include "common/algorithm/elevation/dem_builder.hpp"
+#include "common/algorithm/stereo/build_depth_maps_task.hpp"
 #include "common/core/chunk.hpp"
+#include "common/core/document.hpp"
+#include "common/core/frame.hpp"
 #include "common/tasks/checkpoint.hpp"
 #include "common/tasks/registry.hpp"
+#include "image/image.hpp"
+#include "image/io/image_io.hpp"
+#include "model/camera/calibration.hpp"
 
 namespace alphashape {
 namespace {
@@ -51,6 +70,119 @@ int TempTree::counter_ = 0;
 void write_text(const fs::path& file, const std::string& text) {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     out << text;
+}
+
+/// The resumable folders of `task` that this process created (unsaved documents keep their
+/// scratch under the system temporary directory, with the process id in the name).
+std::vector<fs::path> resume_dirs(const std::string& task) {
+    std::vector<fs::path> found;
+    const std::string prefix = "resume-" + task + "-";
+    const std::string suffix = "-p" + std::to_string(platform::process_id());
+    std::error_code ec;
+    for (fs::directory_iterator it(system_scratch_parent(), ec), end; !ec && it != end;
+         it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (name.rfind(prefix, 0) == 0 && name.find(suffix) != std::string::npos) {
+            found.push_back(it->path());
+        }
+    }
+    return found;
+}
+
+void clear_resume_dirs() {
+    for (const char* task : {"BuildDepthMaps", "BuildModel", "BuildDem", "BuildOrthomosaic"}) {
+        for (const fs::path& dir : resume_dirs(task)) {
+            std::error_code ec;
+            fs::remove_all(dir, ec);
+        }
+    }
+}
+
+/// Folders of `task` that still hold a progress file.
+std::size_t interrupted_dirs(const std::string& task) {
+    std::size_t count = 0;
+    for (const fs::path& dir : resume_dirs(task)) {
+        count += fs::exists(dir / "progress.json") ? 1U : 0U;
+    }
+    return count;
+}
+
+/// A Progress that sets its cancel flag from the first report `when` accepts. The flag latches.
+struct CancelWhen {
+    std::function<bool(const std::string&, double)> when;
+    bool cancel = false;
+
+    Progress progress() {
+        Progress out;
+        out.report = [this](const std::string& stage, double fraction) {
+            if (!cancel && when && when(stage, fraction)) {
+                cancel = true;
+            }
+        };
+        out.cancelled = [this]() { return cancel; };
+        return out;
+    }
+};
+
+std::string read_text(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    std::ostringstream text;
+    text << in.rdbuf();
+    return text.str();
+}
+
+std::size_t count_of(const std::string& text, const std::string& needle) {
+    std::size_t count = 0;
+    for (std::size_t at = text.find(needle); at != std::string::npos;
+         at = text.find(needle, at + needle.size())) {
+        ++count;
+    }
+    return count;
+}
+
+// -- BuildDepthMaps ---------------------------------------------------------------
+
+constexpr int kDepthDownscale = 8;  // 480x360 fixtures -> 60x45 maps
+
+Params depth_params(bool resume) {
+    Params params = make_params(builtin_registry().require("BuildDepthMaps"));
+    params.set("downscale", ParamValue{static_cast<std::int64_t>(kDepthDownscale)});
+    params.set("filter_mode", ParamValue{std::string{"mild"}});
+    params.set("resume", ParamValue{resume});
+    return params;
+}
+
+void run_depth(Document& document, bool resume, const Progress& progress = {}) {
+    Params params = depth_params(resume);
+    run_task(builtin_registry(), document, "BuildDepthMaps", params, progress);
+}
+
+/// Cancel as soon as `finished` of `total` cameras are done (the task reports exactly
+/// finished / total at that camera boundary and then stops).
+void run_depth_cancelled_after(Document& document, bool resume, std::size_t finished,
+                               std::size_t total) {
+    const double at = static_cast<double>(finished) / static_cast<double>(total);
+    CancelWhen cancel;
+    cancel.when = [at](const std::string& stage, double fraction) {
+        return stage == "buildDepthMaps" && fraction >= at;
+    };
+    Params params = depth_params(resume);
+    EXPECT_THROW(run_task(builtin_registry(), document, "BuildDepthMaps", params,
+                          cancel.progress()),
+                 CancelledError);
+}
+
+bool same_maps(const std::vector<DepthMap>& a, const std::vector<DepthMap>& b) {
+    if (a.size() != b.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (a[i].camera_id != b[i].camera_id || a[i].filter_mode != b[i].filter_mode ||
+            a[i].depths != b[i].depths || a[i].normals != b[i].normals) {
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace
@@ -228,6 +360,545 @@ TEST(Checkpoint, PersistentScratchSurvivesPurgeWhileResumable) {
     std::ofstream(discard_root / "a.bin") << "x";
     scratch.discard();
     EXPECT_FALSE(fs::exists(discard_root));
+}
+
+
+namespace {
+
+// -- BuildModel: a ring of cameras around a sphere --------------------------------------------
+
+constexpr double kSphereRadius = 0.4;
+
+std::size_t sz(int v) { return static_cast<std::size_t>(v); }
+
+/// A chunk of `count` cameras on a ring around a sphere at the origin, each with the exact depth
+/// map of the sphere, and a lattice of tie points that only bounds the volume.
+Document sphere_document(int count, int size, double focal) {
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("Chunk 1");
+    document.set_active_chunk_id(chunk.id());
+    const Calibration calibration = Calibration::initial(CameraType::Frame, size, size, focal);
+    Sensor sensor;
+    sensor.type = CameraType::Frame;
+    sensor.calibration = calibration;
+    chunk.sensors().push_back(sensor);
+    for (int c = 0; c < count; ++c) {
+        const double angle = 6.283185307179586 * c / count;
+        const double lift = (c % 3 - 1) * 0.8;
+        const Eigen::Vector3d eye(3.0 * std::cos(angle), lift, 3.0 * std::sin(angle));
+        const Eigen::Vector3d forward = (-eye).normalized();
+        Eigen::Vector3d up(0.0, 1.0, 0.0);
+        if (std::abs(forward.dot(up)) > 0.99) {
+            up = Eigen::Vector3d(0.0, 0.0, 1.0);
+        }
+        const Eigen::Vector3d right = forward.cross(up).normalized();
+        const Eigen::Vector3d down = forward.cross(right);
+        Eigen::Matrix3d R;
+        R.row(0) = right;
+        R.row(1) = down;
+        R.row(2) = forward;
+        const Eigen::Vector3d t = -R * eye;
+
+        Camera camera;
+        camera.id = c;
+        camera.sensor_id = 0;
+        camera.enabled = true;
+        Eigen::Matrix4d pose = Eigen::Matrix4d::Identity();
+        pose.block<3, 3>(0, 0) = R;
+        pose.block<3, 1>(0, 3) = t;
+        camera.pose = pose;
+        chunk.cameras().push_back(camera);
+
+        DepthMap map;
+        map.camera_id = c;
+        map.width = size;
+        map.height = size;
+        map.depths.assign(sz(size) * sz(size), -1.0F);
+        const Eigen::Matrix3d world_from_camera = R.transpose();
+        for (int j = 0; j < size; ++j) {
+            for (int i = 0; i < size; ++i) {
+                const Eigen::Vector3d direction =
+                    world_from_camera * calibration.unproject(Eigen::Vector2d(i + 0.5, j + 0.5));
+                const double b = eye.dot(direction);
+                const double disc = b * b - (eye.squaredNorm() - kSphereRadius * kSphereRadius);
+                if (disc >= 0.0) {
+                    const double hit = -b - std::sqrt(disc);
+                    if (hit > 1e-9) {
+                        map.depths[sz(j) * sz(size) + sz(i)] = static_cast<float>(hit);
+                    }
+                }
+            }
+        }
+        chunk.depth_maps().push_back(std::move(map));
+    }
+    for (int i = 0; i < 7; ++i) {
+        for (int j = 0; j < 7; ++j) {
+            for (int l = 0; l < 7; ++l) {
+                Track track;
+                track.point = Eigen::Vector3d(-1.2 + 0.4 * i, -1.2 + 0.4 * j, -1.2 + 0.4 * l);
+                chunk.tie_points().tracks.push_back(std::move(track));
+            }
+        }
+    }
+    return document;
+}
+
+Params model_params(bool resume) {
+    Params params = make_params(builtin_registry().require("BuildModel"));
+    params.set("volume_resolution", ParamValue{std::int64_t{48}});
+    params.set("face_count", ParamValue{std::string("custom")});
+    params.set("face_count_custom", ParamValue{std::int64_t{100000}});
+    params.set("vertex_colors", ParamValue{false});
+    params.set("vertex_confidence", ParamValue{false});
+    params.set("out_of_core", ParamValue{std::string("on")});
+    params.set("resume", ParamValue{resume});
+    return params;
+}
+
+/// Cancel in the histogram phase (`fraction` below 0.2) or inside the sweeps (above 0.25).
+void run_model_cancelled(Document& document, bool resume, double fraction) {
+    CancelWhen cancel;
+    cancel.when = [fraction](const std::string& stage, double value) {
+        return stage == "build_volume" && value >= fraction;
+    };
+    Params params = model_params(resume);
+    EXPECT_THROW(run_task(builtin_registry(), document, "BuildModel", params, cancel.progress()),
+                 CancelledError);
+}
+
+const Mesh& run_model(Document& document, bool resume) {
+    Params params = model_params(resume);
+    run_task(builtin_registry(), document, "BuildModel", params);
+    return *document.active_chunk()->models().back().data;
+}
+
+// -- BuildDem: a synthetic cloud with holes ---------------------------------------------------
+
+constexpr int kDemTile = 32;
+
+double surface_height(double x, double y) {
+    return 3.0 + 0.05 * x + 0.02 * y + 0.4 * std::sin(0.2 * x);
+}
+
+/// A square cloud with an irregular outline, small holes and one hole wider than a tile.
+void add_feature_cloud(Chunk& chunk, double extent, double spacing) {
+    PointCloud& cloud = chunk.point_cloud();
+    const double large_hole = 1.6 * static_cast<double>(kDemTile) * spacing;
+    const double small_hole = 0.4 * static_cast<double>(kDemTile) * spacing;
+    for (double x = 0.0; x <= extent + 1e-9; x += spacing) {
+        for (double y = 0.0; y <= extent + 1e-9; y += spacing) {
+            if (x < 0.25 * extent && y < 0.25 * extent) {
+                continue;
+            }
+            const double dxs = x - 0.3 * extent;
+            const double dys = y - 0.7 * extent;
+            if (dxs * dxs + dys * dys < small_hole * small_hole) {
+                continue;
+            }
+            const double dxl = x - 0.5 * extent;
+            const double dyl = y - 0.5 * extent;
+            if (dxl * dxl + dyl * dyl < large_hole * large_hole) {
+                continue;
+            }
+            cloud.points.emplace_back(x, y, surface_height(x, y));
+            cloud.confidence.push_back(
+                static_cast<float>(0.5 + 1.5 * (x / extent) + 0.5 * (y / extent)));
+        }
+    }
+}
+
+elevation::DemOptions dem_options(bool resume, bool tgv) {
+    elevation::DemOptions options;
+    options.source = "point_cloud";
+    options.interpolation = "enabled";
+    options.resolution = 1.0;
+    options.tgv = tgv;
+    options.out_of_core = "on";
+    options.out_of_core_tile = kDemTile;
+    options.resume = resume;
+    options.params_hash = 0xD3D3U;
+    return options;
+}
+
+struct DemPixels {
+    int width = 0;
+    int height = 0;
+    std::vector<float> values;
+    std::vector<std::uint8_t> support;
+};
+
+DemPixels pixels_of(const Elevation& dem) {
+    DemPixels out;
+    out.width = dem.raster.grid.width;
+    out.height = dem.raster.grid.height;
+    out.values.resize(static_cast<std::size_t>(out.width) * static_cast<std::size_t>(out.height));
+    dem.read_window(0, 0, out.width, out.height, out.values.data());
+    out.support = dem.support;
+    return out;
+}
+
+/// Bitwise equality (a nodata cell may be NaN, which never compares equal).
+bool same_pixels(const DemPixels& a, const DemPixels& b) {
+    return a.width == b.width && a.height == b.height && a.values.size() == b.values.size() &&
+           std::memcmp(a.values.data(), b.values.data(), a.values.size() * sizeof(float)) == 0 &&
+           a.support == b.support;
+}
+
+Document dem_document() {
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("Chunk 1");
+    document.set_active_chunk_id(chunk.id());
+    add_feature_cloud(chunk, 400.0, 1.0);
+    return document;
+}
+
+// -- BuildOrthomosaic: nadir cameras over flat ground -----------------------------------------
+
+void ground_colour(double x, double y, double gain, std::uint8_t* rgb) {
+    const double r = 128.0 + 70.0 * std::sin(0.31 * x) * std::cos(0.23 * y) +
+                     30.0 * std::sin(0.9 * x + 0.7 * y);
+    const double g = 120.0 + 60.0 * std::sin(0.17 * (x + y)) + 40.0 * std::cos(0.41 * x - 0.29 * y);
+    const double b = 110.0 + 55.0 * std::cos(0.13 * x) * std::sin(0.19 * y) + 35.0 * std::sin(0.6 * y);
+    const double values[3] = {r, g, b};
+    for (int c = 0; c < 3; ++c) {
+        rgb[c] = static_cast<std::uint8_t>(std::clamp(values[c] * gain, 0.0, 255.0));
+    }
+}
+
+/// A 4 x 3 grid of nadir cameras over a flat DEM, photographs rendered from a ground texture.
+struct OrthoScene {
+    Document document;
+    Chunk* chunk = nullptr;
+    fs::path dir;
+
+    OrthoScene() {
+        constexpr int kCols = 4;
+        constexpr int kRows = 3;
+        constexpr int kWidth = 480;
+        constexpr int kHeight = 360;
+        constexpr double kFocal = 500.0;
+        constexpr double kCameraHeight = 60.0;
+        constexpr double kSpacingX = 36.0;
+        constexpr double kSpacingY = 28.0;
+        constexpr double kExtentX = 120.0;
+        constexpr double kExtentY = 90.0;
+        constexpr double kCell = 0.5;
+        dir = fs::path(platform::unique_temp_path("alphashape_checkpoint_ortho_", ""));
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        chunk = &document.workspace().add_chunk("Chunk 1");
+        document.set_active_chunk_id(chunk->id());
+
+        Sensor sensor;
+        sensor.label = "sensor";
+        sensor.type = CameraType::Frame;
+        sensor.width = kWidth;
+        sensor.height = kHeight;
+        sensor.calibration = Calibration::initial(CameraType::Frame, kWidth, kHeight, kFocal);
+        chunk->sensors().push_back(sensor);
+
+        const double x0 = -0.5 * kSpacingX * static_cast<double>(kCols - 1);
+        const double y0 = -0.5 * kSpacingY * static_cast<double>(kRows - 1);
+        int index = 0;
+        for (int row = 0; row < kRows; ++row) {
+            for (int col = 0; col < kCols; ++col, ++index) {
+                const double gain = 0.80 + 0.07 * static_cast<double>((index * 5) % 6);
+                const Eigen::Vector3d centre(x0 + col * kSpacingX, y0 + row * kSpacingY,
+                                             kCameraHeight);
+                add_camera("cam" + std::to_string(index), centre, gain, kWidth, kHeight, kFocal,
+                           kCameraHeight);
+            }
+        }
+
+        Elevation& dem = chunk->elevation();
+        dem.raster.grid.origin_x = -0.5 * kExtentX;
+        dem.raster.grid.origin_y = 0.5 * kExtentY;
+        dem.raster.grid.pixel_size_x = kCell;
+        dem.raster.grid.pixel_size_y = kCell;
+        dem.raster.grid.width = static_cast<int>(std::ceil(kExtentX / kCell));
+        dem.raster.grid.height = static_cast<int>(std::ceil(kExtentY / kCell));
+        dem.raster.channels = 1;
+        dem.raster.data.assign(static_cast<std::size_t>(dem.raster.grid.width) *
+                                   static_cast<std::size_t>(dem.raster.grid.height),
+                               0.0F);
+        dem.nodata = -32767.0F;
+        dem.source = "model";
+    }
+    ~OrthoScene() {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+    OrthoScene(const OrthoScene&) = delete;
+    OrthoScene& operator=(const OrthoScene&) = delete;
+
+    void add_camera(const std::string& label, const Eigen::Vector3d& centre, double gain,
+                    int width, int height, double focal, double camera_height) {
+        Camera camera;
+        camera.id = chunk->allocate_id();
+        camera.sensor_id = 0;
+        camera.label = label;
+        camera.enabled = true;
+        Eigen::Matrix3d R;
+        R << 1.0, 0.0, 0.0,
+             0.0, -1.0, 0.0,
+             0.0, 0.0, -1.0;
+        const Eigen::Vector3d t = -R * centre;
+        camera.pose.block<3, 3>(0, 0) = R;
+        camera.pose.block<3, 1>(0, 3) = t;
+        chunk->cameras().push_back(camera);
+
+        Image image(width, height, 3);
+        for (int v = 0; v < height; ++v) {
+            for (int u = 0; u < width; ++u) {
+                const double rx = (static_cast<double>(u) + 0.5 - 0.5 * width) / focal;
+                const double ry = (static_cast<double>(v) + 0.5 - 0.5 * height) / focal;
+                const double x = centre.x() + rx * camera_height;
+                const double y = centre.y() - ry * camera_height;
+                std::uint8_t rgb[3];
+                ground_colour(x, y, gain, rgb);
+                for (int c = 0; c < 3; ++c) {
+                    image.at(u, v, c) = rgb[c];
+                }
+            }
+        }
+        const std::string path = (dir / (label + ".png")).string();
+        write_png(path, image);
+        auto frame = std::make_shared<Frame>(path, image.width(), image.height());
+        frame->set_id(chunk->allocate_id());
+        frame->set_camera_id(camera.id);
+        chunk->frames().push_back(frame);
+    }
+};
+
+Params ortho_params(bool resume) {
+    Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+    params.set("resolution", ParamValue{0.15});
+    params.set("color_correction", ParamValue{std::string("none")});
+    params.set("refine_seamlines", ParamValue{false});
+    params.set("out_of_core", ParamValue{std::string("on")});
+    params.set("band_rows", ParamValue{std::int64_t{192}});
+    params.set("resume", ParamValue{resume});
+    return params;
+}
+
+void run_ortho(OrthoScene& scene, bool resume, const Progress& progress = {}) {
+    Params params = ortho_params(resume);
+    run_task(builtin_registry(), scene.document, "BuildOrthomosaic", params, progress);
+}
+
+/// Cancel once `fraction` of the blocks are blended.
+void run_ortho_cancelled(OrthoScene& scene, bool resume, double fraction) {
+    CancelWhen cancel;
+    cancel.when = [fraction](const std::string& stage, double value) {
+        return stage == "blend" && value >= fraction;
+    };
+    Params params = ortho_params(resume);
+    EXPECT_THROW(run_task(builtin_registry(), scene.document, "BuildOrthomosaic", params,
+                          cancel.progress()),
+                 CancelledError);
+}
+
+}  // namespace
+
+TEST(Checkpoint, InterruptedMidStage) {
+    // BuildDepthMaps cancelled with half of the cameras finished: the resumed run searches only
+    // the other half (at most 60 % of the work), and the progress file recorded the finished ones.
+    clear_resume_dirs();
+    Document fresh = dense_fixture::aligned_document(dense_fixture::seq_files());
+    reset_depth_map_search_count();
+    run_depth(fresh, false);
+    const std::uint64_t all_searches = depth_map_search_count();
+    const std::size_t maps = fresh.active_chunk()->depth_maps().size();
+    ASSERT_GE(maps, 4U);
+    EXPECT_EQ(all_searches, maps);
+
+    Document document = dense_fixture::aligned_document(dense_fixture::seq_files());
+    reset_depth_map_search_count();
+    run_depth_cancelled_after(document, true, maps / 2, maps);
+    const std::uint64_t first = depth_map_search_count();
+    ASSERT_EQ(first, maps / 2);
+    ASSERT_EQ(interrupted_dirs("BuildDepthMaps"), 1U) << "a cancel must keep the resume folder";
+    const std::string progress_text =
+        read_text(resume_dirs("BuildDepthMaps").front() / "progress.json");
+    EXPECT_GE(count_of(progress_text, "\"key\""), first)
+        << "every camera the cancelled run finished must be recorded";
+
+    reset_depth_map_search_count();
+    run_depth(document, true);
+    const std::uint64_t second = depth_map_search_count();
+    std::printf("[checkpoint-resumed-work] %.3f\n",
+                static_cast<double>(second) / static_cast<double>(all_searches));
+    EXPECT_LE(static_cast<double>(second), 0.6 * static_cast<double>(all_searches))
+        << "the resumed run repeated " << second << " of " << all_searches << " searches";
+    EXPECT_EQ(first + second, all_searches) << "no camera searched twice, none skipped";
+    EXPECT_EQ(document.active_chunk()->depth_maps().size(), maps);
+    EXPECT_TRUE(resume_dirs("BuildDepthMaps").empty()) << "a finished run removes its folder";
+}
+
+TEST(Checkpoint, ResumedEqualsFresh) {
+    clear_resume_dirs();
+
+    // BuildDepthMaps: per camera.
+    {
+        Document fresh = dense_fixture::aligned_document(dense_fixture::seq_files(4));
+        run_depth(fresh, false);
+        const std::size_t maps = fresh.active_chunk()->depth_maps().size();
+        ASSERT_GE(maps, 2U);
+        Document interrupted = dense_fixture::aligned_document(dense_fixture::seq_files(4));
+        run_depth_cancelled_after(interrupted, true, maps / 2, maps);
+        run_depth(interrupted, true);
+        EXPECT_TRUE(same_maps(fresh.active_chunk()->depth_maps(),
+                              interrupted.active_chunk()->depth_maps()))
+            << "BuildDepthMaps: the resumed maps differ from an uninterrupted run";
+    }
+
+    // BuildModel (out of core): cancelled in the histogram phase, then inside the sweeps.
+    {
+        Document fresh = sphere_document(8, 128, 160.0);
+        const Mesh expected = run_model(fresh, false);
+        ASSERT_FALSE(expected.faces.empty());
+
+        Document interrupted = sphere_document(8, 128, 160.0);
+        run_model_cancelled(interrupted, true, 0.1);
+        EXPECT_EQ(interrupted_dirs("BuildModel"), 1U);
+        run_model_cancelled(interrupted, true, 0.6);
+        EXPECT_EQ(interrupted_dirs("BuildModel"), 1U);
+        const Mesh& resumed = run_model(interrupted, true);
+        EXPECT_TRUE(resumed == expected) << "BuildModel: the resumed mesh differs";
+    }
+
+    // BuildDem (out of core): cancelled during the aggregation, then during the hole fill.
+    {
+        Document document = dem_document();
+        const Chunk& chunk = *document.active_chunk();
+        const Elevation fresh = elevation::build_dem(chunk, dem_options(false, true));
+        ASSERT_TRUE(fresh.store_backed());
+        const DemPixels expected = pixels_of(fresh);
+
+        // How many times a resumable build asks whether to stop.
+        std::size_t polls = 0;
+        elevation::DemOptions counting = dem_options(true, true);
+        counting.cancelled = [&polls]() {
+            ++polls;
+            return false;
+        };
+        {
+            const Elevation counted = elevation::build_dem(chunk, counting);
+            EXPECT_TRUE(same_pixels(pixels_of(counted), expected))
+                << "BuildDem: a resumable run that is not interrupted differs";
+        }
+        ASSERT_GE(polls, 20U);
+        EXPECT_TRUE(resume_dirs("BuildDem").empty()) << "the counted DEM is gone, and with it its folder";
+
+        for (const std::size_t stop_after : {polls / 4, (polls * 3) / 4}) {
+            std::size_t calls = 0;
+            elevation::DemOptions cancelling = dem_options(true, true);
+            cancelling.cancelled = [&calls, stop_after]() { return ++calls > stop_after; };
+            EXPECT_THROW(elevation::build_dem(chunk, cancelling), CancelledError);
+            EXPECT_EQ(interrupted_dirs("BuildDem"), 1U);
+            const Elevation resumed = elevation::build_dem(chunk, dem_options(true, true));
+            EXPECT_TRUE(same_pixels(pixels_of(resumed), expected))
+                << "BuildDem: resumed after " << stop_after << " of " << polls << " polls";
+            EXPECT_EQ(interrupted_dirs("BuildDem"), 0U);
+        }
+    }
+
+    // BuildOrthomosaic (out of core): cancelled partway through the block loop.
+    {
+        OrthoScene scene;
+        run_ortho(scene, false);
+        const Orthomosaic& expected = *scene.chunk->orthomosaics().back().data;
+        ASSERT_TRUE(expected.store_backed());
+        const GeoRaster<std::uint8_t> expected_pixels = expected.materialise();
+
+        run_ortho_cancelled(scene, true, 0.35);
+        EXPECT_EQ(interrupted_dirs("BuildOrthomosaic"), 1U);
+        run_ortho(scene, true);
+        const Orthomosaic& resumed = *scene.chunk->orthomosaics().back().data;
+        ASSERT_TRUE(resumed.store_backed());
+        EXPECT_EQ(resumed.materialise().data, expected_pixels.data)
+            << "BuildOrthomosaic: the resumed pixels differ";
+        EXPECT_TRUE(resumed.labels == expected.labels)
+            << "BuildOrthomosaic: the resumed seam labels differ";
+    }
+}
+
+TEST(Checkpoint, NoScratchLeak) {
+    clear_resume_dirs();
+
+    // BuildDepthMaps and BuildModel keep nothing once they succeed.
+    {
+        Document document = dense_fixture::aligned_document(dense_fixture::seq_files(4));
+        run_depth_cancelled_after(document, true, 1, 2);
+        EXPECT_EQ(interrupted_dirs("BuildDepthMaps"), 1U);
+        run_depth(document, true);
+        EXPECT_TRUE(resume_dirs("BuildDepthMaps").empty());
+    }
+    {
+        Document document = sphere_document(8, 128, 160.0);
+        run_model_cancelled(document, true, 0.6);
+        EXPECT_EQ(interrupted_dirs("BuildModel"), 1U);
+        run_model(document, true);
+        EXPECT_TRUE(resume_dirs("BuildModel").empty());
+    }
+
+    // BuildDem: the folder becomes the DEM's own store, with no progress file, and goes with it.
+    {
+        Document document = dem_document();
+        const Chunk& chunk = *document.active_chunk();
+        std::size_t calls = 0;
+        elevation::DemOptions cancelling = dem_options(true, false);
+        cancelling.cancelled = [&calls]() { return ++calls > 10U; };
+        EXPECT_THROW(elevation::build_dem(chunk, cancelling), CancelledError);
+        EXPECT_EQ(interrupted_dirs("BuildDem"), 1U);
+        {
+            const Elevation dem = elevation::build_dem(chunk, dem_options(true, false));
+            EXPECT_EQ(interrupted_dirs("BuildDem"), 0U);
+            EXPECT_EQ(resume_dirs("BuildDem").size(), 1U) << "the store of the live DEM";
+        }
+        EXPECT_TRUE(resume_dirs("BuildDem").empty());
+    }
+
+    // BuildOrthomosaic: the same.
+    {
+        OrthoScene scene;
+        run_ortho_cancelled(scene, true, 0.35);
+        EXPECT_EQ(interrupted_dirs("BuildOrthomosaic"), 1U);
+        run_ortho(scene, true);
+        EXPECT_EQ(interrupted_dirs("BuildOrthomosaic"), 0U);
+        EXPECT_EQ(resume_dirs("BuildOrthomosaic").size(), 1U) << "the store of the live product";
+        EXPECT_FALSE(fs::exists(resume_dirs("BuildOrthomosaic").front() / "labels.bin"));
+    }
+    EXPECT_TRUE(resume_dirs("BuildOrthomosaic").empty());
+}
+
+TEST(Checkpoint, OverheadSmall) {
+    // The cost of recording progress: the out-of-core DEM build with resume on against off,
+    // best of three each, on a grid whose tiles take real time. Asserted at 5 % to stay clear of
+    // timing noise; the measured figure is printed.
+    clear_resume_dirs();
+    Document document = dem_document();
+    const Chunk& chunk = *document.active_chunk();
+    const auto best_seconds = [&chunk](bool resume) {
+        double best = 1.0e30;
+        for (int run = 0; run < 3; ++run) {
+            const auto started = std::chrono::steady_clock::now();
+            const Elevation dem = elevation::build_dem(chunk, dem_options(resume, false));
+            const double seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+            best = std::min(best, seconds);
+        }
+        return best;
+    };
+    best_seconds(false);  // warm the caches and the allocator
+    const double off = best_seconds(false);
+    const double on = best_seconds(true);
+    const double overhead_percent = 100.0 * (on - off) / off;
+    std::printf("[checkpoint-overhead] %.2f\n", overhead_percent);
+    std::printf("[checkpoint-overhead-seconds] off=%.3f on=%.3f\n", off, on);
+#if !defined(ALPHASHAPE_SANITIZED_BUILD)
+    EXPECT_LE(overhead_percent, 5.0);
+#endif
 }
 
 }  // namespace alphashape
