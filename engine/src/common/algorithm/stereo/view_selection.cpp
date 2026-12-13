@@ -63,7 +63,16 @@ struct PairKeyHash {
     std::size_t operator()(const PairKey& key) const noexcept {
         const auto a = static_cast<std::uint64_t>(static_cast<std::uint32_t>(key.reference));
         const auto b = static_cast<std::uint64_t>(static_cast<std::uint32_t>(key.neighbour));
-        return static_cast<std::size_t>((a << 32) ^ b);
+        // The pair packed into one word, then mixed (splitmix64 finaliser): a table
+        // that masks the low bits would otherwise see only the neighbour id, and every
+        // reference sharing a neighbour would land in one bucket chain.
+        std::uint64_t x = (a << 32) ^ b;
+        x ^= x >> 30;
+        x *= 0xbf58476d1ce4e5b9ULL;
+        x ^= x >> 27;
+        x *= 0x94d049bb133111ebULL;
+        x ^= x >> 31;
+        return static_cast<std::size_t>(x);
     }
 };
 

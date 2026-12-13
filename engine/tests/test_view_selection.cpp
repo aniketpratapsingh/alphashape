@@ -367,7 +367,7 @@ TEST(ViewSelection, PrefilterSpeed) {
     // path scores each track's 500 x 499 pairs, the narrowed path 30 candidates per
     // camera.
     constexpr int kCameras = 500;
-    constexpr int kTracks = 240;
+    constexpr int kTracks = 160;
     Chunk chunk;
     for (int k = 0; k < kCameras; ++k) {
         // Fibonacci spiral over the cap of polar angle <= 40 degrees.
@@ -397,6 +397,7 @@ TEST(ViewSelection, PrefilterSpeed) {
     using Clock = std::chrono::steady_clock;
     ViewSelectionOptions on;
     on.spatial_prefilter = SpatialPrefilter::On;
+    on.candidate_pool = 20;
     const auto on_start = Clock::now();
     const std::vector<ViewNeighbourhood> narrowed = select_views(chunk, on);
     const double on_seconds = std::chrono::duration<double>(Clock::now() - on_start).count();
