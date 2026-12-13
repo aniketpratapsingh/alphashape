@@ -832,7 +832,17 @@ OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<Bric
     std::optional<OutOfCoreVolume> state;
     {
         ScratchDir histogram_scratch(options.project_path, tag + "-histogram");
-        OutOfCoreVolume histogram = OutOfCoreVolume::create(spec, histogram_scratch, budget);
+        // The histogram volume is only written, brick by brick, so its cache gets
+        // a small budget of its own: the caches are the largest resident part of
+        // the run and a bigger one buys little here.
+        std::unique_ptr<core::MemoryBudget> histogram_budget;
+        if (budget.limit() != 0) {
+            histogram_budget = std::make_unique<core::MemoryBudget>(
+                std::max<std::uint64_t>(budget.limit() / 4, 8ULL * 1024ULL * 1024ULL),
+                "out-of-core histogram");
+        }
+        OutOfCoreVolume histogram = OutOfCoreVolume::create(
+            spec, histogram_scratch, histogram_budget ? *histogram_budget : budget);
         {
             const Phase phase(observer, "histogram");
             BrickHistogramOptions histogram_options;
