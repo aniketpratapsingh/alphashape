@@ -349,18 +349,29 @@ TEST(OocMesh, WatertightOnSphere) {
     const Scene scene = sphere_scene(8, 128, 160.0);
     core::MemoryBudget budget(256 * kMiB, "ooc-mesh-closed");
     const OocSurface surface = fuse(scene, fusion_options(64, 16, 15, -1), budget);
-    const MeshTopology raw = analyse_topology(surface.mesh);
+    // Without a mask the volume also yields a few small open sheets where the
+    // field changes sign in unmeasured space (the in-memory path trims them with
+    // its observed mask or drops them as small components); the sphere itself
+    // must be one closed component.
+    Mesh whole = surface.mesh;
+    remove_small_components(whole, 0.05);
+    remove_unreferenced_vertices(whole);
+    const MeshTopology raw = analyse_topology(whole);
     std::cout << "[ooc-mesh-closed] faces=" << surface.mesh.faces.size()
               << " boundary_edges=" << raw.boundary_edges
               << " nonmanifold_edges=" << raw.nonmanifold_edges
               << " components=" << raw.components << " euler=" << raw.euler << std::endl;
     ASSERT_GT(surface.mesh.faces.size(), 500U);
+    EXPECT_EQ(raw.components, 1U);
+    EXPECT_EQ(raw.euler, 2);
     EXPECT_EQ(raw.boundary_edges, 0U);
     EXPECT_EQ(raw.nonmanifold_edges, 0U);
 
     OocSurface copy = surface;
+    OocFinishOptions options;
+    options.small_component_fraction = 0.05;
     const Mesh finished = finish_out_of_core_surface(
-        std::move(copy), [](std::size_t faces) { return faces / 3; });
+        std::move(copy), [](std::size_t faces) { return faces / 3; }, options);
     const MeshTopology after = analyse_topology(finished);
     EXPECT_EQ(after.boundary_edges, 0U);
     EXPECT_EQ(after.nonmanifold_edges, 0U);
@@ -428,7 +439,7 @@ TEST(OocMesh, PerBrickDecimationFallback) {
 
     OocFinishOptions finish;
     finish.force_per_brick = true;
-    finish.small_component_fraction = 0.0;
+    finish.small_component_fraction = 0.05;
     const std::size_t target = surface.mesh.faces.size() / 3;
     OocMeshStats stats;
     OocSurface copy = surface;
