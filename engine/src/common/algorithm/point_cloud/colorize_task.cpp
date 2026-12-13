@@ -112,7 +112,7 @@ void ColorizePointCloudTask::apply(Document& document, Params& params, const Pro
             }
             sampled = &planar;
         }
-        result = cloud::colorize_from_raster(*sampled, ortho.raster, options);
+        result = cloud::colorize_from_raster(*sampled, ortho.full_raster(), options);
     } else {
         std::vector<const Camera*> selected;
         const std::vector<std::string> labels = params.get_string_list("cameras");

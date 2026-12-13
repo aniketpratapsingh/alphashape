@@ -348,6 +348,18 @@ struct Elevation {
 /// <orthomosaic> element in doc.xml; exposed to Python as Chunk.orthomosaic.
 struct Orthomosaic {
     GeoRaster<std::uint8_t> raster;   ///< RGBA, 4 channels; alpha 0 = nodata
+    /// Optional out-of-core backing for the RGBA raster. When set, `raster.data`
+    /// is empty and the pixels live in this tiled store on disk; `raster.grid`
+    /// and `raster.channels` still describe the full grid. Consumers read a
+    /// window with read_window() or take the whole grid with full_raster() /
+    /// materialise(). An orthomosaic that fits in memory leaves this null and
+    /// keeps its bytes in `raster.data` exactly as before.
+    std::shared_ptr<TiledRasterStore<std::uint8_t>> store;
+    /// The scratch tree the store's tiles live under; owned here so the files
+    /// survive as long as the asset. Null for an in-memory orthomosaic.
+    std::shared_ptr<ScratchDir> store_scratch;
+    /// Cache for full_raster() on a store-backed orthomosaic.
+    mutable std::shared_ptr<GeoRaster<std::uint8_t>> materialised_cache;
     /// The CRS the grid is in; the local engineering frame when unreferenced.
     CRS crs;
     /// Per-cell source camera id, -1 = none. Stored as per-row runs: the seam
@@ -370,9 +382,33 @@ struct Orthomosaic {
     /// Set `crs` from an EPSG code (0 = local). A bare code carries no WKT.
     void set_epsg(int code) { crs = CRS{}; crs.epsg = code; }
 
-    bool empty() const { return raster.empty(); }
+    /// True when the RGBA pixels live in the out-of-core store rather than in
+    /// `raster.data`.
+    bool store_backed() const { return store != nullptr; }
 
-    bool operator==(const Orthomosaic&) const = default;
+    /// Read a window of `w` x `h` cells whose top-left cell is (x0, y0) into
+    /// `out` (row-major, RGBA interleaved, w*h*4 samples). Cells outside the
+    /// grid read as 0 (transparent). Works for both backings.
+    void read_window(int x0, int y0, int w, int h, std::uint8_t* out) const;
+
+    /// The whole RGBA grid as a GeoRaster. For an in-memory orthomosaic this is
+    /// a copy of `raster`; for a store-backed one it materialises every tile and
+    /// logs a warning with the size (a windowed read would avoid it).
+    GeoRaster<std::uint8_t> materialise() const;
+
+    /// A reference to the whole RGBA grid, materialising a store-backed
+    /// orthomosaic into an internal cache on the first call (with the same
+    /// warning). Valid for the lifetime of this object.
+    const GeoRaster<std::uint8_t>& full_raster() const;
+
+    /// Convert a store-backed orthomosaic to an in-memory one: materialise the
+    /// grid into `raster` and drop the store. A no-op for an in-memory one. An
+    /// edit path calls this before mutating pixels.
+    void ensure_in_memory();
+
+    bool empty() const { return raster.empty() && store == nullptr; }
+
+    bool operator==(const Orthomosaic& other) const;
 };
 
 /// A chunk: cameras, their sensors, the input frames, and every derived product.

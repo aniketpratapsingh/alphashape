@@ -147,8 +147,18 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
     progress.update("validate", 1.0);
 
     progress.update("write", 0.0);
-    const GeoRaster<std::uint8_t> raster = elevation::reproject_for_export(
-        orthomosaic.raster, orthomosaic.crs, target, "ExportOrthomosaic");
+    // A store-backed orthomosaic written as a plain GeoTIFF in its own CRS and
+    // grid streams tile by tile from the store; every other export (a target
+    // CRS, a tile format, a Cloud-Optimized layout) needs the whole grid and
+    // materialises it once, with a warning that names the size.
+    const bool stream_store = orthomosaic.store_backed() && !target.requested() &&
+                              format == "geotiff" && !options.cog &&
+                              options.overview_levels == 0;
+    const GeoRaster<std::uint8_t> raster =
+        stream_store ? GeoRaster<std::uint8_t>{}
+                     : elevation::reproject_for_export(orthomosaic.full_raster(),
+                                                       orthomosaic.crs, target,
+                                                       "ExportOrthomosaic");
     options.epsg = elevation::export_epsg(orthomosaic.crs, target);
 #if defined(ALPHASHAPE_USE_PROJ)
     // A reprojected export declares the TARGET CRS, not the stored one.
@@ -156,6 +166,41 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
         options.crs.emplace(static_cast<crs::CoordinateSystem>(target.crs));
     }
 #endif
+    if (stream_store) {
+        const RasterGrid& grid = orthomosaic.raster.grid;
+        const TiledRasterStore<std::uint8_t>* store = orthomosaic.store.get();
+        write_geotiff_u8_streaming(
+            path, grid, alpha ? 4 : 3,
+            [store, alpha](int x0, int y0, int w, int h, std::uint8_t* out) {
+                if (alpha) {
+                    store->read_window(x0, y0, w, h, std::uint8_t{0}, out);
+                    return;
+                }
+                // Drop the alpha plane: nodata cells keep their (zero) colour.
+                std::vector<std::uint8_t> rgba(static_cast<std::size_t>(w) *
+                                               static_cast<std::size_t>(h) * 4U);
+                store->read_window(x0, y0, w, h, std::uint8_t{0}, rgba.data());
+                for (std::size_t i = 0; i < static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+                     ++i) {
+                    out[i * 3 + 0] = rgba[i * 4 + 0];
+                    out[i * 3 + 1] = rgba[i * 4 + 1];
+                    out[i * 3 + 2] = rgba[i * 4 + 2];
+                }
+            },
+            options);
+        if (world_file) {
+            write_world_file(world_file_path(path), grid);
+        }
+        progress.update("write", 1.0);
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "ExportOrthomosaic: " << grid.width << "x" << grid.height
+                                << " cells, " << (alpha ? "RGBA" : "RGB") << ", epsg "
+                                << options.epsg << " (asset " << asset->id
+                                << ", streamed from the store) -> " << path
+                                << (world_file ? " (+ .tfw)" : "");
+        }
+        return;
+    }
     if (format != "geotiff") {
         // A requested target CRS is what the reprojected raster is in.
         elevation::export_orthomosaic_format(

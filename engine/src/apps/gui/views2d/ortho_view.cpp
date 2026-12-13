@@ -181,7 +181,7 @@ QImage cut_document_tile(const GuiApp& app, std::int32_t chunk_id, int level, in
             return QImage();
         }
         const Orthomosaic& ortho = chunk->orthomosaic();
-        const GeoRaster<std::uint8_t>& raster = ortho.raster;
+        const GeoRaster<std::uint8_t>& raster = ortho.full_raster();
         if (raster.empty()) {
             return QImage();
         }
@@ -419,9 +419,9 @@ void OrthoView::reload_from_document() {
             return assets;
         }
         const Orthomosaic& ortho = chunk->orthomosaic();
-        if (!ortho.raster.empty()) {
+        if (!ortho.empty()) {
             assets.spec = TileCache::Spec{ortho.raster.grid, ortho.raster.channels};
-            assets.overview = make_overview(ortho.raster);
+            assets.overview = make_overview(ortho.full_raster());
         }
         if (!chunk->elevations().empty()) {
             const Elevation& dem = chunk->elevation();

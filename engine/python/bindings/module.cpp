@@ -613,7 +613,7 @@ struct OrthomosaicView {
 /// do not darken the edges, and alpha is the plain average. Shared by
 /// render_preview and its camelCase twin.
 py::tuple ortho_preview_rgba(const alphashape::Orthomosaic& orthomosaic, int max_side) {
-    const alphashape::GeoRaster<std::uint8_t>& raster = orthomosaic.raster;
+    const alphashape::GeoRaster<std::uint8_t>& raster = orthomosaic.full_raster();
     const alphashape::RasterGrid& grid = raster.grid;
     const int limit = std::max(std::min(max_side, 512), 1);
     const int long_side = std::max(grid.width, grid.height);
@@ -664,7 +664,7 @@ py::tuple ortho_preview_rgba(const alphashape::Orthomosaic& orthomosaic, int max
 
 /// Area in CRS units^2 of the cells a camera observed (alpha > 0).
 double ortho_coverage_area(const alphashape::Orthomosaic& orthomosaic) {
-    const alphashape::GeoRaster<std::uint8_t>& raster = orthomosaic.raster;
+    const alphashape::GeoRaster<std::uint8_t>& raster = orthomosaic.full_raster();
     const alphashape::RasterGrid& grid = raster.grid;
     std::size_t covered = 0;
     for (int r = 0; r < grid.height; ++r) {
@@ -2283,12 +2283,13 @@ void alphashape_python_bind_module(py::module_& m) {
                                [](const OrthomosaicView& v) { return v.orthomosaic->band_count(); })
         // The raw RGBA bytes, row-major: width*height*4.
         .def_property_readonly("data", [](const OrthomosaicView& v) {
-            return py::bytes(reinterpret_cast<const char*>(v.orthomosaic->raster.data.data()),
-                             v.orthomosaic->raster.data.size());
+            const alphashape::GeoRaster<std::uint8_t>& raster = v.orthomosaic->full_raster();
+            return py::bytes(reinterpret_cast<const char*>(raster.data.data()),
+                             raster.data.size());
         })
         // height rows of width (r, g, b, a) tuples.
         .def("pixels", [](const OrthomosaicView& v) {
-            const alphashape::GeoRaster<std::uint8_t>& raster = v.orthomosaic->raster;
+            const alphashape::GeoRaster<std::uint8_t>& raster = v.orthomosaic->full_raster();
             py::list rows;
             for (int r = 0; r < raster.grid.height; ++r) {
                 py::list row;

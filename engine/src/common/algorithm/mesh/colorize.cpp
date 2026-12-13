@@ -295,7 +295,7 @@ VertexColours colorize_from_orthomosaic(const Mesh& mesh, const Orthomosaic& ort
     if (ortho.empty()) {
         throw ValueError("colorize: the orthomosaic is empty");
     }
-    const GeoRaster<std::uint8_t>& raster = ortho.raster;
+    const GeoRaster<std::uint8_t>& raster = ortho.full_raster();
     const int channels = raster.channels;
     if (channels != 1 && channels != 3 && channels != 4) {
         throw ValueError("colorize: the orthomosaic must have 1, 3 or 4 channels");

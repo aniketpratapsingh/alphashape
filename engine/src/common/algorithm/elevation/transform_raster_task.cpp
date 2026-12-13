@@ -403,10 +403,10 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
         const Orthomosaic& src = *source_ortho->data;
         resolve_boundary(src.crs);
         if (transform.type == RasterTransformType::None) {
-            ortho = elevation::transform_raster(src.raster, src.crs, request);
+            ortho = elevation::transform_raster(src.full_raster(), src.crs, request);
         } else {
             const GeoRaster<std::uint8_t> rgba =
-                transform_to_rgba(to_band_image(src.raster), transform);
+                transform_to_rgba(to_band_image(src.full_raster()), transform);
             ortho = elevation::transform_raster(rgba, src.crs, request);
         }
         result_crs = elevation::transform_output_crs(src.crs, request);

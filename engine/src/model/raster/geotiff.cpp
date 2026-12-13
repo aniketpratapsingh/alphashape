@@ -1408,6 +1408,89 @@ void write_geotiff(const std::string& path, const GeoRaster<std::uint8_t>& raste
     }
 }
 
+void write_geotiff_u8_streaming(const std::string& path, const RasterGrid& grid, int channels,
+                                const GeoTiffWindowReaderU8& read_window,
+                                const GeoTiffOptions& options) {
+    validate_grid(grid, "8-bit raster");
+    if (channels != 1 && channels != 3 && channels != 4) {
+        throw ValueError("GeoTIFF: 8-bit GeoTIFF must have 1, 3 or 4 channels");
+    }
+    if (!read_window) {
+        throw ValueError("GeoTIFF: a streaming write needs a window reader");
+    }
+    if (options.tiled && (options.tile_size <= 0 || options.tile_size % 16 != 0)) {
+        throw ValueError("GeoTIFF: tile_size must be a positive multiple of 16");
+    }
+    const std::uint16_t codec = resolve_codec(options, false, channels);
+    if (uses_cog_layout(options)) {
+        throw ValueError("GeoTIFF: a streaming write cannot use the Cloud-Optimized layout");
+    }
+
+    TiffOpener opener;
+    TiffCloser close;
+    const std::uint64_t raw_bytes = static_cast<std::uint64_t>(grid.width) *
+                                    static_cast<std::uint64_t>(grid.height) *
+                                    static_cast<std::uint64_t>(channels);
+    close.tif = open_for_write(path, raw_bytes, opener, options.bigtiff);
+    TIFF* tif = close.tif;
+
+    apply_common_tags(tif, grid.width, grid.height, options, channels, 8, codec);
+    TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, SAMPLEFORMAT_UINT);
+    TIFFSetField(tif, TIFFTAG_PHOTOMETRIC,
+                 channels == 1 ? PHOTOMETRIC_MINISBLACK : PHOTOMETRIC_RGB);
+    if (channels == 4) {
+        const std::uint16_t extra = EXTRASAMPLE_UNASSALPHA;
+        TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra);
+    }
+    apply_codec_tags(tif, codec, options, channels);
+    if (predictor_for(codec, false) != PREDICTOR_NONE) {
+        TIFFSetField(tif, TIFFTAG_PREDICTOR, PREDICTOR_HORIZONTAL);
+    }
+    write_geo_tags(tif, grid, options);
+
+    const int width = grid.width;
+    const int height = grid.height;
+    const std::size_t ch = static_cast<std::size_t>(channels);
+    const std::uint8_t pad =
+        options.nodata.has_value() ? static_cast<std::uint8_t>(*options.nodata) : std::uint8_t{0};
+    if (options.tiled) {
+        const int ts = options.tile_size;
+        std::vector<std::uint8_t> tile(
+            static_cast<std::size_t>(ts) * static_cast<std::size_t>(ts) * ch, pad);
+        std::vector<std::uint8_t> window(tile.size());
+        for (int y = 0; y < height; y += ts) {
+            for (int x = 0; x < width; x += ts) {
+                const int copy_w = std::min(ts, width - x);
+                const int copy_h = std::min(ts, height - y);
+                std::fill(tile.begin(), tile.end(), pad);
+                read_window(x, y, copy_w, copy_h, window.data());
+                const std::size_t tile_row = static_cast<std::size_t>(ts) * ch;
+                const std::size_t copy_row = static_cast<std::size_t>(copy_w) * ch;
+                for (int ty = 0; ty < copy_h; ++ty) {
+                    const std::uint8_t* src = window.data() + static_cast<std::size_t>(ty) * copy_row;
+                    std::copy(src, src + copy_row,
+                              tile.data() + static_cast<std::size_t>(ty) * tile_row);
+                }
+                if (TIFFWriteTile(tif, tile.data(), static_cast<std::uint32_t>(x),
+                                  static_cast<std::uint32_t>(y), 0, 0) < 0) {
+                    throw ProjectIOError("GeoTIFF: failed to write a tile to '" + path + "'");
+                }
+            }
+        }
+    } else {
+        std::vector<std::uint8_t> row(static_cast<std::size_t>(width) * ch);
+        for (int y = 0; y < height; ++y) {
+            read_window(0, y, width, 1, row.data());
+            if (TIFFWriteScanline(tif, row.data(), static_cast<std::uint32_t>(y), 0) < 0) {
+                throw ProjectIOError("GeoTIFF: failed to write a scanline to '" + path + "'");
+            }
+        }
+    }
+    if (TIFFFlush(tif) != 1) {
+        throw ProjectIOError("GeoTIFF: failed to flush '" + path + "'");
+    }
+}
+
 void write_geotiff(const std::string& path, const GeoRaster<std::uint16_t>& raster,
                    const GeoTiffOptions& options) {
     validate_grid(raster.grid, "16-bit raster");

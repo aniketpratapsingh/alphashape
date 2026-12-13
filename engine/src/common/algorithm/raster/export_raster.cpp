@@ -786,7 +786,7 @@ void export_orthomosaic_asset(const Orthomosaic& ortho, const CRS& crs,
 
     // "display" (the default), or "all" on an orthomosaic with no bands: the
     // historical 8-bit RGBA export, byte-identical.
-    export_orthomosaic(ortho.raster, crs, options);
+    export_orthomosaic(ortho.full_raster(), crs, options);
 }
 
 // ---------------------------------------------------------------------------

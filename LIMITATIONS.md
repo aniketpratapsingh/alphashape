@@ -47,6 +47,55 @@ by a tiled one:
 A DEM that fits in memory is unaffected: `out_of_core = "auto"` keeps the
 in-memory path, whose output is byte-identical to before.
 
+## Out-of-core orthomosaic (`BuildOrthomosaic` `out_of_core`)
+
+`out_of_core = "on"` (or `"auto"` when the whole-grid working set exceeds 25% of
+the memory budget) keeps the assembled RGBA in an on-disk tiled store. The block
+loop, seam pinning and blend are the existing blocked build; only the sink
+changes. The store-backed product is byte-identical to the in-memory blocked
+build at the same block size (asserted in `OrthoTiled.TiledMatchesWhole`), and
+`band_rows` is the block side used when the memory plan alone would not split the
+grid.
+
+- **Mosaic blending with more than one block differs from a single whole-grid
+  blend.** This is a property of the existing blocked path, not of the store.
+  Measured on the 800x600 test scene (12 nadir cameras, 192-cell blocks): labels
+  and valid coverage are identical, 89.5% of pixels are within 1 level of the
+  whole-grid run, and the worst difference is 6 levels. One block over the grid
+  and the `average` blend are byte-identical to the whole grid.
+- **Memory.** A store-backed run plans against the normal budget share. Beyond
+  the per-stage window model it charges every camera that reaches the busiest
+  window with about 30 B per window cell (`kStoreBytesPerCameraWindowCell`) and
+  a fixed 112 MiB for the store cache and staging, and plans to 90% of the
+  budget (the model's measured run-to-run error is about 5%). The 24 B is a calibration:
+  on the 8200x8200, 16-camera build (window reached by up to 6 cameras) the
+  window model alone ran 1.3-1.5x low. Measured on macOS CI with the plan it now picks (256-cell blocks, predicted
+  423 MB): growth 384, 486 and 510 MB across identical runs (the spread is the
+  runner's, not the model's), 373 MB on the same flight at 4100x4100. Earlier
+  512-cell plans grew 505-520 MB. The spread tracks the OpenMP worker count (each worker keeps its own
+  allocator cache), so `MemoryBounded` pins two workers and asserts the
+  measured peak is within 1.25x of the plan's prediction; about 350 MB is a window-independent term
+  that is not accounted for byte by byte. The term scales with the camera count of
+  the busiest window and the window size, not with the output size. 256-cell
+  blocks are allowed for a store-backed run.
+- **The hole fill runs window by window from the store.** A hole deeper than a
+  window's reach is completed from a coarse level capped at about 1 M cells
+  (the in-memory fill allows 16 M), so such a hole is filled from a coarser
+  source. Measured on a 2700x2700 grid with a 1200x1200 hole: the same 1,441,600
+  cells are filled, all within 8 levels of the in-memory fill, worst difference
+  1, mean 0.16.
+- **Unsupported together with the store:** `multiband` and
+  `hole_fill_method = "texture"` need the whole grid; `"on"` refuses them and
+  `"auto"` stays in memory.
+- **Consumers that need every pixel materialise the grid** (with a logged
+  warning): colourisation from the orthomosaic, pansharpening, raster
+  transforms and non-GeoTIFF or reprojected exports, the Python `data` and
+  `pixels()` accessors, the GUI preview and raster calculator. `ExportOrthomosaic`
+  to a plain GeoTIFF and project save stream from the store; loading a saved
+  orthomosaic reads it into memory.
+- **The DEM surface is still copied.** `BuildOrthomosaic` reads the DEM through
+  `full_raster()`, so a store-backed DEM is materialised once per build.
+
 ## Store-backed DEM consumers
 
 A store-backed DEM keeps its heights on disk. Consumers that need the whole grid
