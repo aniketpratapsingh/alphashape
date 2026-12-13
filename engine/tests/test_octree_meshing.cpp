@@ -655,8 +655,11 @@ TEST(OocMesh, MemoryBounded) {
     OocSurface surface = fuse(scene, fusion_options(kResolution, 32, 8, 5), budget, &observer);
     const auto extracted = std::chrono::steady_clock::now();
     OocMeshStats stats;
+    // As BuildModel does: decimation may use what the budget has left.
+    OocFinishOptions finish;
+    finish.memory_bytes = budget.available_bytes();
     const Mesh mesh = finish_out_of_core_surface(
-        std::move(surface), [](std::size_t faces) { return faces / 5; }, {}, &stats);
+        std::move(surface), [](std::size_t faces) { return faces / 5; }, finish, &stats);
     const double finish_seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - extracted).count();
     const double total_seconds =
