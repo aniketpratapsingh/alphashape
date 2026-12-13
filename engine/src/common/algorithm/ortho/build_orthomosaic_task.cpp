@@ -970,10 +970,14 @@ constexpr double kStoreOutputReserveBytes = 112.0 * 1024.0 * 1024.0;
 /// 16-camera build peaked at 500-550 MB with 512-cell blocks whose busiest window
 /// is reached by 6 cameras (the window model alone, with its 4-camera tile term,
 /// gives 0.33 GB), and the residual divided by cameras x window cells is about
-/// 24 B. It scales with the camera count of the busiest window, not with the
+/// 24-30 B (30 keeps the measured/predicted ratio under 1.15 on both block sizes). It scales with the camera count of the busiest window, not with the
 /// output size. OrthoTiled.MemoryByBlockSize confirms it against forced
 /// 256-cell blocks.
-constexpr double kStoreBytesPerCameraWindowCell = 24.0;
+constexpr double kStoreBytesPerCameraWindowCell = 30.0;
+
+/// The share of the memory budget a store-backed plan may predict to, so the
+/// model's run-to-run error (about 5%) does not carry a run over the budget.
+constexpr double kStoreModelMargin = 0.9;
 
 /// Rectify stage. Tiles are cropped to their footprints, so this stage's cost
 /// is a footprint area plus one decoded photograph; only the grid labels are
@@ -3449,6 +3453,14 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const auto plan_with_output = [&](OrthoBlockPlanInput input, bool& store_output) {
         store_output = choose_store_output(input);
         input.store_backed_output = store_output;
+        if (store_output && input.budget_bytes != 0) {
+            // The model's measured error on the 8200x8200 build is +/-5% between
+            // identical runs (growth 505 and 520 MB against one prediction), so a
+            // plan whose prediction sits exactly at the budget lands over it half
+            // the time. A store-backed run plans against 90% of its budget.
+            input.budget_bytes = static_cast<std::uint64_t>(
+                static_cast<double>(input.budget_bytes) * kStoreModelMargin);
+        }
         OrthoBlockPlan planned = plan_ortho_blocks(input);
         if (store_output && planned.block_cells == 0) {
             input.forced_block_cells = options.band_rows;

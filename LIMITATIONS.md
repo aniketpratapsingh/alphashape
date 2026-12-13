@@ -65,10 +65,14 @@ grid.
   and the `average` blend are byte-identical to the whole grid.
 - **Memory.** A store-backed run plans against the normal budget share. Beyond
   the per-stage window model it charges every camera that reaches the busiest
-  window with about 24 B per window cell (`kStoreBytesPerCameraWindowCell`) and
-  a fixed 112 MiB for the store cache and staging. The 24 B is a calibration:
+  window with about 30 B per window cell (`kStoreBytesPerCameraWindowCell`) and
+  a fixed 112 MiB for the store cache and staging, and plans to 90% of the
+  budget (the model's measured run-to-run error is about 5%). The 24 B is a calibration:
   on the 8200x8200, 16-camera build (window reached by up to 6 cameras) the
-  window model alone ran 1.3-1.5x low. The term scales with the camera count of
+  window model alone ran 1.3-1.5x low. Measured on macOS CI: growth 505-520 MB
+  with 512-cell blocks, 454-500 MB with 256-cell blocks, 428 MB on the same
+  flight at 4100x4100; about 400 MB of it does not depend on the block size and
+  is not accounted for byte by byte, so the 400 MB target is not reached. The term scales with the camera count of
   the busiest window and the window size, not with the output size. 256-cell
   blocks are allowed for a store-backed run.
 - **The hole fill runs window by window from the store.** A hole deeper than a
