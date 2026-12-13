@@ -35,6 +35,7 @@ class ExportController;
 class GuiApp;
 class HelpBrowser;
 class LogPane;
+class QueuePane;
 class ConsolePane;
 class PhotoView;
 class PhotosPane;
@@ -147,6 +148,7 @@ public:
 
     /// The Console dock's pane (the Python prompt). `--gui -r script.py` runs its script here.
     ConsolePane* console_pane() const { return console_pane_; }
+    QueuePane* queue_pane() const { return queue_pane_; }
     /// The Workflow menu's controller (task actions and their hooks).
     WorkflowController& workflow() { return *workflow_; }
     /// The Point Cloud and Model menus.
@@ -240,6 +242,9 @@ private:
     void update_undo_actions();
     void update_recent_menu();
     void update_job_ui();
+    /// Open the dialog of a job that failed on the memory budget, with its settings and the
+    /// task's out-of-core switch on.
+    void retry_with_lower_settings(quint64 job_id);
     void on_job_progress(double percent, const QString& stage, qint64 eta_ms);
     /// `export_note`: the export controller queued this job and posts its own, more specific
     /// note (the generic "Task finished" would only overwrite it). `export_task`: the job's name
@@ -300,6 +305,7 @@ private:
     QDockWidget* photos_dock_ = nullptr;
     QDockWidget* log_dock_ = nullptr;
     QDockWidget* console_dock_ = nullptr;
+    QDockWidget* queue_dock_ = nullptr;
     QStackedWidget* stack_ = nullptr;   ///< central area: viewport / start screen
     QTabWidget* central_tabs_ = nullptr;  ///< page 0 of the stack: Model / Photo
     ViewportWidget* viewport_ = nullptr;
@@ -318,6 +324,7 @@ private:
     PhotosPane* photos_pane_ = nullptr;
     LogPane* log_pane_ = nullptr;
     ConsolePane* console_pane_ = nullptr;
+    QueuePane* queue_pane_ = nullptr;
     WorkflowController* workflow_ = nullptr;
     CloudModelTools* cloud_model_tools_ = nullptr;
     ExportController* export_controller_ = nullptr;

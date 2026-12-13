@@ -1056,7 +1056,8 @@ PointCloud PointCloudStore::read_all_bounded(std::uint64_t budget_bytes) const {
         throw BudgetError("point cloud of " + std::to_string(s.count) + " points needs about " +
                           std::to_string(s.count) + " x " + std::to_string(per_point) +
                           " bytes in memory, over the " + std::to_string(budget_bytes) +
-                          " byte budget; stream it with foreach_chunk instead");
+                          " byte budget; stream it with foreach_chunk instead",
+                          s.count * per_point, budget_bytes);
     }
     PointCloud all;
     reserve_part(all, static_cast<std::size_t>(s.count), s.options.attributes);

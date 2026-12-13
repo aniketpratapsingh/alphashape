@@ -45,6 +45,13 @@ public:
     static constexpr std::uint64_t kDefaultSoftLimit =
         20ULL * 1024ULL * 1024ULL * 1024ULL;
 
+    /// The soft limit a ScratchDir created from now on starts with: kDefaultSoftLimit until
+    /// set_default_soft_limit() changes it. Thread-safe.
+    static std::uint64_t default_soft_limit();
+    /// Change the starting soft limit for ScratchDirs created afterwards (a live one keeps
+    /// its own). 0 restores kDefaultSoftLimit.
+    static void set_default_soft_limit(std::uint64_t bytes);
+
     /// Create the tree. `project_path` selects the location: empty means the
     /// system temporary directory, otherwise the project's `.files/scratch`.
     /// `job_id` names the job and is sanitised to a safe directory component.
@@ -86,16 +93,18 @@ private:
 
     std::filesystem::path root_;
     std::uint64_t bytes_written_ = 0;
-    std::uint64_t soft_limit_ = kDefaultSoftLimit;
+    std::uint64_t soft_limit_ = default_soft_limit();
     bool warned_ = false;
     bool keep_ = false;
 };
 
 /// Remove stale child directories of `scratch_parent`: a directory is stale
-/// when its last write is older than 24 hours and either it has no `pid` file
-/// or the pid it names is not a live process. Symlinks are never followed and
-/// non-directory entries are ignored. Returns the number of directories
-/// removed. Never throws.
-std::size_t purge_stale_scratch(const std::filesystem::path& scratch_parent);
+/// when its last write is older than `min_age` (24 hours by default) and either
+/// it has no `pid` file or the pid it names is not a live process, so the tree
+/// of a running job is never removed whatever its age. Symlinks are never
+/// followed and non-directory entries are ignored. Returns the number of
+/// directories removed. Never throws.
+std::size_t purge_stale_scratch(const std::filesystem::path& scratch_parent,
+                                std::chrono::seconds min_age = std::chrono::hours(24));
 
 }  // namespace alphashape

@@ -14,6 +14,7 @@
 #include <QSettings>
 #include <QString>
 
+#include "apps/gui/jobs/memory_settings.hpp"
 #include "gpu/gpu.hpp"
 
 namespace alphashape::gui {
@@ -62,6 +63,11 @@ struct Preferences {
     bool vulkan_validation = false;
     /// Extra folders (separated by the platform path separator) put on sys.path for the console.
     QString python_path;
+    /// Memory limit for jobs, in megabytes; 0 lets the engine choose from the machine. The
+    /// ALPHASHAPE_MEMORY_LIMIT_MB environment variable overrides it.
+    int memory_limit_mb = 0;
+    /// Size at which a job's scratch directory logs a warning, in megabytes.
+    int scratch_soft_limit_mb = kDefaultScratchSoftLimitMb;
 
     // --- 2-D views ---
     /// Draw the basemap under the georeferenced 2-D views. Off by default: nothing is fetched
@@ -98,6 +104,8 @@ constexpr const char* kCacheDir = "prefs/cache_dir";
 constexpr const char* kVulkanValidation = "prefs/vulkan_validation";
 constexpr const char* kPythonPath = "prefs/python_path";
 constexpr const char* kBasemapEnabled = "prefs/basemap_enabled";
+constexpr const char* kMemoryLimitMb = "prefs/memory_limit_mb";
+constexpr const char* kScratchSoftLimitMb = "prefs/scratch_soft_limit_mb";
 }  // namespace pref_keys
 
 }  // namespace alphashape::gui

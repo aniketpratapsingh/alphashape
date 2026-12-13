@@ -34,6 +34,7 @@
 #include "common/core/budget_tile_gate.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/frame.hpp"
+#include "common/core/out_of_core_policy.hpp"
 #include "common/io/camera_image.hpp"
 #include "image/image.hpp"
 #include "image/io/image_io.hpp"
@@ -45,7 +46,7 @@ namespace {
 /// Worst-case bytes the in-memory fusion holds per depth pixel: the voxel grid
 /// entry (key, accumulator and hash node, about 190 bytes) plus the result point
 /// with its attributes (about 45 bytes).
-constexpr std::uint64_t kBytesPerPixelEstimate = 240;
+constexpr std::uint64_t kBytesPerPixelEstimate = core::kBytesPerFusionPixel;
 
 Eigen::Matrix3d pose_R(const Transform& pose) { return pose.block<3, 3>(0, 0); }
 Eigen::Vector3d pose_t(const Transform& pose) { return pose.block<3, 1>(0, 3); }
@@ -258,7 +259,7 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
     if (out_of_core == "on") {
         use_store = true;
     } else if (out_of_core == "auto" && budget_limit != 0 && !uniform_sampling) {
-        use_store = pixel_total * kBytesPerPixelEstimate > budget_limit / 4;
+        use_store = core::exceeds_quarter_budget(pixel_total * kBytesPerPixelEstimate, budget_limit);
     }
     if (use_store) {
         stereo::StoreFusionOptions store_options;

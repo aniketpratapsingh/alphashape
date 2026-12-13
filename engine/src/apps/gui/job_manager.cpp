@@ -9,8 +9,10 @@
 #include "apps/gui/app.hpp"
 #include "base/platform/memory.hpp"
 #include "base/utils/error.hpp"
+#include "apps/gui/jobs/memory_settings.hpp"
 #include "base/utils/log.hpp"
 #include "common/core/document.hpp"
+#include "common/core/memory_budget.hpp"
 
 namespace alphashape::gui {
 
@@ -102,6 +104,14 @@ std::size_t JobManager::pending_count() const {
     return queue_.empty() ? 0 : queue_.size() - (running_job() ? 1 : 0);
 }
 
+std::vector<JobManager::Job> JobManager::jobs() const {
+    std::vector<Job> all = history_;
+    for (const Request& request : queue_) {
+        all.push_back(request.job);
+    }
+    return all;
+}
+
 std::optional<JobManager::Job> JobManager::job(JobId id) const {
     for (const Request& request : queue_) {
         if (request.job.id == id) {
@@ -134,6 +144,8 @@ JobManager::JobId JobManager::submit(const std::string& task_name, Params params
     request.task_name = task_name;
     request.params = std::move(params);
     request.chunk_id = chunk_id;
+    request.job.params = request.params;
+    request.job.chunk_id = chunk_id;
     const JobId id = request.job.id;
 
     const bool was_idle = queue_.empty();
@@ -214,11 +226,43 @@ void JobManager::set_state(Request& request, State next) {
     Q_EMIT job_state_changed(request.job.id, next);
 }
 
+void JobManager::estimate_request(Request& request) {
+    try {
+        ChunkFacts facts;
+        const bool have_chunk = app_.read_document([&](const Document& document) {
+            const std::int32_t wanted =
+                request.chunk_id >= 0 ? request.chunk_id : document.active_chunk_id();
+            for (const std::shared_ptr<Chunk>& candidate : document.workspace().chunks()) {
+                if (candidate != nullptr && candidate->id() == wanted) {
+                    facts = chunk_facts(*candidate);
+                    return true;
+                }
+            }
+            return false;
+        });
+        if (!have_chunk) {
+            return;
+        }
+        // Read after the document lambda ends: the history lookup takes the same lock.
+        request.job.estimate = estimate_task(*registry_, request.task_name, request.params, facts,
+                                             throughput_history());
+        request.job.has_estimate = true;
+        request.job.memory_plan = plan_memory(request.task_name, request.params, facts,
+                                              core::MemoryBudget::global().limit());
+    } catch (...) {
+        // An estimate is a courtesy: never let it stop the job.
+    }
+}
+
 void JobManager::start_next() {
     if (queue_.empty() || worker_) {
         return;
     }
     Request& front = queue_.front();
+    // The memory and scratch preferences apply to the job about to start.
+    apply_memory_settings(app_.preferences().memory_limit_mb,
+                          app_.preferences().scratch_soft_limit_mb);
+    estimate_request(front);
     // The peak-RSS counter is process-wide, so remember its value at the start:
     // the run may only claim the peak when it ends above this mark.
     front.peak_rss_before = platform::peak_resident_set_bytes();
@@ -245,6 +289,9 @@ void JobManager::run_worker(const std::shared_ptr<Worker>& worker, Request reque
     std::string error;
     bool cancelled_error = false;
     bool touched = false;
+    bool budget_error = false;
+    std::uint64_t budget_need = 0;
+    std::uint64_t budget_limit = 0;
     try {
         std::unique_lock<std::shared_mutex> lock = app_.document_lock().write();
         const std::int32_t previous_active = document->active_chunk_id();
@@ -289,6 +336,14 @@ void JobManager::run_worker(const std::shared_ptr<Worker>& worker, Request reque
         if (error.empty()) {
             error = "the task was cancelled";
         }
+    } catch (const BudgetError& e) {
+        budget_error = true;
+        budget_need = e.need_bytes();
+        budget_limit = e.budget_bytes();
+        error = e.what();
+        if (error.empty()) {
+            error = "the memory budget was exceeded";
+        }
     } catch (const std::exception& e) {
         error = e.what();
         if (error.empty()) {
@@ -302,6 +357,9 @@ void JobManager::run_worker(const std::shared_ptr<Worker>& worker, Request reque
         worker->error = std::move(error);
         worker->cancelled_error = cancelled_error;
         worker->touched_document = touched;
+        worker->budget_error = budget_error;
+        worker->budget_need = budget_need;
+        worker->budget_limit = budget_limit;
         worker->done = true;
     }
     QMetaObject::invokeMethod(
@@ -358,17 +416,32 @@ void JobManager::worker_done(const std::shared_ptr<Worker>& worker) {
     std::string error;
     bool cancelled_error = false;
     bool touched = false;
+    bool budget_error = false;
+    std::uint64_t budget_need = 0;
+    std::uint64_t budget_limit = 0;
     {
         std::lock_guard<std::mutex> guard(worker->mutex);
         error = worker->error;
         cancelled_error = worker->cancelled_error;
         touched = worker->touched_document;
+        budget_error = worker->budget_error;
+        budget_need = worker->budget_need;
+        budget_limit = worker->budget_limit;
     }
     worker_.reset();
     if (error.empty()) {
         finish_current(State::Succeeded, QString(), true);
     } else if (cancelled_error) {
         finish_current(State::Cancelled, QString(), touched);
+    } else if (budget_error) {
+        // The structured figures, not the message text, make the status line.
+        queue_.front().job.budget_exceeded = true;
+        queue_.front().job.budget_need_bytes = budget_need;
+        queue_.front().job.budget_limit_bytes = budget_limit;
+        finish_current(State::Failed,
+                       QString::fromStdString(
+                           budget_exceeded_message(budget_need, budget_limit, error)),
+                       touched);
     } else {
         finish_current(State::Failed, QString::fromStdString(error), touched);
     }

@@ -61,6 +61,20 @@ public:
         QString stage;         ///< current stage name, "" before the first report
         QString message;       ///< failure reason (Failed) or short note
         qint64 elapsed_ms = 0; ///< set when the job finished
+        /// What the job was asked to do, kept so a failed job can be retried with other settings.
+        Params params;
+        std::int32_t chunk_id = -1;
+        /// The estimate made when the job started (see has_estimate).
+        bool has_estimate = false;
+        Estimate estimate;
+        /// Whether the task would take its out-of-core path under the budget at start.
+        MemoryPlan memory_plan;
+        /// The job failed because a memory request did not fit the budget. The two figures are
+        /// what the engine reported (0 when it did not say); `message` already reads
+        /// "memory budget exceeded: need X GB, budget Y GB".
+        bool budget_exceeded = false;
+        std::uint64_t budget_need_bytes = 0;
+        std::uint64_t budget_limit_bytes = 0;
     };
 
     explicit JobManager(GuiApp& app);
@@ -91,6 +105,9 @@ public:
     std::optional<JobId> running_job() const;
     std::size_t pending_count() const;
     std::optional<Job> job(JobId id) const;
+    /// Every job the manager remembers, oldest first: the finished ones, then the running and
+    /// pending ones.
+    std::vector<Job> jobs() const;
     /// State of a job; an id the manager never issued (or has forgotten) reports Unknown.
     State state(JobId id) const;
 
@@ -136,6 +153,9 @@ private:
         std::string error;  // empty on success
         bool cancelled_error = false;  // the error was a CancelledError
         bool touched_document = false; // a task may have started changing the document
+        bool budget_error = false;     // the failure was a BudgetError
+        std::uint64_t budget_need = 0;
+        std::uint64_t budget_limit = 0;
         std::thread thread;
     };
 
@@ -158,6 +178,8 @@ private:
 
     void sync_history();
     void start_next();
+    /// Fill `request.job`'s estimate and memory plan from the document as it is now.
+    void estimate_request(Request& request);
     void run_worker(const std::shared_ptr<Worker>& worker, Request request,
                     std::shared_ptr<Document> document);
     void deliver_progress(const std::shared_ptr<Worker>& worker);

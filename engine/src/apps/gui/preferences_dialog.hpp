@@ -8,7 +8,8 @@
 //   Network     present but disabled until distributed processing arrives
 //   Appearance  font scale, icon size
 //   Navigation  mouse bindings and the wheel step
-//   Advanced    log level, cache directory, Vulkan validation, Python path
+//   Advanced    log level, cache directory, Vulkan validation, Python path, memory limit,
+//               scratch soft limit and the Clear scratch button
 //
 // Every change is stored in QSettings at once (the dialog has no OK/Cancel to lose edits to) and
 // announced with preferences_changed(), which the window forwards to GuiApp::apply_preferences().
@@ -17,6 +18,9 @@
 // Check Now asks the window to run a manual check; it never starts a request from the dialog
 // itself, so a test can wire the signal without a network.
 
+#include <filesystem>
+#include <functional>
+#include <utility>
 #include <vector>
 
 #include <QDialog>
@@ -70,6 +74,26 @@ public:
     QCheckBox* vulkan_validation() const { return validation_; }
     QLineEdit* python_path() const { return python_path_; }
     QWidget* network_tab() const { return network_tab_; }
+    /// Memory limit in MB (0 = automatic) and the note saying whether the environment
+    /// variable overrides it.
+    QSpinBox* memory_limit() const { return memory_limit_; }
+    QLabel* memory_note() const { return memory_note_; }
+    QSpinBox* scratch_soft_limit() const { return scratch_soft_limit_; }
+    QPushButton* clear_scratch_button() const { return clear_scratch_; }
+    QLabel* scratch_status() const { return scratch_status_; }
+
+    /// Asked before scratch folders are removed; true goes ahead. Default: a message box.
+    using ConfirmHandler = std::function<bool(const QString& title, const QString& text)>;
+    void set_confirm_handler(ConfirmHandler handler) { confirm_ = std::move(handler); }
+    /// The scratch parents Clear scratch sweeps. Default: the temporary-directory one.
+    using ScratchParentsProvider = std::function<std::vector<std::filesystem::path>()>;
+    void set_scratch_parents_provider(ScratchParentsProvider provider) {
+        scratch_parents_ = std::move(provider);
+    }
+    /// What the Clear scratch button does after its confirmation: remove the stale scratch
+    /// folders (see purge_stale_scratch; a folder of a live process is never removed) from every
+    /// scratch parent, and report the count in scratch_status(). Returns the count.
+    std::size_t clear_scratch();
 
     /// The preferences as the widgets show them now.
     const Preferences& preferences() const { return prefs_; }
@@ -104,6 +128,8 @@ private:
     QSettings& settings_;
     Preferences prefs_;
     bool loading_ = true;  ///< true while the constructor fills the widgets (no commits)
+    ConfirmHandler confirm_;
+    ScratchParentsProvider scratch_parents_;
 
     QTabWidget* tabs_ = nullptr;
     QCheckBox* auto_check_ = nullptr;
@@ -128,6 +154,11 @@ private:
     QLineEdit* cache_dir_ = nullptr;
     QCheckBox* validation_ = nullptr;
     QLineEdit* python_path_ = nullptr;
+    QSpinBox* memory_limit_ = nullptr;
+    QLabel* memory_note_ = nullptr;
+    QSpinBox* scratch_soft_limit_ = nullptr;
+    QPushButton* clear_scratch_ = nullptr;
+    QLabel* scratch_status_ = nullptr;
 };
 
 }  // namespace alphashape::gui

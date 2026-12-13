@@ -78,6 +78,7 @@
 #include "common/core/depth_map_store.hpp"
 #include "common/core/frame.hpp"
 #include "common/core/memory_budget.hpp"
+#include "common/core/out_of_core_policy.hpp"
 #include "common/io/camera_image.hpp"
 #include "gpu/gpu.hpp"
 #include "image/image.hpp"
@@ -212,7 +213,7 @@ void log_self_check(const stereo::PatchMatchResult& gpu_result,
 
 /// Bytes one finished map occupies in memory: depth (4), normals (12),
 /// confidence (4) and the provenance byte. The unit of the storage estimate.
-constexpr std::uint64_t kBytesPerMapPixel = 21;
+constexpr std::uint64_t kBytesPerMapPixel = core::kBytesPerDepthMapPixel;
 
 /// Tile edge, in depth-map pixels, of an on-disk set whose search is not tiled.
 constexpr int kDefaultStoreTile = 512;
@@ -764,7 +765,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     const std::uint64_t memory_limit = active_budget().limit();
     const bool use_disk =
         storage_text == "disk" ||
-        (storage_text == "auto" && memory_limit > 0 && estimated_bytes > memory_limit / 4);
+        (storage_text == "auto" && core::exceeds_quarter_budget(estimated_bytes, memory_limit));
     // A search is tiled when tiles were asked for (they are by default on disk,
     // where they bound memory; in memory only when tile_size is set explicitly,
     // since a whole-map search is faster and what small projects have always

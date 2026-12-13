@@ -189,4 +189,31 @@ std::uint64_t estimate_memory_budget();
 /// the warning because there is nothing to compare against.
 bool needs_ram_warning(const Estimate& estimate, std::uint64_t budget);
 
+/// What a task would do about memory under a given budget: whether its own rule
+/// picks the out-of-core path, and the in-memory working set that rule compared
+/// with the budget. Built from the same constants and comparison the tasks use
+/// (common/core/out_of_core_policy.hpp), on the sizes the estimator already
+/// derives for the chunk.
+struct MemoryPlan {
+    /// False when the task has no out-of-core path, or the sizes it needs are
+    /// not known yet (no DEM, no depth maps); nothing else is meaningful then.
+    bool known = false;
+    /// True when the task would take its out-of-core / on-disk path.
+    bool out_of_core = false;
+    /// The task's own mode setting: "auto", "on" or "off" (depth maps: "auto",
+    /// "memory" or "disk").
+    std::string mode;
+    /// The in-memory working set the "auto" rule compares with a quarter of the
+    /// budget, in bytes.
+    std::uint64_t working_set_bytes = 0;
+    /// The budget the plan was made against; 0 means unlimited.
+    std::uint64_t budget_bytes = 0;
+};
+
+/// Predict `task`'s out-of-core choice for `params` and `facts` under
+/// `budget_bytes` (0 = unlimited). Never throws; a task without an out-of-core
+/// path returns a plan with known == false.
+MemoryPlan plan_memory(const std::string& task, const Params& params, const ChunkFacts& facts,
+                       std::uint64_t budget_bytes);
+
 }  // namespace alphashape::gui

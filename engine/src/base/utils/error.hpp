@@ -45,6 +45,20 @@ public:
 class BudgetError : public Error {
 public:
     explicit BudgetError(const std::string& what) : Error(what) {}
+    /// Carries the numbers behind the message so a front end can show them without parsing
+    /// text: the bytes the request needed and the budget it was measured against.
+    BudgetError(const std::string& what, unsigned long long need_bytes,
+                unsigned long long budget_bytes)
+        : Error(what), need_bytes_(need_bytes), budget_bytes_(budget_bytes) {}
+
+    /// Bytes the failed request needed, or 0 when the thrower did not say.
+    unsigned long long need_bytes() const { return need_bytes_; }
+    /// The budget the request was measured against, or 0 when not given (or unlimited).
+    unsigned long long budget_bytes() const { return budget_bytes_; }
+
+private:
+    unsigned long long need_bytes_ = 0;
+    unsigned long long budget_bytes_ = 0;
 };
 
 /// Project file IO failed (bad container, missing doc.xml, corrupt zip).

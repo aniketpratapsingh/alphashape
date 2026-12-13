@@ -471,7 +471,8 @@ ResidentMaps materialise_stored_maps_impl(FusionViewSet& set, const Progress& pr
             " MiB), but they are stored on disk and the memory limit does not allow loading "
             "them (" + e.what() + "). Rebuild the depth maps with depth_storage \"memory\" and "
             "a larger memory limit, or build the model from the point cloud or as a height "
-            "field instead.");
+            "field instead.",
+            bytes, budget->limit());
     }
     out.maps.reserve(missing);
     for (std::size_t i = 0; i < set.maps.size(); ++i) {

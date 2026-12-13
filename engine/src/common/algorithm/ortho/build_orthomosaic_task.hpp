@@ -264,6 +264,13 @@ double estimate_block_peak_bytes(std::uint64_t window_cells, double window_footp
                                  std::uint64_t photo_cache_bytes, bool fill_holes = true,
                                  bool ghosting = false, bool seam_merge = false,
                                  bool texture_fill = false);
+/// The predicted peak of building the whole grid in one piece (no blocks): the
+/// figure BuildOrthomosaic's "auto" out-of-core choice compares with a quarter of
+/// the memory budget. Exposed so a front end can predict that choice.
+double ortho_whole_grid_peak_bytes(std::uint64_t cells, double footprint_cells,
+                                   bool has_node_map, double photo_cells,
+                                   bool ghosting = false, bool seam_merge = false);
+
 /// The peak of the assembled-grid fill_holes stage alone. A grid that fits one
 /// (tile + 2*margin) window pays the old whole-grid figure (labels + RGBA + one
 /// channel's float plane, validity mask, EDT and banded Sibson accumulators);
