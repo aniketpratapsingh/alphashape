@@ -1,0 +1,130 @@
+name: scale-stage
+description: >-
+  One stage of the scale run: free disk space, fetch the CLI, the photographs and the
+  project the previous stage saved, run tools/scale_run.sh for the stage, and upload
+  the project (compressed) and the measurements. Used by .github/workflows/scale.yml.
+
+inputs:
+  stage:
+    description: Stage name understood by tools/scale_run.sh (align, depth, cloud, mesh, dem, ortho).
+    required: true
+  previous-project:
+    description: Name of the artifact holding the project the previous stage saved. Empty for the first stage.
+    required: false
+    default: ""
+  max-images:
+    description: Use only the first N photographs (0 = all 524).
+    required: false
+    default: "0"
+  keypoints:
+    description: MatchPhotos keypoint_limit_per_mpx.
+    required: false
+    default: "250"
+
+runs:
+  using: composite
+  steps:
+    - name: Free runner disk
+      shell: bash
+      run: |
+        # The photographs (3.7 GB), the project with its depth maps, the scratch of a
+        # stage and the compressed copy for the next job exceed the ~14 GB a fresh
+        # runner has free. These directories are the large preinstalled toolchains and
+        # nothing here uses them.
+        echo "before:"; df -h /
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+          /opt/hostedtoolcache/CodeQL /usr/local/share/boost \
+          /usr/local/lib/node_modules /opt/az /usr/share/swift || true
+        sudo apt-get clean
+        echo "after:"; df -h /
+
+    - name: Install runtime dependencies
+      uses: ./.github/actions/apt-install
+      with:
+        packages: >-
+          libceres4t64 libproj25 proj-data
+          libtiff6 libjpeg-turbo8 libpng16-16t64 zstd
+        attempt-timeout: "240"
+        install-timeout: "420"
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      with:
+        name: scale-cli
+        path: scale-bin
+
+    - name: Smoke the binary
+      shell: bash
+      run: |
+        chmod +x scale-bin/alphashape-cli
+        scale-bin/alphashape-cli --list-tasks > /dev/null
+        scale-bin/alphashape-cli --proj-info
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+      if: inputs.previous-project != ''
+      with:
+        name: ${{ inputs.previous-project }}
+        path: scale-incoming
+
+    - name: Unpack the previous project
+      if: inputs.previous-project != ''
+      shell: bash
+      run: |
+        mkdir -p scale-work
+        tar --use-compress-program="zstd -d -T0" -xf scale-incoming/project.tar.zst -C scale-work
+        rm -rf scale-incoming
+        ls scale-work
+        df -h /
+
+    - name: Fetch and verify the photographs
+      shell: bash
+      env:
+        MAX_IMAGES: ${{ inputs.max-images }}
+      run: tools/scale_run.sh --fetch scale-data/images --max-images "$MAX_IMAGES"
+
+    - name: Run the stage
+      shell: bash
+      env:
+        STAGE: ${{ inputs.stage }}
+        MAX_IMAGES: ${{ inputs.max-images }}
+        SCALE_KEYPOINTS: ${{ inputs.keypoints }}
+        ALPHASHAPE_CLI: ${{ github.workspace }}/scale-bin/alphashape-cli
+      run: |
+        tools/scale_run.sh --stage "$STAGE" --project "$PWD/scale-work/site.psx" \
+          --images "$PWD/scale-data/images" --max-images "$MAX_IMAGES" \
+          --results "scale-results/results.csv" --logs "scale-results/logs"
+
+    - name: Show the end of the log on failure
+      if: failure()
+      shell: bash
+      env:
+        STAGE: ${{ inputs.stage }}
+      run: |
+        tail -n 80 "scale-results/logs/$STAGE.log" || true
+        df -h /
+
+    - name: Pack the project for the next stage
+      if: success()
+      shell: bash
+      run: |
+        # Scratch is checked empty by the run; the temporary directory is not part of the project.
+        mkdir -p scale-out
+        tar --use-compress-program="zstd -T0 -3" -cf scale-out/project.tar.zst \
+          -C scale-work --exclude=./tmp --exclude='*.files/scratch' site.psx site.files
+        ls -l scale-out
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      if: success()
+      with:
+        name: scale-project-${{ inputs.stage }}
+        path: scale-out/project.tar.zst
+        compression-level: 0
+        retention-days: 3
+        if-no-files-found: error
+
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      if: always()
+      with:
+        name: scale-results-${{ inputs.stage }}
+        path: scale-results/
+        retention-days: 30
+        if-no-files-found: warn

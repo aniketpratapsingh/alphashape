@@ -47,6 +47,13 @@ jobs:
         run: |
           python3 -m pip install --disable-pip-version-check numpy
           python3 -m unittest discover -s tools/bench/tests -v
+      - name: Scale-run harness
+        # The scale workflow's scripts: the results judge is unit-tested, and the shell
+        # scripts are linted, so a broken harness is found here and not after hours on a runner.
+        run: |
+          python3 -I tools/scale/test_check_results.py
+          python3 -I -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' tools/scale/fetch_images.py
+          shellcheck -S warning tools/measure_rss.sh tools/scale_run.sh
       - name: Release metadata generators
         # NOTICE.txt and sbom.spdx.json are generated from packaging/licenses/deps.yaml at
         # release time; a change to the parser or the renderer must not wait for a release to

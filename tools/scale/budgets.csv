@@ -1,0 +1,8 @@
+stage,max_peak_mb
+align,6144
+depth,8192
+cloud,8192
+mesh,2048
+dem,1536
+ortho,2048
+overall,12288
