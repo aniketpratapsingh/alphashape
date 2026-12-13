@@ -17,7 +17,9 @@
 #include <variant>
 #include <vector>
 
+#include <QLabel>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QSettings>
 #include <QTableView>
 #include <QtGlobal>
