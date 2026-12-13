@@ -773,7 +773,7 @@ StoreFusionResult fuse_depth_maps_to_store(const std::vector<FusionInput>& input
     result.spilled_runs = sorter.spilled_runs();
 
     // -- reduce each voxel, in sample order, into the store ----------------------
-    const std::unique_ptr<RecordSorter::Reader> reader = sorter.finish();
+    std::unique_ptr<RecordSorter::Reader> reader = sorter.finish();
     PointCloud batch;
     std::vector<CloudCellKey> batch_keys;
     constexpr std::size_t kBatchPoints = 1U << 16U;
@@ -836,6 +836,8 @@ StoreFusionResult fuse_depth_maps_to_store(const std::vector<FusionInput>& input
     }
     flush_batch();
     result.store->finalize();
+    // Close the run files before removing them (Windows refuses otherwise).
+    reader.reset();
     std::error_code ec;
     fs::remove_all(spool_dir, ec);
     if (so.on_progress) {
