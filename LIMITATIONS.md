@@ -123,7 +123,7 @@ it, so a cloud that fits is byte-identical to before.
   in-memory one.
 - **`uniform_sampling` needs the whole cloud.** `"on"` refuses it and `"auto"`
   stays in memory.
-- **Memory.** The sort run is a quarter of the budget, the sample bands an eighth;
+- **Memory.** The sort run is an eighth of the budget, the sample bands a sixteenth (measured: 6.1 M points under a 512 MiB budget grew the resident set by 418 MB with a quarter-budget run, in 7.6 s);
   the depth map and, with `point_colors`, the photograph being read are held whole
   (one map and one photograph at a time).
 - **The automatic voxel size** is the median pixel footprint, found with two

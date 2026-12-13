@@ -691,15 +691,15 @@ StoreFusionResult fuse_depth_maps_to_store(const std::vector<FusionInput>& input
 
     // -- back-project band by band into the sort -------------------------------
     const fs::path spool_dir = so.store_root / "spool";
-    RecordSorter sorter(spool_dir, kSpoolRecordBytes, budget / 4);
+    RecordSorter sorter(spool_dir, kSpoolRecordBytes, budget / 8);
     std::size_t threads = 1;
 #ifdef _OPENMP
     threads = static_cast<std::size_t>(std::max(1, omp_get_max_threads()));
 #endif
     const std::size_t bands_per_batch = threads * 2U;
-    // Samples one batch of bands may hold: an eighth of the budget.
+    // Samples one batch of bands may hold: a sixteenth of the budget.
     const std::uint64_t batch_samples =
-        std::max<std::uint64_t>(16384ULL * bands_per_batch, (budget / 8) / sizeof(Sample));
+        std::max<std::uint64_t>(16384ULL * bands_per_batch, (budget / 16) / sizeof(Sample));
     const std::size_t samples_per_band =
         static_cast<std::size_t>(std::max<std::uint64_t>(1, batch_samples / bands_per_batch));
 
