@@ -497,6 +497,7 @@ std::vector<Image>& Chunk::model_textures() {
     if (slot == nullptr) {
         slot = &models_.front();
     }
+    slot->materialise_textures();
     return slot->textures;
 }
 
@@ -504,7 +505,35 @@ const std::vector<Image>& Chunk::model_textures() const {
     // The texture pages live in the slot, not in its mesh payload, so they stay readable when
     // the mesh was unloaded; only a missing slot reads as empty.
     const ModelAsset* slot = find_slot(models_, active_model_id_);
-    return slot == nullptr ? empty_textures() : slot->textures;
+    if (slot == nullptr) {
+        return empty_textures();
+    }
+    // A disk-backed page is composed once and then lives in memory, so a reader
+    // of the vector always sees whole images. The slot is a member of this chunk,
+    // not a const object.
+    const_cast<ModelAsset*>(slot)->materialise_textures();
+    return slot->textures;
+}
+
+std::size_t Chunk::model_texture_page_count() const {
+    const ModelAsset* slot = find_slot(models_, active_model_id_);
+    return slot == nullptr ? 0 : slot->textures.size();
+}
+
+void Chunk::drop_model_textures() {
+    ModelAsset* slot = find_slot(models_, active_model_id_);
+    if (slot != nullptr) {
+        slot->textures.clear();
+        slot->page_stores.clear();
+    }
+}
+
+ModelAsset* Chunk::active_model_slot() {
+    return find_slot(models_, active_model_id_);
+}
+
+const ModelAsset* Chunk::active_model_slot() const {
+    return find_slot(models_, active_model_id_);
 }
 
 std::vector<TextureMap>& Chunk::model_texture_maps() {

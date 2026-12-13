@@ -885,7 +885,13 @@ void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink,
             set_attr(texture, "pages", std::to_string(asset.textures.size()));
             for (std::size_t page = 0; page < asset.textures.size(); ++page) {
                 const std::string entry = texture_entry(chunk, asset.id, page);
-                sink.add(entry, encode_png(asset.textures[page]));
+                if (page < asset.page_stores.size() && asset.page_stores[page]) {
+                    // A disk-backed page is composed alone and released before the next.
+                    const Image composed = asset.page_stores[page]->compose();
+                    sink.add(entry, encode_png(composed));
+                } else {
+                    sink.add(entry, encode_png(asset.textures[page]));
+                }
                 set_attr(add_child(texture, "page"), "path", entry);
             }
         }

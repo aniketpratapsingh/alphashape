@@ -143,15 +143,50 @@ struct TextureMap {
     }
 };
 
+/// A texture page that lives on disk. A model asset holds one per store-backed
+/// page and composes it into an Image only for a consumer that needs the whole
+/// page (see ModelAsset::texture_page). The tiled baker's page store derives
+/// from this, so the core layer needs no knowledge of the texturing code.
+class TexturePageSource {
+public:
+    virtual ~TexturePageSource() = default;
+    virtual int width() const = 0;
+    virtual int height() const = 0;
+    virtual int channels() const = 0;
+    /// The whole page as one Image. Allocates width x height x channels bytes
+    /// and logs a warning with that size: it defeats the page's out-of-core
+    /// saving for as long as the Image lives.
+    virtual Image compose() const = 0;
+};
+
 /// A textured model. Extends the generic slot with the texture pages and the
 /// id of the asset the mesh was built from (a depth-map set or a point cloud),
 /// which is what Metashape's model-source link records.
 struct ModelAsset : AssetSlot<Mesh> {
     std::vector<Image> textures;
+    /// Disk-backed pages, parallel to `textures` (or empty). Entry i being
+    /// non-null means page i lives on disk and `textures[i]` is an EMPTY
+    /// placeholder, so the page count stays `textures.size()`. A consumer that
+    /// reads `textures[i]` directly must go through texture_page() or call
+    /// materialise_textures() first.
+    std::vector<std::shared_ptr<TexturePageSource>> page_stores;
     /// Normal / occlusion / displacement maps; empty for a model that has none,
     /// in which case it is stored exactly as before they existed.
     std::vector<TextureMap> maps;
     std::int64_t source_id = -1;
+
+    /// True when at least one page lives on disk.
+    bool has_store_pages() const;
+
+    /// Page `i` as an Image: the in-memory page, or the composed store page.
+    Image texture_page(std::size_t i) const;
+
+    /// Every page as an Image (composing the disk-backed ones).
+    std::vector<Image> texture_pages() const;
+
+    /// Compose every disk-backed page into `textures` and drop the handles, so
+    /// `textures` holds the whole model afterwards. A no-op without store pages.
+    void materialise_textures();
 
     bool operator==(const ModelAsset& other) const {
         if (!AssetSlot<Mesh>::operator==(other)) {
@@ -160,6 +195,14 @@ struct ModelAsset : AssetSlot<Mesh> {
         if (source_id != other.source_id || textures.size() != other.textures.size() ||
             maps != other.maps) {
             return false;
+        }
+        if (has_store_pages() || other.has_store_pages()) {
+            for (std::size_t i = 0; i < textures.size(); ++i) {
+                if (!asset_detail::images_equal(texture_page(i), other.texture_page(i))) {
+                    return false;
+                }
+            }
+            return true;
         }
         for (std::size_t i = 0; i < textures.size(); ++i) {
             if (!asset_detail::images_equal(textures[i], other.textures[i])) {

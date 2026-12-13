@@ -2387,6 +2387,9 @@ void validate_mesh(const Chunk& chunk) {
 void validate_model_textures(const Chunk& chunk) {
     for (const ModelAsset& asset : chunk.models()) {
         for (std::size_t page = 0; page < asset.textures.size(); ++page) {
+            if (page < asset.page_stores.size() && asset.page_stores[page]) {
+                continue;  // a disk-backed page was validated when it was baked
+            }
             const Image& image = asset.textures[page];
             if (image.width() <= 0 || image.height() <= 0) {
                 throw ProjectIOError("mesh texture " + std::to_string(page) +

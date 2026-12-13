@@ -166,6 +166,47 @@ Consumers of a store-backed cloud:
   this change; each loads the cloud it works on.
 - **Equality** of two clouds, where either is store-backed, materialises both.
 
+## Out-of-core texture baking (`BuildTexture` `out_of_core`)
+
+`out_of_core = "on"` (or `"auto"` when one page's in-memory bake would take more
+than 25% of the memory budget: about 64 bytes per texel, so a 4096 x 4096 page is
+1 GiB and `auto` switches on at a 4 GiB budget) bakes each diffuse page tile by
+tile into an on-disk page store (`bake_tile`, default 1024 texels). The per-texel
+colour code is the single-pass baker's, called over a window instead of the page.
+A bake that fits keeps the in-memory, byte-identical path.
+
+- **Halo.** A tile is baked over the tile grown by `fill passes + dilation_px`
+  texels (plus 3 when `sharpening` is on), then cropped. The hole fill runs 32
+  Jacobi passes in the window; errors from the window's cut edge travel inward
+  one texel per pass, so the tile itself is exact. A tile whose hole fill leaves
+  chart texels uncoloured is repeated with twice the passes, up to 256. A chart
+  hole deeper than 256 texels from any coloured texel stays partly empty in the
+  tiled page, where the single-pass fill would still reach it.
+- **Not tiled: natural blending** (the multi-band blend is page-wide): `"on"`
+  refuses it and `"auto"` stays in memory. **Multispectral** textures, the
+  normal, occlusion and displacement maps, texture transfer and `ImportTexture`
+  always work in memory; `out_of_core` does not apply to them.
+- **The GPU bake is not used** by the tiled path (it needs the whole page on the
+  device); the CPU code runs.
+- **Per-face views** are written to a table in the scratch tree
+  (`face_views.bin`, one `{camera id, score}` record per face plus the visible
+  list) and read per tile. The view selection itself (`select_face_views`) still
+  builds the whole per-face assignment in memory before the table is written, so
+  its peak is unchanged; the table lets the baker release it before the tiles.
+- **Memory.** Each tile reserves its window (about 45 bytes per texel, 93 with
+  sharpening) from the budget. The photographs stay resident for the bake, as in
+  the in-memory path.
+- **Consumers.** `ExportTexture` and the project save compose one page at a time
+  (page-sized, with the usual page-sized encode), never every page at once; the
+  OBJ/model export composes the pages it writes. Everything that reads
+  `Chunk::model_textures()` (the GUI viewport and texture tools, the Python
+  `model_texture` / `texture_pages`, `ResizeTexture`, `RemoveLighting`,
+  `RenderImages`, `ImportTexture`, the XML v1 loader) composes every disk-backed
+  page into memory first, with a logged warning, and the model then holds
+  in-memory pages. Opening a project loads pages into memory; a saved page is not
+  turned back into a store on load. The GUI uploads a composed page; it does not
+  upload per tile.
+
 ## Store-backed DEM consumers
 
 A store-backed DEM keeps its heights on disk. Consumers that need the whole grid

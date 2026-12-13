@@ -31,6 +31,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/io/scratch_dir.hpp"
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "base/platform/memory.hpp"
@@ -39,9 +40,12 @@
 #include "common/algorithm/texture/multispectral.hpp"
 #include "common/algorithm/texture/page_layout.hpp"
 #include "common/algorithm/texture/texture_types.hpp"
+#include "common/algorithm/texture/tiled_bake.hpp"
 #include "common/algorithm/texture/transfer.hpp"
 #include "common/algorithm/texture/zncc_views.hpp"
+#include "common/core/budget_tile_gate.hpp"
 #include "common/core/document.hpp"
+#include "common/core/out_of_core_policy.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/camera_image.hpp"
 #include "model/camera/calibration.hpp"
@@ -93,6 +97,8 @@ struct ResolvedOptions {
     std::int64_t source_model = -1;
     bool transfer_uv = false;
     bool use_assigned_images = false;
+    std::string out_of_core = "auto";
+    int bake_tile = texturing::kDefaultBakeTile;
 };
 
 ResolvedOptions resolve_options(const Params& params) {
@@ -176,6 +182,17 @@ ResolvedOptions resolve_options(const Params& params) {
     resolved.source_model = params.get_int("source_model");
     resolved.transfer_uv = params.get_bool("transfer_uv");
     resolved.use_assigned_images = params.get_bool("use_assigned_images");
+    resolved.out_of_core = params.get_string("out_of_core");
+    if (resolved.out_of_core != "auto" && resolved.out_of_core != "off" &&
+        resolved.out_of_core != "on") {
+        throw ValueError("BuildTexture: out_of_core must be \"auto\", \"off\" or \"on\" (got \"" +
+                         resolved.out_of_core + "\")");
+    }
+    const std::int64_t tile = params.get_int("bake_tile");
+    if (tile < 16 || tile > 4096 || tile % 16 != 0) {
+        throw ValueError("BuildTexture: bake_tile must be a multiple of 16 between 16 and 4096");
+    }
+    resolved.bake_tile = static_cast<int>(tile);
     return resolved;
 }
 
@@ -481,6 +498,7 @@ void apply_multispectral(Document& document, Chunk& chunk, const Mesh& mesh,
     progress.update("bake", 1.0);
 
     // -- commit --------------------------------------------------------------
+    chunk.drop_model_textures();
     chunk.model_textures() = std::move(pages);
     if (Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildTexture: multispectral " << band_count << " bands x "
@@ -569,6 +587,19 @@ void BuildTextureTask::declare_params(Params& params) const {
     params.declare({"use_assigned_images", ParamType::Bool, false,
                     "Honour the chunk's \"AssignImage/<faces>\" meta entries: the named camera "
                     "is the only view of those faces."});
+    ParamSpec out_of_core{
+        "out_of_core", ParamType::String, std::string("auto"),
+        "Where a diffuse page is baked. \"off\" bakes whole pages in memory (the previous "
+        "behaviour, byte for byte). \"on\" bakes each page tile by tile into an on-disk page "
+        "store, so no page-sized buffer is held; the per-texel colour code is the same. "
+        "\"auto\" switches on only when one page's in-memory bake would exceed a quarter of "
+        "the memory budget. Natural blending needs the whole page: \"on\" refuses it and "
+        "\"auto\" stays in memory (ours)."};
+    out_of_core.choices = {"auto", "off", "on"};
+    params.declare(out_of_core);
+    params.declare({"bake_tile", ParamType::Int, static_cast<std::int64_t>(texturing::kDefaultBakeTile),
+                    "out_of_core: the side of one bake tile in texels, a multiple of 16 in "
+                    "[16, 4096] (ours)."});
 }
 
 std::vector<Stage> BuildTextureTask::stages() const {
@@ -603,11 +634,12 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
         if (resolved.transfer_uv) {
             // Validates the topology before anything is modified.
             texturing::transfer_uv(chunk->model(), *source.data);
-            pages = source.textures;
+            pages = source.texture_pages();
         } else {
             pages = texturing::transfer_texture_pages(
-                mesh, *source.data, source.textures, static_cast<int>(resolved.texture_size));
+                mesh, *source.data, source.texture_pages(), static_cast<int>(resolved.texture_size));
         }
+        chunk->drop_model_textures();
         chunk->model_textures() = std::move(pages);
         progress.update("bake", 1.0);
         return;
@@ -678,6 +710,91 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
     bake_options.ghost_threshold = static_cast<float>(resolved.ghost_threshold);
     bake_options.out_of_focus_filter = resolved.out_of_focus_filter;
     const int page_total = texturing::mesh_page_count(mesh);
+    if (page_total > 1 && mesh.uv_page.size() != mesh.faces.size()) {
+        throw ValueError("BuildTexture: the page table does not match the faces; "
+                         "run BuildUV again");
+    }
+
+    // Out-of-core decision. Natural blending is a page-wide blend that cannot be
+    // baked tile by tile: "on" refuses it, "auto" keeps it in memory.
+    const bool natural = resolved.blending == texturing::BlendingMode::Natural;
+    if (resolved.out_of_core == "on" && natural) {
+        throw ValueError("BuildTexture: out_of_core=\"on\" does not support natural blending "
+                         "(the multi-band blend needs the whole page); use another "
+                         "blending_mode or out_of_core=\"off\"");
+    }
+    bool use_store = false;
+    if (resolved.out_of_core == "on") {
+        use_store = true;
+    } else if (resolved.out_of_core == "auto" && !natural) {
+        const std::uint64_t side = static_cast<std::uint64_t>(resolved.texture_size);
+        use_store = core::exceeds_quarter_budget(core::texture_bake_working_set_bytes(side),
+                                                 core::active_budget().limit());
+    }
+    if (use_store) {
+        std::shared_ptr<ScratchDir> scratch =
+            std::make_shared<ScratchDir>(document.path(), "texture-out-of-core");
+        texturing::TiledBakeOptions tiled;
+        tiled.bake_tile = resolved.bake_tile;
+        tiled.cancelled = [&progress]() { return progress.is_cancelled(); };
+        std::vector<std::shared_ptr<TexturePageSource>> stores;
+        for (int page = 0; page < std::max(page_total, 1); ++page) {
+            tiled.on_progress = [&progress, page, page_total](double fraction) {
+                const double total = static_cast<double>(std::max(page_total, 1));
+                progress.update("bake", (static_cast<double>(page) + fraction) / total);
+            };
+            const std::string name = "page" + std::to_string(page);
+            if (page_total <= 1) {
+                stores.push_back(texturing::bake_texture_tiled(
+                    mesh, set.views, face_views, static_cast<int>(resolved.texture_size),
+                    bake_options, tiled, scratch, name));
+            } else {
+                Mesh sub;
+                sub.vertices = mesh.vertices;
+                sub.uvs = mesh.uvs;
+                texturing::FaceViews sub_views;
+                for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
+                    if (mesh.uv_page[f] != page) continue;
+                    sub.faces.push_back(mesh.faces[f]);
+                    sub.uv_faces.push_back(mesh.uv_faces[f]);
+                    sub_views.best.push_back(face_views.best[f]);
+                    sub_views.visible.push_back(face_views.visible[f]);
+                }
+                stores.push_back(texturing::bake_texture_tiled(
+                    sub, set.views, sub_views, static_cast<int>(resolved.texture_size),
+                    bake_options, tiled, scratch, name));
+            }
+        }
+        progress.update("bake", 1.0);
+        std::optional<TextureMap> occlusion_map;
+        if (resolved.use_occlusion_texture) {
+            occlusion_map = bake_map(mesh, texturing::TextureType::Occlusion, resolved, progress);
+        }
+        // Commit: placeholders in `textures`, the stores beside them.
+        ModelAsset* slot = chunk->active_model_slot();
+        if (slot == nullptr) {
+            throw Error("BuildTexture: the active model vanished");
+        }
+        if (stores.size() == 1 && !slot->textures.empty()) {
+            slot->page_stores.resize(slot->textures.size());
+            slot->textures[0] = Image{};
+            slot->page_stores[0] = std::move(stores[0]);
+        } else {
+            slot->textures.assign(stores.size(), Image{});
+            slot->page_stores = std::move(stores);
+        }
+        if (occlusion_map) {
+            store_map(chunk->model_texture_maps(), std::move(*occlusion_map));
+        }
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildTexture: " << set.views.size() << " views -> "
+                                << resolved.texture_size << "x" << resolved.texture_size << " "
+                                << texturing::to_string(resolved.blending) << " page(s), "
+                                << "out of core (" << resolved.bake_tile << " px tiles)";
+        }
+        return;
+    }
+
     std::vector<Image> pages;
     if (page_total <= 1) {
         // Single page: bake the mesh as it is (the only path before multi-page
@@ -686,10 +803,6 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
                                                 static_cast<int>(resolved.texture_size),
                                                 bake_options));
     } else {
-        if (mesh.uv_page.size() != mesh.faces.size()) {
-            throw ValueError("BuildTexture: the page table does not match the faces; "
-                             "run BuildUV again");
-        }
         for (int page = 0; page < page_total; ++page) {
             // The page's own sub-mesh and view labels: the faces whose page is
             // `page`, sharing the vertex array and the uv pool. Pages are baked
@@ -722,6 +835,10 @@ void BuildTextureTask::apply(Document& document, Params& params, const Progress&
     }
 
     // -- commit --------------------------------------------------------------
+    if (pages.size() != 1) {
+        // Replaced wholesale: do not compose old disk-backed pages first.
+        chunk->drop_model_textures();
+    }
     if (pages.size() == 1 && !chunk->model_textures().empty()) {
         chunk->model_textures()[0] = std::move(pages[0]);  // replace, keep the count
     } else {

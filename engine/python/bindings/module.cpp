@@ -5034,7 +5034,7 @@ void alphashape_python_bind_module(py::module_& m) {
             return out;
         })
         .def_property_readonly("texture_page_count", [](const Chunk& c) {
-            return c.model_textures().size();
+            return c.model_texture_page_count();  // counts disk-backed pages without composing
         })
         // The band count a multispectral BuildTexture recorded, or 0 for an
         // ordinary texture. The pages are band-major: page id

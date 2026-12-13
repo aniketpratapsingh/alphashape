@@ -95,7 +95,7 @@ ChunkSurvey survey(const Chunk& chunk) {
     const Mesh& mesh = chunk.model();
     found.has_model = !mesh.empty();
     found.has_model_uvs = !mesh.uv_faces.empty();
-    found.has_model_texture = !chunk.model_textures().empty();
+    found.has_model_texture = chunk.model_texture_page_count() != 0;
     found.has_elevation = !chunk.elevation().empty();
     return found;
 }

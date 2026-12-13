@@ -19,6 +19,8 @@
 
 #include "common/algorithm/texture/bake.hpp"
 
+#include "common/algorithm/texture/bake_internal.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -501,13 +503,21 @@ void validate_inputs(const Mesh& mesh, const std::vector<TexView>& views,
     }
 }
 
-/// Stage 2: rasterise each face's uv triangle into the texel grid. Serial and
-/// in face-id order, so the map is deterministic and the lowest-id face wins a
-/// shared texel. Texel (i,j) centre lives at ((i+0.5)/S, (j+0.5)/S) with v down.
-std::vector<TexelRef> build_texel_map(const Mesh& mesh, int size) {
-    std::vector<TexelRef> map(static_cast<std::size_t>(size) * static_cast<std::size_t>(size));
+/// Stage 2: rasterise each face's uv triangle into the texels of `win`. Serial
+/// and in face-id order, so the map is deterministic and the lowest-id face wins
+/// a shared texel. Texel (i,j) centre lives at ((i+0.5)/S, (j+0.5)/S) with v
+/// down. The map is indexed (j - y0) * w + (i - x0). `faces` (ascending ids)
+/// restricts the rasterised faces; null means every face. A face outside the
+/// window claims no texel in it, so a window's map equals the same rectangle of
+/// the whole-page map as long as `faces` holds every face reaching the window.
+std::vector<TexelRef> build_texel_map(const Mesh& mesh, const detail::TexelWindow& win,
+                                      const std::vector<int>* faces) {
+    const int size = win.size;
+    std::vector<TexelRef> map(win.count());
     const double s = static_cast<double>(size);
-    for (std::size_t f = 0; f < mesh.faces.size(); ++f) {
+    const std::size_t face_total = faces != nullptr ? faces->size() : mesh.faces.size();
+    for (std::size_t fi = 0; fi < face_total; ++fi) {
+        const std::size_t f = faces != nullptr ? static_cast<std::size_t>((*faces)[fi]) : fi;
         const Eigen::Vector3i& tri = mesh.uv_faces[f];
         const Eigen::Vector2d u0(mesh.uvs[static_cast<std::size_t>(tri[0])].x(),
                                  mesh.uvs[static_cast<std::size_t>(tri[0])].y());
@@ -528,14 +538,15 @@ std::vector<TexelRef> build_texel_map(const Mesh& mesh, int size) {
         int i1 = static_cast<int>(std::ceil(maxu * s - 0.5));
         int j0 = static_cast<int>(std::floor(minv * s - 0.5));
         int j1 = static_cast<int>(std::ceil(maxv * s - 0.5));
-        i0 = std::max(i0, 0);
-        j0 = std::max(j0, 0);
-        i1 = std::min(i1, size - 1);
-        j1 = std::min(j1, size - 1);
+        i0 = std::max(i0, win.x0);
+        j0 = std::max(j0, win.y0);
+        i1 = std::min(i1, win.x0 + win.w - 1);
+        j1 = std::min(j1, win.y0 + win.h - 1);
         for (int j = j0; j <= j1; ++j) {
             for (int i = i0; i <= i1; ++i) {
-                const std::size_t ti = static_cast<std::size_t>(j) * static_cast<std::size_t>(size) +
-                                       static_cast<std::size_t>(i);
+                const std::size_t ti = static_cast<std::size_t>(j - win.y0) *
+                                           static_cast<std::size_t>(win.w) +
+                                       static_cast<std::size_t>(i - win.x0);
                 if (map[ti].face != -1) {
                     continue;  // an earlier (lower-id) face already claimed this texel
                 }
@@ -765,19 +776,22 @@ std::vector<ViewLevel> solve_levels(const Mesh& mesh, const std::vector<Prepared
 /// the parallel one. Writes `colors` (linear 0..255 floats) and `colored` (a
 /// texel is coloured once at least one usable sample was combined).
 void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
-                   const FaceViews& face_views, const std::vector<TexelRef>& map,
+                   const detail::FaceViewLookup& face_views, const std::vector<TexelRef>& map,
                    const std::vector<std::array<double, 3>>& gains,
-                   const std::vector<std::array<double, 3>>& offsets, int size,
-                   BlendingMode mode, bool color_correction, bool anti_aliasing,
-                   const ViewFilter* filter, std::vector<std::array<float, 3>>& colors,
+                   const std::vector<std::array<double, 3>>& offsets,
+                   const detail::TexelWindow& win, BlendingMode mode, bool color_correction,
+                   bool anti_aliasing, const ViewFilter* filter,
+                   std::vector<std::array<float, 3>>& colors,
                    std::vector<std::uint8_t>& colored) {
-    for (int j = 0; j < size; ++j) {
+    const int size = win.size;
+    for (int j = win.y0; j < win.y0 + win.h; ++j) {
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #pragma omp parallel for schedule(static)
 #endif
-        for (int i = 0; i < size; ++i) {
-            const std::size_t ti = static_cast<std::size_t>(j) * static_cast<std::size_t>(size) +
-                                   static_cast<std::size_t>(i);
+        for (int i = win.x0; i < win.x0 + win.w; ++i) {
+            const std::size_t ti = static_cast<std::size_t>(j - win.y0) *
+                                       static_cast<std::size_t>(win.w) +
+                                   static_cast<std::size_t>(i - win.x0);
             const TexelRef& ref = map[ti];
             if (ref.face < 0) {
                 continue;
@@ -803,13 +817,13 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
             // off, making it Mosaic with color_correction = false (see bake.hpp).
             // Only Average combines several views on a texel.
             if (mode == BlendingMode::Mosaic || mode == BlendingMode::Disabled) {
-                int v = face_views.best[static_cast<std::size_t>(f)];
+                int v = face_views.best(f);
                 if (v < 0) {
                     continue;  // no best view: leave the texel as a hole
                 }
                 if (filter != nullptr) {
                     const std::vector<int> kept =
-                        filter_views(*filter, views, face_views.visible[static_cast<std::size_t>(f)],
+                        filter_views(*filter, views, face_views.visible(f),
                                      X, gains, color_correction && mode != BlendingMode::Disabled);
                     if (!kept.empty()) {
                         v = kept.front();
@@ -832,11 +846,11 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                 std::vector<int> kept_views;
                 if (filter != nullptr) {
                     kept_views = filter_views(*filter, views,
-                                              face_views.visible[static_cast<std::size_t>(f)], X,
+                                              face_views.visible(f), X,
                                               gains, color_correction);
                 }
                 const std::vector<int>& vis =
-                    filter != nullptr ? kept_views : face_views.visible[static_cast<std::size_t>(f)];
+                    filter != nullptr ? kept_views : face_views.visible(f);
                 const Eigen::Vector3d n = face_normal(mesh, f);
                 const bool want_min = mode == BlendingMode::Min;
                 double best[3] = {0.0, 0.0, 0.0};
@@ -876,11 +890,11 @@ void colour_texels(const Mesh& mesh, const std::vector<PreparedView>& views,
                 std::vector<int> kept_views;
                 if (filter != nullptr) {
                     kept_views = filter_views(*filter, views,
-                                              face_views.visible[static_cast<std::size_t>(f)], X,
+                                              face_views.visible(f), X,
                                               gains, color_correction);
                 }
                 const std::vector<int>& vis =
-                    filter != nullptr ? kept_views : face_views.visible[static_cast<std::size_t>(f)];
+                    filter != nullptr ? kept_views : face_views.visible(f);
                 const Eigen::Vector3d n = face_normal(mesh, f);
                 double acc[3] = {0.0, 0.0, 0.0};
                 double wsum = 0.0;
@@ -934,15 +948,15 @@ bool is_victim(bool in_chart, bool victims_are_chart) {
 /// already-coloured 4-neighbours and stage the result. Returns the number of
 /// texels that received a value. Deterministic (row-major, reads only the
 /// pre-pass state, writes after the whole scan).
-std::size_t jacobi_pass(int size, const std::vector<std::uint8_t>& colored,
+std::size_t jacobi_pass(const detail::TexelWindow& win, const std::vector<std::uint8_t>& colored,
                         const std::vector<std::array<float, 3>>& colors,
                         const std::vector<TexelRef>& map, bool victims_are_chart,
                         std::vector<std::array<float, 3>>& colors_out,
                         std::vector<std::uint8_t>& colored_out) {
     std::size_t changed = 0;
-    for (int j = 0; j < size; ++j) {
-        for (int i = 0; i < size; ++i) {
-            const std::size_t ti = static_cast<std::size_t>(j) * static_cast<std::size_t>(size) +
+    for (int j = 0; j < win.h; ++j) {
+        for (int i = 0; i < win.w; ++i) {
+            const std::size_t ti = static_cast<std::size_t>(j) * static_cast<std::size_t>(win.w) +
                                    static_cast<std::size_t>(i);
             if (colored[ti]) {
                 continue;
@@ -957,11 +971,11 @@ std::size_t jacobi_pass(int size, const std::vector<std::uint8_t>& colored,
             for (int k = 0; k < 4; ++k) {
                 const int ni = i + di[k];
                 const int nj = j + dj[k];
-                if (ni < 0 || ni >= size || nj < 0 || nj >= size) {
+                if (ni < 0 || ni >= win.w || nj < 0 || nj >= win.h) {
                     continue;
                 }
                 const std::size_t nidx =
-                    static_cast<std::size_t>(nj) * static_cast<std::size_t>(size) +
+                    static_cast<std::size_t>(nj) * static_cast<std::size_t>(win.w) +
                     static_cast<std::size_t>(ni);
                 if (!colored[nidx]) {
                     continue;
@@ -1152,20 +1166,21 @@ void blend_natural(const Mesh& mesh, const std::vector<PreparedView>& views,
 
     // Stand-in colours: the weighted average, grown into holes and a short
     // gutter. Only used to feed the pyramids; texels not in `colored` stay hole.
+    const detail::TexelWindow whole{size, 0, 0, size, size};
     std::vector<std::array<float, 3>> fill = colors;
     std::vector<std::uint8_t> fill_ok = colored;
     {
         std::vector<std::array<float, 3>> next = fill;
         std::vector<std::uint8_t> next_ok = fill_ok;
         for (int pass = 0; pass < 16; ++pass) {
-            if (jacobi_pass(size, fill_ok, fill, map, true, next, next_ok) == 0) {
+            if (jacobi_pass(whole, fill_ok, fill, map, true, next, next_ok) == 0) {
                 break;
             }
             fill = next;
             fill_ok = next_ok;
         }
         for (int pass = 0; pass < 8; ++pass) {
-            jacobi_pass(size, fill_ok, fill, map, false, next, next_ok);
+            jacobi_pass(whole, fill_ok, fill, map, false, next, next_ok);
             fill = next;
             fill_ok = next_ok;
         }
@@ -1275,14 +1290,17 @@ void blend_natural(const Mesh& mesh, const std::vector<PreparedView>& views,
 /// Unsharp mask over the finished page: out = c + amount * (c - blur(c)), a
 /// 7-tap Gaussian (sigma 1 px) normalised over covered texels only so empty
 /// texels never darken an edge. Serial and deterministic.
-void sharpen_page(int size, float strength, const std::vector<std::uint8_t>& colored,
+void sharpen_page(const detail::TexelWindow& win, float strength,
+                  const std::vector<std::uint8_t>& colored,
                   std::vector<std::array<float, 3>>& colors) {
     constexpr int kRadius = 3;
     float kernel[2 * kRadius + 1];
     for (int d = -kRadius; d <= kRadius; ++d) {
         kernel[d + kRadius] = static_cast<float>(std::exp(-0.5 * static_cast<double>(d * d)));
     }
-    const std::size_t n = static_cast<std::size_t>(size) * static_cast<std::size_t>(size);
+    const int width = win.w;
+    const int height = win.h;
+    const std::size_t n = win.count();
     // Planes: 0..2 = colour * mask, 3 = mask.
     std::array<std::vector<float>, 4> src;
     std::array<std::vector<float>, 4> tmp;
@@ -1300,25 +1318,25 @@ void sharpen_page(int size, float strength, const std::vector<std::uint8_t>& col
             src[3][ti] = 1.0F;
         }
     }
-    const auto at = [size](int x, int y) {
-        return static_cast<std::size_t>(y) * static_cast<std::size_t>(size) + static_cast<std::size_t>(x);
+    const auto at = [width](int x, int y) {
+        return static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + static_cast<std::size_t>(x);
     };
     for (std::size_t p = 0; p < 4; ++p) {
-        for (int y = 0; y < size; ++y) {
-            for (int x = 0; x < size; ++x) {
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
                 float acc = 0.0F;
                 for (int d = -kRadius; d <= kRadius; ++d) {
-                    const int xx = std::clamp(x + d, 0, size - 1);
+                    const int xx = std::clamp(x + d, 0, width - 1);
                     acc += kernel[d + kRadius] * src[p][at(xx, y)];
                 }
                 tmp[p][at(x, y)] = acc;
             }
         }
-        for (int y = 0; y < size; ++y) {
-            for (int x = 0; x < size; ++x) {
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
                 float acc = 0.0F;
                 for (int d = -kRadius; d <= kRadius; ++d) {
-                    const int yy = std::clamp(y + d, 0, size - 1);
+                    const int yy = std::clamp(y + d, 0, height - 1);
                     acc += kernel[d + kRadius] * tmp[p][at(x, yy)];
                 }
                 blur[p][at(x, y)] = acc;
@@ -1337,18 +1355,16 @@ void sharpen_page(int size, float strength, const std::vector<std::uint8_t>& col
     }
 }
 
-}  // namespace
-
-Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
-                   const FaceViews& face_views, int texture_size, const BakeOptions& options) {
-    validate_inputs(mesh, views, face_views, texture_size, options);
-
-    const std::vector<PreparedView> prepared = prepare_views(views);
-    const std::vector<TexelRef> map = build_texel_map(mesh, texture_size);
-
-    // Gains come first: the colour pass consumes them.
-    std::vector<std::array<double, 3>> gains(prepared.size(), {1.0, 1.0, 1.0});
-    std::vector<std::array<double, 3>> offsets(prepared.size(), {0.0, 0.0, 0.0});
+/// The per-view gains and offsets of a bake: identity unless colour correction
+/// is on, then the gain-only solve or (calibrate_colors) the affine one. A pure
+/// function of the mesh, views and face views, so the single-pass and tiled
+/// bakers share it.
+void solve_view_levels(const Mesh& mesh, const std::vector<PreparedView>& prepared,
+                       const FaceViews& face_views, const BakeOptions& options,
+                       std::vector<std::array<double, 3>>& gains,
+                       std::vector<std::array<double, 3>>& offsets) {
+    gains.assign(prepared.size(), {1.0, 1.0, 1.0});
+    offsets.assign(prepared.size(), {0.0, 0.0, 0.0});
     if (options.color_correction && options.blending != BlendingMode::Disabled && !prepared.empty()) {
         if (options.calibrate_colors) {
             const std::vector<ViewLevel> levels =
@@ -1361,6 +1377,196 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
             gains = solve_gains(mesh, prepared, face_views);
         }
     }
+}
+
+/// Stages 5 and 6 and the sharpening, over one window. `fill_passes` caps the
+/// hole-fill Jacobi passes (the whole page uses size*size, which no fill reaches).
+void finish_window(const BakeOptions& options, const detail::TexelWindow& win,
+                   const std::vector<TexelRef>& map, int fill_passes,
+                   std::vector<std::array<float, 3>>& colors,
+                   std::vector<std::uint8_t>& colored) {
+    // Stage 5: fill in-chart holes from already-coloured neighbours (any chart),
+    // Jacobi-style until a pass changes nothing. `colored` gates the write, so a
+    // texel joined in mid-fill cannot cascade within the same pass.
+    if (options.fill_holes) {
+        std::vector<std::array<float, 3>> next_colors = colors;
+        std::vector<std::uint8_t> next_colored = colored;
+        for (int pass = 0; pass < fill_passes; ++pass) {
+            const std::size_t changed =
+                jacobi_pass(win, colored, colors, map, true, next_colors, next_colored);
+            colors = next_colors;
+            colored = next_colored;
+            if (changed == 0) {
+                break;
+            }
+        }
+    }
+
+    // Stage 6: gutter dilation. Grow outward from chart colour for exactly
+    // dilation_px passes (a non-zero count terminates by construction); every
+    // texel still empty afterwards stays black.
+    if (options.dilation_px > 0) {
+        std::vector<std::array<float, 3>> next_colors = colors;
+        std::vector<std::uint8_t> next_colored = colored;
+        for (int pass = 0; pass < options.dilation_px; ++pass) {
+            jacobi_pass(win, colored, colors, map, false, next_colors, next_colored);
+            colors = next_colors;
+            colored = next_colored;
+        }
+    }
+
+    if (options.sharpening > 0.0F) {
+        sharpen_page(win, options.sharpening, colored, colors);
+    }
+}
+
+/// Quantise one texel's colour to 8-bit RGB (clamped, rounded).
+void store_rgb(const std::array<float, 3>& colour, std::uint8_t* rgb) {
+    for (std::size_t c = 0; c < 3; ++c) {
+        const double v = std::clamp(static_cast<double>(colour[c]), 0.0, 255.0);
+        rgb[c] = static_cast<std::uint8_t>(std::lround(v));
+    }
+}
+
+}  // namespace
+
+namespace detail {
+
+int FaceViewLookup::best(int face) const {
+    if (all_ != nullptr) {
+        return all_->best[static_cast<std::size_t>(face)];
+    }
+    const std::size_t i = local(face);
+    return i < faces_.size() ? best_[i] : -1;
+}
+
+const std::vector<int>& FaceViewLookup::visible(int face) const {
+    if (all_ != nullptr) {
+        return all_->visible[static_cast<std::size_t>(face)];
+    }
+    static const std::vector<int> kNone;
+    const std::size_t i = local(face);
+    return i < faces_.size() ? visible_[i] : kNone;
+}
+
+std::size_t FaceViewLookup::local(int face) const {
+    const auto it = std::lower_bound(faces_.begin(), faces_.end(), face);
+    if (it == faces_.end() || *it != face) {
+        return faces_.size();
+    }
+    return static_cast<std::size_t>(it - faces_.begin());
+}
+
+int tile_halo(const BakeOptions& options, int fill_passes) {
+    int halo = options.dilation_px;
+    if (options.fill_holes) {
+        halo += fill_passes;
+    }
+    if (options.sharpening > 0.0F) {
+        halo += kSharpenRadius;
+    }
+    return halo;
+}
+
+struct BakeEngine::Impl {
+    const Mesh* mesh = nullptr;
+    std::vector<PreparedView> prepared;
+    std::vector<std::array<double, 3>> gains;
+    std::vector<std::array<double, 3>> offsets;
+    ViewFilter filter;
+    bool filtering = false;
+    BakeOptions options;
+    int size = 0;
+};
+
+BakeEngine::BakeEngine(const Mesh& mesh, const std::vector<TexView>& views,
+                       const FaceViews& face_views, int texture_size, const BakeOptions& options)
+    : impl_(std::make_unique<Impl>()) {
+    validate_inputs(mesh, views, face_views, texture_size, options);
+    impl_->mesh = &mesh;
+    impl_->options = options;
+    impl_->size = texture_size;
+    impl_->prepared = prepare_views(views);
+    solve_view_levels(mesh, impl_->prepared, face_views, options, impl_->gains, impl_->offsets);
+    impl_->filtering = options.remove_ghosts || options.out_of_focus_filter;
+    if (impl_->filtering) {
+        impl_->filter = build_view_filter(impl_->prepared, options);
+    }
+}
+
+BakeEngine::~BakeEngine() = default;
+
+bool BakeEngine::tileable() const {
+    return impl_->options.blending != BlendingMode::Natural;
+}
+
+std::uint64_t BakeEngine::window_bytes(std::size_t texels, const BakeOptions& options) {
+    // Per texel: the texel map (16), colours and their staging copy (24), the two
+    // coverage flags (2) and the output (3); sharpening adds four float planes
+    // three times over.
+    std::uint64_t per_texel = 16 + 24 + 2 + 3;
+    if (options.sharpening > 0.0F) {
+        per_texel += 48;
+    }
+    return static_cast<std::uint64_t>(texels) * per_texel;
+}
+
+std::size_t BakeEngine::bake_rect(const TexelWindow& core, int fill_passes,
+                                  const std::vector<int>& faces, const FaceViewLookup& lookup,
+                                  std::vector<std::uint8_t>& rgb) const {
+    const Impl& m = *impl_;
+    if (!tileable()) {
+        throw ValueError("bake_rect: natural blending cannot be baked tile by tile");
+    }
+    const int halo = tile_halo(m.options, fill_passes);
+    TexelWindow win;
+    win.size = core.size;
+    win.x0 = std::max(core.x0 - halo, 0);
+    win.y0 = std::max(core.y0 - halo, 0);
+    win.w = std::min(core.x0 + core.w + halo, core.size) - win.x0;
+    win.h = std::min(core.y0 + core.h + halo, core.size) - win.y0;
+
+    const std::vector<TexelRef> map = build_texel_map(*m.mesh, win, &faces);
+    std::vector<std::array<float, 3>> colors(win.count(), {0.0F, 0.0F, 0.0F});
+    std::vector<std::uint8_t> colored(win.count(), 0);
+    colour_texels(*m.mesh, m.prepared, lookup, map, m.gains, m.offsets, win, m.options.blending,
+                  m.options.color_correction, m.options.anti_aliasing,
+                  m.filtering ? &m.filter : nullptr, colors, colored);
+    finish_window(m.options, win, map, fill_passes, colors, colored);
+
+    std::size_t unresolved = 0;
+    rgb.assign(core.count() * 3, 0);
+    for (int j = 0; j < core.h; ++j) {
+        for (int i = 0; i < core.w; ++i) {
+            const std::size_t src = static_cast<std::size_t>(core.y0 + j - win.y0) *
+                                        static_cast<std::size_t>(win.w) +
+                                    static_cast<std::size_t>(core.x0 + i - win.x0);
+            if (m.options.fill_holes && map[src].face >= 0 && colored[src] == 0) {
+                ++unresolved;
+            }
+            store_rgb(colors[src], rgb.data() + (static_cast<std::size_t>(j) *
+                                                     static_cast<std::size_t>(core.w) +
+                                                 static_cast<std::size_t>(i)) *
+                                                    3);
+        }
+    }
+    return unresolved;
+}
+
+}  // namespace detail
+
+Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
+                   const FaceViews& face_views, int texture_size, const BakeOptions& options) {
+    validate_inputs(mesh, views, face_views, texture_size, options);
+
+    const std::vector<PreparedView> prepared = prepare_views(views);
+    const detail::TexelWindow whole{texture_size, 0, 0, texture_size, texture_size};
+    const std::vector<TexelRef> map = build_texel_map(mesh, whole, nullptr);
+
+    // Gains come first: the colour pass consumes them.
+    std::vector<std::array<double, 3>> gains;
+    std::vector<std::array<double, 3>> offsets;
+    solve_view_levels(mesh, prepared, face_views, options, gains, offsets);
 
     const std::size_t n = static_cast<std::size_t>(texture_size) *
                           static_cast<std::size_t>(texture_size);
@@ -1405,55 +1611,19 @@ Image bake_texture(const Mesh& mesh, const std::vector<TexView>& views,
         blend_natural(mesh, prepared, face_views, map, gains, offsets, texture_size,
                       options.color_correction, options.anti_aliasing, filter, colors, colored);
     } else {
-        colour_texels(mesh, prepared, face_views, map, gains, offsets, texture_size,
-                      options.blending, options.color_correction, options.anti_aliasing, filter,
-                      colors, colored);
+        colour_texels(mesh, prepared, detail::FaceViewLookup(face_views), map, gains, offsets,
+                      whole, options.blending, options.color_correction, options.anti_aliasing,
+                      filter, colors, colored);
     }
 
-    // Stage 5: fill in-chart holes from already-coloured neighbours (any chart),
-    // Jacobi-style until a pass changes nothing. `colored` gates the write, so a
-    // texel joined in mid-fill cannot cascade within the same pass.
-    if (options.fill_holes) {
-        std::vector<std::array<float, 3>> next_colors = colors;
-        std::vector<std::uint8_t> next_colored = colored;
-        for (int pass = 0; pass < texture_size * texture_size; ++pass) {
-            const std::size_t changed = jacobi_pass(texture_size, colored, colors, map, true,
-                                                    next_colors, next_colored);
-            colors = next_colors;
-            colored = next_colored;
-            if (changed == 0) {
-                break;
-            }
-        }
-    }
-
-    // Stage 6: gutter dilation. Grow outward from chart colour for exactly
-    // dilation_px passes (a non-zero count terminates by construction); every
-    // texel still empty afterwards stays black.
-    if (options.dilation_px > 0) {
-        std::vector<std::array<float, 3>> next_colors = colors;
-        std::vector<std::uint8_t> next_colored = colored;
-        for (int pass = 0; pass < options.dilation_px; ++pass) {
-            jacobi_pass(texture_size, colored, colors, map, false, next_colors, next_colored);
-            colors = next_colors;
-            colored = next_colored;
-        }
-    }
-
-    if (options.sharpening > 0.0F) {
-        sharpen_page(texture_size, options.sharpening, colored, colors);
-    }
+    finish_window(options, whole, map, texture_size * texture_size, colors, colored);
 
     Image out(texture_size, texture_size, 3);
     for (std::size_t ti = 0; ti < n; ++ti) {
         const auto x = static_cast<int>(ti % static_cast<std::size_t>(texture_size));
         const auto y = static_cast<int>(ti / static_cast<std::size_t>(texture_size));
         std::uint8_t rgb[3];
-        for (int c = 0; c < 3; ++c) {
-            const double v = std::clamp(static_cast<double>(colors[ti][static_cast<std::size_t>(c)]),
-                                        0.0, 255.0);
-            rgb[c] = static_cast<std::uint8_t>(std::lround(v));
-        }
+        store_rgb(colors[ti], rgb);
         out.at(x, y, 0) = rgb[0];
         out.at(x, y, 1) = rgb[1];
         out.at(x, y, 2) = rgb[2];

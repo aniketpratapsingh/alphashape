@@ -3,7 +3,7 @@
 // The sizing rules behind each task's choice between its in-memory path and its
 // out-of-core path.
 //
-// BuildDem, BuildPointCloud, BuildDepthMaps and BuildOrthomosaic each estimate the
+// BuildDem, BuildPointCloud, BuildDepthMaps, BuildOrthomosaic and BuildTexture each estimate the
 // working set of the in-memory path and step aside to a disk-backed one when it
 // would take more than a quarter of the memory limit. The constants and the
 // comparison live here so the tasks and any front end that wants to predict the
@@ -28,6 +28,17 @@ constexpr std::uint64_t kBytesPerDepthMapPixel = 21;
 constexpr std::uint64_t dem_working_set_bytes(std::size_t cells) {
     return static_cast<std::uint64_t>(cells) *
            (9 * sizeof(float) + 12 * sizeof(double));
+}
+
+/// Bytes the single-pass texture baker holds per texel of one page: the texel
+/// map (16), the colours with their staging copy (24), two coverage flags (2),
+/// the page image (3) and the sharpening planes when that is on, rounded up. A
+/// page of S x S texels costs S*S*kBytesPerBakeTexel on top of the photographs.
+constexpr std::uint64_t kBytesPerBakeTexel = 64;
+
+/// Working set of baking one S x S page in memory.
+constexpr std::uint64_t texture_bake_working_set_bytes(std::uint64_t texture_size) {
+    return texture_size * texture_size * kBytesPerBakeTexel;
 }
 
 /// True when an estimated working set of `bytes` exceeds a quarter of `limit`.
