@@ -176,6 +176,15 @@ void write_mesh_file(const Mesh& mesh, const std::string& path);
 /// is read in chunks, so the encoded bytes are never held as one buffer.
 std::vector<DepthMap> decode_depth_maps_file(const std::string& path);
 PointCloud decode_point_cloud_file(const std::string& path);
+
+/// Decode a point cloud file, loading it into a PointCloudStore (in insertion
+/// order, so the points keep their order) when the file is at least
+/// `stream_threshold` bytes (0 = always in memory). The store lives in a
+/// ScratchDir under `project_path` (empty = system temp) and is owned by the
+/// returned cloud. A smaller cloud decodes exactly as decode_point_cloud_file().
+PointCloud decode_point_cloud_file_streaming(const std::string& path,
+                                             std::uint64_t stream_threshold,
+                                             const std::string& project_path);
 Mesh decode_mesh_file(const std::string& path);
 
 // -- georeferenced products -------------------------------------------------

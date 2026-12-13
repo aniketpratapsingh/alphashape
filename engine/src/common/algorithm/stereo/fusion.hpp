@@ -6,7 +6,10 @@
 // confidence carried through where available.
 
 #include <cstddef>
+#include <cstdint>
+#include <filesystem>
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include <Eigen/Core>
@@ -15,6 +18,7 @@
 #include "common/core/chunk.hpp"
 #include "image/image.hpp"
 #include "model/camera/calibration.hpp"
+#include "model/cloud/point_cloud_store.hpp"
 
 namespace alphashape::stereo {
 
@@ -49,5 +53,37 @@ struct FusionOptions {
 };
 
 PointCloud fuse_depth_maps(const std::vector<FusionInput>& inputs, const FusionOptions& options);
+
+struct StoreFusionOptions {
+    FusionOptions fusion;
+    /// Directory the finished store is written under (created if missing). The
+    /// sort's spill files live in a `spool` subdirectory and are removed.
+    std::filesystem::path store_root;
+    /// Memory the fusion may use for samples and sort runs (0 = 256 MiB).
+    std::uint64_t budget_bytes = 0;
+    /// Keep the per-point confidence in the store.
+    bool keep_confidence = true;
+    /// Called with the fraction of inputs back-projected so far, in [0, 1].
+    std::function<void(double)> on_progress;
+};
+
+struct StoreFusionResult {
+    /// The finalised store, in voxel-key order; empty when nothing was fused.
+    std::shared_ptr<PointCloudStore> store;
+    double voxel_size = 0.0;
+    /// Back-projected samples before voxel merging.
+    std::uint64_t samples = 0;
+    /// Sort runs spilled to disk while merging.
+    std::size_t spilled_runs = 0;
+};
+
+/// The same fusion as fuse_depth_maps(), but the merged points go to an on-disk
+/// store instead of a vector, so neither the samples nor the result has to fit
+/// in memory. Samples are written to an external sort keyed by voxel cell, in
+/// the exact order the in-memory fusion accumulates them, and each cell is then
+/// reduced with the same arithmetic: the store holds the identical points,
+/// attributes and order that fuse_depth_maps() returns.
+StoreFusionResult fuse_depth_maps_to_store(const std::vector<FusionInput>& inputs,
+                                           const StoreFusionOptions& options);
 
 }  // namespace alphashape::stereo

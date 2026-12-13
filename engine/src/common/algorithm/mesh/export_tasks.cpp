@@ -15,6 +15,9 @@
 
 #include "common/algorithm/mesh/export_tasks.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <string>
@@ -29,6 +32,7 @@
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "image/io/image_io.hpp"
+#include "model/cloud/point_cloud_store.hpp"
 #include "model/mesh/mesh.hpp"
 #include "model/mesh/obj.hpp"
 #include "model/mesh/ply.hpp"
@@ -248,6 +252,94 @@ void write_cloud_las(const std::string& path, PointCloud& cloud, const Chunk& ch
 #endif
 }
 
+
+/// LAS / LAZ output of a store-backed cloud, streamed in chunks. A first pass
+/// collects the bounding box (the scale and offset resolve from it), a second
+/// pass writes the points; the options resolve against a two-point stand-in that
+/// carries the same bounds and attribute presence as the cloud, so the file's
+/// version, point format, scale and offset equal what the in-memory export picks.
+void write_store_cloud_las(const std::string& path, const PointCloud& cloud, const Chunk& chunk,
+                           const ExportOptions& options) {
+#if defined(ALPHASHAPE_USE_PROJ)
+    const PointCloudStore& store = *cloud.store;
+    const Eigen::Matrix4d& t = chunk.transform();
+    const auto lift = [&](const Eigen::Vector3d& p) {
+        return options.world_coordinates
+                   ? Eigen::Vector3d(t.topLeftCorner<3, 3>() * p + t.topRightCorner<3, 1>())
+                   : p;
+    };
+    Eigen::Vector3d lo = Eigen::Vector3d::Constant(std::numeric_limits<double>::infinity());
+    Eigen::Vector3d hi = Eigen::Vector3d::Constant(-std::numeric_limits<double>::infinity());
+    store.foreach_chunk(1U << 16U, [&](const PointCloud& part, std::uint64_t) {
+        for (const Eigen::Vector3d& raw : part.points) {
+            const Eigen::Vector3d p = lift(raw);
+            for (int a = 0; a < 3; ++a) {
+                if (!std::isfinite(p[a])) {
+                    throw ValueError("LAS: the cloud has a non-finite coordinate");
+                }
+                lo[a] = std::min(lo[a], p[a]);
+                hi[a] = std::max(hi[a], p[a]);
+            }
+        }
+    });
+    PointCloud stand_in;
+    stand_in.points = {lo, hi};
+    if (options.save_colors && cloud.has_colours()) {
+        stand_in.colours.assign(6U, 0U);
+    }
+    if (cloud.has_classes()) {
+        stand_in.classes.assign(2U, 0U);
+    }
+    LasWriteOptions las;
+    las.version_minor = options.las_version.empty()
+                            ? 0
+                            : (options.las_version == "1.2" ? 2
+                                                            : (options.las_version == "1.3" ? 3 : 4));
+    las.compress = options.format == "laz" || options.compression;
+    las.save_classes = options.save_classes;
+    las.save_colours = options.save_colors;
+    las.crs = parse_crs_text(options.crs_text, "ExportPointCloud");
+    if (!las.crs.is_set() && options.world_coordinates && chunk.crs().is_set()) {
+        las.crs = static_cast<crs::CoordinateSystem>(chunk.crs());
+    }
+    const LasWriteOptions resolved = resolve_las_options(stand_in, las);
+    LasWriter writer(path, resolved);
+    store.foreach_chunk(1U << 18U, [&](const PointCloud& source, std::uint64_t) {
+        PointCloud part = source;
+        if (!options.save_colors) {
+            part.colours.clear();
+        }
+        for (Eigen::Vector3d& p : part.points) {
+            p = lift(p);
+        }
+        writer.write_block(part, 0, part.points.size());
+    });
+    writer.finish();
+#else
+    (void)path;
+    (void)cloud;
+    (void)chunk;
+    (void)options;
+    throw Error("LAS/LAZ export needs a build with PROJ (ALPHASHAPE_USE_PROJ=ON)");
+#endif
+}
+
+/// Export a store-backed cloud without materialising it.
+void export_store_cloud(const PointCloud& cloud, const Chunk& chunk, const ExportOptions& options) {
+    if (options.format == "las" || options.format == "laz") {
+        write_store_cloud_las(options.path, cloud, chunk, options);
+        return;
+    }
+    PlyCloudStreamWriter writer(options.path, cloud.size(), cloud.has_normals(),
+                                options.save_colors && cloud.has_colours(),
+                                options.save_confidence && cloud.has_confidence(),
+                                export_transform(chunk, options));
+    cloud.store->foreach_chunk(1U << 16U, [&writer](const PointCloud& part, std::uint64_t) {
+        writer.append(part);
+    });
+    writer.finish();
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -333,8 +425,22 @@ void ExportPointCloudTask::apply(Document& document, Params& params, const Progr
     const PointCloudAsset* asset =
         resolve_asset(chunk->point_clouds(), chunk->active_point_cloud_id(),
                       options.asset_id, "ExportPointCloud", "point cloud");
-    if (asset == nullptr || !asset->data || asset->data->points.empty()) {
+    if (asset == nullptr || !asset->data || asset->data->empty()) {
         throw Error("No point cloud");
+    }
+
+    if (asset->data->store_backed()) {
+        progress.update("validate", 1.0);
+        progress.update("write", 0.0);
+        export_store_cloud(*asset->data, *chunk, options);
+        progress.update("write", 1.0);
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "ExportPointCloud: " << asset->data->size()
+                                << " points streamed from the store (asset " << asset->id
+                                << ") -> " << options.path
+                                << (options.world_coordinates ? " (world)" : "");
+        }
+        return;
     }
 
     PointCloud cloud = *asset->data;

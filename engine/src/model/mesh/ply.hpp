@@ -18,6 +18,8 @@
 //            float confidence           (only if confidence is present)
 //   face:    list uchar int vertex_indices   (mesh only)
 
+#include <cstddef>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -40,5 +42,26 @@ void write_ply(const std::string& path, const Mesh& mesh,
 /// on an IO failure.
 void write_ply(const std::string& path, const PointCloud& cloud,
                const Eigen::Matrix4d* transform = nullptr);
+
+/// Writes a binary little-endian PLY point cloud in parts, for a cloud that is
+/// not in memory: the header announces `point_count` up front, append() adds
+/// the points part by part, finish() checks the count and closes the file. The
+/// bytes equal what write_ply() writes for the same points, attributes and
+/// transform. Each part must carry exactly the attributes switched on here.
+class PlyCloudStreamWriter {
+public:
+    PlyCloudStreamWriter(const std::string& path, std::size_t point_count, bool normals,
+                         bool colours, bool confidence, const Eigen::Matrix4d* transform);
+    ~PlyCloudStreamWriter();
+    PlyCloudStreamWriter(const PlyCloudStreamWriter&) = delete;
+    PlyCloudStreamWriter& operator=(const PlyCloudStreamWriter&) = delete;
+
+    void append(const PointCloud& part);
+    void finish();
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 }  // namespace alphashape

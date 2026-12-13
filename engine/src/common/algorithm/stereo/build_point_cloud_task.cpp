@@ -24,12 +24,14 @@
 
 #include <Eigen/Core>
 
+#include "base/io/scratch_dir.hpp"
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/point_cloud/build_tie_points_task.hpp"
 #include "common/algorithm/point_cloud/sampling.hpp"
 #include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/algorithm/stereo/fusion.hpp"
+#include "common/core/budget_tile_gate.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/camera_image.hpp"
@@ -39,6 +41,11 @@
 
 namespace alphashape {
 namespace {
+
+/// Worst-case bytes the in-memory fusion holds per depth pixel: the voxel grid
+/// entry (key, accumulator and hash node, about 190 bytes) plus the result point
+/// with its attributes (about 45 bytes).
+constexpr std::uint64_t kBytesPerPixelEstimate = 240;
 
 Eigen::Matrix3d pose_R(const Transform& pose) { return pose.block<3, 3>(0, 0); }
 Eigen::Vector3d pose_t(const Transform& pose) { return pose.block<3, 1>(0, 3); }
@@ -66,6 +73,16 @@ void BuildPointCloudTask::declare_params(Params& params) const {
     params.declare({"points_spacing", ParamType::Float, 0.0,
                     "Cell edge for uniform_sampling in chunk units. 0 = automatic (the median "
                     "distance to the 6th nearest neighbour)."});
+    ParamSpec out_of_core{"out_of_core", ParamType::String, std::string("auto"),
+                          "Fuse out of core: the merged points are written to an on-disk store "
+                          "instead of one in-memory cloud, so the result need not fit in memory. "
+                          "\"auto\" (default) selects it only when the estimated point data "
+                          "exceeds 25% of the memory budget; \"off\" forces the in-memory path; "
+                          "\"on\" forces the store. The stored cloud has the same points, "
+                          "attributes and order as the in-memory one. uniform_sampling needs the "
+                          "whole cloud, so \"on\" refuses it and \"auto\" stays in memory."};
+    out_of_core.choices = {"auto", "off", "on"};
+    params.declare(out_of_core);
     params.declare({"label", ParamType::String, std::string{},
                     "Label for the new point-cloud asset. Empty selects \"Point Cloud <n>\". "
                     "Each run creates a new asset."});
@@ -84,6 +101,16 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
     const double points_spacing = params.get_float("points_spacing");
     if (!std::isfinite(points_spacing) || points_spacing < 0.0) {
         throw ValueError("BuildPointCloud: points_spacing must be 0 (automatic) or positive");
+    }
+
+    const std::string out_of_core = params.get_string("out_of_core");
+    if (out_of_core != "auto" && out_of_core != "off" && out_of_core != "on") {
+        throw ValueError("BuildPointCloud: out_of_core must be one of \"auto\", \"off\", \"on\" "
+                         "(got \"" + out_of_core + "\")");
+    }
+    if (out_of_core == "on" && uniform_sampling) {
+        throw ValueError("BuildPointCloud: uniform_sampling needs the whole cloud in memory; "
+                         "use out_of_core \"off\" or \"auto\"");
     }
 
     const std::string source_data = params.get_string("source_data");
@@ -213,6 +240,57 @@ void BuildPointCloudTask::apply(Document& document, Params& params, const Progre
     stereo::FusionOptions options;
     options.colours = point_colors;
     options.min_confidence = static_cast<float>(min_confidence);
+
+    // The store path writes every merged point to disk. "auto" picks it when the
+    // in-memory working set (the voxel grid plus the result, about
+    // kBytesPerPixelEstimate bytes per depth pixel in the worst case of one point
+    // per pixel) would exceed a quarter of the budget.
+    std::uint64_t pixel_total = 0;
+    for (const stereo::FusionInput& input : inputs) {
+        const DepthMapInfo* info = reader->info(input.camera_id);
+        if (info != nullptr) {
+            pixel_total += static_cast<std::uint64_t>(info->width) *
+                           static_cast<std::uint64_t>(info->height);
+        }
+    }
+    const std::uint64_t budget_limit = core::active_budget().limit();
+    bool use_store = false;
+    if (out_of_core == "on") {
+        use_store = true;
+    } else if (out_of_core == "auto" && budget_limit != 0 && !uniform_sampling) {
+        use_store = pixel_total * kBytesPerPixelEstimate > budget_limit / 4;
+    }
+    if (use_store) {
+        stereo::StoreFusionOptions store_options;
+        store_options.fusion = options;
+        store_options.budget_bytes = budget_limit;
+        store_options.keep_confidence = point_confidence;
+        auto scratch = std::make_shared<ScratchDir>(document.path(), "point-cloud");
+        store_options.store_root = scratch->file("cloud");
+        store_options.on_progress = [&progress](double fraction) {
+            progress.update("fuse", fraction);
+        };
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildPointCloud: fusing out of core (" << pixel_total
+                                << " depth pixels, budget " << budget_limit << " bytes)";
+        }
+        const stereo::StoreFusionResult fused =
+            stereo::fuse_depth_maps_to_store(inputs, store_options);
+        progress.update("fuse", 1.0);
+        progress.update("finalize", 0.0);
+        const std::size_t stored = static_cast<std::size_t>(fused.store->size());
+        PointCloudAsset& store_asset = chunk->add_point_cloud(params.get_string("label"));
+        *store_asset.data = make_store_backed_cloud(fused.store, scratch);
+        progress.update("finalize", 1.0);
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "BuildPointCloud: " << stored << " points from "
+                                << inputs.size() << " depth maps (" << fused.samples
+                                << " samples, " << fused.spilled_runs << " spilled runs, store "
+                                << fused.store->disk_bytes() << " bytes) -> asset "
+                                << store_asset.id << " '" << store_asset.label << "'";
+        }
+        return;
+    }
     PointCloud cloud = stereo::fuse_depth_maps(inputs, options);
     progress.update("fuse", 1.0);
     if (uniform_sampling && !cloud.points.empty()) {

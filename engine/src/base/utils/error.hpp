@@ -40,6 +40,13 @@ public:
     explicit CancelledError(const std::string& what) : Error(what) {}
 };
 
+/// A memory request cannot be met within the budget that was given for it. Raised by
+/// stores that refuse to materialise more than their caller allowed.
+class BudgetError : public Error {
+public:
+    explicit BudgetError(const std::string& what) : Error(what) {}
+};
+
 /// Project file IO failed (bad container, missing doc.xml, corrupt zip).
 class ProjectIOError : public Error {
 public:

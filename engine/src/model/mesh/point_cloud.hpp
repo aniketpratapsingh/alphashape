@@ -6,12 +6,17 @@
 // export writer (and any other geometry tool in model/) can consume a cloud
 // without reaching up into common/. common/core/chunk.hpp includes this header.
 
+#include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include <Eigen/Core>
 
 namespace alphashape {
+
+class PointCloudStore;  // model/cloud/point_cloud_store.hpp
+class ScratchDir;       // base/io/scratch_dir.hpp
 
 /// Per-point attributes that only a LAS/LAZ file carries (laser-scan returns, GPS time,
 /// scan geometry). Every vector is empty or one entry per point; a cloud that was not
@@ -75,13 +80,41 @@ struct PointCloud {
     /// LAS-only attributes (see LasAttributes); empty unless the cloud was read from LAS.
     LasAttributes las_attributes;
 
-    bool operator==(const PointCloud& other) const {
-        return points == other.points && normals == other.normals &&
-               colours == other.colours && confidence == other.confidence &&
-               classes == other.classes && selected == other.selected &&
-               source_camera == other.source_camera &&
-               las_attributes == other.las_attributes;
-    }
+    /// When set, the points live in this on-disk store and the vectors above
+    /// are empty. Consumers that can stream use PointCloudStore::foreach_chunk();
+    /// the rest call full() / materialise() / ensure_in_memory(). A cloud that
+    /// fits in memory leaves this null.
+    std::shared_ptr<PointCloudStore> store;
+    /// The scratch tree the store's files live under. Owned here so the files
+    /// outlive every copy of the cloud and vanish with the last one.
+    std::shared_ptr<ScratchDir> store_scratch;
+    /// Cache for full() on a store-backed cloud.
+    mutable std::shared_ptr<PointCloud> materialised_cache;
+
+    /// True when the points live in the out-of-core store.
+    bool store_backed() const { return store != nullptr; }
+    /// Number of points, in memory or in the store.
+    std::size_t size() const;
+    bool empty() const { return size() == 0; }
+    /// Attribute presence, in memory or in the store.
+    bool has_normals() const;
+    bool has_colours() const;
+    bool has_confidence() const;
+    bool has_classes() const;
+    bool has_selected() const;
+    bool has_source_camera() const;
+    /// An in-memory copy of the whole cloud (the cloud itself when it is in
+    /// memory). For a store-backed cloud this reads every point and logs a
+    /// warning with the size.
+    PointCloud materialise() const;
+    /// A reference to the whole cloud in memory: the cloud itself when it is in
+    /// memory, otherwise a cached materialisation.
+    const PointCloud& full() const;
+    /// Convert a store-backed cloud to an in-memory one in place and drop the
+    /// store. A no-op for an in-memory cloud. An edit path calls this first.
+    void ensure_in_memory();
+
+    bool operator==(const PointCloud& other) const;
 };
 
 }  // namespace alphashape

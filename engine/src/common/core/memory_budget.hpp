@@ -40,9 +40,9 @@ MemoryStats process_memory();
 
 /// A reservation could not be satisfied within the timeout, or the request was
 /// larger than the whole budget.
-class BudgetError : public Error {
+class BudgetError : public alphashape::BudgetError {
 public:
-    explicit BudgetError(const std::string& what) : Error(what) {}
+    explicit BudgetError(const std::string& what) : alphashape::BudgetError(what) {}
 };
 
 class MemoryBudget;

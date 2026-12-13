@@ -820,21 +820,24 @@ void write_point_clouds(const Chunk& chunk, XmlNode& node, ZipSink& sink,
         if (asset.id == chunk.active_point_cloud_id()) {
             set_attr(e, "active", "true");
         }
-        if (asset.data != nullptr && !asset.data->points.empty()) {
+        if (asset.data != nullptr && !asset.data->empty()) {
             const std::string entry = point_cloud_entry(chunk, asset.id);
-            if (context.stream_threshold != 0 &&
-                sidecar::encoded_point_cloud_size(*asset.data) >= context.stream_threshold) {
+            // A store-backed cloud always streams: encoding it would hold the
+            // whole cloud in memory.
+            if (asset.data->store_backed() ||
+                (context.stream_threshold != 0 &&
+                 sidecar::encoded_point_cloud_size(*asset.data) >= context.stream_threshold)) {
                 sidecar::ScopedScratchFile scratch("point_cloud", context.scratch_dir);
                 sidecar::write_point_cloud_file(*asset.data, scratch.path());
                 sink.add_file(entry, scratch.path(), /*store_only=*/false);
             } else {
                 sink.add(entry, sidecar::encode_point_cloud(*asset.data));
             }
-            set_attr(e, "count", std::to_string(asset.data->points.size()));
-            set_attr(e, "hasPointColors", asset.data->colours.empty() ? "false" : "true");
-            set_attr(e, "hasPointNormals", asset.data->normals.empty() ? "false" : "true");
+            set_attr(e, "count", std::to_string(asset.data->size()));
+            set_attr(e, "hasPointColors", asset.data->has_colours() ? "true" : "false");
+            set_attr(e, "hasPointNormals", asset.data->has_normals() ? "true" : "false");
             set_attr(e, "hasPointConfidence",
-                     asset.data->confidence.empty() ? "false" : "true");
+                     asset.data->has_confidence() ? "true" : "false");
             set_attr(e, "path", entry);
         }
     }
@@ -2011,11 +2014,14 @@ void read_point_clouds(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
                 source.entry_size(*path) >= context.stream_threshold) {
                 sidecar::ScopedScratchFile scratch("point_cloud_read", context.scratch_dir);
                 source.extract_to_file(*path, scratch.path());
-                *slot.data = sidecar::decode_point_cloud_file(scratch.path());
+                // A cloud this large loads into an on-disk store rather than
+                // memory; the store is owned by the returned cloud.
+                *slot.data = sidecar::decode_point_cloud_file_streaming(
+                    scratch.path(), context.stream_threshold, context.project_dir);
             } else {
                 *slot.data = sidecar::decode_point_cloud(require_entry(source, *path));
             }
-            if (slot.data->points.size() !=
+            if (slot.data->size() !=
                 static_cast<std::size_t>(parse_ll(require_attr(e, "count")))) {
                 throw ProjectIOError("point cloud count mismatch in doc.xml");
             }

@@ -105,6 +105,39 @@ void write_file(const std::string& path, const std::string& header,
     }
 }
 
+/// Append the binary rows of every point of `cloud` for the attributes `layout`
+/// selects. Shared by write_ply() and the streaming writer so both emit the same
+/// bytes.
+void append_cloud_rows(std::vector<std::uint8_t>& body, const PointCloud& cloud,
+                       const PlyLayout& layout, const Eigen::Matrix4d* transform) {
+    const std::size_t n = cloud.points.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const Eigen::Vector3d p =
+            transform != nullptr ? transform_point(*transform, cloud.points[i]) : cloud.points[i];
+        append_f64(body, p.x());
+        append_f64(body, p.y());
+        append_f64(body, p.z());
+        if (layout.normals) {
+            // Only the rotation part maps a direction; translation must not move
+            // a normal.
+            const Eigen::Vector3f nrm = transform != nullptr
+                                            ? transform_direction(*transform, cloud.normals[i])
+                                            : cloud.normals[i];
+            append_f32(body, nrm.x());
+            append_f32(body, nrm.y());
+            append_f32(body, nrm.z());
+        }
+        if (layout.colours) {
+            append_u8(body, cloud.colours[i * 3U]);
+            append_u8(body, cloud.colours[i * 3U + 1U]);
+            append_u8(body, cloud.colours[i * 3U + 2U]);
+        }
+        if (layout.confidence) {
+            append_f32(body, cloud.confidence[i]);
+        }
+    }
+}
+
 }  // namespace
 
 void write_ply(const std::string& path, const Mesh& mesh, const Eigen::Matrix4d* transform) {
@@ -174,32 +207,83 @@ void write_ply(const std::string& path, const PointCloud& cloud, const Eigen::Ma
     layout.faces = false;
 
     std::vector<std::uint8_t> body;
-    for (std::size_t i = 0; i < n; ++i) {
-        const Eigen::Vector3d p =
-            transform != nullptr ? transform_point(*transform, cloud.points[i]) : cloud.points[i];
-        append_f64(body, p.x());
-        append_f64(body, p.y());
-        append_f64(body, p.z());
-        if (layout.normals) {
-            // Only the rotation part maps a direction; translation must not move
-            // a normal.
-            const Eigen::Vector3f nrm = transform != nullptr
-                                            ? transform_direction(*transform, cloud.normals[i])
-                                            : cloud.normals[i];
-            append_f32(body, nrm.x());
-            append_f32(body, nrm.y());
-            append_f32(body, nrm.z());
-        }
-        if (layout.colours) {
-            append_u8(body, cloud.colours[i * 3U]);
-            append_u8(body, cloud.colours[i * 3U + 1U]);
-            append_u8(body, cloud.colours[i * 3U + 2U]);
-        }
-        if (layout.confidence) {
-            append_f32(body, cloud.confidence[i]);
-        }
-    }
+    append_cloud_rows(body, cloud, layout, transform);
     write_file(path, ply_header(layout), body);
+}
+
+struct PlyCloudStreamWriter::Impl {
+    std::string path;
+    std::ofstream file;
+    PlyLayout layout;
+    bool has_transform = false;
+    Eigen::Matrix4d transform = Eigen::Matrix4d::Identity();
+    std::size_t expected = 0;
+    std::size_t written = 0;
+    bool finished = false;
+};
+
+PlyCloudStreamWriter::PlyCloudStreamWriter(const std::string& path, std::size_t point_count,
+                                           bool normals, bool colours, bool confidence,
+                                           const Eigen::Matrix4d* transform)
+    : impl_(std::make_unique<Impl>()) {
+    Impl& w = *impl_;
+    w.path = path;
+    w.layout.vertex_count = point_count;
+    w.layout.normals = normals;
+    w.layout.colours = colours;
+    w.layout.confidence = confidence;
+    w.layout.faces = false;
+    w.expected = point_count;
+    if (transform != nullptr) {
+        w.has_transform = true;
+        w.transform = *transform;
+    }
+    w.file.open(path, std::ios::binary | std::ios::trunc);
+    if (!w.file) {
+        throw ProjectIOError("write_ply: cannot open '" + path + "' for writing");
+    }
+    const std::string header = ply_header(w.layout);
+    w.file.write(header.data(), static_cast<std::streamsize>(header.size()));
+}
+
+PlyCloudStreamWriter::~PlyCloudStreamWriter() = default;
+
+void PlyCloudStreamWriter::append(const PointCloud& part) {
+    Impl& w = *impl_;
+    const std::size_t n = part.points.size();
+    if ((w.layout.normals && part.normals.size() != n) ||
+        (w.layout.colours && part.colours.size() != n * 3U) ||
+        (w.layout.confidence && part.confidence.size() != n)) {
+        throw ValueError("write_ply: an attribute size does not match the point count");
+    }
+    if (w.written + n > w.expected) {
+        throw ValueError("write_ply: more points than the header announced");
+    }
+    std::vector<std::uint8_t> body;
+    body.reserve(n * 40U);
+    append_cloud_rows(body, part, w.layout, w.has_transform ? &w.transform : nullptr);
+    w.file.write(reinterpret_cast<const char*>(body.data()),
+                 static_cast<std::streamsize>(body.size()));
+    if (!w.file) {
+        throw ProjectIOError("write_ply: failed to write '" + w.path + "'");
+    }
+    w.written += n;
+}
+
+void PlyCloudStreamWriter::finish() {
+    Impl& w = *impl_;
+    if (w.finished) {
+        return;
+    }
+    w.finished = true;
+    if (w.written != w.expected) {
+        throw ValueError("write_ply: fewer points than the header announced");
+    }
+    w.file.flush();
+    if (!w.file) {
+        throw ProjectIOError("write_ply: failed to write '" + w.path + "'");
+    }
+    w.file.close();
 }
 
 }  // namespace alphashape

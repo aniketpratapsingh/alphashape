@@ -5,6 +5,7 @@
   "heavy": [
     { "name": "dem-tiled", "tests": ["DemTiled.MemoryBounded4k", "DemTiled.SavesStreaming"] },
     { "name": "ortho-tiled", "tests": ["OrthoTiled.MemoryBounded", "OrthoTiled.MemoryByBlockSize", "OrthoTiled.MemoryByOutputSize", "OrthoTiled.StoreFillMatchesInMemoryFill"] },
+    { "name": "cloud-store", "tests": ["PointCloudStore.MemoryBounded"] },
     { "name": "ortho-truth", "tests": ["BuildOrthomosaic.MatchesTruthOrtho"] },
     { "name": "ortho-surface", "tests": ["BuildOrthomosaic.ModelSurface", "BuildOrthomosaic.ModelSurfaceTakesTheRequestedCrsWithoutReprojectingTheDem", "BuildOrthomosaic.ReprojectsOntoDemCrs", "ExportOrthomosaic.WritesGeoTiff", "ExportOrthomosaic.ReprojectionKeepsEveryColour"] },
     { "name": "dem-plane", "tests": ["BuildDemPipeline.AerialDepthMapsToDem", "BuildOrthomosaic.PlaneToLocalIsExact", "DemAutoResolution.GeographicDepthMapCellIsInDegrees", "BuildOrthomosaic.BuildsInTheRequestedCrsWithoutPreprojection", "BuildDem.ReprojectsToRequestedCrs", "ExportDem.ProjectionParamReprojects"] },
