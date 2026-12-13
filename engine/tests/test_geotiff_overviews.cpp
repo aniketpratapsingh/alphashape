@@ -768,13 +768,23 @@ TEST(GeoTiff, StreamingWriterMemory) {
     install_geotiff_tags();
     TIFF* tif = TIFFOpen(path.c_str(), "r");
     ASSERT_NE(tif, nullptr);
-    std::vector<float> row(static_cast<std::size_t>(n));
+    std::uint32_t rows_per_strip = 0;
+    ASSERT_EQ(TIFFGetField(tif, TIFFTAG_ROWSPERSTRIP, &rows_per_strip), 1);
+    ASSERT_GT(rows_per_strip, 0U);
+    std::vector<float> strip(static_cast<std::size_t>(rows_per_strip) * static_cast<std::size_t>(n));
     for (const int y : {0, 12345, n - 1}) {
-        ASSERT_GE(TIFFReadScanline(tif, row.data(), static_cast<std::uint32_t>(y), 0), 0);
+        // Compressed strips have no random access by scanline: decode the one strip.
+        const std::uint32_t index = static_cast<std::uint32_t>(y) / rows_per_strip;
+        ASSERT_GT(TIFFReadEncodedStrip(tif, index, strip.data(),
+                                       static_cast<tmsize_t>(strip.size() * sizeof(float))),
+                  0);
+        const float* row = strip.data() + static_cast<std::size_t>(static_cast<std::uint32_t>(y) -
+                                                                   index * rows_per_strip) *
+                                              static_cast<std::size_t>(n);
         std::size_t bad = 0;
         for (int x = 0; x < n; ++x) {
             const float want = static_cast<float>((x + 3 * y) % 4096);
-            if (!(row[static_cast<std::size_t>(x)] >= want && row[static_cast<std::size_t>(x)] <= want)) {
+            if (!(row[x] >= want && row[x] <= want)) {
                 ++bad;
             }
         }
