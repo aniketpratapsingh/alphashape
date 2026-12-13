@@ -1052,10 +1052,9 @@ PointCloud PointCloudStore::read_cell(const CloudCellKey& key) const {
 PointCloud PointCloudStore::read_all_bounded(std::uint64_t budget_bytes) const {
     const Impl& s = *impl_;
     const std::uint64_t per_point = cloud_bytes_per_point(s.options.attributes);
-    const long double need = static_cast<long double>(s.count) * per_point;
-    if (need > static_cast<long double>(budget_bytes)) {
-        throw BudgetError("point cloud of " + std::to_string(s.count) + " points needs " +
-                          std::to_string(static_cast<std::uint64_t>(need)) +
+    if (s.count > budget_bytes / per_point) {
+        throw BudgetError("point cloud of " + std::to_string(s.count) + " points needs about " +
+                          std::to_string(s.count) + " x " + std::to_string(per_point) +
                           " bytes in memory, over the " + std::to_string(budget_bytes) +
                           " byte budget; stream it with foreach_chunk instead");
     }
