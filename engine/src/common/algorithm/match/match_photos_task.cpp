@@ -398,6 +398,34 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                                 << scales[scales.size() / 10] << "/" << scales[scales.size() / 2] << "/"
                                 << scales[scales.size() * 9 / 10];
         }
+        {
+            // Capture geometry from the references: spacing of consecutive cameras and height range.
+            std::vector<double> spacing, heights;
+            std::optional<Eigen::Vector3d> previous;
+            for (const std::int32_t id : camera_ids) {
+                const Camera* camera = camera_by_id.at(id);
+                if (!camera->reference.location.has_value()) {
+                    previous.reset();
+                    continue;
+                }
+                const Eigen::Vector3d& p = *camera->reference.location;
+                heights.push_back(p.z());
+                if (previous.has_value()) {
+                    const double dy = (p.y() - previous->y()) * 111320.0;
+                    const double dx = (p.x() - previous->x()) * 111320.0 * std::cos(p.y() * 3.14159265358979 / 180.0);
+                    spacing.push_back(std::sqrt(dx * dx + dy * dy + (p.z() - previous->z()) * (p.z() - previous->z())));
+                }
+                previous = p;
+            }
+            std::sort(spacing.begin(), spacing.end());
+            std::sort(heights.begin(), heights.end());
+            if (!spacing.empty() && !heights.empty()) {
+                log(LogLevel::Info) << "MatchPhotos: " << heights.size() << " referenced camera(s); distance between consecutive cameras (m) 10th/50th/90th percentile "
+                                    << spacing[spacing.size() / 10] << "/" << spacing[spacing.size() / 2] << "/"
+                                    << spacing[spacing.size() * 9 / 10] << ", reference height (m) min/median/max "
+                                    << heights.front() << "/" << heights[heights.size() / 2] << "/" << heights.back();
+            }
+        }
         log(LogLevel::Info) << "MatchPhotos: " << camera_ids.size() << " camera(s), keypoints per image min "
                             << counts.front() << ", median " << counts[counts.size() / 2]
                             << ", max " << counts.back();
