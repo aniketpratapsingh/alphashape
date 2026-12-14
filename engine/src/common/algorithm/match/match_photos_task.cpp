@@ -389,6 +389,15 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
             counts.push_back(it == set_of.end() ? 0 : it->second->keypoints.size());
         }
         std::sort(counts.begin(), counts.end());
+        const KeypointSet& first = *set_of.at(camera_ids.front());
+        std::vector<float> scales;
+        for (const Keypoint& kp : first.keypoints) scales.push_back(kp.scale);
+        std::sort(scales.begin(), scales.end());
+        if (!scales.empty()) {
+            log(LogLevel::Info) << "MatchPhotos: first camera's keypoint scale (sigma, px) 10th/50th/90th percentile "
+                                << scales[scales.size() / 10] << "/" << scales[scales.size() / 2] << "/"
+                                << scales[scales.size() * 9 / 10];
+        }
         log(LogLevel::Info) << "MatchPhotos: " << camera_ids.size() << " camera(s), keypoints per image min "
                             << counts.front() << ", median " << counts[counts.size() / 2]
                             << ", max " << counts.back();
@@ -636,6 +645,34 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                             << (failed_inliers.empty() ? 0 : failed_inliers[failed_inliers.size() / 2])
                             << ", 90th percentile "
                             << (failed_inliers.empty() ? 0 : failed_inliers[failed_inliers.size() * 9 / 10]);
+        {
+            // Verification by distance in capture order: neighbours in a strip should
+            // verify nearly always, so this separates weak matching from a bad pair list.
+            std::unordered_map<std::int32_t, std::size_t> position;
+            for (std::size_t i = 0; i < camera_ids.size(); ++i) position[camera_ids[i]] = i;
+            const std::size_t edges[] = {1, 2, 5, 20, static_cast<std::size_t>(-1)};
+            std::size_t total[5] = {0, 0, 0, 0, 0}, ok[5] = {0, 0, 0, 0, 0};
+            std::vector<std::uint32_t> adjacent_putative;
+            for (std::size_t i = 0; i < pair_count; ++i) {
+                const std::size_t pa = position.at(candidates[i].a);
+                const std::size_t pb = position.at(candidates[i].b);
+                const std::size_t gap = pa > pb ? pa - pb : pb - pa;
+                std::size_t bucket = 0;
+                while (gap > edges[bucket]) ++bucket;
+                ++total[bucket];
+                ok[bucket] += matched[i].has_value();
+                if (gap == 1) adjacent_putative.push_back(putative_count[i]);
+            }
+            std::sort(adjacent_putative.begin(), adjacent_putative.end());
+            log(LogLevel::Info) << "MatchPhotos: verified/candidate by capture-order gap: 1: " << ok[0]
+                                << "/" << total[0] << ", 2: " << ok[1] << "/" << total[1] << ", 3-5: "
+                                << ok[2] << "/" << total[2] << ", 6-20: " << ok[3] << "/" << total[3]
+                                << ", >20: " << ok[4] << "/" << total[4]
+                                << "; putative matches of gap-1 pairs median "
+                                << (adjacent_putative.empty()
+                                        ? 0
+                                        : adjacent_putative[adjacent_putative.size() / 2]);
+        }
         log(LogLevel::Info) << "MatchPhotos: " << kept << "/" << pair_count << " pair(s) verified ("
                             << few_putative << " with too few putative matches, " << failed_geometry
                             << " failing the epipolar check, " << masked << " lost to masks)"
