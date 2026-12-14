@@ -701,48 +701,6 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                                         ? 0
                                         : adjacent_putative[adjacent_putative.size() / 2]);
         }
-        {
-            // Does the focal length explain the failures? Re-run the epipolar check on a few
-            // failing neighbour pairs with the focal length scaled, and report the best fit.
-            std::size_t shown = 0;
-            for (std::size_t i = 0; i < pair_count && shown < 6; ++i) {
-                if (reject_reason[i] != 2) continue;
-                const std::size_t pa = std::find(camera_ids.begin(), camera_ids.end(), candidates[i].a) - camera_ids.begin();
-                const std::size_t pb = std::find(camera_ids.begin(), camera_ids.end(), candidates[i].b) - camera_ids.begin();
-                if ((pa > pb ? pa - pb : pb - pa) > 2) continue;
-                ++shown;
-                const KeypointSet& set_a = *set_of.at(candidates[i].a);
-                const KeypointSet& set_b = *set_of.at(candidates[i].b);
-                const std::vector<KeypointMatch> putative =
-                    match::match_descriptors(set_a.descriptors, set_b.descriptors, match::MatchOptions{});
-                double best_scale = 0.0;
-                std::size_t best_inliers = 0;
-                for (double scale = 0.5; scale <= 2.01; scale += 0.1) {
-                    Calibration cal_a = sensor_of.at(candidates[i].a)->calibration;
-                    Calibration cal_b = sensor_of.at(candidates[i].b)->calibration;
-                    cal_a.f *= scale;
-                    cal_b.f *= scale;
-                    std::vector<Eigen::Vector3d> b_a, b_b;
-                    for (const KeypointMatch& m : putative) {
-                        b_a.push_back(cal_a.unproject(keypoint_to_pixel(set_a.keypoints[m.index_a])));
-                        b_b.push_back(cal_b.unproject(keypoint_to_pixel(set_b.keypoints[m.index_b])));
-                    }
-                    sfm::RansacOptions options;
-                    options.threshold_rad = kEpipolarThresholdPx / std::sqrt(cal_a.f * cal_b.f);
-                    options.seed = pair_seed(candidates[i].a, candidates[i].b);
-                    const sfm::EssentialResult essential = sfm::estimate_essential_ransac(b_a, b_b, options);
-                    if (essential.inlier_count > best_inliers) {
-                        best_inliers = essential.inlier_count;
-                        best_scale = scale;
-                    }
-                }
-                log(LogLevel::Info) << "MatchPhotos: focal probe, pair (" << candidates[i].a << ", "
-                                    << candidates[i].b << ") " << putative.size()
-                                    << " putative, best epipolar inliers " << best_inliers
-                                    << " at focal scale " << best_scale << " (epipolar inliers at 1.0: "
-                                    << epipolar_inliers[i] << ")";
-            }
-        }
         log(LogLevel::Info) << "MatchPhotos: " << kept << "/" << pair_count << " pair(s) verified ("
                             << few_putative << " with too few putative matches, " << failed_geometry
                             << " failing the epipolar check, " << masked << " lost to masks)"

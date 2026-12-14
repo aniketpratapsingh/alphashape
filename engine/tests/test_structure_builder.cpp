@@ -595,6 +595,52 @@ TEST(StructureBuilder, DisconnectedCameraIsLeftUnregistered) {
     EXPECT_EQ(result.registered, extra_a);
 }
 
+// Two unrelated blocks in one input: a small one whose pairs match far more strongly and a
+// larger one. Registration grows from the initial pair, so it must start in the larger
+// block; starting from the strongest pair would register only the small block.
+TEST(StructureBuilder, StartsFromTheLargestConnectedBlock) {
+    const GtScene large = make_arc_scene(21, 0.5, 12, 60.0, 150);
+    const GtScene small = make_arc_scene(22, 0.5, 3, 60.0, 600);
+    constexpr std::int32_t kOffset = 100;
+
+    BuilderInput input = large.input;
+    for (const BuilderCamera& camera : small.input.cameras) {
+        BuilderCamera shifted = camera;
+        shifted.id += kOffset;
+        input.cameras.push_back(shifted);
+    }
+    for (const Track& track : small.input.tracks) {
+        Track shifted = track;
+        for (Observation& observation : shifted.observations) {
+            observation.camera_id += kOffset;
+        }
+        input.tracks.push_back(shifted);
+    }
+    for (const PairMatches& pair : small.input.matches) {
+        PairMatches shifted = pair;
+        shifted.camera_a += kOffset;
+        shifted.camera_b += kOffset;
+        input.matches.push_back(shifted);
+    }
+    std::size_t strongest_large = 0, strongest_small = 0;
+    for (const PairMatches& pair : large.input.matches) {
+        strongest_large = std::max(strongest_large, pair.matches.size());
+    }
+    for (const PairMatches& pair : small.input.matches) {
+        strongest_small = std::max(strongest_small, pair.matches.size());
+    }
+    ASSERT_GT(strongest_small, strongest_large) << "the small block must hold the strongest pair";
+
+    const BuilderResult result = build_incremental(input, BuilderOptions{});
+    EXPECT_EQ(result.registered, large.input.cameras.size());
+    for (std::size_t c = 0; c < large.input.cameras.size(); ++c) {
+        EXPECT_TRUE(result.poses[c].has_value()) << "large-block camera " << c;
+    }
+    for (std::size_t c = large.input.cameras.size(); c < input.cameras.size(); ++c) {
+        EXPECT_FALSE(result.poses[c].has_value()) << "small-block camera " << c;
+    }
+}
+
 TEST(StructureBuilder, ContinuesFromInitialPoses) {
     const GtScene scene = make_arc_scene(4, 0.5);
 

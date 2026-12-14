@@ -994,6 +994,48 @@ bool choose_initial_pair(Scene& s) {
     if (candidates.empty()) {
         return false;
     }
+
+    // Registration only ever grows from the initial pair, so it can only reach the
+    // cameras connected to that pair. Seed from the connected set with the most cameras
+    // (ties: the one holding the lowest camera id), not from whichever set happens to
+    // hold the pair with the most matches: a small, tightly matched cluster must not
+    // win over the block it is not part of.
+    {
+        std::map<std::int32_t, std::int32_t> parent;
+        const auto find = [&parent](std::int32_t x) {
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        };
+        for (const Candidate& c : candidates) {
+            parent.emplace(c.id_a, c.id_a);
+            parent.emplace(c.id_b, c.id_b);
+        }
+        for (const Candidate& c : candidates) {
+            const std::int32_t ra = find(c.id_a);
+            const std::int32_t rb = find(c.id_b);
+            if (ra != rb) {
+                parent[std::max(ra, rb)] = std::min(ra, rb);  // the root is the lowest id
+            }
+        }
+        std::map<std::int32_t, std::size_t> size;
+        for (const auto& entry : parent) {
+            ++size[find(entry.first)];
+        }
+        std::int32_t best_root = parent.begin()->first;
+        std::size_t best_size = 0;
+        for (const auto& entry : size) {  // ascending root id, so a tie keeps the lowest
+            if (entry.second > best_size) {
+                best_size = entry.second;
+                best_root = entry.first;
+            }
+        }
+        candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
+                                        [&](const Candidate& c) { return find(c.id_a) != best_root; }),
+                         candidates.end());
+    }
     std::sort(candidates.begin(), candidates.end(), [](const Candidate& l, const Candidate& r) {
         if (l.match_count != r.match_count) {
             return l.match_count > r.match_count;
