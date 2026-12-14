@@ -539,6 +539,10 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         log(LogLevel::Info) << "MatchPhotos: first camera's calibration " << cal.width << "x" << cal.height
                             << " px, f " << cal.f << " px, c (" << cal.cx << ", " << cal.cy << "), k1 "
                             << cal.k1 << ", epipolar threshold " << kEpipolarThresholdPx << " px";
+        const Sensor& first_sensor = *sensor_of.at(camera_ids.front());
+        log(LogLevel::Info) << "MatchPhotos: first sensor '" << first_sensor.model << "' focal length "
+                            << first_sensor.focal_length_mm << " mm, pixel size " << first_sensor.pixel_size_um
+                            << " um; focal length as a fraction of the longer side " << cal.f / std::max(cal.width, cal.height);
     }
 
     if (pair_count > 0) {
