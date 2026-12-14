@@ -61,7 +61,7 @@ jobs:
           KEYPOINTS: ${{ inputs.keypoints }}
           MATCH_SETTINGS: ${{ inputs.match_settings }}
         run: |
-          printf '%s' "$MATCH_SETTINGS" | grep -Eq '^[a-z0-9_= ]*$' || {
+          [ -z "$MATCH_SETTINGS" ] || printf '%s\n' "$MATCH_SETTINGS" | grep -Eq '^[a-z0-9_= ]+$' || {
             echo "::error::match_settings may hold only lowercase letters, digits, _ = and spaces"; exit 1; }
           # Dispatch inputs are untrusted text; only plain integers reach the scripts.
           for value in "$MAX_IMAGES" "$KEYPOINTS"; do
