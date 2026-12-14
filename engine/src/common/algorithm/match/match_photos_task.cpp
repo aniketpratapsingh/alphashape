@@ -722,6 +722,57 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     }
     sort_pairs(all_matches);
 
+    if (Log::enabled(LogLevel::Info) && camera_ids.size() > 1) {
+        // Verification of each referenced camera's nearest neighbours by position,
+        // independent of capture order and of which pairs were preselected.
+        std::unordered_map<std::uint64_t, std::size_t> verified_count;
+        for (const PairMatches& pair : all_matches) {
+            verified_count[pair_key(pair.camera_a, pair.camera_b)] = pair.matches.size();
+        }
+        struct Placed { std::int32_t id; Eigen::Vector3d xyz; };
+        std::vector<Placed> placed_cameras;
+        for (const std::int32_t id : camera_ids) {
+            const Camera* camera = camera_by_id.at(id);
+            if (!camera->reference.location.has_value()) continue;
+            const Eigen::Vector3d& p = *camera->reference.location;
+            placed_cameras.push_back({id, Eigen::Vector3d(p.x() * 111320.0 * std::cos(p.y() * 3.14159265358979 / 180.0),
+                                                          p.y() * 111320.0, p.z())});
+        }
+        std::vector<std::size_t> nn_inliers;
+        std::size_t listed = 0;
+        std::string listing;
+        for (const Placed& a : placed_cameras) {
+            std::vector<std::pair<double, const Placed*>> near;
+            for (const Placed& b : placed_cameras) {
+                if (b.id != a.id) near.emplace_back((a.xyz - b.xyz).norm(), &b);
+            }
+            const std::size_t take = std::min<std::size_t>(3, near.size());
+            std::partial_sort(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(take), near.end(),
+                              [](const auto& x, const auto& y) { return x.first < y.first; });
+            for (std::size_t k = 0; k < take; ++k) {
+                const auto it = verified_count.find(pair_key(a.id, near[k].second->id));
+                const std::size_t count = it == verified_count.end() ? 0 : it->second;
+                nn_inliers.push_back(count);
+                if (k == 0 && listed < 10 && &a == &placed_cameras[listed * 7 % placed_cameras.size()]) {
+                    ++listed;
+                    listing += " [" + camera_by_id.at(a.id)->label + " - " + camera_by_id.at(near[k].second->id)->label +
+                               " " + std::to_string(static_cast<int>(near[k].first)) + " m: " + std::to_string(count) + "]";
+                }
+            }
+        }
+        std::sort(nn_inliers.begin(), nn_inliers.end());
+        if (!nn_inliers.empty()) {
+            std::size_t verified = 0;
+            for (const std::size_t n : nn_inliers) verified += n > 0;
+            log(LogLevel::Info) << "MatchPhotos: each camera's 3 nearest neighbours by position: " << verified << "/"
+                                << nn_inliers.size() << " verified, inliers median (zero when unverified) "
+                                << nn_inliers[nn_inliers.size() / 2] << ", median of the verified "
+                                << [&] { std::vector<std::size_t> v; for (auto n : nn_inliers) if (n) v.push_back(n);
+                                         return v.empty() ? std::size_t{0} : v[v.size() / 2]; }()
+                                << ";" << listing;
+        }
+    }
+
     // -- guided matching: needs an alignment; its matches are 3-D checked inside
     progress.update("guided", 0.0);
     std::optional<match::GuidedResult> guided_result;

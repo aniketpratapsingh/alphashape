@@ -730,11 +730,12 @@ GtScene make_pairwise_lattice(std::uint32_t seed, double sigma_px) {
 TEST(StructureBuilder, BridgesCamerasThatShareNoTracks) {
     const GtScene scene = make_pairwise_lattice(31, 0.5);
 
-    BuilderOptions off;
-    off.bridge_registration = false;
-    EXPECT_EQ(build_incremental(scene.input, off).registered, 2u);
+    EXPECT_EQ(build_incremental(scene.input, BuilderOptions{}).registered, 2u)
+        << "off by default";
 
-    const BuilderResult result = build_incremental(scene.input, BuilderOptions{});
+    BuilderOptions on;
+    on.bridge_registration = true;
+    const BuilderResult result = build_incremental(scene.input, on);
     EXPECT_EQ(result.registered, scene.input.cameras.size());
     const AlignmentReport report = evaluate(scene, result);
     std::printf("[structure_builder] lattice worst rot = %.4f deg, worst centre = %.4f, rms = %.4f\n",
