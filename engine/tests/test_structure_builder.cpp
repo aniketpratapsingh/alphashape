@@ -641,6 +641,108 @@ TEST(StructureBuilder, StartsFromTheLargestConnectedBlock) {
     }
 }
 
+// A lattice of cameras where every verified pair has its own points: no point is seen by
+// three cameras, so no camera can be resected, yet each neighbouring pair is verified.
+GtScene make_pairwise_lattice(std::uint32_t seed, double sigma_px) {
+    GtScene scene;
+    scene.cal = frame_calibration();
+    std::mt19937 rng(seed);
+    const double pi = 3.14159265358979323846;
+    const double azimuth[] = {-24.0, 0.0, 24.0};
+    const double elevation[] = {-12.0, 0.0, 12.0};
+    for (const double el : elevation) {
+        for (const double az : azimuth) {
+            const double a = az * pi / 180.0, e = el * pi / 180.0;
+            const Eigen::Vector3d centre =
+                kArcRadius * Eigen::Vector3d(std::sin(a) * std::cos(e), std::sin(e), std::cos(a) * std::cos(e));
+            scene.true_centres.push_back(centre);
+            const Eigen::Vector3d forward = (-centre).normalized();
+            const Eigen::Vector3d right = forward.cross(Eigen::Vector3d::UnitY()).normalized();
+            const Eigen::Vector3d up = right.cross(forward);
+            Eigen::Matrix3d R_wc;
+            R_wc.col(0) = right;
+            R_wc.col(1) = -up;
+            R_wc.col(2) = forward;
+            AbsolutePose pose;
+            pose.R = R_wc.transpose();
+            pose.t = -pose.R * centre;
+            scene.true_poses.push_back(pose);
+            BuilderCamera camera;
+            camera.id = static_cast<std::int32_t>(scene.input.cameras.size());
+            camera.calibration = scene.cal;
+            scene.input.cameras.push_back(camera);
+        }
+    }
+    const auto dx = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalf, kBoxHalf); };
+    const auto dz = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalfZ, kBoxHalfZ); };
+    const auto noise = [sigma_px](std::mt19937& g) { return rng::normal(g, 0.0, sigma_px); };
+    const std::size_t n = scene.input.cameras.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = i + 1; j < n; ++j) {
+            const bool near_az = std::abs(static_cast<int>(i % 3) - static_cast<int>(j % 3)) <= 1;
+            const bool near_el = std::abs(static_cast<int>(i / 3) - static_cast<int>(j / 3)) <= 1;
+            if (!near_az || !near_el) {
+                continue;
+            }
+            PairMatches pair;
+            pair.camera_a = static_cast<std::int32_t>(i);
+            pair.camera_b = static_cast<std::int32_t>(j);
+            for (int k = 0; k < 70; ++k) {
+                const Eigen::Vector3d point = draw3(rng, dx, dx, dz);
+                Eigen::Vector2d px[2];
+                bool visible = true;
+                const std::size_t cams[2] = {i, j};
+                for (int v = 0; v < 2; ++v) {
+                    const Eigen::Vector3d p_cam =
+                        scene.true_poses[cams[v]].R * point + scene.true_poses[cams[v]].t;
+                    if (!(p_cam.z() > 0.0)) {
+                        visible = false;
+                        break;
+                    }
+                    px[v] = scene.cal.project(p_cam);
+                    visible = visible && px[v].x() > 0.0 && px[v].x() < kWidth && px[v].y() > 0.0 &&
+                              px[v].y() < kHeight;
+                    px[v] += draw2(rng, noise, noise);
+                }
+                if (!visible) {
+                    continue;
+                }
+                const std::uint32_t ka = static_cast<std::uint32_t>(scene.input.cameras[i].pixels.size());
+                const std::uint32_t kb = static_cast<std::uint32_t>(scene.input.cameras[j].pixels.size());
+                scene.input.cameras[i].pixels.push_back(px[0]);
+                scene.input.cameras[j].pixels.push_back(px[1]);
+                pair.matches.push_back(KeypointMatch{ka, kb});
+                Track track;
+                track.observations.push_back(Observation{pair.camera_a, ka});
+                track.observations.push_back(Observation{pair.camera_b, kb});
+                scene.input.tracks.push_back(track);
+                scene.track_to_point.push_back(scene.true_points.size());
+                scene.true_points.push_back(point);
+            }
+            scene.input.matches.push_back(pair);
+        }
+    }
+    return scene;
+}
+
+// Without any point seen by three cameras nothing can be resected: the builder used to stop
+// at the initial pair. Placing a camera from its pair geometries registers the whole lattice.
+TEST(StructureBuilder, BridgesCamerasThatShareNoTracks) {
+    const GtScene scene = make_pairwise_lattice(31, 0.5);
+
+    BuilderOptions off;
+    off.bridge_registration = false;
+    EXPECT_EQ(build_incremental(scene.input, off).registered, 2u);
+
+    const BuilderResult result = build_incremental(scene.input, BuilderOptions{});
+    EXPECT_EQ(result.registered, scene.input.cameras.size());
+    const AlignmentReport report = evaluate(scene, result);
+    std::printf("[structure_builder] lattice worst rot = %.4f deg, worst centre = %.4f, rms = %.4f\n",
+                report.worst_rotation_deg, report.worst_centre, result.final_rms_px);
+    EXPECT_LT(report.worst_rotation_deg, 1.0);
+    EXPECT_LT(report.worst_centre, 0.03 * kArcRadius);
+}
+
 TEST(StructureBuilder, ContinuesFromInitialPoses) {
     const GtScene scene = make_arc_scene(4, 0.5);
 

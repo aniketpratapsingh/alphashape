@@ -51,7 +51,9 @@
 #include <utility>
 #include <vector>
 
+#include <Eigen/Cholesky>
 #include <Eigen/Core>
+#include <Eigen/Eigenvalues>
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
@@ -100,6 +102,13 @@ struct Scene {
     std::vector<std::optional<Eigen::Vector3d>> point;
 
     std::size_t index_a = kNoIndex, index_b = kNoIndex;  ///< gauge cameras
+
+    /// Bridge registration: verified pairs by camera, and the relative pose found for
+    /// each pair on first use (nullopt = no consistent geometry), keyed by (low, high).
+    std::vector<std::vector<std::pair<std::size_t, const PairMatches*>>> pair_links;
+    std::map<std::pair<std::size_t, std::size_t>, std::optional<std::pair<RelativePose, std::size_t>>>
+        link_pose;
+    std::vector<std::size_t> bridge_rejected_at;  ///< cam -> registered count at its last rejection
 
     std::vector<std::size_t> order;     ///< cameras in registration order (after the seed)
     std::vector<std::size_t> retri_at;  ///< track -> registered count at its last retriangulation try
@@ -1200,6 +1209,184 @@ bool resect_camera(Scene& s, std::size_t cam) {
 
 }  // namespace
 
+// --- bridge registration (see BuilderOptions::bridge_registration) ---
+
+/// Relative pose (camera `lo` -> camera `hi`, unit baseline) and consistent-match count
+/// of one verified pair, found by essential-matrix RANSAC on first use.
+const std::optional<std::pair<RelativePose, std::size_t>>& pair_geometry(
+    Scene& s, std::size_t lo, std::size_t hi, const PairMatches& pair) {
+    const auto key = std::make_pair(lo, hi);
+    const auto found = s.link_pose.find(key);
+    if (found != s.link_pose.end()) {
+        return found->second;
+    }
+    std::optional<std::pair<RelativePose, std::size_t>> result;
+    // PairMatches names camera_a / camera_b; index_a belongs to camera_a.
+    const bool a_is_lo = s.camera_id[lo] == pair.camera_a;
+    std::vector<Eigen::Vector3d> b_lo, b_hi;
+    b_lo.reserve(pair.matches.size());
+    b_hi.reserve(pair.matches.size());
+    for (const KeypointMatch& m : pair.matches) {
+        b_lo.push_back(s.bearings[lo][a_is_lo ? m.index_a : m.index_b]);
+        b_hi.push_back(s.bearings[hi][a_is_lo ? m.index_b : m.index_a]);
+    }
+    RansacOptions options;
+    options.threshold_rad =
+        s.opt->resection_threshold_px / std::sqrt(camera_f(s, lo) * camera_f(s, hi));
+    options.seed = mix_seed(s.opt->seed, s.camera_id[lo], s.camera_id[hi]);
+    const EssentialResult essential = estimate_essential_ransac(b_lo, b_hi, options);
+    if (essential.success && essential.inlier_count >= s.opt->bridge_min_matches) {
+        result = std::make_pair(essential.pose, essential.inlier_count);
+    }
+    return s.link_pose.emplace(key, std::move(result)).first->second;
+}
+
+/// Place one unregistered camera from its verified pairs with registered cameras.
+/// Returns its index, or kNoIndex when no camera qualifies.
+std::size_t bridge_register(Scene& s) {
+    if (s.pair_links.empty()) {
+        s.pair_links.resize(s.ncams);
+        std::map<std::int32_t, std::size_t> index;
+        for (std::size_t c = 0; c < s.ncams; ++c) {
+            index.emplace(s.camera_id[c], c);
+        }
+        for (const PairMatches& pair : s.in->matches) {
+            if (pair.matches.size() < s.opt->bridge_min_matches) {
+                continue;
+            }
+            const auto a = index.find(pair.camera_a);
+            const auto b = index.find(pair.camera_b);
+            if (a == index.end() || b == index.end() || a->second == b->second) {
+                continue;
+            }
+            s.pair_links[a->second].emplace_back(b->second, &pair);
+            s.pair_links[b->second].emplace_back(a->second, &pair);
+        }
+        s.bridge_rejected_at.assign(s.ncams, kNoIndex);
+    }
+    const std::size_t registered_now = registered_count(s);
+    const double min_angle = deg2rad(s.opt->bridge_min_angle_deg);
+
+    // Candidates: unregistered cameras with at least two registered neighbours, the
+    // best-supported first (most matches summed over the registered neighbours).
+    std::vector<std::pair<std::size_t, std::size_t>> ranked;  // (support, camera)
+    for (std::size_t c = 0; c < s.ncams; ++c) {
+        if (s.registered[c] != 0 || s.bridge_rejected_at[c] == registered_now) {
+            continue;
+        }
+        std::size_t neighbours = 0, support = 0;
+        for (const auto& link : s.pair_links[c]) {
+            if (s.registered[link.first] != 0) {
+                ++neighbours;
+                support += link.second->matches.size();
+            }
+        }
+        if (neighbours >= 2) {
+            ranked.emplace_back(support, c);
+        }
+    }
+    std::sort(ranked.begin(), ranked.end(),
+              [](const auto& x, const auto& y) { return x.first != y.first ? x.first > y.first : x.second < y.second; });
+
+    for (const auto& candidate : ranked) {
+        const std::size_t c = candidate.second;
+        struct Line {
+            Eigen::Vector3d origin, direction;
+            Eigen::Matrix3d rotation;  ///< orientation of c implied by this pair
+            std::size_t inliers;
+        };
+        std::vector<Line> lines;
+        for (const auto& link : s.pair_links[c]) {
+            const std::size_t r = link.first;
+            if (s.registered[r] == 0) {
+                continue;
+            }
+            const std::size_t lo = std::min(r, c), hi = std::max(r, c);
+            const auto& geometry = pair_geometry(s, lo, hi, *link.second);
+            if (!geometry.has_value()) {
+                continue;
+            }
+            // Pose of c relative to r: X_c = R_rc X_r + t_rc.
+            RelativePose rc = geometry->first;
+            if (r != lo) {  // the stored pose maps c -> r: invert it
+                rc.R = geometry->first.R.transpose();
+                rc.t = -geometry->first.R.transpose() * geometry->first.t;
+                rc.t.normalize();
+            }
+            // c's centre in r's frame is -R_rc^T t_rc; its direction in the world frame:
+            const Eigen::Vector3d in_r = -rc.R.transpose() * rc.t;
+            Line line;
+            line.origin = -s.pose[r].R.transpose() * s.pose[r].t;
+            line.direction = (s.pose[r].R.transpose() * in_r).normalized();
+            line.rotation = rc.R * s.pose[r].R;
+            line.inliers = geometry->second;
+            lines.push_back(line);
+        }
+        if (lines.size() < 2) {
+            s.bridge_rejected_at[c] = registered_now;
+            continue;
+        }
+        // Closest point to the lines, weighted by pair strength; drop a line that
+        // disagrees with the rest and solve once more.
+        Eigen::Vector3d position = Eigen::Vector3d::Zero();
+        std::vector<char> used(lines.size(), 1);
+        bool solved = false;
+        for (int pass = 0; pass < 2; ++pass) {
+            Eigen::Matrix3d A = Eigen::Matrix3d::Zero();
+            Eigen::Vector3d b = Eigen::Vector3d::Zero();
+            double total = 0.0;
+            std::size_t count = 0;
+            for (std::size_t k = 0; k < lines.size(); ++k) {
+                if (used[k] == 0) continue;
+                const double w = static_cast<double>(lines[k].inliers);
+                const Eigen::Matrix3d P =
+                    Eigen::Matrix3d::Identity() - lines[k].direction * lines[k].direction.transpose();
+                A += w * P;
+                b += w * P * lines[k].origin;
+                total += w;
+                ++count;
+            }
+            if (count < 2) break;
+            const Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> eigen(A / total);
+            // The smallest eigenvalue is sin^2 of the narrowest angle between baselines.
+            if (eigen.eigenvalues()(0) < std::sin(min_angle) * std::sin(min_angle)) break;
+            position = A.ldlt().solve(b);
+            bool agree = true;
+            for (std::size_t k = 0; k < lines.size(); ++k) {
+                if (used[k] == 0) continue;
+                const Eigen::Vector3d d = position - lines[k].origin;
+                const double along = d.dot(lines[k].direction);
+                const double miss = (d - along * lines[k].direction).norm();
+                if (!(along > 0.0) || miss > 0.25 * along) {
+                    used[k] = 0;
+                    agree = false;
+                }
+            }
+            if (agree) {
+                solved = true;
+                break;
+            }
+        }
+        if (!solved) {
+            s.bridge_rejected_at[c] = registered_now;
+            continue;
+        }
+        std::size_t strongest = kNoIndex;
+        for (std::size_t k = 0; k < lines.size(); ++k) {
+            if (used[k] != 0 && (strongest == kNoIndex || lines[k].inliers > lines[strongest].inliers)) {
+                strongest = k;
+            }
+        }
+        AbsolutePose pose;
+        pose.R = lines[strongest].rotation;
+        pose.t = -pose.R * position;
+        s.pose[c] = pose;
+        s.registered[c] = 1;
+        return c;
+    }
+    return kNoIndex;
+}
+
 BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions& options,
                                 const std::function<bool()>& cancelled) {
     const std::map<std::int32_t, std::size_t> id_to_index = validate_input(input);
@@ -1249,6 +1436,7 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
     std::size_t since_ba = 0;
     std::size_t points_filtered = 0;     // points cleared by filter_points, summed
     std::size_t resection_failures = 0;  // resections attempted and rejected, summed
+    std::size_t bridged = 0;             // cameras placed from pair geometries, summed
     const std::size_t seed_registered = registered_count(s);
     if (Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "AlignCameras: " << s.ncams << " camera(s), " << s.ntracks
@@ -1276,9 +1464,13 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
             }
         }
         if (best == kNoIndex) {
-            break;  // nothing left that can be registered
-        }
-        if (!resect_camera(s, best)) {
+            // Nothing can be resected: try to place a camera from its pair geometries.
+            best = options.bridge_registration ? bridge_register(s) : kNoIndex;
+            if (best == kNoIndex) {
+                break;  // nothing left that can be registered
+            }
+            ++bridged;
+        } else if (!resect_camera(s, best)) {
             s.failed[best] = 1;  // failed for this round; try the next camera
             ++resection_failures;
             continue;
@@ -1347,7 +1539,8 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         }
         log(LogLevel::Info) << "AlignCameras: registration stopped at " << registered_count(s)
                             << "/" << s.ncams << " (" << (registered_count(s) - seed_registered)
-                            << " added by resection, " << resection_failures
+                            << " added, " << bridged << " of them from pair geometries, "
+                            << resection_failures
                             << " resection(s) rejected, " << points_filtered
                             << " point(s) filtered); unregistered: " << no_tracks
                             << " without tracks, " << no_points << " seeing no triangulated point, "

@@ -131,6 +131,20 @@ struct BuilderOptions {
     /// local BA only (the Schur complement of a global solve gets too large).
     std::size_t max_global_ba_points = 60000;
 
+    /// Register a camera that cannot be resected. In a block with little overlap a
+    /// camera's neighbours share too few tracks with the registered cameras for a
+    /// resection (no triangulated point is seen by three views), yet each pair
+    /// is verified. When no camera can be resected, a camera verified against at
+    /// least two registered cameras is placed from those pair geometries: its
+    /// orientation from the strongest pair and its centre where the baseline
+    /// directions to the registered cameras meet. Bundle adjustment then refines
+    /// it like any other registration. A pair needs `bridge_min_matches`
+    /// consistent matches, and the two baseline directions must differ by at
+    /// least `bridge_min_angle_deg` (collinear cameras fix no position).
+    bool bridge_registration = true;
+    std::size_t bridge_min_matches = 15;
+    double bridge_min_angle_deg = 10.0;
+
     /// Post-BA observation and track filtering. Off by default: it changes
     /// results. After every BA, observations of a point that reproject worse
     /// than `observation_filter_px` are dropped from their track, points whose
