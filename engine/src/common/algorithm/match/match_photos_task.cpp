@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -722,6 +723,18 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     }
     sort_pairs(all_matches);
 
+    if (Log::enabled(LogLevel::Info) && !camera_ids.empty()) {
+        std::map<std::string, std::size_t> kinds;
+        for (const std::int32_t id : camera_ids) {
+            const Camera* camera = camera_by_id.at(id);
+            const Calibration& cal = sensor_of.at(id)->calibration;
+            ++kinds["orientation " + std::to_string(camera->orientation) + ", sensor " + std::to_string(cal.width) + "x" +
+                    std::to_string(cal.height) + ", f " + std::to_string(static_cast<int>(cal.f))];
+        }
+        std::string text;
+        for (const auto& kind : kinds) text += " [" + kind.first + ": " + std::to_string(kind.second) + "]";
+        log(LogLevel::Info) << "MatchPhotos: cameras by EXIF orientation, sensor size and focal:" << text;
+    }
     if (Log::enabled(LogLevel::Info) && camera_ids.size() > 1) {
         // Verification of each referenced camera's nearest neighbours by position,
         // independent of capture order and of which pairs were preselected.
