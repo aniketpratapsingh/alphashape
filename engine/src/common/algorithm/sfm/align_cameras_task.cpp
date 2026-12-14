@@ -169,6 +169,11 @@ void AlignCamerasTask::declare_params(Params& params) const {
                     "is known to be wrong, e.g. a strong-distortion lens seeded from EXIF "
                     "with zero distortion; otherwise keep it off and refine with Optimize "
                     "Cameras after alignment."});
+    params.declare({"bridge_registration", ParamType::Bool, false,
+                    "When no camera can be resected (a block with little overlap, where no "
+                    "point is seen by three views), place a camera that is verified against "
+                    "two or more registered cameras from those pair geometries, then refine "
+                    "by bundle adjustment. Off by default: it changes which cameras register."});
     ParamSpec group_size{"group_size", ParamType::Int, std::int64_t{0},
                          "Hierarchical alignment: 0 (default) aligns incrementally. A value of "
                          "3 or more cuts the camera graph into groups of at most this many "
@@ -187,6 +192,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     const bool reset_alignment = params.get_bool("reset_alignment");
     const bool fit_intrinsics = params.get_bool("fit_intrinsics");
     const bool by_reference = params.get_bool("by_reference");
+    const bool bridge_registration = params.get_bool("bridge_registration");
     const std::vector<std::string> selection = params.get_string_list("cameras");
     const bool subset = !selection.empty();
     const std::int64_t group_size = params.get_int("group_size");
@@ -451,6 +457,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     progress.update("align", 0.0);
     sfm::BuilderOptions builder_options;
     builder_options.fit_intrinsics = fit_intrinsics;
+    builder_options.bridge_registration = bridge_registration;
     const auto cancelled = [&progress]() { return progress.is_cancelled(); };
     std::vector<std::vector<std::int32_t>> component_cameras;
     sfm::BuilderResult result;
