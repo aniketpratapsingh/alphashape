@@ -494,6 +494,14 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     // Why a pair was not kept: 1 too few putative matches, 2 geometric verification
     // failed or left too few inliers, 3 masks left too few; 0 kept.
     std::vector<std::uint8_t> reject_reason(pair_count, 0);
+    std::vector<std::uint32_t> putative_count(pair_count, 0);  // matches before verification
+    std::vector<std::uint32_t> epipolar_inliers(pair_count, 0);  // best model's inliers
+    if (Log::enabled(LogLevel::Info) && !camera_ids.empty()) {
+        const Calibration& cal = sensor_of.at(camera_ids.front())->calibration;
+        log(LogLevel::Info) << "MatchPhotos: first camera's calibration " << cal.width << "x" << cal.height
+                            << " px, f " << cal.f << " px, c (" << cal.cx << ", " << cal.cy << "), k1 "
+                            << cal.k1 << ", epipolar threshold " << kEpipolarThresholdPx << " px";
+    }
 
     if (pair_count > 0) {
         const std::ptrdiff_t total = static_cast<std::ptrdiff_t>(pair_count);
@@ -515,6 +523,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                     // matches is rejected before estimate_essential_ransac runs.
                     const std::vector<KeypointMatch> putative = match::match_descriptors(
                         set_a.descriptors, set_b.descriptors, match::MatchOptions{});
+                    putative_count[index] = static_cast<std::uint32_t>(putative.size());
                     if (putative.size() < kMinPairInliers) {
                         reject_reason[index] = 1;
                         continue;  // matched[index] stays nullopt
@@ -539,6 +548,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                     options.seed = pair_seed(pair.a, pair.b);
                     const sfm::EssentialResult essential =
                         sfm::estimate_essential_ransac(b_a, b_b, options);
+                    epipolar_inliers[index] = static_cast<std::uint32_t>(essential.inlier_count);
                     if (!essential.success || essential.inlier_count < kMinPairInliers) {
                         reject_reason[index] = 2;
                         continue;
@@ -612,6 +622,20 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
             }
         }
         std::sort(inliers.begin(), inliers.end());
+        std::vector<std::uint32_t> putative_sorted = putative_count;
+        std::vector<std::uint32_t> failed_inliers;
+        for (std::size_t i = 0; i < pair_count; ++i) {
+            if (reject_reason[i] == 2) failed_inliers.push_back(epipolar_inliers[i]);
+        }
+        std::sort(putative_sorted.begin(), putative_sorted.end());
+        std::sort(failed_inliers.begin(), failed_inliers.end());
+        log(LogLevel::Info) << "MatchPhotos: putative matches per pair median "
+                            << putative_sorted[putative_sorted.size() / 2] << ", 90th percentile "
+                            << putative_sorted[putative_sorted.size() * 9 / 10]
+                            << "; best epipolar inliers of the failing pairs median "
+                            << (failed_inliers.empty() ? 0 : failed_inliers[failed_inliers.size() / 2])
+                            << ", 90th percentile "
+                            << (failed_inliers.empty() ? 0 : failed_inliers[failed_inliers.size() * 9 / 10]);
         log(LogLevel::Info) << "MatchPhotos: " << kept << "/" << pair_count << " pair(s) verified ("
                             << few_putative << " with too few putative matches, " << failed_geometry
                             << " failing the epipolar check, " << masked << " lost to masks)"
