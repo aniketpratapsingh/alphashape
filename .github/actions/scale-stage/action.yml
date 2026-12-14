@@ -20,6 +20,10 @@ inputs:
     description: MatchPhotos keypoint_limit_per_mpx.
     required: false
     default: "250"
+  match-settings:
+    description: Extra MatchPhotos settings (space-separated key=value).
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -87,6 +91,7 @@ runs:
         STAGE: ${{ inputs.stage }}
         MAX_IMAGES: ${{ inputs.max-images }}
         SCALE_KEYPOINTS: ${{ inputs.keypoints }}
+        SCALE_SET_MatchPhotos: ${{ inputs.match-settings }}
         ALPHASHAPE_CLI: ${{ github.workspace }}/scale-bin/alphashape-cli
       run: |
         tools/scale_run.sh --stage "$STAGE" --project "$PWD/scale-work/site.psx" \

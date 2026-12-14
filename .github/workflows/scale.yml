@@ -32,6 +32,10 @@ on:
         description: "MatchPhotos keypoint_limit_per_mpx"
         type: string
         default: "250"
+      match_settings:
+        description: "Extra MatchPhotos settings, space-separated key=value (e.g. reference_preselection_mode=sequential)"
+        type: string
+        default: ""
       stages:
         description: "all = every stage; align = the alignment stage only (no results judgement)"
         type: choice
@@ -55,7 +59,10 @@ jobs:
         env:
           MAX_IMAGES: ${{ inputs.max_images }}
           KEYPOINTS: ${{ inputs.keypoints }}
+          MATCH_SETTINGS: ${{ inputs.match_settings }}
         run: |
+          printf '%s' "$MATCH_SETTINGS" | grep -Eq '^[a-z0-9_= ]*$' || {
+            echo "::error::match_settings may hold only lowercase letters, digits, _ = and spaces"; exit 1; }
           # Dispatch inputs are untrusted text; only plain integers reach the scripts.
           for value in "$MAX_IMAGES" "$KEYPOINTS"; do
             printf '%s' "$value" | grep -Eq '^[0-9]{1,6}$' || {
@@ -127,6 +134,7 @@ jobs:
           stage: align
           max-images: ${{ inputs.max_images }}
           keypoints: ${{ inputs.keypoints }}
+          match-settings: ${{ inputs.match_settings }}
 
   depth:
     name: Stage depth maps
