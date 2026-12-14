@@ -90,8 +90,16 @@ runs:
       shell: bash
       run: |
         mkdir -p scale-sheet
-        montage $(ls scale-data/images/*.JPG | head -n 24) -auto-orient -resize 400x300 \
-          -tile 6x -geometry +2+2 -label '%f' scale-sheet/sheet.jpg || true
+        which convert magick || true
+        files=($(ls scale-data/images/*.JPG | head -n 24))
+        rows=()
+        for r in 0 1 2 3; do
+          convert "${files[@]:$((r*6)):6}" -auto-orient -resize 320x240 -background white \
+            -gravity center -extent 320x240 +append "scale-sheet/row$r.jpg" || true
+          rows+=("scale-sheet/row$r.jpg")
+        done
+        convert "${rows[@]}" -append scale-sheet/sheet.jpg || true
+        rm -f scale-sheet/row*.jpg
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
       if: inputs.stage == 'align'
