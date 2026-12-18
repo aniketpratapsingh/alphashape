@@ -71,6 +71,7 @@ add_library(alphashape_algorithms STATIC
     calibration/calibration_io.cpp
     sfm/five_point.cpp
     sfm/essential.cpp
+    sfm/fundamental.cpp
     sfm/absolute_pose.cpp
     sfm/triangulation.cpp
     sfm/bundle_adjustment.cpp
