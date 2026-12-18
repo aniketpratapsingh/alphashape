@@ -871,6 +871,10 @@ OocSurface fuse_resumable(const DepthMapReader& reader, const std::vector<BrickC
                 histogram_options.pixel_step = options.pixel_step;
                 accumulate_brick_histograms(*histogram, reader, cameras, histogram_options,
                                             scaled(progress, "build_volume", 0.0, 0.2));
+                // Never record the histogram as finished when a cancel arrived during it.
+                if (progress.is_cancelled()) {
+                    throw CancelledError("fuse_out_of_core: cancelled");
+                }
             }
             histogram->flush();
             cp.mark(k_histogram);

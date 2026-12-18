@@ -13,6 +13,7 @@
 #include "base/utils/log.hpp"
 #include "common/core/document.hpp"
 #include "common/core/memory_budget.hpp"
+#include "common/tasks/checkpoint.hpp"
 
 namespace alphashape::gui {
 
@@ -135,7 +136,16 @@ JobManager::State JobManager::state(JobId id) const {
 
 bool JobManager::can_resume(JobId id) const {
     const std::optional<Job> found = job(id);
-    return found && found->state == State::Cancelled && found->params.declares("resume");
+    if (!found || found->state != State::Cancelled || !found->params.declares("resume")) {
+        return false;
+    }
+    const std::int32_t chunk_id =
+        found->target_chunk_id >= 0 ? found->target_chunk_id : found->chunk_id;
+    if (chunk_id < 0) {
+        return false;
+    }
+    return has_resume_scratch(found->project_path, found->task.toStdString(),
+                              params_fingerprint(found->params), chunk_id);
 }
 
 JobManager::JobId JobManager::resume(JobId id) {
@@ -145,7 +155,9 @@ JobManager::JobId JobManager::resume(JobId id) {
     const std::optional<Job> found = job(id);
     Params params = found->params;
     params.set("resume", ParamValue{true});
-    return submit(found->task.toStdString(), std::move(params), found->chunk_id);
+    const std::int32_t chunk_id =
+        found->chunk_id >= 0 ? found->chunk_id : found->target_chunk_id;
+    return submit(found->task.toStdString(), std::move(params), chunk_id);
 }
 
 JobManager::JobId JobManager::submit(const std::string& task_name, Params params,
@@ -470,6 +482,13 @@ void JobManager::finish_current(State final_state, const QString& message,
     done.state = final_state;
     done.message = message;
     done.elapsed_ms = clock_.elapsed();
+    if (final_state == State::Cancelled) {
+        app_.read_document([&done](const Document& document) {
+            done.project_path = document.path();
+            done.target_chunk_id =
+                done.chunk_id >= 0 ? done.chunk_id : document.active_chunk_id();
+        });
+    }
 
     if (final_state == State::Succeeded) {
         sync_history();

@@ -26,6 +26,7 @@
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/elevation/dem_builder.hpp"
+#include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/algorithm/stereo/build_depth_maps_task.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
@@ -178,7 +179,9 @@ bool same_maps(const std::vector<DepthMap>& a, const std::vector<DepthMap>& b) {
     }
     for (std::size_t i = 0; i < a.size(); ++i) {
         if (a[i].camera_id != b[i].camera_id || a[i].filter_mode != b[i].filter_mode ||
-            a[i].depths != b[i].depths || a[i].normals != b[i].normals) {
+            a[i].downscale != b[i].downscale || a[i].depths != b[i].depths ||
+            a[i].normals != b[i].normals || a[i].confidence != b[i].confidence ||
+            a[i].flags != b[i].flags) {
             return false;
         }
     }
@@ -231,6 +234,199 @@ TEST(Checkpoint, KeysChangeWithInputs) {
     const std::uint64_t with_frame = chunk_input_hash(chunk);
     frame->set_path("frame_b.jpg");
     EXPECT_NE(chunk_input_hash(chunk), with_frame) << "another frame path changes the inputs";
+}
+
+TEST(Checkpoint, HashCoversTiePoints) {
+    Chunk chunk("c");
+    const std::uint64_t empty = chunk_input_hash(chunk);
+    Track track;
+    track.point = Eigen::Vector3d(1.0, 2.0, 3.0);
+    track.observations.push_back(Observation{1, 0});
+    chunk.tie_points().tracks.push_back(track);
+    const std::uint64_t with_track = chunk_input_hash(chunk);
+    EXPECT_NE(with_track, empty) << "a tie point changes a BuildModel/BuildDem input";
+
+    chunk.tie_points().tracks.front().point = Eigen::Vector3d(1.0, 2.0, 4.0);
+    EXPECT_NE(chunk_input_hash(chunk), with_track) << "a moved tie point changes the bbox";
+    const std::uint64_t moved = chunk_input_hash(chunk);
+    chunk.tie_points().tracks.front().observations.front().camera_id = 2;
+    EXPECT_NE(chunk_input_hash(chunk), moved) << "a tie point's observation set changed";
+}
+
+TEST(Checkpoint, HashCoversChunkCrsAndSlots) {
+    Chunk chunk("c");
+    CRS projected;
+    projected.epsg = 32633;
+    CRS geographic;
+    geographic.epsg = 4326;
+    chunk.crs() = projected;
+    const std::uint64_t base = chunk_input_hash(chunk);
+
+    CRS edited = projected;
+    edited.wkt = "custom WKT";
+    chunk.crs() = edited;
+    EXPECT_NE(chunk_input_hash(chunk), base) << "the chunk CRS changed";
+    chunk.crs() = projected;
+
+    chunk.set_camera_crs(geographic);
+    EXPECT_NE(chunk_input_hash(chunk), base) << "the camera CRS slot changed";
+    chunk.clear_camera_crs();
+    chunk.set_marker_crs(geographic);
+    EXPECT_NE(chunk_input_hash(chunk), base) << "the marker CRS slot changed";
+    chunk.clear_marker_crs();
+    chunk.set_world_crs(geographic);
+    EXPECT_NE(chunk_input_hash(chunk), base) << "the world CRS slot changed";
+    chunk.clear_world_crs();
+    chunk.transform()(0, 3) = 12.5;
+    EXPECT_NE(chunk_input_hash(chunk), base) << "the chunk transform changed";
+}
+
+TEST(Checkpoint, HashCoversShapes) {
+    Chunk chunk("c");
+    Shape boundary;
+    boundary.id = 1;
+    boundary.type = ShapeType::Polygon;
+    boundary.layer = "boundary";
+    boundary.vertices = {Eigen::Vector3d(0, 0, 0), Eigen::Vector3d(1, 0, 0),
+                         Eigen::Vector3d(0, 1, 0)};
+    chunk.shapes().features.push_back(boundary);
+    const std::vector<std::string> layers = {"boundary"};
+    const std::uint64_t base = chunk_input_hash(chunk, layers);
+    EXPECT_NE(base, chunk_input_hash(chunk, {"seamlines"}))
+        << "a shape in another layer is not this task's input";
+
+    chunk.shapes().features.front().vertices[0] = Eigen::Vector3d(0, 0, 1);
+    EXPECT_NE(chunk_input_hash(chunk, layers), base) << "a boundary vertex changed";
+    const std::uint64_t moved = chunk_input_hash(chunk, layers);
+    chunk.shapes().features.front().attributes["camera"] = "2";
+    EXPECT_NE(chunk_input_hash(chunk, layers), moved) << "a seam constraint attribute changed";
+    chunk.shapes().features.front().layer = "seamlines";
+    EXPECT_NE(chunk_input_hash(chunk, layers), moved) << "the boundary shape left the layer";
+    const std::uint64_t seam = chunk_input_hash(chunk, {"seamlines"});
+    chunk.shapes().features.front().vertices[2] = Eigen::Vector3d(0, 1, 1);
+    EXPECT_NE(chunk_input_hash(chunk, {"seamlines"}), seam) << "a seam shape moved";
+}
+
+TEST(Checkpoint, HashCoversElevationGeoreferencing) {
+    Chunk chunk("c");
+    ElevationAsset& slot = chunk.add_elevation("DEM");
+    Elevation& dem = *slot.data;
+    dem.raster.grid.width = 10;
+    dem.raster.grid.height = 10;
+    dem.raster.grid.origin_x = -5.0;
+    dem.raster.grid.origin_y = 5.0;
+    dem.raster.grid.pixel_size_x = 0.5;
+    dem.raster.grid.pixel_size_y = 0.5;
+    dem.crs.epsg = 32633;
+    dem.nodata = -32767.0F;
+
+    std::uint64_t expected = chunk_input_hash(chunk);
+    dem.raster.grid.origin_x = -4.5;
+    EXPECT_NE(chunk_input_hash(chunk), expected) << "origin_x changed";
+    expected = chunk_input_hash(chunk);
+    dem.raster.grid.origin_y = 4.5;
+    EXPECT_NE(chunk_input_hash(chunk), expected) << "origin_y changed";
+    expected = chunk_input_hash(chunk);
+    dem.raster.grid.pixel_size_x = 0.25;
+    EXPECT_NE(chunk_input_hash(chunk), expected) << "pixel_size_x changed";
+    expected = chunk_input_hash(chunk);
+    dem.raster.grid.pixel_size_y = 0.25;
+    EXPECT_NE(chunk_input_hash(chunk), expected) << "pixel_size_y changed";
+    expected = chunk_input_hash(chunk);
+    dem.crs.epsg = 4326;
+    EXPECT_NE(chunk_input_hash(chunk), expected) << "the DEM CRS changed";
+    expected = chunk_input_hash(chunk);
+    dem.nodata = -9999.0F;
+    EXPECT_NE(chunk_input_hash(chunk), expected) << "the DEM nodata changed";
+}
+
+TEST(Checkpoint, HashCoversSensorType) {
+    Chunk chunk("c");
+    Camera camera;
+    camera.id = 1;
+    camera.sensor_id = 0;
+    camera.enabled = true;
+    chunk.cameras().push_back(camera);
+    Sensor sensor;
+    sensor.type = CameraType::Frame;
+    sensor.width = 640;
+    sensor.height = 480;
+    chunk.sensors().push_back(sensor);
+    const std::uint64_t base = camera_input_hash(chunk);
+    chunk.sensors().front().type = CameraType::Fisheye;
+    EXPECT_NE(camera_input_hash(chunk), base) << "the sensor type changed";
+    chunk.sensors().front().type = CameraType::Frame;
+    EXPECT_EQ(camera_input_hash(chunk), base);
+}
+
+TEST(Checkpoint, HashCoversFrameFileStat) {
+    const TempTree tree;
+    Chunk chunk("c");
+    Camera camera;
+    camera.id = 1;
+    camera.enabled = true;
+    chunk.cameras().push_back(camera);
+    const fs::path photo = tree.path("photo.bin");
+    write_text(photo, "1234");
+    auto frame = std::make_shared<Frame>(photo.string(), 640, 480);
+    frame->set_camera_id(1);
+    chunk.frames().push_back(frame);
+    const std::uint64_t base = camera_input_hash(chunk);
+
+    std::error_code ec;
+    fs::last_write_time(photo, fs::file_time_type::clock::now() - std::chrono::hours(48), ec);
+    ASSERT_FALSE(ec);
+    const std::uint64_t retimed = camera_input_hash(chunk);
+    EXPECT_NE(retimed, base) << "the frame file's mtime changed";
+
+    write_text(photo, "12345678");
+    EXPECT_NE(camera_input_hash(chunk), retimed) << "the frame file's size changed";
+}
+
+TEST(Checkpoint, HashCoversDepthMapRevision) {
+    Chunk chunk("c");
+    DepthMapsAsset& slot = chunk.add_depth_maps("maps");
+    DepthMap map;
+    map.camera_id = 1;
+    map.width = 2;
+    map.height = 2;
+    map.depths = {0.0F, 0.0F, 0.0F, 0.0F};
+    map.filter_mode = 0;
+    slot.data->push_back(map);
+    stamp_depth_map_set(slot, 1, 0x11U);
+    const std::uint64_t rev1 = chunk_input_hash(chunk);
+
+    stamp_depth_map_set(slot, 2, 0x11U);
+    EXPECT_NE(chunk_input_hash(chunk), rev1) << "the depth-map set revision changed";
+    const std::uint64_t rev2 = chunk_input_hash(chunk);
+    slot.data->front().filter_mode = 1;
+    EXPECT_NE(chunk_input_hash(chunk), rev2) << "a map's filter metadata changed";
+}
+
+TEST(Checkpoint, HashCoversPointCloudContent) {
+    Chunk chunk("c");
+    PointCloudAsset& slot = chunk.add_point_cloud("cloud");
+    slot.data->points = {Eigen::Vector3d(0, 0, 0), Eigen::Vector3d(1, 0, 0)};
+    const std::uint64_t base = chunk_input_hash(chunk);
+    slot.data->points[1] = Eigen::Vector3d(1, 0, 1);
+    EXPECT_NE(chunk_input_hash(chunk), base) << "same point count, one point moved";
+    const std::uint64_t moved = chunk_input_hash(chunk);
+    slot.data->normals = {Eigen::Vector3f(0, 0, 1), Eigen::Vector3f(0, 0, 1)};
+    EXPECT_NE(chunk_input_hash(chunk), moved) << "point normals added";
+}
+
+TEST(Checkpoint, HashCoversModelContent) {
+    Chunk chunk("c");
+    ModelAsset& slot = chunk.add_model("mesh");
+    slot.data->vertices = {Eigen::Vector3d(0, 0, 0), Eigen::Vector3d(1, 0, 0),
+                           Eigen::Vector3d(0, 1, 0)};
+    slot.data->faces = {Eigen::Vector3i(0, 1, 2)};
+    const std::uint64_t base = chunk_input_hash(chunk);
+    slot.data->vertices[2] = Eigen::Vector3d(0, 1, 1);
+    EXPECT_NE(chunk_input_hash(chunk), base) << "same counts, one vertex moved";
+    const std::uint64_t moved = chunk_input_hash(chunk);
+    slot.data->faces[0] = Eigen::Vector3i(0, 2, 1);
+    EXPECT_NE(chunk_input_hash(chunk), moved) << "the face index changed";
 }
 
 TEST(Checkpoint, CorruptProgressStartsOver) {
@@ -762,17 +958,48 @@ TEST(Checkpoint, ResumedEqualsFresh) {
 
     // BuildModel (out of core): cancelled in the histogram phase, then inside the sweeps.
     {
+        // Count the sweeps a run reports (build_volume above 0.25, the sweep share).
+        const auto run_counted = [](Document& document, bool resume) {
+            std::uint64_t sweeps = 0;
+            Progress progress;
+            progress.report = [&sweeps](const std::string& stage, double fraction) {
+                if (stage == "build_volume" && fraction > 0.25) {
+                    ++sweeps;
+                }
+            };
+            Params params = model_params(resume);
+            run_task(builtin_registry(), document, "BuildModel", params, progress);
+            return sweeps;
+        };
         Document fresh = sphere_document(8, 128, 160.0);
-        const Mesh expected = run_model(fresh, false);
+        const std::uint64_t all_sweeps = run_counted(fresh, false);
+        const Mesh& expected = *fresh.active_chunk()->models().back().data;
         ASSERT_FALSE(expected.faces.empty());
+        ASSERT_GT(all_sweeps, 0U);
 
         Document interrupted = sphere_document(8, 128, 160.0);
-        run_model_cancelled(interrupted, true, 0.1);
+        // Cancel early in the histogram (its pass 1 reports 0.05 of build_volume at 4/8
+        // cameras), so the run really stops before the histogram is complete.
+        run_model_cancelled(interrupted, true, 0.04);
         EXPECT_EQ(interrupted_dirs("BuildModel"), 1U);
+        {
+            const fs::path dir = resume_dirs("BuildModel").front();
+            Params params = model_params(true);
+            Checkpoint probe(dir, "BuildModel", params_fingerprint(params),
+                             chunk_input_hash(*interrupted.active_chunk()));
+            ASSERT_TRUE(probe.resumed());
+            EXPECT_FALSE(probe.done(probe.unit_key("histogram")))
+                << "the cancel must land inside the histogram, before it is recorded as done";
+            EXPECT_EQ(probe.unit_count(), 0U) << "nothing was finished in the histogram";
+        }
         run_model_cancelled(interrupted, true, 0.6);
         EXPECT_EQ(interrupted_dirs("BuildModel"), 1U);
-        const Mesh& resumed = run_model(interrupted, true);
+        const std::uint64_t resumed_sweeps = run_counted(interrupted, true);
+        const Mesh& resumed = *interrupted.active_chunk()->models().back().data;
         EXPECT_TRUE(resumed == expected) << "BuildModel: the resumed mesh differs";
+        EXPECT_GT(resumed_sweeps, 0U);
+        EXPECT_LT(resumed_sweeps, all_sweeps)
+            << "the resumed run repeated all " << all_sweeps << " sweeps instead of skipping";
     }
 
     // BuildDem (out of core): cancelled during the aggregation, then during the hole fill.
@@ -815,6 +1042,9 @@ TEST(Checkpoint, ResumedEqualsFresh) {
     {
         OrthoScene scene;
         run_ortho(scene, false);
+        const OrthoBlockRunStats fresh_stats = last_orthomosaic_block_stats();
+        ASSERT_GT(fresh_stats.blocks_total, 1U);
+        EXPECT_EQ(fresh_stats.blocks_processed, fresh_stats.blocks_total);
         const Orthomosaic& expected = *scene.chunk->orthomosaics().back().data;
         ASSERT_TRUE(expected.store_backed());
         const GeoRaster<std::uint8_t> expected_pixels = expected.materialise();
@@ -822,12 +1052,19 @@ TEST(Checkpoint, ResumedEqualsFresh) {
         run_ortho_cancelled(scene, true, 0.35);
         EXPECT_EQ(interrupted_dirs("BuildOrthomosaic"), 1U);
         run_ortho(scene, true);
+        const OrthoBlockRunStats resumed_stats = last_orthomosaic_block_stats();
         const Orthomosaic& resumed = *scene.chunk->orthomosaics().back().data;
         ASSERT_TRUE(resumed.store_backed());
         EXPECT_EQ(resumed.materialise().data, expected_pixels.data)
             << "BuildOrthomosaic: the resumed pixels differ";
         EXPECT_TRUE(resumed.labels == expected.labels)
             << "BuildOrthomosaic: the resumed seam labels differ";
+        EXPECT_GT(resumed_stats.blocks_resumed, 0U)
+            << "the resumed run must skip the blocks the cancelled run finished";
+        EXPECT_LT(resumed_stats.blocks_processed, fresh_stats.blocks_processed)
+            << "the resumed run processed every block again";
+        EXPECT_EQ(resumed_stats.blocks_processed + resumed_stats.blocks_reused,
+                  resumed_stats.blocks_total);
     }
 }
 

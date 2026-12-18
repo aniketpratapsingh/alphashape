@@ -1096,8 +1096,8 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     std::optional<Checkpoint> checkpoint;
     if (resume) {
         const std::uint64_t params_hash = params_fingerprint(params);
-        resume_scratch.emplace(
-            open_resume_scratch(document.path(), "BuildDepthMaps", params_hash));
+        resume_scratch.emplace(open_resume_scratch(document.path(), "BuildDepthMaps",
+                                                   params_hash, chunk->id()));
         checkpoint.emplace(resume_scratch->path(), "BuildDepthMaps", params_hash,
                            camera_input_hash(*chunk));
         if (checkpoint->resumed()) {

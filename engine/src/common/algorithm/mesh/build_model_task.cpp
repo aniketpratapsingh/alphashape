@@ -653,8 +653,8 @@ Mesh build_mesh_out_of_core(const Document& document, const Chunk& chunk,
     std::optional<ScratchDir> resume_scratch;
     std::optional<Checkpoint> checkpoint;
     if (resolved.resume) {
-        resume_scratch.emplace(
-            open_resume_scratch(document.path(), "BuildModel", resolved.params_hash));
+        resume_scratch.emplace(open_resume_scratch(document.path(), "BuildModel",
+                                                   resolved.params_hash, chunk.id()));
         checkpoint.emplace(resume_scratch->path(), "BuildModel", resolved.params_hash,
                            chunk_input_hash(chunk));
         options.checkpoint = &*checkpoint;

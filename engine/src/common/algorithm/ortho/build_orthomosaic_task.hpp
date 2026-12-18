@@ -358,6 +358,9 @@ struct OrthoBlockRunStats {
     std::size_t blocks_total = 0;
     std::size_t blocks_processed = 0;
     std::size_t blocks_reused = 0;
+    /// Of `blocks_reused`, the blocks an interrupted run had already finished
+    /// and this resumed run skipped.
+    std::size_t blocks_resumed = 0;
 };
 
 /// The stats of the last BuildOrthomosaic run to finish in this process (all
@@ -365,6 +368,7 @@ struct OrthoBlockRunStats {
 OrthoBlockRunStats last_orthomosaic_block_stats();
 
 /// Record the stats of a finished run (called by the task itself).
-void record_block_run_stats(std::size_t total, std::size_t reused);
+void record_block_run_stats(std::size_t total, std::size_t reused,
+                            std::size_t resumed = 0);
 
 }  // namespace alphashape

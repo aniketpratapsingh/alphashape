@@ -5,18 +5,21 @@
 `BuildDepthMaps`, `BuildModel`, `BuildDem` and `BuildOrthomosaic` take a `resume`
 parameter (default off). With it on, the task keeps its progress in a folder under
 the project's scratch directory (the system temporary directory for an unsaved
-project) named `resume-<task>-<settings hash>` (an unsaved project's folder also
-carries the process id, so only that session finds it; save the project to resume it
-after a restart), with a `progress.json` listing the finished units. A cancelled run
-flushes the file and keeps the folder; a run killed outright keeps what the last
-write recorded. A later run with the same settings on the same inputs picks the
-folder up, also after the application was restarted, and skips the finished units. If
-the settings or the inputs (camera poses, sensors, the assets the task reads) changed,
-or the file is damaged, it logs a warning and starts clean. A successful run removes the progress file and the folder (a DEM's or an
-orthomosaic's store folder stays as the product's own, without the file). With
-`resume` off nothing is written and nothing is polled: output and timing are as
-before. Resumed output is byte-identical to an uninterrupted run (tested for every
-task below).
+project) named `resume-<task>-c<chunk id>-<settings hash>` (an unsaved project's
+folder also carries the process id, so only that session finds it; save the project
+to resume it after a restart), with a `progress.json` listing the finished units. A
+cancelled run flushes the file and keeps the folder; a run killed outright keeps
+what the last write recorded. A later run with the same settings on the same inputs
+picks the folder up, also after the application was restarted, and skips the
+finished units. Different settings select a different folder; the old folder stays
+until the stale-scratch sweep removes it. If the inputs (camera poses, sensors, the
+input files, the assets the task reads, shapes in the layer the task uses) changed
+or the file is damaged, the checkpoint is rejected with a logged warning and the
+run starts clean in that folder. A successful run removes the progress file and,
+for `BuildDepthMaps` and `BuildModel`, the folder; a DEM's or orthomosaic's folder
+stays as the product's own store, without the file. With `resume` off nothing is
+written and nothing is polled: output and timing are as before. Resumed output is
+byte-identical to an uninterrupted run (tested for every task below).
 
 Granularity per task:
 
@@ -52,9 +55,9 @@ while its progress file is younger than seven days; after that it is removed lik
 other stale tree. "Clear scratch" in the preferences ignores the seven-day keep time
 and removes such a folder with the other stale trees.
 
-In the Queue dock a cancelled job whose task takes `resume` shows **Resume**, which
-queues it again with the same settings and `resume` on. A failed job keeps **Retry**
-and is not resumed.
+In the Queue dock a cancelled job whose task takes `resume` shows **Resume** when its
+checkpoint folder exists, which queues it again with the same settings and `resume`
+on. A failed job keeps **Retry** and is not resumed.
 
 ## Out-of-core DEM build (`BuildDem` `out_of_core`)
 

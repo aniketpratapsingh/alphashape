@@ -8,6 +8,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,7 +19,11 @@
 
 #include "apps/gui/docks/queue_pane.hpp"
 #include "apps/gui/job_manager.hpp"
+#include "base/io/scratch_dir.hpp"
 #include "base/utils/error.hpp"
+#include "common/core/chunk.hpp"
+#include "common/core/document.hpp"
+#include "common/tasks/checkpoint.hpp"
 #include "common/tasks/registry.hpp"
 #include "harness.hpp"
 #include "hold_task.hpp"
@@ -109,6 +114,16 @@ protected:
     void wait_idle() {
         ASSERT_TRUE(pump_until([&] { return !app().jobs().busy(); }, kWaitMs));
     }
+    /// Create the checkpoint folder a finished run of `task` with `params` would have
+    /// left behind (a cancelled resumable task keeps one), so the queue offers Resume.
+    ScratchDir make_checkpoint_folder(const char* task, const Params& params) {
+        const std::int32_t chunk_id = app().document().active_chunk()->id();
+        ScratchDir dir = open_resume_scratch(app().document().path(), task,
+                                             params_fingerprint(params), chunk_id);
+        std::ofstream(dir.path() / "progress.json", std::ios::binary | std::ios::trunc)
+            << "{\"version\":1}\n";
+        return dir;
+    }
     /// Start `task`, wait until it runs, cancel it and wait until it ended Cancelled.
     quint64 run_and_cancel(const char* task, Params params) {
         seen_->started.store(false);
@@ -135,6 +150,8 @@ TEST_F(Resume, QueueAction) {
     Params params = params_for("ResumableHold");
     params.set("marker", ParamValue{std::int64_t{42}});
     const quint64 id = run_and_cancel("ResumableHold", params);
+    wait_idle();
+    ScratchDir checkpoint = make_checkpoint_folder("ResumableHold", params);
 
     // A cancelled job of a resumable task offers Resume, not Retry.
     ASSERT_TRUE(pane->select_job(id));
@@ -166,6 +183,7 @@ TEST_F(Resume, QueueAction) {
 
     // The method behind the button answers 0 for a job that cannot be resumed.
     EXPECT_EQ(app().jobs().resume(all.back().id), 0U) << "a finished job is not resumable";
+    checkpoint.discard();
 }
 
 TEST_F(Resume, NotOfferedWhenItDoesNotApply) {
@@ -188,6 +206,24 @@ TEST_F(Resume, NotOfferedWhenItDoesNotApply) {
     ASSERT_TRUE(pane->select_job(failed));
     EXPECT_FALSE(app().jobs().can_resume(failed));
     EXPECT_FALSE(pane->resume_button()->isEnabled());
+
+    // A cancelled resumable job that left no checkpoint folder (an in-memory run that
+    // would start over) does not offer Resume either.
+    const Params resumable = params_for("ResumableHold");
+    const quint64 no_folder = run_and_cancel("ResumableHold", resumable);
+    wait_idle();
+    ASSERT_TRUE(pane->select_job(no_folder));
+    EXPECT_FALSE(app().jobs().can_resume(no_folder));
+    EXPECT_FALSE(pane->resume_button()->isEnabled());
+    EXPECT_EQ(app().jobs().resume(no_folder), 0U);
+
+    // The same cancelled job is offered once its checkpoint folder exists.
+    ScratchDir checkpoint = make_checkpoint_folder("ResumableHold", resumable);
+    ASSERT_TRUE(pane->select_job(failed));
+    ASSERT_TRUE(pane->select_job(no_folder));
+    EXPECT_TRUE(app().jobs().can_resume(no_folder));
+    EXPECT_TRUE(pane->resume_button()->isEnabled());
+    checkpoint.discard();
 
     // Nothing selected: nothing to resume.
     EXPECT_EQ(app().jobs().resume(999999), 0U);

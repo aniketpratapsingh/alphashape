@@ -1492,9 +1492,14 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     std::optional<Checkpoint> checkpoint;
     if (options.resume) {
         scratch = std::make_shared<ScratchDir>(
-            open_resume_scratch(options.project_path, "BuildDem", options.params_hash));
+            open_resume_scratch(options.project_path, "BuildDem", options.params_hash,
+                                chunk.id()));
+        std::vector<std::string> shape_layers;
+        if (options.clip_to_boundary) {
+            shape_layers.push_back(options.boundary_layer);
+        }
         checkpoint.emplace(scratch->path(), "BuildDem", options.params_hash,
-                           chunk_input_hash(chunk));
+                           chunk_input_hash(chunk, shape_layers));
         // A run that died inside the smoothing leaves the stores half updated in
         // place; nothing short of a clean start is correct then.
         if (checkpoint->resumed() && checkpoint->done(checkpoint->unit_key("tail_open"))) {

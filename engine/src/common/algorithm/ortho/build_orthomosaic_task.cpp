@@ -3213,11 +3213,13 @@ int load_label_snapshot(const fs::path& file, int width, int height, RunLengthLa
 
 }  // namespace
 
-void record_block_run_stats(std::size_t total, std::size_t reused) {
+void record_block_run_stats(std::size_t total, std::size_t reused, std::size_t resumed) {
     const std::lock_guard<std::mutex> lock(g_block_stats_mutex);
+    const std::size_t all_reused = reused + resumed;
     g_block_stats.blocks_total = total;
-    g_block_stats.blocks_reused = reused;
-    g_block_stats.blocks_processed = total >= reused ? total - reused : 0;
+    g_block_stats.blocks_reused = all_reused;
+    g_block_stats.blocks_resumed = resumed;
+    g_block_stats.blocks_processed = total >= all_reused ? total - all_reused : 0;
 }
 
 OrthoBlockRunStats last_orthomosaic_block_stats() {
@@ -4305,9 +4307,14 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     if (use_store) {
         if (resumable) {
             output_scratch = std::make_shared<ScratchDir>(
-                open_resume_scratch(document.path(), "BuildOrthomosaic", options.params_hash));
+                open_resume_scratch(document.path(), "BuildOrthomosaic", options.params_hash,
+                                    chunk->id()));
+            std::vector<std::string> shape_layers;
+            if (!options.seamlines_layer.empty()) {
+                shape_layers.push_back(options.seamlines_layer);
+            }
             checkpoint.emplace(output_scratch->path(), "BuildOrthomosaic", options.params_hash,
-                               chunk_input_hash(*chunk));
+                               chunk_input_hash(*chunk, shape_layers));
             labels_snapshot_file = output_scratch->path() / "labels.bin";
             // A run that died while a block was being written, or inside the final hole
             // fill, left tiles that cannot be trusted: nothing short of a clean start works.
@@ -5938,7 +5945,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << " deviant camera-cell(s) and removed "
                             << ghost_speckles_removed << " speckle component(s)";
     }
-    record_block_run_stats(static_cast<std::size_t>(total_blocks), edit_reused_blocks);
+    record_block_run_stats(static_cast<std::size_t>(total_blocks), edit_reused_blocks,
+                           static_cast<std::size_t>(resume_visit));
     if (!options.seamlines_layer.empty() && Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildOrthomosaic: seam constraints from layer \""
                             << options.seamlines_layer << "\": " << edit_constraints.size()

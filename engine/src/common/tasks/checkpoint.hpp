@@ -51,6 +51,9 @@ namespace alphashape {
 class Fnv1a {
 public:
     Fnv1a& add_bytes(const void* data, std::size_t size);
+    /// Hash a contiguous byte range eight bytes at a time: a cheap content digest
+    /// for geometry arrays, where a per-byte walk would be too slow.
+    Fnv1a& add_bytes_wide(const void* data, std::size_t size);
     Fnv1a& add(std::string_view text);
     Fnv1a& add(std::uint64_t value);
     Fnv1a& add(std::int64_t value);
@@ -72,23 +75,36 @@ std::uint64_t params_fingerprint(const Params& params,
                                  const std::vector<std::string>& exclude = {"resume"});
 
 /// A hash over the cameras, sensors and frames as metadata: every camera's id, sensor
-/// link, enabled flag and pose, every sensor's size and calibration, and every frame's
-/// id, path, size and camera link. This is the whole input of a task that works from
-/// the photographs alone (dense matching).
+/// link, enabled flag and pose, every sensor's type, size and calibration, and every
+/// frame's id, path, size, camera link and on-disk file size and modification time.
+/// This is the whole input of a task that works from the photographs alone (dense
+/// matching). Pixel data is never read.
 std::uint64_t camera_input_hash(const Chunk& chunk);
 
-/// camera_input_hash extended with the id, label, size and meta of each depth-map
-/// set, point cloud, model, elevation and orthomosaic, for the tasks that consume
-/// those products. Changing any of them changes the hash; pixel data is never read.
-std::uint64_t chunk_input_hash(const Chunk& chunk);
+/// camera_input_hash extended with the chunk's CRS and CRS slots, its transform, its
+/// tie points, the shapes of the named `shape_layers` (the layers a task reads), the
+/// id, label, group, flags and meta of each depth-map set, point cloud, model,
+/// elevation and orthomosaic, and the content each of those products contributes to
+/// a task: the depth-map set revision and per-map metadata, the mesh or point-cloud
+/// geometry, and an elevation's georeferencing (grid origin, pixel size, CRS and
+/// nodata). Assets without a recorded revision are fingerprinted by a cheap content
+/// digest; pixel data is never read. Changing any hashed input changes the hash.
+std::uint64_t chunk_input_hash(const Chunk& chunk,
+                               const std::vector<std::string>& shape_layers = {});
 
-/// The dedicated scratch directory of a resumable task: `resume-<task>-<params
-/// hash>` under the project's scratch parent (the system's when the document has no
-/// path). An unsaved document adds the process id, since its scratch cannot be
-/// found by anyone else. The directory is created on first use and kept until
-/// discard().
+/// The dedicated scratch directory of a resumable task: `resume-<task>-c<chunk
+/// id>-<params hash>` under the project's scratch parent (the system's when the
+/// document has no path). An unsaved document adds the process id, since its
+/// scratch cannot be found by anyone else. The directory is created on first use
+/// and kept until discard().
 ScratchDir open_resume_scratch(const std::filesystem::path& project_path,
-                               const std::string& task, std::uint64_t params_hash);
+                               const std::string& task, std::uint64_t params_hash,
+                               std::int32_t chunk_id);
+
+/// True when a resumable folder for this project, task, settings and chunk already
+/// holds a `progress.json` (the folder a run with `resume` on would continue from).
+bool has_resume_scratch(const std::filesystem::path& project_path, const std::string& task,
+                        std::uint64_t params_hash, std::int32_t chunk_id);
 
 class Checkpoint {
 public:

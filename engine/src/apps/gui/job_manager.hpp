@@ -64,6 +64,10 @@ public:
         /// What the job was asked to do, kept so a failed job can be retried with other settings.
         Params params;
         std::int32_t chunk_id = -1;
+        /// Project path and chunk a cancelled job ran on, captured when it finished,
+        /// so can_resume can look for its checkpoint folder without the document lock.
+        std::string project_path;
+        std::int32_t target_chunk_id = -1;
         /// The estimate made when the job started (see has_estimate).
         bool has_estimate = false;
         Estimate estimate;
@@ -86,8 +90,9 @@ public:
     /// Throws alphashape::Error only when the manager is shutting down.
     JobId submit(const std::string& task_name, Params params, std::int32_t chunk_id = -1);
 
-    /// True when job `id` ended Cancelled and its task can continue where it stopped: the task
-    /// declares a Bool `resume` parameter. A job that Failed keeps Retry instead.
+    /// True when job `id` ended Cancelled, its task declares a Bool `resume` parameter, and a
+    /// checkpoint folder for that task, chunk and settings exists (a cancelled in-memory run
+    /// that left no folder starts over, so it is not offered). A job that Failed keeps Retry.
     bool can_resume(JobId id) const;
     /// Queue the cancelled job `id` again with `resume` on and every other setting as it was
     /// (same chunk). Returns the new job's id, or 0 when `can_resume(id)` is false. Throws
