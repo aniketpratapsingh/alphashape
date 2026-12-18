@@ -59,6 +59,7 @@
 #include "base/utils/log.hpp"
 #include "common/algorithm/sfm/bundle_adjustment.hpp"
 #include "common/algorithm/sfm/essential.hpp"
+#include "common/algorithm/sfm/fundamental.hpp"
 #include "common/algorithm/sfm/triangulation.hpp"
 
 namespace alphashape::sfm {
@@ -67,6 +68,22 @@ namespace {
 constexpr std::size_t kNoIndex = static_cast<std::size_t>(-1);
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kBehindCameraErrorPx = 1.0e9;
+/// Ours: a resected camera must support its pose with at least half of the
+/// triangulated observations it made available, so a pose fitted to a handful
+/// of points in a noisy set is not accepted.
+constexpr double kMinResectionInlierRatio = 0.5;
+/// Ours: the inlier reprojection RMS must stay within the per-observation
+/// resection tolerance (resection_threshold_px); a pose whose inliers only
+/// barely pass individually is not trusted as a camera registration.
+constexpr double kMaxResectionRmsPx = 4.0;
+/// Angular epipolar threshold for the fundamental-matrix check of a pair on an
+/// estimated lens, the same model MatchPhotos uses for such a sensor (0.004 rad,
+/// about 2 px at a 500 px focal).
+constexpr double kFundamentalEpipolarThresholdRad = 0.004;
+/// Ours: a bridged camera must reproduce at least this many matches (or half of
+/// bridge_min_matches when that is larger) on each of at least two registered
+/// pair geometries before it is accepted.
+constexpr std::size_t kMinBridgeVerifiedMatches = 3;
 /// Ours: a sensor needs at least this many triangulated observations over its
 /// registered cameras before any intrinsic is freed, so a thin network cannot
 /// trade structure against a lens it cannot observe.
@@ -592,10 +609,10 @@ BAIndex build_ba(Scene& s) {
 
 /// True when a refined calibration is implausible and must be reverted: a
 /// non-finite coefficient, a focal length that moved by more than
-/// max_focal_change_fraction from the sensor's initial value, or |k1| beyond
+/// `max_focal_change_fraction` from the sensor's initial value, or |k1| beyond
 /// max_abs_k1. `initial` is the sensor's input calibration.
 bool calibration_diverged(const Calibration& refined, const Calibration& initial,
-                          const BuilderOptions& opt) {
+                          const BuilderOptions& opt, double max_focal_change_fraction) {
     if (!std::isfinite(refined.f) || !std::isfinite(refined.cx) || !std::isfinite(refined.cy) ||
         !std::isfinite(refined.k1) || !std::isfinite(refined.k2) || !std::isfinite(refined.k3) ||
         !std::isfinite(refined.p1) || !std::isfinite(refined.p2)) {
@@ -605,7 +622,7 @@ bool calibration_diverged(const Calibration& refined, const Calibration& initial
         return true;
     }
     if (initial.f > 0.0 &&
-        std::abs(refined.f - initial.f) > opt.max_focal_change_fraction * initial.f) {
+        std::abs(refined.f - initial.f) > max_focal_change_fraction * initial.f) {
         return true;
     }
     if (std::abs(refined.k1) > opt.max_abs_k1) {
@@ -656,7 +673,10 @@ void run_global_ba(Scene& s) {
             continue;
         }
         const Calibration& refined = idx.problem.calibrations[b];
-        if (calibration_diverged(refined, s.sensor_initial[slot], *s.opt)) {
+        const double focal_change_limit = s.sensor_estimated[slot] != 0
+                                              ? s.opt->max_focal_change_fraction_estimated
+                                              : s.opt->max_focal_change_fraction;
+        if (calibration_diverged(refined, s.sensor_initial[slot], *s.opt, focal_change_limit)) {
             any_reverted = true;
             if (Log::enabled(LogLevel::Warn)) {
                 log(LogLevel::Warn) << "structure_builder: sensor " << s.sensor_id[slot]
@@ -668,30 +688,37 @@ void run_global_ba(Scene& s) {
         s.sensor_cal[slot] = refined;
     }
 
-    // A much worse global RMS than before the solve means the refinement did
+    // A global RMS much worse than before the solve means the refinement did
     // not pay for itself: revert every sensor that moved and re-solve with fixed
-    // intrinsics so the geometry matches the reverted lens. The tolerance is
-    // wide (25%) because the robust (Cauchy) loss trades a few large residuals
+    // intrinsics so the geometry matches the reverted lens. Calibrated sensors
+    // keep the original 5% tolerance. A guessed focal is allowed the wider 25%
+    // tolerance because the robust (Cauchy) loss trades a few large residuals
     // for many small ones, so the plain RMS rises while the robust objective
-    // falls; on an 18 MP block the rise reached about 9% on a sound solve and a
-    // tighter toll reverted useful focal corrections.
+    // falls; on an 18 MP block with an estimated lens the rise reached about 9%
+    // on a sound solve and a tighter toll reverted useful focal corrections.
     const double rms_after = reprojection_rms_px(idx.problem);
-    if (!any_reverted && rms_after > rms_before * 1.25) {
-        bool moved = false;
-        for (std::size_t slot = 0; slot < s.sensor_cal.size(); ++slot) {
-            if (!(s.sensor_cal[slot].same_model(before[slot]))) {
-                moved = true;
+    bool moved_estimated = false;
+    bool moved_calibrated = false;
+    for (std::size_t slot = 0; slot < s.sensor_cal.size(); ++slot) {
+        if (!(s.sensor_cal[slot].same_model(before[slot]))) {
+            if (s.sensor_estimated[slot] != 0) {
+                moved_estimated = true;
+            } else {
+                moved_calibrated = true;
             }
         }
-        if (moved) {
-            any_reverted = true;
-            if (Log::enabled(LogLevel::Warn)) {
-                log(LogLevel::Warn) << "structure_builder: self-calibration raised the RMS ("
-                                    << rms_before << " -> " << rms_after
-                                    << " px); reverting to the previous calibration";
-            }
-            s.sensor_cal = before;
+    }
+    const double rms_rise_factor = moved_calibrated ? s.opt->max_rms_rise_factor
+                                                    : s.opt->max_rms_rise_factor_estimated;
+    if (!any_reverted && (moved_estimated || moved_calibrated) &&
+        rms_after > rms_before * rms_rise_factor) {
+        any_reverted = true;
+        if (Log::enabled(LogLevel::Warn)) {
+            log(LogLevel::Warn) << "structure_builder: self-calibration raised the RMS ("
+                                << rms_before << " -> " << rms_after
+                                << " px); reverting to the previous calibration";
         }
+        s.sensor_cal = before;
     }
 
     if (any_reverted) {
@@ -726,11 +753,18 @@ void run_global_ba(Scene& s) {
 
     // Refresh the bearings of every camera whose sensor calibration changed, so
     // resection and triangulation use the refined lens rather than the input one.
+    // Cached pair geometries were computed from the old bearings and focal, so
+    // drop them too; the next bridge placement recomputes them.
+    bool bearings_refreshed = false;
     for (std::size_t c = 0; c < s.ncams; ++c) {
         const std::size_t slot = s.cam_sensor[c];
         if (!s.sensor_cal[slot].same_model(before[slot])) {
             refresh_camera_bearings(s, c);
+            bearings_refreshed = true;
         }
+    }
+    if (bearings_refreshed) {
+        s.link_pose.clear();
     }
 }
 
@@ -1182,9 +1216,13 @@ std::size_t resection_point_count(const Scene& s, std::size_t cam) {
 }
 
 /// Resect camera `cam` against the triangulated tracks it observes. Returns true
-/// on success and writes its pose.
+/// on success and writes its pose. The RANSAC's acceptance (4 inliers) is only
+/// a solver result; registering the camera additionally requires at least
+/// min_resection_points inliers, an inlier ratio, a bounded inlier RMS and
+/// positive depth, so a small or outlier-supported fit is rejected.
 bool resect_camera(Scene& s, std::size_t cam) {
     std::vector<Eigen::Vector3d> world, obs_bearings;
+    std::vector<std::uint32_t> obs_keypoints;
     for (std::size_t ti : s.cam_tracks[cam]) {
         if (!s.point[ti].has_value()) {
             continue;
@@ -1196,6 +1234,7 @@ bool resect_camera(Scene& s, std::size_t cam) {
             }
             world.push_back(*s.point[ti]);
             obs_bearings.push_back(s.bearings[cam][kp]);
+            obs_keypoints.push_back(kp);
         }
     }
     if (world.size() < s.opt->min_resection_points) {
@@ -1206,7 +1245,39 @@ bool resect_camera(Scene& s, std::size_t cam) {
     options.seed = mix_seed(s.opt->seed, s.camera_id[cam], 0);
     const AbsolutePoseResult result =
         estimate_absolute_pose_ransac(world, obs_bearings, options);
-    if (!result.success) {
+    if (!result.success || result.inlier_count < s.opt->min_resection_points) {
+        return false;
+    }
+    const Calibration& cal = camera_calibration(s, cam);
+    std::size_t verified = 0;
+    double sum_squared = 0.0;
+    for (std::size_t i = 0; i < world.size(); ++i) {
+        if (result.inliers[i] == 0) {
+            continue;
+        }
+        const Eigen::Vector3d p_cam = result.pose.R * world[i] + result.pose.t;
+        // Every inlier must lie in front of the camera (shared convention:
+        // positive depth means p_cam . bearing > 0) and project cleanly.
+        if (!(p_cam.dot(obs_bearings[i]) > 0.0)) {
+            return false;
+        }
+        Eigen::Vector2d px;
+        if (!cal.try_project(p_cam, &px)) {
+            return false;
+        }
+        const double error = (px - s.in->cameras[cam].pixels[obs_keypoints[i]]).norm();
+        if (error > s.opt->resection_threshold_px) {
+            continue;  // the pixel-space check disagrees with the angle inlier
+        }
+        sum_squared += error * error;
+        ++verified;
+    }
+    if (verified < s.opt->min_resection_points ||
+        static_cast<double>(verified) <
+            kMinResectionInlierRatio * static_cast<double>(world.size())) {
+        return false;
+    }
+    if (std::sqrt(sum_squared / static_cast<double>(verified)) > kMaxResectionRmsPx) {
         return false;
     }
     s.pose[cam] = result.pose;
@@ -1219,7 +1290,11 @@ bool resect_camera(Scene& s, std::size_t cam) {
 // --- bridge registration (see BuilderOptions::bridge_registration) ---
 
 /// Relative pose (camera `lo` -> camera `hi`, unit baseline) and consistent-match count
-/// of one verified pair, found by essential-matrix RANSAC on first use.
+/// of one verified pair, found on first use. A calibrated sensor uses the
+/// essential-matrix check; a sensor whose focal is a guess uses the same
+/// fundamental-matrix pixel check MatchPhotos uses, then decomposes the
+/// resulting essential matrix for the pose, so a wrong focal seed does not
+/// reject an otherwise valid pair.
 const std::optional<std::pair<RelativePose, std::size_t>>& pair_geometry(
     Scene& s, std::size_t lo, std::size_t hi, const PairMatches& pair) {
     const auto key = std::make_pair(lo, hi);
@@ -1230,6 +1305,59 @@ const std::optional<std::pair<RelativePose, std::size_t>>& pair_geometry(
     std::optional<std::pair<RelativePose, std::size_t>> result;
     // PairMatches names camera_a / camera_b; index_a belongs to camera_a.
     const bool a_is_lo = s.camera_id[lo] == pair.camera_a;
+    const bool estimated_lens =
+        s.sensor_estimated[s.cam_sensor[lo]] != 0 || s.sensor_estimated[s.cam_sensor[hi]] != 0;
+    if (estimated_lens) {
+        std::vector<Eigen::Vector2d> px_lo, px_hi;
+        px_lo.reserve(pair.matches.size());
+        px_hi.reserve(pair.matches.size());
+        for (const KeypointMatch& m : pair.matches) {
+            px_lo.push_back(s.in->cameras[lo].pixels[a_is_lo ? m.index_a : m.index_b]);
+            px_hi.push_back(s.in->cameras[hi].pixels[a_is_lo ? m.index_b : m.index_a]);
+        }
+        FundamentalOptions foptions;
+        foptions.threshold_px =
+            kFundamentalEpipolarThresholdRad * std::sqrt(camera_f(s, lo) * camera_f(s, hi));
+        foptions.seed = mix_seed(s.opt->seed, s.camera_id[lo], s.camera_id[hi]);
+        const FundamentalResult fundamental =
+            estimate_fundamental_ransac(px_lo, px_hi, foptions);
+        if (fundamental.success && fundamental.inlier_count >= s.opt->bridge_min_matches) {
+            // F is in absolute pixel coordinates; map it back to normalized
+            // camera coordinates with the working pinhole intrinsics before
+            // decomposing it. A slight calibration error biases only the
+            // decomposition, never the correspondence check that admitted F.
+            const Calibration& cal_lo = camera_calibration(s, lo);
+            const Calibration& cal_hi = camera_calibration(s, hi);
+            Eigen::Matrix3d k_lo = Eigen::Matrix3d::Identity();
+            k_lo(0, 0) = camera_f(s, lo);
+            k_lo(1, 1) = camera_f(s, lo);
+            k_lo(0, 2) = static_cast<double>(cal_lo.width) * 0.5 + cal_lo.cx;
+            k_lo(1, 2) = static_cast<double>(cal_lo.height) * 0.5 + cal_lo.cy;
+            Eigen::Matrix3d k_hi = Eigen::Matrix3d::Identity();
+            k_hi(0, 0) = camera_f(s, hi);
+            k_hi(1, 1) = camera_f(s, hi);
+            k_hi(0, 2) = static_cast<double>(cal_hi.width) * 0.5 + cal_hi.cx;
+            k_hi(1, 2) = static_cast<double>(cal_hi.height) * 0.5 + cal_hi.cy;
+            const Eigen::Matrix3d E = k_hi.transpose() * fundamental.F * k_lo;
+            std::vector<Eigen::Vector3d> n_lo, n_hi;
+            n_lo.reserve(pair.matches.size());
+            n_hi.reserve(pair.matches.size());
+            for (std::size_t i = 0; i < pair.matches.size(); ++i) {
+                const Eigen::Vector2d l((px_lo[i].x() - k_lo(0, 2)) / camera_f(s, lo),
+                                        (px_lo[i].y() - k_lo(1, 2)) / camera_f(s, lo));
+                const Eigen::Vector2d h((px_hi[i].x() - k_hi(0, 2)) / camera_f(s, hi),
+                                        (px_hi[i].y() - k_hi(1, 2)) / camera_f(s, hi));
+                n_lo.push_back(Eigen::Vector3d(l.x(), l.y(), 1.0).normalized());
+                n_hi.push_back(Eigen::Vector3d(h.x(), h.y(), 1.0).normalized());
+            }
+            const std::optional<RelativePose> pose =
+                decompose_essential(E, n_lo, n_hi, &fundamental.inliers);
+            if (pose.has_value()) {
+                result = std::make_pair(*pose, fundamental.inlier_count);
+            }
+        }
+        return s.link_pose.emplace(key, std::move(result)).first->second;
+    }
     std::vector<Eigen::Vector3d> b_lo, b_hi;
     b_lo.reserve(pair.matches.size());
     b_hi.reserve(pair.matches.size());
@@ -1301,6 +1429,8 @@ std::size_t bridge_register(Scene& s) {
             Eigen::Vector3d origin, direction;
             Eigen::Matrix3d rotation;  ///< orientation of c implied by this pair
             std::size_t inliers;
+            std::size_t neighbor;
+            const PairMatches* pair;
         };
         std::vector<Line> lines;
         for (const auto& link : s.pair_links[c]) {
@@ -1327,6 +1457,8 @@ std::size_t bridge_register(Scene& s) {
             line.direction = (s.pose[r].R.transpose() * in_r).normalized();
             line.rotation = rc.R * s.pose[r].R;
             line.inliers = geometry->second;
+            line.neighbor = r;
+            line.pair = link.second;
             lines.push_back(line);
         }
         if (lines.size() < 2) {
@@ -1384,9 +1516,78 @@ std::size_t bridge_register(Scene& s) {
                 strongest = k;
             }
         }
+        if (strongest == kNoIndex) {
+            s.bridge_rejected_at[c] = registered_now;
+            continue;
+        }
+        // Require every registered pair geometry to agree on c's orientation,
+        // not only the strongest one: a single bad pair must not select a pose
+        // that the other pairs contradict.
+        const double max_rotation = deg2rad(s.opt->bridge_max_rotation_deg);
+        bool rotation_consistent = true;
+        for (const Line& line : lines) {
+            const Eigen::Matrix3d relative = lines[strongest].rotation.transpose() * line.rotation;
+            const double cos_angle = (relative.trace() - 1.0) * 0.5;
+            const double angle = std::acos(std::min(1.0, std::max(-1.0, cos_angle)));
+            if (angle > max_rotation) {
+                rotation_consistent = false;
+                break;
+            }
+        }
+        if (!rotation_consistent) {
+            s.bridge_rejected_at[c] = registered_now;
+            continue;
+        }
         AbsolutePose pose;
         pose.R = lines[strongest].rotation;
         pose.t = -pose.R * position;
+        // Reprojection check before registering: matches with at least two of
+        // the registered neighbours must triangulate in front of both cameras
+        // and reproject within the resection pixel bound under the candidate
+        // pose. The line consensus alone checked directions, not the actual
+        // correspondences.
+        const std::size_t min_verified =
+            std::max<std::size_t>(kMinBridgeVerifiedMatches, s.opt->bridge_min_matches / 2);
+        std::size_t verified_pairs = 0;
+        for (std::size_t k = 0; k < lines.size(); ++k) {
+            if (used[k] == 0) continue;
+            const Line& line = lines[k];
+            const std::size_t r = line.neighbor;
+            const PairMatches& pair = *line.pair;
+            const bool c_is_a = pair.camera_a == s.camera_id[c];
+            std::size_t consistent = 0;
+            for (const KeypointMatch& m : pair.matches) {
+                const std::uint32_t kp_c = c_is_a ? m.index_a : m.index_b;
+                const std::uint32_t kp_r = c_is_a ? m.index_b : m.index_a;
+                const Eigen::Vector3d& b_c = s.bearings[c][kp_c];
+                const Eigen::Vector3d& b_r = s.bearings[r][kp_r];
+                const std::vector<AbsolutePose> poses = {pose, s.pose[r]};
+                const std::vector<Eigen::Vector3d> rays = {b_c, b_r};
+                TriangulationOptions tri;
+                tri.min_parallax_rad = 0.0;  // the depth and pixel checks below gate the point
+                const std::optional<Eigen::Vector3d> x =
+                    triangulate_multiview(poses, rays, tri);
+                if (!x.has_value()) continue;
+                const Eigen::Vector3d p_c = pose.R * *x + pose.t;
+                const Eigen::Vector3d p_r = s.pose[r].R * *x + s.pose[r].t;
+                if (!(p_c.dot(b_c) > 0.0) || !(p_r.dot(b_r) > 0.0)) continue;
+                const double e_c =
+                    reprojection_angle_error(pose, *x, b_c) * camera_f(s, c);
+                const double e_r =
+                    reprojection_angle_error(s.pose[r], *x, b_r) * camera_f(s, r);
+                if (e_c <= s.opt->resection_threshold_px &&
+                    e_r <= s.opt->resection_threshold_px) {
+                    ++consistent;
+                }
+            }
+            if (consistent >= min_verified) {
+                ++verified_pairs;
+            }
+        }
+        if (verified_pairs < 2) {
+            s.bridge_rejected_at[c] = registered_now;
+            continue;
+        }
         s.pose[c] = pose;
         s.registered[c] = 1;
         return c;

@@ -170,12 +170,11 @@ void AlignCamerasTask::declare_params(Params& params) const {
                     "is known to be wrong, e.g. a strong-distortion lens seeded from EXIF "
                     "with zero distortion; otherwise keep it off and refine with Optimize "
                     "Cameras after alignment."});
-    params.declare({"bridge_registration", ParamType::Bool, true,
+    params.declare({"bridge_registration", ParamType::Bool, false,
                     "When no camera can be resected (a block with little overlap, where no "
                     "point is seen by three views), place a camera that is verified against "
                     "two or more registered cameras from those pair geometries, then refine "
-                    "by bundle adjustment. On by default: it lets a sparse-overlap block keep "
-                    "growing past the first camera that cannot be resected."});
+                    "by bundle adjustment. Off by default: it changes which cameras register."});
     ParamSpec group_size{"group_size", ParamType::Int, std::int64_t{0},
                          "Hierarchical alignment: 0 (default) aligns incrementally. A value of "
                          "3 or more cuts the camera graph into groups of at most this many "

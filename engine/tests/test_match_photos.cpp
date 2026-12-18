@@ -263,6 +263,25 @@ TEST(MatchPhotos, VerifiesPairsWithAWrongFocalSeed) {
     }
 }
 
+// A calibrated sensor (no image/focal_estimated marker) keeps the historical
+// essential-matrix verification: with a wrong focal seed the 2 px essential
+// threshold rejects the pairs, exactly as before the fundamental-matrix path
+// was added for estimated lenses.
+TEST(MatchPhotos, CalibratedSensorKeepsTheEssentialCheck) {
+    Document document = make_scene_document();
+    Chunk& chunk = *document.active_chunk();
+    ASSERT_EQ(chunk.sensors().size(), 1U);
+    const double true_focal = chunk.sensors()[0].calibration.f;
+    chunk.sensors()[0].calibration.f = true_focal * 1.6;
+    for (const Camera& camera : chunk.cameras()) {
+        EXPECT_EQ(camera.meta.find("image/focal_estimated"), nullptr);
+    }
+
+    run_match_photos(document);
+    EXPECT_LT(chunk.tie_points().matches.size(), 3U)
+        << "a calibrated sensor must still take the essential-matrix branch";
+}
+
 TEST(MatchPhotos, RecoveredPoseMatchesGroundTruth) {
     Document document = make_scene_document();
     run_match_photos(document);

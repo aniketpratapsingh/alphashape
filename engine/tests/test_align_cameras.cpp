@@ -613,6 +613,10 @@ TEST(AlignCamerasRegion, RegionCoversPoints) {
 // ---------------------------------------------------------------------------
 
 TEST(AlignCamerasMeta, RecordsParamInMeta) {
+    const Params defaults = make_params(builtin_registry().require("AlignCameras"));
+    EXPECT_FALSE(defaults.get_bool("bridge_registration"))
+        << "bridge registration must stay opt-in";
+
     Document document = aligned_document(seq_files());
     const Meta& meta = document.active_chunk()->meta();
     EXPECT_NE(meta.find("AlignCameras/reset_alignment"), nullptr);

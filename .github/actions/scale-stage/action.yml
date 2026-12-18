@@ -24,6 +24,10 @@ inputs:
     description: Extra MatchPhotos settings (space-separated key=value).
     required: false
     default: ""
+  align-settings:
+    description: Extra AlignCameras settings (space-separated key=value).
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -92,6 +96,7 @@ runs:
         MAX_IMAGES: ${{ inputs.max-images }}
         SCALE_KEYPOINTS: ${{ inputs.keypoints }}
         SCALE_SET_MatchPhotos: ${{ inputs.match-settings }}
+        SCALE_SET_AlignCameras: ${{ inputs.align-settings }}
         ALPHASHAPE_CLI: ${{ github.workspace }}/scale-bin/alphashape-cli
       run: |
         tools/scale_run.sh --stage "$STAGE" --project "$PWD/scale-work/site.psx" \
