@@ -209,6 +209,7 @@ FundamentalResult estimate_fundamental_ransac(const std::vector<Eigen::Vector2d>
     Eigen::Matrix3d F = best_F;
     std::vector<std::uint8_t> inliers = best_mask;
     std::size_t count = best_count;
+    double sum = best_sum;
     for (int round = 0; round < 3; ++round) {
         auto n1_sub = n1;
         auto n2_sub = n2;
@@ -219,11 +220,12 @@ FundamentalResult estimate_fundamental_ransac(const std::vector<Eigen::Vector2d>
         double new_sum = 0.0;
         std::vector<std::uint8_t> new_mask;
         score(refit, new_count, new_sum, new_mask);
-        if (new_count < count) break;
+        if (new_count < count || (new_count == count && !(new_sum < sum))) break;
         F = refit;
         inliers = std::move(new_mask);
         const bool same = new_count == count;
         count = new_count;
+        sum = new_sum;
         if (same) break;
     }
 

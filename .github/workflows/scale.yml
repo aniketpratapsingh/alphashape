@@ -36,6 +36,10 @@ on:
         description: "Extra MatchPhotos settings, space-separated key=value (e.g. reference_preselection_mode=sequential)"
         type: string
         default: ""
+      align_settings:
+        description: "Extra AlignCameras settings, space-separated key=value (e.g. bridge_registration=on)"
+        type: string
+        default: ""
       stages:
         description: "all = every stage; align = the alignment stage only (no results judgement)"
         type: choice
@@ -60,9 +64,12 @@ jobs:
           MAX_IMAGES: ${{ inputs.max_images }}
           KEYPOINTS: ${{ inputs.keypoints }}
           MATCH_SETTINGS: ${{ inputs.match_settings }}
+          ALIGN_SETTINGS: ${{ inputs.align_settings }}
         run: |
           [ -z "$MATCH_SETTINGS" ] || printf '%s\n' "$MATCH_SETTINGS" | grep -Eq '^[a-z0-9_= ]+$' || {
             echo "::error::match_settings may hold only lowercase letters, digits, _ = and spaces"; exit 1; }
+          [ -z "$ALIGN_SETTINGS" ] || printf '%s\n' "$ALIGN_SETTINGS" | grep -Eq '^[a-z0-9_= ]+$' || {
+            echo "::error::align_settings may hold only lowercase letters, digits, _ = and spaces"; exit 1; }
           # Dispatch inputs are untrusted text; only plain integers reach the scripts.
           for value in "$MAX_IMAGES" "$KEYPOINTS"; do
             printf '%s' "$value" | grep -Eq '^[0-9]{1,6}$' || {
@@ -135,6 +142,7 @@ jobs:
           max-images: ${{ inputs.max_images }}
           keypoints: ${{ inputs.keypoints }}
           match-settings: ${{ inputs.match_settings }}
+          align-settings: ${{ inputs.align_settings }}
 
   depth:
     name: Stage depth maps

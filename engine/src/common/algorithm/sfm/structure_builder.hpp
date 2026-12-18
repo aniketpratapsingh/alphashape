@@ -84,7 +84,8 @@ struct BuilderOptions {
     double min_init_parallax_deg = 3.0;    ///< initial pair: median triangulation angle
     std::size_t init_pair_candidates = 30; ///< evaluate the top-N pairs by match count
     /// P3P needs 3; with 6 the RANSAC has outlier support while staying usable
-    /// on blocks where neighbouring views share few triangulated points.
+    /// on blocks where neighbouring views share few triangulated points. A
+    /// resection must also leave at least this many inliers after the solve.
     std::size_t min_resection_points = 6;
     double resection_threshold_px = 4.0;
     double triangulation_min_parallax_deg = 1.5;
@@ -116,10 +117,20 @@ struct BuilderOptions {
     std::size_t full_intrinsics_cameras = 15;
     /// Divergence guards. A refined calibration is rejected (reverted to the
     /// previous value for that sensor) when the focal length moves by more than
-    /// this fraction of its initial value, when |k1| exceeds the bound, when any
-    /// coefficient is non-finite, or when the global BA RMS got worse.
-    double max_focal_change_fraction = 0.50;
+    /// its focal-change limit of its initial value, when |k1| exceeds the bound,
+    /// or when any coefficient is non-finite. The wider estimated-focal limits
+    /// apply only to a sensor whose seed focal was a guess: a guess can be far
+    /// from the true lens, and the robust loss can trade residuals for a sound
+    /// correction that raises the plain RMS. Calibrated sensors keep the
+    /// original tighter limits: 30% focal change and a 5% RMS rise.
+    double max_focal_change_fraction = 0.30;
+    double max_focal_change_fraction_estimated = 0.50;
     double max_abs_k1 = 2.0;
+    /// Post-self-calibration global RMS tolerance (after / before). The
+    /// estimated-focal value is wider for the reason above; calibrated sensors
+    /// keep the original 5%.
+    double max_rms_rise_factor = 1.05;
+    double max_rms_rise_factor_estimated = 1.25;
 
     /// Local bundle adjustment. Off by default so every existing alignment keeps
     /// today's schedule. When on, a model with at least `global_ba_small_model`
@@ -144,14 +155,19 @@ struct BuilderOptions {
     /// resection (no triangulated point is seen by three views), yet each pair
     /// is verified. When no camera can be resected, a camera verified against at
     /// least two registered cameras is placed from those pair geometries: its
-    /// orientation from the strongest pair and its centre where the baseline
-    /// directions to the registered cameras meet. Bundle adjustment then refines
-    /// it like any other registration. A pair needs `bridge_min_matches`
-    /// consistent matches, and the two baseline directions must differ by at
-    /// least `bridge_min_angle_deg` (collinear cameras fix no position).
+    /// orientation must agree across all those pairs, and its centre is where the
+    /// baseline directions to the registered cameras meet. Before it is accepted,
+    /// matches with at least two of those neighbours must reproduce under the
+    /// candidate pose (triangulated, positive depth, within the resection pixel
+    /// bound). Bundle adjustment then refines it like any other registration. A
+    /// pair needs `bridge_min_matches` consistent matches, the two baseline
+    /// directions must differ by at least `bridge_min_angle_deg` (collinear
+    /// cameras fix no position), and the pair rotations must agree within
+    /// `bridge_max_rotation_deg`.
     bool bridge_registration = false;
     std::size_t bridge_min_matches = 15;
     double bridge_min_angle_deg = 10.0;
+    double bridge_max_rotation_deg = 10.0;
 
     /// Post-BA observation and track filtering. Off by default: it changes
     /// results. After every BA, observations of a point that reproject worse
