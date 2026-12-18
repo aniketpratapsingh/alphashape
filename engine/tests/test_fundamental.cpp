@@ -36,8 +36,8 @@ PairScene make_pair(double wrong_focal, std::size_t true_matches, std::size_t ou
     const double focal = 500.0;
     const double cx = 240.0, cy = 180.0;
     const Eigen::Matrix3d R =
-        Eigen::AngleAxisd(3.0 * kPi / 180.0, Eigen::Vector3d::UnitX()).toRotationMatrix() *
-        Eigen::AngleAxisd(2.0 * kPi / 180.0, Eigen::Vector3d::UnitY()).toRotationMatrix();
+        Eigen::AngleAxisd(12.0 * kPi / 180.0, Eigen::Vector3d::UnitX()).toRotationMatrix() *
+        Eigen::AngleAxisd(10.0 * kPi / 180.0, Eigen::Vector3d::UnitY()).toRotationMatrix();
     const Eigen::Vector3d t(2.0, 0.5, 0.0);
     PairScene scene;
     for (std::size_t i = 0; i < true_matches; ++i) {
@@ -115,17 +115,23 @@ TEST(Fundamental, SucceedsWhereAWrongFocalSeedBreaksTheEssentialMatrix) {
 
 TEST(Fundamental, RejectsInconsistentCorrespondences) {
     std::vector<Eigen::Vector2d> p1, p2;
+    std::uint64_t state = 0x123456789abcdef0ULL;
+    const auto next = [&state]() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        return state;
+    };
     for (int i = 0; i < 60; ++i) {
-        p1.emplace_back(static_cast<double>((i * 53) % 480), static_cast<double>((i * 29) % 360));
-        p2.emplace_back(static_cast<double>((i * 17 + 7) % 480),
-                        static_cast<double>((i * 43 + 11) % 360));
+        p1.emplace_back(static_cast<double>(next() % 480), static_cast<double>(next() % 360));
+        p2.emplace_back(static_cast<double>(next() % 480), static_cast<double>(next() % 360));
     }
     alphashape::sfm::FundamentalOptions options;
     options.threshold_px = 2.0;
     options.seed = 5;
     const alphashape::sfm::FundamentalResult result =
         alphashape::sfm::estimate_fundamental_ransac(p1, p2, options);
-    EXPECT_LT(result.inlier_count, 15U);
+    EXPECT_LT(result.inlier_count, 10U);
 }
 
 TEST(Fundamental, DeterministicForASeed) {
