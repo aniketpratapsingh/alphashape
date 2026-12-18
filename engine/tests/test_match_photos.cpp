@@ -238,6 +238,26 @@ TEST(MatchPhotos, ProducesAllThreePairsWithEnoughInliers) {
     }
 }
 
+// The lens focal length is only a default guess when the EXIF carries no
+// sensor size and no 35 mm equivalent. The pair check must still verify the
+// scene's correspondences: an essential-matrix check with the wrong focal and
+// the 2 px threshold rejects them as soon as the pair has relative rotation.
+TEST(MatchPhotos, VerifiesPairsWithAWrongFocalSeed) {
+    Document document = make_scene_document();
+    Chunk& chunk = *document.active_chunk();
+    ASSERT_EQ(chunk.sensors().size(), 1U);
+    const double true_focal = chunk.sensors()[0].calibration.f;
+    chunk.sensors()[0].calibration.f = true_focal * 1.6;
+
+    run_match_photos(document);
+    ASSERT_EQ(chunk.tie_points().matches.size(), 3U);
+    for (const PairMatches& pair : chunk.tie_points().matches) {
+        EXPECT_GE(pair.matches.size(), 50U)
+            << "pair " << pair.camera_a << "," << pair.camera_b
+            << " has too few inliers under a wrong focal seed";
+    }
+}
+
 TEST(MatchPhotos, RecoveredPoseMatchesGroundTruth) {
     Document document = make_scene_document();
     run_match_photos(document);
