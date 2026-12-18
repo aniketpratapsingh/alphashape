@@ -668,14 +668,15 @@ void run_global_ba(Scene& s) {
         s.sensor_cal[slot] = refined;
     }
 
-    // A worse global RMS than before the solve means the refinement did not pay
-    // for itself: revert every sensor that moved and re-solve with fixed
+    // A much worse global RMS than before the solve means the refinement did
+    // not pay for itself: revert every sensor that moved and re-solve with fixed
     // intrinsics so the geometry matches the reverted lens. The tolerance is
-    // generous because the robust (Cauchy) loss can trade a few large residuals
-    // for many small ones, so the plain RMS may rise slightly while the robust
-    // objective falls; only a clear regression reverts.
+    // wide (25%) because the robust (Cauchy) loss trades a few large residuals
+    // for many small ones, so the plain RMS rises while the robust objective
+    // falls; on an 18 MP block the rise reached about 9% on a sound solve and a
+    // tighter toll reverted useful focal corrections.
     const double rms_after = reprojection_rms_px(idx.problem);
-    if (!any_reverted && rms_after > rms_before * 1.05) {
+    if (!any_reverted && rms_after > rms_before * 1.25) {
         bool moved = false;
         for (std::size_t slot = 0; slot < s.sensor_cal.size(); ++slot) {
             if (!(s.sensor_cal[slot].same_model(before[slot]))) {
