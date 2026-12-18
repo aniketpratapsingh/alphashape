@@ -1954,3 +1954,12 @@ close-out (WP-12.12). The engine guide is
   `AddPhotos(primary_channel=...)` recorded (0 when unset); changing it after
   import means re-importing the photos.
 
+
+
+## M16 — Out-of-core and scale
+
+- The out-of-core paths (depth maps, fusion volume, texture bake, DEM,
+  orthomosaic, point cloud) and their remaining gaps are described in
+  `../LIMITATIONS.md`; scale validation is in `docs/scale-validation.md`.
+- Measured stage peaks: <!-- scale numbers: pending re-run --> Scale-run
+  numbers will be added after the full re-run.

@@ -287,3 +287,12 @@ of `model` or `point_cloud`, `color_correction` of `gain` or `affine`, and
 into memory first (`Elevation::ensure_in_memory()`), so an edit on a store-backed
 DEM loads the whole grid, and comparing two DEMs where either is store-backed
 materialises both.
+
+
+## Scale validation
+
+The out-of-core pipeline is exercised by a dataset-gated scale run on a
+524-photograph, 18 MP block; the harness, budgets and current measurements are in
+`engine/docs/scale-validation.md`. Measured stage peaks:
+<!-- scale numbers: pending re-run --> Scale-run numbers will be added after the
+full re-run.
