@@ -31,7 +31,6 @@
 #include <cstdint>
 #include <exception>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -43,6 +42,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"  // keypoint_to_pixel
+#include "common/algorithm/photos/add_photos_task.hpp"
 #include "common/algorithm/sfm/absolute_pose.hpp"
 #include "common/algorithm/sfm/components.hpp"
 #include "common/algorithm/sfm/georeference.hpp"
@@ -366,11 +366,10 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     // Sensors whose seed focal came from the AddPhotos fallback (no metric focal
     // in EXIF or XMP) are refined automatically by the builder.
     std::unordered_set<std::int32_t> estimated_sensors;
-    if (const std::string* listed = chunk->meta().find("AddPhotos/estimated_focal_sensors")) {
-        std::istringstream stream(*listed);
-        std::int32_t index = 0;
-        while (stream >> index) {
-            estimated_sensors.insert(index);
+    for (const Camera& camera : chunk->cameras()) {
+        const std::string* flagged = camera.meta.find(kMetaFocalEstimated);
+        if (flagged != nullptr && *flagged == "1" && camera.sensor_id >= 0) {
+            estimated_sensors.insert(effective_sensor_id(chunk->sensors(), camera.sensor_id));
         }
     }
     for (const std::int32_t effective : sensor_ids) {

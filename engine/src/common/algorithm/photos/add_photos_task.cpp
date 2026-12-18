@@ -11,7 +11,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -792,7 +791,18 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
         }
     }
 
-    std::vector<std::int32_t> estimated_sensors;
+    // Sensors seeded from the unknown-lens fallback are marked on their cameras
+    // so alignment can refine the lens and verify pairs without assuming it.
+    std::vector<std::uint8_t> sensor_estimated(known_keys.size(), 0);
+    for (const Camera& camera : chunk->cameras()) {
+        if (camera.sensor_id >= 0 &&
+            static_cast<std::size_t>(camera.sensor_id) < sensor_estimated.size()) {
+            const std::string* flagged = camera.meta.find(kMetaFocalEstimated);
+            if (flagged != nullptr && *flagged == "1") {
+                sensor_estimated[static_cast<std::size_t>(camera.sensor_id)] = 1;
+            }
+        }
+    }
     for (PendingCamera& item : pending) {
         if (item.needs_sensor) {
             bool estimated = item.focal_from_fallback;
@@ -814,35 +824,18 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
                 }
             }
             if (estimated) {
-                estimated_sensors.push_back(static_cast<std::int32_t>(item.sensor_index));
+                sensor_estimated[item.sensor_index] = 1;
             }
             chunk->sensors().push_back(std::move(item.sensor));
         } else if (chunk->sensors()[item.sensor_index].serial != item.serial) {
             chunk->sensors()[item.sensor_index].serial.clear();  // mixed bodies
         }
         item.camera.sensor_id = static_cast<std::int32_t>(item.sensor_index);
+        if (sensor_estimated[item.sensor_index] != 0) {
+            item.camera.meta.set(kMetaFocalEstimated, "1");
+        }
         chunk->cameras().push_back(std::move(item.camera));
         chunk->frames().push_back(std::move(item.frame));
-    }
-
-    if (!estimated_sensors.empty()) {
-        // Record which sensors were seeded from the unknown-lens fallback so
-        // alignment can refine them even with fit_intrinsics off.
-        std::vector<std::int32_t> merged = estimated_sensors;
-        if (const std::string* listed =
-                chunk->meta().find("AddPhotos/estimated_focal_sensors")) {
-            std::istringstream stream(*listed);
-            std::int32_t index = 0;
-            while (stream >> index) merged.push_back(index);
-        }
-        std::sort(merged.begin(), merged.end());
-        merged.erase(std::unique(merged.begin(), merged.end()), merged.end());
-        std::string text;
-        for (const std::int32_t index : merged) {
-            if (!text.empty()) text.push_back(' ');
-            text += std::to_string(index);
-        }
-        chunk->meta().set("AddPhotos/estimated_focal_sensors", text);
     }
 
     if (group_by_folder) {
