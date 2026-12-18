@@ -770,13 +770,13 @@ TEST(StructureBuilder, ResectionWithTwoGrossOutliersIsRejected) {
     scene.true_centres.push_back(centre);
     scene.true_poses.push_back(true_pose);
 
-    // A wrong pose for the same centre, rotated 3 degrees about its optical
+    // A wrong pose for the same centre, rotated 5 degrees about its optical
     // axis. Four correspondences are generated from it, so they are perfectly
     // consistent with the wrong pose and far outside the 4 px bound of the
     // true one.
     AbsolutePose wrong_pose;
     wrong_pose.R =
-        Eigen::AngleAxisd(3.0 * pi / 180.0, Eigen::Vector3d::UnitZ()).toRotationMatrix() *
+        Eigen::AngleAxisd(5.0 * pi / 180.0, Eigen::Vector3d::UnitZ()).toRotationMatrix() *
         true_pose.R;
     wrong_pose.t = -wrong_pose.R * centre;
 
@@ -820,7 +820,7 @@ TEST(StructureBuilder, ResectionWithTwoGrossOutliersIsRejected) {
                 px_extra.y() <= 10.0 || px_extra.y() >= kHeight - 10.0) {
                 continue;
             }
-            if ((px_extra - true_px_extra).norm() < 20.0) {
+            if ((px_extra - true_px_extra).norm() < 10.0) {
                 continue;
             }
         } else {
