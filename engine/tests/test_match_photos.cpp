@@ -30,6 +30,7 @@
 #include "common/algorithm/feature/detect_features_task.hpp"
 #include "common/algorithm/match/hamming_matcher.hpp"
 #include "common/algorithm/sfm/essential.hpp"
+#include "common/algorithm/sfm/fundamental.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/project_io.hpp"
