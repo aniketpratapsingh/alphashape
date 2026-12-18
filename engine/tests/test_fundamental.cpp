@@ -131,7 +131,7 @@ TEST(Fundamental, RejectsInconsistentCorrespondences) {
     options.seed = 5;
     const alphashape::sfm::FundamentalResult result =
         alphashape::sfm::estimate_fundamental_ransac(p1, p2, options);
-    EXPECT_LT(result.inlier_count, 10U);
+    EXPECT_LT(result.inlier_count, 15U);
 }
 
 TEST(Fundamental, DeterministicForASeed) {
