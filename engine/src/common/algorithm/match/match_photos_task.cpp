@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <map>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -288,18 +287,6 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     // Sensors whose seed focal came from the AddPhotos fallback (no metric focal
     // in EXIF or XMP) are verified with a fundamental matrix, which tolerates
     // the calibration error; calibrated sensors keep the essential-matrix check.
-    std::unordered_set<std::int32_t> estimated_sensor_indices;
-    if (const std::string* listed = chunk->meta().find("AddPhotos/estimated_focal_sensors")) {
-        std::istringstream stream(*listed);
-        std::int32_t index = 0;
-        while (stream >> index) estimated_sensor_indices.insert(index);
-    }
-    auto sensor_index_of = [chunk](const Sensor* sensor) -> std::int32_t {
-        for (std::size_t i = 0; i < chunk->sensors().size(); ++i) {
-            if (&chunk->sensors()[i] == sensor) return static_cast<std::int32_t>(i);
-        }
-        return -1;
-    };
     std::unordered_set<std::int32_t> estimated_cameras;
     for (const Camera& camera : chunk->cameras()) {
         if (frame_of.find(camera.id) == frame_of.end()) {
@@ -337,7 +324,8 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         camera_ids.push_back(camera.id);
         sensor_of[camera.id] = &sensor;
         camera_by_id[camera.id] = &camera;
-        if (estimated_sensor_indices.count(sensor_index_of(&sensor)) != 0) {
+        if (const std::string* flagged = camera.meta.find("image/focal_estimated");
+            flagged != nullptr && *flagged == "1") {
             estimated_cameras.insert(camera.id);
         }
     }

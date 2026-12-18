@@ -790,7 +790,9 @@ TEST(AlignCamerasSelfCalibration, RefinesAndWritesBackTheLens) {
 TEST(AlignCamerasSelfCalibration, EstimatedFocalSensorIsRefinedByDefault) {
     Document document = make_document(calgrid_files());
     run_match_photos(document);
-    document.active_chunk()->meta().set("AddPhotos/estimated_focal_sensors", "0");
+    for (Camera& camera : document.active_chunk()->cameras()) {
+        camera.meta.set("image/focal_estimated", "1");
+    }
     const Calibration seed = document.active_chunk()->sensors()[0].calibration;
     ASSERT_NEAR(seed.f, 475.0, 1e-9) << "the fixture's EXIF must start f at 475";
 

@@ -67,6 +67,10 @@ namespace alphashape {
 /// 8-bit pipeline. Written only when `primary_channel` is set, so a project
 /// imported with the default keeps its bytes.
 inline constexpr const char* kMetaPrimaryChannel = "image/primary_channel";
+/// Camera meta key set to "1" when the camera's sensor focal came from the
+/// unknown-lens fallback (no metric focal in EXIF or XMP). Alignment uses it
+/// to self-calibrate that lens and to verify pairs without assuming it.
+inline constexpr const char* kMetaFocalEstimated = "image/focal_estimated";
 
 class AddPhotosTask : public AbstractTask {
 public:
