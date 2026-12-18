@@ -49,9 +49,11 @@ namespace {
 /// RANSAC only ever sees pairs that already look promising.
 constexpr std::size_t kMinPairInliers = 15;
 
-/// Epipolar inlier threshold in pixels: the symmetric point-to-epipolar-line
-/// distance the fundamental-matrix verification allows in both views.
-constexpr double kEpipolarThresholdPx = 2.0;
+/// Epipolar inlier threshold in radians: the symmetric point-to-epipolar-line
+/// distance the fundamental-matrix verification allows in both views, expressed
+/// as an angle so it does not shrink with the image size (2 px at a 500 px
+/// focal is 0.004 rad, the resolution the alignment fixtures use).
+constexpr double kEpipolarThresholdRad = 0.004;
 
 /// Deterministic per-pair RANSAC seed: a splitmix64 mix of the two camera ids,
 /// so the sampled hypothesis set does not depend on thread scheduling. The
@@ -536,7 +538,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         const Calibration& cal = sensor_of.at(camera_ids.front())->calibration;
         log(LogLevel::Info) << "MatchPhotos: first camera's calibration " << cal.width << "x" << cal.height
                             << " px, f " << cal.f << " px, c (" << cal.cx << ", " << cal.cy << "), k1 "
-                            << cal.k1 << ", epipolar threshold " << kEpipolarThresholdPx << " px";
+                            << cal.k1 << ", epipolar threshold " << kEpipolarThresholdRad * cal.f << " px (" << kEpipolarThresholdRad << " rad)";
         const Sensor& first_sensor = *sensor_of.at(camera_ids.front());
         log(LogLevel::Info) << "MatchPhotos: first sensor '" << first_sensor.model << "' focal length "
                             << first_sensor.focal_length_mm << " mm, pixel size " << first_sensor.pixel_size_um
@@ -601,8 +603,11 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
                     }
 
+                    const double f_geo =
+                        std::sqrt(sensor_of.at(pair.a)->calibration.f *
+                                  sensor_of.at(pair.b)->calibration.f);
                     sfm::FundamentalOptions options;
-                    options.threshold_px = kEpipolarThresholdPx;
+                    options.threshold_px = kEpipolarThresholdRad * f_geo;
                     options.seed = pair_seed(pair.a, pair.b);
                     options.progressive = true;
                     const sfm::FundamentalResult geometric =
