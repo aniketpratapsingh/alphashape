@@ -104,7 +104,9 @@ by a tiled one:
   materialising the grid for that one pass, then dropping the buffer.
 
 A DEM that fits in memory is unaffected: `out_of_core = "auto"` keeps the
-in-memory path, whose output is byte-identical to before.
+in-memory path, whose output is byte-identical to before. Loading a saved DEM
+whose height payload is at least the project stream threshold (256 MiB by
+default) streams it into a store too; a smaller one loads into memory.
 
 ## Out-of-core orthomosaic (`BuildOrthomosaic` `out_of_core`)
 
@@ -126,7 +128,7 @@ grid.
   the per-stage window model it charges every camera that reaches the busiest
   window with about 30 B per window cell (`kStoreBytesPerCameraWindowCell`) and
   a fixed 112 MiB for the store cache and staging, and plans to 90% of the
-  budget (the model's measured run-to-run error is about 5%). The 24 B is a calibration:
+  budget (the model's measured run-to-run error is about 5%). The 30 B is a calibration:
   on the 8200x8200, 16-camera build (window reached by up to 6 cameras) the
   window model alone ran 1.3-1.5x low. Measured on macOS CI with the plan it now picks (256-cell blocks, predicted
   423 MB): growth 384, 486 and 510 MB across identical runs (the spread is the
@@ -148,11 +150,12 @@ grid.
   `"auto"` stays in memory.
 - **Consumers that need every pixel materialise the grid** (with a logged
   warning): colourisation from the orthomosaic, pansharpening, raster
-  transforms and non-GeoTIFF or reprojected exports, the Python `data` and
+  transforms, COG, reprojected or non-GeoTIFF exports, the Python `data` and
   `pixels()` accessors, the GUI preview and raster calculator. `ExportOrthomosaic`
-  to a plain GeoTIFF and project save stream from the store; loading a saved
-  orthomosaic whose RGBA payload is at least the project stream threshold (256 MiB
-  by default) streams it into a store too, and a smaller one loads into memory.
+  to a plain GeoTIFF (its own CRS, strip layout) and project save stream from the
+  store; loading a saved orthomosaic whose RGBA payload is at least the project
+  stream threshold (256 MiB by default) streams it into a store too, and a
+  smaller one loads into memory.
 - **A store-backed DEM is read window by window, with exceptions.** The build
   streams the store for the height range, the 99th-percentile height and the
   median height, measures the automatic cell through a 16 MiB tile cache, and
@@ -166,11 +169,13 @@ grid.
   grids are shifted onto the window origin, so a sample's cell coordinates can
   differ from the whole raster's in the last bit of a double; the test scene
   (dyadic cell and origin) is byte-identical, and a real DEM can only differ where
-  a colour sits within about 1e-12 pixels of a rounding boundary. These still
-  materialise the DEM (once, with the logged warning): reprojecting it into
-  another CRS, `surface_data` of `model` or `point_cloud`, `color_correction` of
-  `gain` or `affine` (the estimators rectify the whole grid at a coarse step),
-  `roof_edge_interpolation` and `seam_roof_edges`.
+  a colour sits within about 1e-12 pixels of a rounding boundary. Outside this
+  build, the consumers listed under *Store-backed DEM consumers* still
+  materialise the DEM (with the logged warning); within the build those are
+  reprojecting the DEM into another CRS, `surface_data` of `model` or
+  `point_cloud`, `color_correction` of `gain` or `affine` (the estimators
+  rectify the whole grid at a coarse step), `roof_edge_interpolation` and
+  `seam_roof_edges`.
 
 ## Out-of-core point cloud (`BuildPointCloud` `out_of_core`)
 
@@ -268,10 +273,17 @@ A bake that fits keeps the in-memory, byte-identical path.
 
 ## Store-backed DEM consumers
 
-A store-backed DEM keeps its heights on disk. Consumers that need the whole grid
-materialise it on demand (`Elevation::full_raster()` / `materialise()`), which
-logs a warning with the size and defeats the out-of-core saving for that call.
-The windowed accessor `Elevation::read_window()` avoids this where a window
-suffices. A DEM edit materialises the DEM into memory first
-(`Elevation::ensure_in_memory()`), so an edit on a store-backed DEM loads the
-whole grid.
+A store-backed DEM keeps its heights on disk and exposes
+`Elevation::read_window()` for windowed reads. `BuildOrthomosaic` reads it window
+by window (see above), project save streams it tile by tile, and loading a saved
+DEM whose height payload is at least the project stream threshold streams it into
+a store. Other consumers that need the whole grid materialise it on demand
+(`Elevation::full_raster()` / `materialise()`), which logs a warning with the
+size and defeats the out-of-core saving for that call: these are `ExportDem`
+(including its palette and reprojection paths), the DEM queries and palette
+render, `TransformRaster`, reprojecting the DEM into another CRS, `surface_data`
+of `model` or `point_cloud`, `color_correction` of `gain` or `affine`, and
+`roof_edge_interpolation` / `seam_roof_edges`. A DEM edit materialises the DEM
+into memory first (`Elevation::ensure_in_memory()`), so an edit on a store-backed
+DEM loads the whole grid, and comparing two DEMs where either is store-backed
+materialises both.
