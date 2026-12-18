@@ -223,6 +223,14 @@ TEST(Checkpoint, KeysChangeWithInputs) {
     EXPECT_EQ(chunk_input_hash(chunk), inputs);
     chunk.cameras().front().pose(0, 3) = 1.5;
     EXPECT_NE(chunk_input_hash(chunk), inputs);
+    const std::uint64_t posed = chunk_input_hash(chunk);
+    auto frame = std::make_shared<Frame>("frame_a.jpg", 640, 480);
+    frame->set_camera_id(1);
+    chunk.frames().push_back(frame);
+    EXPECT_NE(chunk_input_hash(chunk), posed) << "a new input frame changes the inputs";
+    const std::uint64_t with_frame = chunk_input_hash(chunk);
+    frame->set_path("frame_b.jpg");
+    EXPECT_NE(chunk_input_hash(chunk), with_frame) << "another frame path changes the inputs";
 }
 
 TEST(Checkpoint, CorruptProgressStartsOver) {

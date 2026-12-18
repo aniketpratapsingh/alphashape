@@ -5,13 +5,14 @@
 `BuildDepthMaps`, `BuildModel`, `BuildDem` and `BuildOrthomosaic` take a `resume`
 parameter (default off). With it on, the task keeps its progress in a folder under
 the project's scratch directory (the system temporary directory for an unsaved
-project) named `resume-<task>-<settings hash>`, with a `progress.json` listing the
-finished units. A cancelled run flushes the file and keeps the folder; a run killed
-outright keeps what the last write recorded. A later run with the same settings on
-the same inputs picks the folder up, also after the application was restarted, and
-skips the finished units. If the settings or the inputs (camera poses, sensors, the
-assets the task reads) changed, or the file is damaged, it logs a warning and starts
-clean. A successful run removes the progress file and the folder (a DEM's or an
+project) named `resume-<task>-<settings hash>` (an unsaved project's folder also
+carries the process id, so only that session finds it; save the project to resume it
+after a restart), with a `progress.json` listing the finished units. A cancelled run
+flushes the file and keeps the folder; a run killed outright keeps what the last
+write recorded. A later run with the same settings on the same inputs picks the
+folder up, also after the application was restarted, and skips the finished units. If
+the settings or the inputs (camera poses, sensors, the assets the task reads) changed,
+or the file is damaged, it logs a warning and starts clean. A successful run removes the progress file and the folder (a DEM's or an
 orthomosaic's store folder stays as the product's own, without the file). With
 `resume` off nothing is written and nothing is polled: output and timing are as
 before. Resumed output is byte-identical to an uninterrupted run (tested for every
@@ -20,9 +21,11 @@ task below).
 Granularity per task:
 
 - **`BuildDepthMaps`: one camera.** It reuses the mechanism that already kept the
-  finished maps after a cancel (the partial depth-map set, matched by each map's
-  fingerprint); `resume` forces `reuse_depth` on and records every finished camera in
-  the progress file. A resumed run searches only the cameras that were not finished.
+  finished maps after a cancel (the partial depth-map set in the chunk, matched by
+  each map's fingerprint); `resume` forces `reuse_depth` on and records every finished
+  camera in the progress file. A resumed run searches only the cameras that were not
+  finished. The finished maps live in the chunk, so the project has to be saved to
+  carry them across an application restart.
 - **`BuildModel`, out-of-core path: one phase, then one block of 32 sweeps.** The
   histogram volume and the solver-state volume are kept on disk until the surface is
   extracted. A resumed run skips the histogram if it finished, skips the initial field
@@ -46,7 +49,8 @@ Granularity per task:
 
 The folder of an interrupted run is exempt from the startup sweep of stale scratch
 while its progress file is younger than seven days; after that it is removed like any
-other stale tree, and "Clear scratch" in the preferences removes it at once.
+other stale tree. "Clear scratch" in the preferences ignores the seven-day keep time
+and removes such a folder with the other stale trees.
 
 In the Queue dock a cancelled job whose task takes `resume` shows **Resume**, which
 queues it again with the same settings and `resume` on. A failed job keeps **Retry**

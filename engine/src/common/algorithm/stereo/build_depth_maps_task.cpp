@@ -1612,6 +1612,9 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             throw Error("BuildDepthMaps: " + error);
         }
     }
+    if (checkpoint) {
+        checkpoint->flush();  // end of the camera-search stage
+    }
     progress.update("buildDepthMaps", 1.0);
 
     // -- filter depth maps against their neighbourhoods ----------------------

@@ -13,6 +13,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/core/assets.hpp"
+#include "common/core/frame.hpp"
 
 namespace alphashape {
 
@@ -122,6 +123,19 @@ void hash_cameras(Fnv1a& hash, const Chunk& chunk) {
         hash.add(sensor.width).add(sensor.height);
         hash.add(sensor.calibration.f).add(sensor.calibration.cx).add(sensor.calibration.cy);
         hash.add(sensor.calibration.k1).add(sensor.calibration.k2).add(sensor.calibration.k3);
+    }
+    // Input photographs: their path and geometry, never their pixels.
+    hash.add(static_cast<std::uint64_t>(chunk.frames().size()));
+    for (const std::shared_ptr<Frame>& frame : chunk.frames()) {
+        if (!frame) {
+            hash.add(std::int64_t{-1});
+            continue;
+        }
+        hash.add(static_cast<std::int64_t>(frame->id()));
+        hash.add(frame->path());
+        hash.add(static_cast<std::int64_t>(frame->width()));
+        hash.add(static_cast<std::int64_t>(frame->height()));
+        hash.add(static_cast<std::int64_t>(frame->camera_id()));
     }
 }
 

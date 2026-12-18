@@ -71,9 +71,10 @@ std::string hex64(std::uint64_t value);
 std::uint64_t params_fingerprint(const Params& params,
                                  const std::vector<std::string>& exclude = {"resume"});
 
-/// A hash over the cameras and sensors as metadata: every camera's id, enabled flag
-/// and pose, every sensor's size and calibration. This is the whole input of a task
-/// that works from the photographs alone (dense matching).
+/// A hash over the cameras, sensors and frames as metadata: every camera's id, sensor
+/// link, enabled flag and pose, every sensor's size and calibration, and every frame's
+/// id, path, size and camera link. This is the whole input of a task that works from
+/// the photographs alone (dense matching).
 std::uint64_t camera_input_hash(const Chunk& chunk);
 
 /// camera_input_hash extended with the id, label, size and meta of each depth-map

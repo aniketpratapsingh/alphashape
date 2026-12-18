@@ -1,7 +1,7 @@
 #pragma once
 
 // QueuePane: the Queue dock. The job queue as a table (task, state, progress, RAM, scratch,
-// status; see JobQueueModel), with two actions for the selected job:
+// status; see JobQueueModel), with three actions for the selected job:
 //
 //   Cancel                         asks the job to stop (a pending one is dropped).
 //   Resume                         for a cancelled job whose task can continue where it stopped
