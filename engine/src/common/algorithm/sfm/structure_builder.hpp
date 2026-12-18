@@ -61,6 +61,11 @@ struct BuilderSensor {
     /// named as in kCalibrationParamNames. A coefficient named here is never
     /// freed, whatever the refinement schedule would otherwise allow.
     std::vector<std::string> fixed_params;
+    /// True when the seed calibration came from a guessed focal length (the
+    /// AddPhotos fallback used when EXIF carries no metric focal). Such a lens
+    /// is refined even when BuilderOptions::fit_intrinsics is off: a guess is
+    /// not a measured lens, and holding it fixed bends the block.
+    bool estimated_focal = false;
 };
 
 struct BuilderInput {
@@ -111,7 +116,7 @@ struct BuilderOptions {
     /// previous value for that sensor) when the focal length moves by more than
     /// this fraction of its initial value, when |k1| exceeds the bound, when any
     /// coefficient is non-finite, or when the global BA RMS got worse.
-    double max_focal_change_fraction = 0.30;
+    double max_focal_change_fraction = 0.50;
     double max_abs_k1 = 2.0;
 
     /// Local bundle adjustment. Off by default so every existing alignment keeps

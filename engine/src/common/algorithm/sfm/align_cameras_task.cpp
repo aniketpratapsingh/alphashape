@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <exception>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -362,11 +363,22 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
             used_sensors.push_back(camera.sensor_id);
         }
     }
+    // Sensors whose seed focal came from the AddPhotos fallback (no metric focal
+    // in EXIF or XMP) are refined automatically by the builder.
+    std::unordered_set<std::int32_t> estimated_sensors;
+    if (const std::string* listed = chunk->meta().find("AddPhotos/estimated_focal_sensors")) {
+        std::istringstream stream(*listed);
+        std::int32_t index = 0;
+        while (stream >> index) {
+            estimated_sensors.insert(index);
+        }
+    }
     for (const std::int32_t effective : sensor_ids) {
         sfm::BuilderSensor sensor;
         sensor.id = effective;
         sensor.fixed_params =
             chunk->sensors()[static_cast<std::size_t>(effective)].fixed_params;
+        sensor.estimated_focal = estimated_sensors.count(effective) != 0;
         input.sensors.push_back(std::move(sensor));
     }
     input.matches = solve_matches;

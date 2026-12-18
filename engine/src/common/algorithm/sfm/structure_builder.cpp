@@ -95,6 +95,7 @@ struct Scene {
     std::vector<Calibration> sensor_cal;   ///< slot -> working calibration
     std::vector<Calibration> sensor_initial;  ///< slot -> input calibration (guard reference)
     std::vector<std::array<bool, kCalibrationParamCount>> sensor_fixed;  ///< slot -> held terms
+    std::vector<std::uint8_t> sensor_estimated;  ///< slot -> seed focal was a guess
 
     std::vector<std::uint8_t> registered;
     std::vector<std::uint8_t> failed;  ///< failed this round
@@ -237,6 +238,7 @@ void init_scene(Scene& s, const std::map<std::int32_t, std::size_t>& id_to_index
                 s.sensor_cal.push_back(cam.calibration);
                 s.sensor_initial.push_back(cam.calibration);
                 s.sensor_fixed.emplace_back();
+                s.sensor_estimated.push_back(0);
                 s.cam_sensor[c] = slot;
             }
         } else {
@@ -245,6 +247,7 @@ void init_scene(Scene& s, const std::map<std::int32_t, std::size_t>& id_to_index
             s.sensor_cal.push_back(cam.calibration);
             s.sensor_initial.push_back(cam.calibration);
             s.sensor_fixed.emplace_back();
+            s.sensor_estimated.push_back(0);
             s.cam_sensor[c] = slot;
         }
         s.bearings[c].reserve(cam.pixels.size());
@@ -260,6 +263,9 @@ void init_scene(Scene& s, const std::map<std::int32_t, std::size_t>& id_to_index
             continue;  // a sensor no camera uses
         }
         std::array<bool, kCalibrationParamCount>& fixed = s.sensor_fixed[it->second];
+        if (sensor.estimated_focal) {
+            s.sensor_estimated[it->second] = 1;
+        }
         for (const std::string& name : sensor.fixed_params) {
             for (int k = 0; k < kCalibrationParamCount; ++k) {
                 if (name == kCalibrationParamNames[static_cast<std::size_t>(k)]) {
@@ -440,7 +446,7 @@ void filter_points(Scene& s) {
 std::array<bool, kCalibrationParamCount> intrinsic_free_mask(const Scene& s,
                                                              std::size_t slot) {
     std::array<bool, kCalibrationParamCount> mask = {};
-    if (!s.opt->fit_intrinsics) {
+    if (!s.opt->fit_intrinsics && s.sensor_estimated[slot] == 0) {
         return mask;
     }
     std::size_t cameras = 0;
