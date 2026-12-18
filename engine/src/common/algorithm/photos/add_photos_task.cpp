@@ -1,7 +1,6 @@
 #include "common/algorithm/photos/add_photos_task.hpp"
 
 #include <algorithm>
-#include <sstream>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -12,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>

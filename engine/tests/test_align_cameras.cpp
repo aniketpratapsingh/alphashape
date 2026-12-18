@@ -785,6 +785,29 @@ TEST(AlignCamerasSelfCalibration, RefinesAndWritesBackTheLens) {
     EXPECT_LT(cal.f, 520.0) << "f = " << cal.f << " (seed 475, truth 500)";
 }
 
+// A sensor whose focal came from the AddPhotos fallback is refined by default:
+// the marker in chunk meta is what AddPhotos writes for such a sensor.
+TEST(AlignCamerasSelfCalibration, EstimatedFocalSensorIsRefinedByDefault) {
+    Document document = make_document(calgrid_files());
+    run_match_photos(document);
+    document.active_chunk()->meta().set("AddPhotos/estimated_focal_sensors", "0");
+    const Calibration seed = document.active_chunk()->sensors()[0].calibration;
+    ASSERT_NEAR(seed.f, 475.0, 1e-9) << "the fixture's EXIF must start f at 475";
+
+    Params params = make_params(builtin_registry().require("AlignCameras"));
+    ASSERT_FALSE(params.get_bool("fit_intrinsics"));
+    run_task(builtin_registry(), document, "AlignCameras", params);
+    const Chunk& chunk = *document.active_chunk();
+    ASSERT_EQ(chunk.cameras().size(), 12U);
+    for (const Camera& camera : chunk.cameras()) {
+        ASSERT_TRUE(camera.enabled) << "camera " << camera.id << " not aligned";
+    }
+    const Calibration& cal = chunk.sensors()[0].calibration;
+    EXPECT_FALSE(cal.same_model(seed)) << "an estimated seed lens must be refined";
+    EXPECT_GT(cal.f, 480.0) << "f = " << cal.f << " (seed 475, truth 500)";
+    EXPECT_LT(cal.f, 520.0) << "f = " << cal.f << " (seed 475, truth 500)";
+}
+
 // ---------------------------------------------------------------------------
 // 13. By default (fit_intrinsics off) the seed lens is kept
 // ---------------------------------------------------------------------------

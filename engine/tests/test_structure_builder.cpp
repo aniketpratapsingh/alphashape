@@ -975,6 +975,25 @@ TEST(StructureBuilder, FitIntrinsicsFalseKeepsLens) {
         << "no sensor may be refined when fit_intrinsics is false";
 }
 
+TEST(StructureBuilder, EstimatedFocalIsRefinedWithFitIntrinsicsOff) {
+    // A sensor marked as having an estimated focal (the AddPhotos fallback) is
+    // refined even with the user option off: a guess must not be held fixed.
+    const GtScene scene = make_nadir_block(104, 0.2, /*grid=*/5, /*n_points=*/300);
+    BuilderInput input = scene.input;
+    input.sensors.push_back(BuilderSensor{0, {}, true});
+    BuilderOptions options;
+    options.fit_intrinsics = false;
+    options.min_cameras_for_intrinsics = 8;
+    options.full_intrinsics_cameras = 10;
+
+    const BuilderResult result = build_incremental(input, options);
+    EXPECT_EQ(result.registered, input.cameras.size());
+    const std::optional<Calibration> refined = refined_for(result, 0);
+    ASSERT_TRUE(refined.has_value()) << "an estimated seed lens must be self-calibrated";
+    EXPECT_NEAR(refined->f, kNadirTrueF, 0.02 * kNadirTrueF)
+        << "f = " << refined->f << " (truth " << kNadirTrueF << ")";
+}
+
 // ---------------------------------------------------------------------------
 // Local bundle adjustment, post-BA filters, retriangulation
 // ---------------------------------------------------------------------------
