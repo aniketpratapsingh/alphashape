@@ -152,7 +152,7 @@ ScratchDir ScratchDir::persistent(fs::path project_path, const std::string& name
     if (pid_file) {
         pid_file << platform::process_id() << '\n';
     }
-    return ScratchDir(KeptTag{}, std::move(root));
+    return ScratchDir(KeptTag{0}, std::move(root));
 }
 
 ScratchDir ScratchDir::adopt(fs::path directory) {
@@ -162,7 +162,7 @@ ScratchDir ScratchDir::adopt(fs::path directory) {
         throw Error("scratch: cannot create '" + platform::path_to_utf8(directory) +
                     "': " + ec.message());
     }
-    return ScratchDir(KeptTag{}, std::move(directory));
+    return ScratchDir(KeptTag{0}, std::move(directory));
 }
 
 void ScratchDir::discard() noexcept {

@@ -481,10 +481,10 @@ double surface_height(double x, double y) {
 }
 
 /// A square cloud with an irregular outline, small holes and one hole wider than a tile.
-void add_feature_cloud(Chunk& chunk, double extent, double spacing) {
+void add_feature_cloud(Chunk& chunk, double extent, double spacing, int tile) {
     PointCloud& cloud = chunk.point_cloud();
-    const double large_hole = 1.6 * static_cast<double>(kDemTile) * spacing;
-    const double small_hole = 0.4 * static_cast<double>(kDemTile) * spacing;
+    const double large_hole = 1.6 * static_cast<double>(tile) * spacing;
+    const double small_hole = 0.4 * static_cast<double>(tile) * spacing;
     for (double x = 0.0; x <= extent + 1e-9; x += spacing) {
         for (double y = 0.0; y <= extent + 1e-9; y += spacing) {
             if (x < 0.25 * extent && y < 0.25 * extent) {
@@ -507,14 +507,14 @@ void add_feature_cloud(Chunk& chunk, double extent, double spacing) {
     }
 }
 
-elevation::DemOptions dem_options(bool resume, bool tgv) {
+elevation::DemOptions dem_options(bool resume, bool tgv, int tile = kDemTile) {
     elevation::DemOptions options;
     options.source = "point_cloud";
     options.interpolation = "enabled";
     options.resolution = 1.0;
     options.tgv = tgv;
     options.out_of_core = "on";
-    options.out_of_core_tile = kDemTile;
+    options.out_of_core_tile = tile;
     options.resume = resume;
     options.params_hash = 0xD3D3U;
     return options;
@@ -544,11 +544,11 @@ bool same_pixels(const DemPixels& a, const DemPixels& b) {
            a.support == b.support;
 }
 
-Document dem_document() {
+Document dem_document(double extent = 400.0, int tile = kDemTile) {
     Document document;
     Chunk& chunk = document.workspace().add_chunk("Chunk 1");
     document.set_active_chunk_id(chunk.id());
-    add_feature_cloud(chunk, 400.0, 1.0);
+    add_feature_cloud(chunk, extent, 1.0, tile);
     return document;
 }
 
@@ -874,25 +874,25 @@ TEST(Checkpoint, NoScratchLeak) {
 
 TEST(Checkpoint, OverheadSmall) {
     // The cost of recording progress: the out-of-core DEM build with resume on against off,
-    // best of three each, on a grid whose tiles take real time. Asserted at 5 % to stay clear of
-    // timing noise; the measured figure is printed.
+    // best of three each, on a 1200 x 1200 grid of 128-cell tiles (the size of the tiled-DEM
+    // tests, where a tile takes real time). Asserted at 5 % to stay clear of timing noise; the
+    // measured figure is printed.
+    constexpr int kTile = 128;
     clear_resume_dirs();
-    Document document = dem_document();
+    Document document = dem_document(1200.0, kTile);
     const Chunk& chunk = *document.active_chunk();
-    const auto best_seconds = [&chunk](bool resume) {
-        double best = 1.0e30;
-        for (int run = 0; run < 3; ++run) {
-            const auto started = std::chrono::steady_clock::now();
-            const Elevation dem = elevation::build_dem(chunk, dem_options(resume, false));
-            const double seconds =
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-            best = std::min(best, seconds);
-        }
-        return best;
+    const auto seconds_of = [&chunk](bool resume) {
+        const auto started = std::chrono::steady_clock::now();
+        const Elevation dem = elevation::build_dem(chunk, dem_options(resume, false, kTile));
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     };
-    best_seconds(false);  // warm the caches and the allocator
-    const double off = best_seconds(false);
-    const double on = best_seconds(true);
+    seconds_of(false);  // warm the caches and the allocator
+    double off = 1.0e30;
+    double on = 1.0e30;
+    for (int run = 0; run < 3; ++run) {  // alternate, so drift hits both the same way
+        off = std::min(off, seconds_of(false));
+        on = std::min(on, seconds_of(true));
+    }
     const double overhead_percent = 100.0 * (on - off) / off;
     std::printf("[checkpoint-overhead] %.2f\n", overhead_percent);
     std::printf("[checkpoint-overhead-seconds] off=%.3f on=%.3f\n", off, on);

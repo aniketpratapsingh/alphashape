@@ -18,7 +18,7 @@ namespace alphashape {
 /// Pixel compression of a written GeoTIFF. `Default` keeps the historical
 /// behaviour (Deflate when GeoTiffOptions::deflate is set, none otherwise); any
 /// other value overrides `deflate`.
-enum class GeoTiffCompression { Default, None, Deflate, Lzw, Jpeg };
+enum class GeoTiffCompression { Default, None, Deflate, Lzw, Jpeg, Packbits };
 
 /// How a GeoRaster is laid out in the GeoTIFF container. `epsg` selects the
 /// GeoKey model: 0 = unknown/local (user-defined model type), 4326/4xxx =
@@ -54,9 +54,23 @@ struct GeoTiffOptions {
     /// a tiled layout. Any non-zero `overview_levels` implies this layout.
     bool cog = false;
     /// Reduced-resolution levels written inside the file (each half the size of
-    /// the previous, 2x2 mean). 0 = none, N > 0 = exactly N, < 0 = as many as
-    /// it takes for the smallest level to fit in one tile.
+    /// the previous, 2x2 mean, nodata cells left out of the mean). 0 = none,
+    /// N > 0 = exactly N, < 0 = as many as it takes for the smallest level to fit
+    /// in one tile (strip layout, see `strip_height`: as many as keep the
+    /// smaller level at 256 pixels or more on its longer edge).
+    ///
+    /// With a tiled layout the levels follow the Cloud-Optimized order and the
+    /// whole raster is held in memory. With `strip_height` > 0, or in a
+    /// streaming write, the base image is written strip by strip and each level
+    /// is built from the rows of the previous one, so memory does not grow with
+    /// the raster; the levels are reduced-resolution subfiles listed after the
+    /// base image, and strip data of all levels are interleaved in the file.
     int overview_levels = 0;
+    /// Rows per strip. 0 keeps the layout chosen by `tiled`; > 0 selects a
+    /// stripped layout (overriding `tiled`) with that many rows per strip. A
+    /// streaming write with overviews and no strip height uses strips of about
+    /// 1 MiB. JPEG strips need a multiple of 16.
+    int strip_height = 0;
     /// Force a BigTIFF container (it is also chosen automatically when the
     /// payload would not fit a classic 4 GB TIFF).
     bool bigtiff = false;
@@ -65,7 +79,7 @@ struct GeoTiffOptions {
     int vertical_epsg = 0;
 };
 
-/// Parses a compression name ("", "default", "none", "deflate", "lzw", "jpeg";
+/// Parses a compression name ("", "default", "none", "deflate", "lzw", "packbits", "jpeg";
 /// case-insensitive). Throws ValueError on anything else.
 GeoTiffCompression parse_geotiff_compression(const std::string& name);
 

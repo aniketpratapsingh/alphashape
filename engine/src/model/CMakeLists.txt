@@ -30,6 +30,7 @@ add_library(alphashape_model STATIC
     mesh/render_depth.cpp
     mesh/render.cpp
     raster/geotiff.cpp
+    raster/lzw.cpp
     raster/band_image.cpp
     raster/reproject.cpp
     raster/tile_codec.cpp

@@ -8,6 +8,7 @@ tools/*
 !tools/bench/
 !tools/markers/
 !tools/release/
+!tools/scale/
 run/
 work/
 .claude/

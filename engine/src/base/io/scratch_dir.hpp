@@ -122,7 +122,11 @@ public:
     void collect(std::chrono::seconds age);
 
 private:
-    struct KeptTag {};
+    // Deliberately not default-constructible: `ScratchDir({}, "job")` must not
+    // also consider this private overload on some compilers.
+    struct KeptTag {
+        explicit KeptTag(int) {}
+    };
     ScratchDir(KeptTag, std::filesystem::path root);
     void remove_tree() noexcept;
 
