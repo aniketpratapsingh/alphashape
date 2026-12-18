@@ -524,7 +524,9 @@ std::size_t PreferencesDialog::clear_scratch() {
                          : std::vector<std::filesystem::path>{system_scratch_parent()};
     std::size_t removed = 0;
     for (const std::filesystem::path& parent : parents) {
-        removed += purge_stale_scratch(parent, kQuiet);
+        // An explicit clear also removes the trees of interrupted resumable jobs (resume_keep 0):
+        // the user asked for the space back.
+        removed += purge_stale_scratch(parent, kQuiet, std::chrono::seconds(0));
     }
     scratch_status_->setText(removed == 0 ? tr("No stale scratch folders found.")
                                           : tr("Removed %n stale scratch folder(s).", nullptr,

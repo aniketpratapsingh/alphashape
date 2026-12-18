@@ -1,7 +1,7 @@
 # GUI tests: Theme.*, GuiShell.*, GuiApp.*, CommandLine.*, Jobs.*, TaskDialog.*, AlignGui.*, MatchGraphDialog.*, ToolsMenu.*, Workflow.*,
 # StartScreen.*, ExportMenu.*, Accessibility.*, MainWindow.*, WorkspaceTree.*, PhotosPane.*, PhotoView.*,
 # MaskTools.*, ModelManagerPage.*, PreferencesTest.*, Translations.*, ShortcutsTest.*, HelpCrashTest.*,
-# LogPane.*, Console.*, Scripting.*, Undo.*, ViewerCamera.*, ViewerScene.*, Gui.* and GuiPure.* (MainWindow on the harness in
+# LogPane.*, Resume.*, Console.*, Scripting.*, Undo.*, ViewerCamera.*, ViewerScene.*, Gui.* and GuiPure.* (MainWindow on the harness in
 # harness.hpp), plus two binaries
 # of their own: the viewport's renderer (ViewerRender.*, see below) and the Phase 1 exit check
 # (GuiPipelineEndToEnd.*, also below). Registered with ctest like the engine suite, so they run
@@ -25,6 +25,7 @@ add_executable(alphashape_gui_tests
     test_jobs.cpp
     test_estimates.cpp
     test_jobs_memory.cpp
+    test_resume.cpp
     test_task_dialog.cpp
     test_align_gui.cpp
     test_calibration_dialog.cpp

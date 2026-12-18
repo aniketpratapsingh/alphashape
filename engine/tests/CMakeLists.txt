@@ -3,6 +3,7 @@ find_package(GTest REQUIRED)
 add_executable(alphashape_tests
     test_platform.cpp
     test_scratch_dir.cpp
+    test_checkpoint.cpp
     test_tiled_raster_store.cpp
     test_depth_map_store.cpp
     test_depth_readers.cpp

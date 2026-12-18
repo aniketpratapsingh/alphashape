@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -29,6 +30,7 @@
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/core/budget_tile_gate.hpp"
 #include "common/core/out_of_core_policy.hpp"
+#include "common/tasks/checkpoint.hpp"
 #include "common/io/camera_image.hpp"
 #include "model/camera/calibration.hpp"
 #include "model/raster/tiled_raster_store.hpp"
@@ -1482,7 +1484,41 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
 
     // The store lives in a ScratchDir owned by the returned Elevation, so its
     // tiles survive as long as the asset and are removed with it.
-    auto scratch = std::make_shared<ScratchDir>(options.project_path, "dem-out-of-core");
+    //
+    // A resumable build works in a folder of its own with a progress file; its
+    // stores are created over whatever tiles an interrupted run left there (create
+    // does not clear them), so the tiles recorded as finished are simply read.
+    std::shared_ptr<ScratchDir> scratch;
+    std::optional<Checkpoint> checkpoint;
+    if (options.resume) {
+        scratch = std::make_shared<ScratchDir>(
+            open_resume_scratch(options.project_path, "BuildDem", options.params_hash,
+                                chunk.id()));
+        std::vector<std::string> shape_layers;
+        if (options.clip_to_boundary) {
+            shape_layers.push_back(options.boundary_layer);
+        }
+        checkpoint.emplace(scratch->path(), "BuildDem", options.params_hash,
+                           chunk_input_hash(chunk, shape_layers));
+        // A run that died inside the smoothing leaves the stores half updated in
+        // place; nothing short of a clean start is correct then.
+        if (checkpoint->resumed() && checkpoint->done(checkpoint->unit_key("tail_open"))) {
+            log(LogLevel::Warn) << "BuildDem: the interrupted run died while smoothing; "
+                                   "starting from the first tile";
+            checkpoint->reset();
+        }
+        if (checkpoint->resumed()) {
+            log(LogLevel::Info) << "BuildDem: resuming, " << checkpoint->unit_count()
+                                << " recorded step(s)";
+        }
+    } else {
+        scratch = std::make_shared<ScratchDir>(options.project_path, "dem-out-of-core");
+    }
+    const auto cancel_requested = [&]() { return checkpoint && options.cancelled && options.cancelled(); };
+    const auto stop_for_cancel = [&]() {
+        checkpoint->flush();
+        throw CancelledError("BuildDem was cancelled");
+    };
     TiledRasterOptions<float> store_options;
     store_options.tile_size = tile;
     store_options.channels = 1;
@@ -1572,6 +1608,73 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     std::vector<int> row_first(static_cast<std::size_t>(grid.height), -1);
     std::vector<int> row_last(static_cast<std::size_t>(grid.height), -1);
 
+    // The fill pass writes tiles in row-major order and records how many are done in
+    // fill_next. If a run died or was cancelled inside the fill, tiles from fill_start
+    // onward may hold filled (or half-filled) values; their aggregation is therefore
+    // redone from the samples, which restores the raw aggregated store a fresh run
+    // has at fill_start, and the fill continues from there in the same order.
+    std::size_t fill_start = 0;
+    bool fill_begun = false;
+    const std::string k_fill_next = checkpoint ? checkpoint->unit_key("fill_next") : std::string();
+    const std::string k_fill_begun =
+        checkpoint ? checkpoint->unit_key("fill_begun") : std::string();
+    const auto agg_key_of = [&](int tx, int ty) {
+        return checkpoint->unit_key("agg:" + std::to_string(tx) + ":" + std::to_string(ty));
+    };
+    if (checkpoint) {
+        fill_begun = checkpoint->done(k_fill_begun);
+        if (fill_begun) {
+            const std::string next = checkpoint->output(k_fill_next);
+            if (!next.empty()) {
+                try {
+                    fill_start =
+                        std::min(tile_count, static_cast<std::size_t>(std::stoull(next)));
+                } catch (const std::exception&) {
+                    fill_start = 0;
+                }
+            }
+        }
+    }
+    // Fold one aggregated tile's measured cells into the per-row extremes.
+    const auto fold_rows = [&](const std::vector<std::uint8_t>& kind_tile, int x0, int y0, int tw,
+                               int th) {
+        for (int y = 0; y < th; ++y) {
+            int& first = row_first[static_cast<std::size_t>(y0 + y)];
+            int& last = row_last[static_cast<std::size_t>(y0 + y)];
+            for (int x = 0; x < tw; ++x) {
+                if ((kind_tile[static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
+                               static_cast<std::size_t>(x)] &
+                     kCellMeasured) != 0U) {
+                    if (first < 0 || x0 + x < first) {
+                        first = x0 + x;
+                    }
+                    if (x0 + x > last) {
+                        last = x0 + x;
+                    }
+                }
+            }
+        }
+    };
+
+    // The point of no return: every tile is aggregated and filled per tile; what
+    // follows (the wide-hole fill, the smoothing) rewrites the stores in place. The
+    // marker is on disk before the first of those writes. A cancel is honoured here
+    // (nothing has changed yet) and not again until the build ends.
+    bool tail_begun = false;
+    const auto begin_tail = [&]() {
+        if (!checkpoint || tail_begun) {
+            return;
+        }
+        tail_begun = true;
+        checkpoint->mark(k_fill_next, std::to_string(tile_count));
+        checkpoint->flush();
+        if (cancel_requested()) {
+            stop_for_cancel();
+        }
+        checkpoint->mark(checkpoint->unit_key("tail_open"), "1");
+        checkpoint->flush();
+    };
+
     for (int ty = 0; ty < tile_rows; ++ty) {
         for (int tx = 0; tx < tile_cols; ++tx) {
             const int tw = store.tile_width(tx);
@@ -1580,6 +1683,22 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
             const int y0 = ty * tile;
             const std::size_t tile_cells =
                 static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
+            const std::size_t linear =
+                static_cast<std::size_t>(ty) * static_cast<std::size_t>(tile_cols) +
+                static_cast<std::size_t>(tx);
+            if (checkpoint && checkpoint->done(agg_key_of(tx, ty)) &&
+                (!fill_begun || linear < fill_start)) {
+                // Finished by the interrupted run and still raw: its cells are in
+                // the stores; only the per-row extremes (memory only) need the tile's
+                // kind bits.
+                std::vector<std::uint8_t> done_kind(tile_cells);
+                kind_store.read_tile(tx, ty, done_kind.data());
+                fold_rows(done_kind, x0, y0, tw, th);
+                continue;
+            }
+            if (cancel_requested()) {
+                stop_for_cancel();
+            }
             std::vector<float> tile_data(tile_cells, std::numeric_limits<float>::quiet_NaN());
             std::vector<float> conf_tile(tile_cells, 0.0F);
             std::vector<std::uint8_t> kind_tile(tile_cells, 0U);
@@ -1637,26 +1756,17 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 }
             }
             // Fold the tile's measured cells into the per-row extremes.
-            for (int y = 0; y < th; ++y) {
-                int& first = row_first[static_cast<std::size_t>(y0 + y)];
-                int& last = row_last[static_cast<std::size_t>(y0 + y)];
-                for (int x = 0; x < tw; ++x) {
-                    if ((kind_tile[static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
-                                   static_cast<std::size_t>(x)] &
-                         kCellMeasured) != 0U) {
-                        if (first < 0 || x0 + x < first) {
-                            first = x0 + x;
-                        }
-                        if (x0 + x > last) {
-                            last = x0 + x;
-                        }
-                    }
-                }
-            }
+            fold_rows(kind_tile, x0, y0, tw, th);
             store.write_tile(tx, ty, tile_data.data());
             confidence_store.write_tile(tx, ty, conf_tile.data());
             kind_store.write_tile(tx, ty, kind_tile.data());
+            if (checkpoint) {
+                checkpoint->mark(agg_key_of(tx, ty));
+            }
         }
+    }
+    if (checkpoint) {
+        checkpoint->flush();  // the end of the aggregation stage
     }
     // The samples are no longer needed: release them so the peak resident set
     // during the fill / TGV passes does not carry the whole sample vector.
@@ -1779,8 +1889,21 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 global_region = interior_hole_region(grid.width, grid.height, measured_mask);
             }
         }
+        if (checkpoint) {
+            checkpoint->mark(k_fill_begun, "1");
+            checkpoint->flush();
+        }
         for (int ty = 0; ty < tile_rows; ++ty) {
             for (int tx = 0; tx < tile_cols; ++tx) {
+                const std::size_t linear = static_cast<std::size_t>(ty) *
+                                               static_cast<std::size_t>(tile_cols) +
+                                           static_cast<std::size_t>(tx);
+                if (linear < fill_start) {
+                    continue;  // filled by the interrupted run, in this very order
+                }
+                if (cancel_requested()) {
+                    stop_for_cancel();
+                }
                 const int tw = store.tile_width(tx);
                 const int th = store.tile_height(ty);
                 const int x0 = tx * tile;
@@ -1833,8 +1956,17 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                     }
                 }
                 store.write_tile(tx, ty, tile_data.data());
+                if (checkpoint) {
+                    // Recorded after the write; Checkpoint flushes every 32 marks, and
+                    // a cancel flushes the exact count. A stale durable value only makes
+                    // the resume redo more aggregation, never less.
+                    checkpoint->mark(k_fill_next, std::to_string(linear + 1U));
+                }
             }
         }
+        // From here on the stores are changed in place by passes that cannot be
+        // repeated, so a cancel is no longer taken and a crash restarts the build.
+        begin_tail();
         // A hole wider than a tile has no valid cell inside any one tile's
         // halo, so the per-tile pass above leaves it nodata. Fill those on a
         // downsampled copy of the whole grid (built from the store's tiles) and
@@ -1843,6 +1975,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                                            std::log2(static_cast<double>(std::max(tile, 1))))));
         fill_large_holes(store, grid, global_region, fill_options, levels);
     }
+    begin_tail();
     tick(0.7);
 
     // -- TGV^2 smoothing, tile by tile from the store ------------------------
@@ -2521,6 +2654,12 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     std::error_code remove_error;
     std::filesystem::remove_all(scratch->file("confidence"), remove_error);
     std::filesystem::remove_all(scratch->file("kind"), remove_error);
+    if (checkpoint) {
+        // Done: no progress file is left, and the folder is the asset's own store
+        // from here on, removed with it like any other out-of-core DEM.
+        checkpoint->finish();
+        scratch->unkeep();
+    }
     tick(1.0);
     return elevation;
 }

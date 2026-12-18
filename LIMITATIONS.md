@@ -1,5 +1,64 @@
 # Known limitations
 
+## Resuming interrupted builds (`resume`)
+
+`BuildDepthMaps`, `BuildModel`, `BuildDem` and `BuildOrthomosaic` take a `resume`
+parameter (default off). With it on, the task keeps its progress in a folder under
+the project's scratch directory (the system temporary directory for an unsaved
+project) named `resume-<task>-c<chunk id>-<settings hash>` (an unsaved project's
+folder also carries the process id, so only that session finds it; save the project
+to resume it after a restart), with a `progress.json` listing the finished units. A
+cancelled run flushes the file and keeps the folder; a run killed outright keeps
+what the last write recorded. A later run with the same settings on the same inputs
+picks the folder up, also after the application was restarted, and skips the
+finished units. Different settings select a different folder; the old folder stays
+until the stale-scratch sweep removes it. If the inputs (camera poses, sensors, the
+input files, the assets the task reads, shapes in the layer the task uses) changed
+or the file is damaged, the checkpoint is rejected with a logged warning and the
+run starts clean in that folder. A successful run removes the progress file and,
+for `BuildDepthMaps` and `BuildModel`, the folder; a DEM's or orthomosaic's folder
+stays as the product's own store, without the file. With `resume` off nothing is
+written and nothing is polled: output and timing are as before. Resumed output is
+byte-identical to an uninterrupted run (tested for every task below).
+
+Granularity per task:
+
+- **`BuildDepthMaps`: one camera.** It reuses the mechanism that already kept the
+  finished maps after a cancel (the partial depth-map set in the chunk, matched by
+  each map's fingerprint); `resume` forces `reuse_depth` on and records every finished
+  camera in the progress file. A resumed run searches only the cameras that were not
+  finished. The finished maps live in the chunk, so the project has to be saved to
+  carry them across an application restart.
+- **`BuildModel`, out-of-core path: one phase, then one block of 32 sweeps.** The
+  histogram volume and the solver-state volume are kept on disk until the surface is
+  extracted. A resumed run skips the histogram if it finished, skips the initial field
+  if it finished, and continues the sweeps from the last recorded count (a cancel
+  stops between two sweeps, so the count is exact). A process killed inside a sweep
+  leaves the state half updated; the progress file notes that and the sweeps restart
+  from the kept histogram. Extraction and decimation are not resumable (they repeat).
+  The histogram volume is kept while the sweeps run, so a resumable run uses more
+  scratch space than a plain one. The in-memory path starts over.
+- **`BuildDem`, out-of-core path: one tile of the aggregation and of the hole fill.**
+  The samples are gathered again; aggregation of the tiles still to be filled is repeated
+  from them, and filled tiles are read from the stores. The wide-hole fill and the
+  smoothing rewrite the stores in place and run to the end once begun: a cancel is taken
+  between tiles of the first two passes and not after, and a process killed inside the
+  later passes restarts the build from the first tile. The in-memory path starts over.
+- **`BuildOrthomosaic`, out-of-core path: one block.** The seam labels are saved
+  every 32 blocks and when the run is cancelled; the output store keeps the blocks
+  already written. A run killed while a block was being written, or inside the final
+  hole fill, restarts from the first block. A cancel also now ends such a job as
+  Cancelled rather than Failed. The in-memory path starts over.
+
+The folder of an interrupted run is exempt from the startup sweep of stale scratch
+while its progress file is younger than seven days; after that it is removed like any
+other stale tree. "Clear scratch" in the preferences ignores the seven-day keep time
+and removes such a folder with the other stale trees.
+
+In the Queue dock a cancelled job whose task takes `resume` shows **Resume** when its
+checkpoint folder exists, which queues it again with the same settings and `resume`
+on. A failed job keeps **Retry** and is not resumed.
+
 ## Out-of-core DEM build (`BuildDem` `out_of_core`)
 
 `BuildDem` can build a DEM larger than the memory budget by writing tiles to a

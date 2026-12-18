@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -15,6 +16,7 @@
 #include "base/io/scratch_dir.hpp"
 #include "base/platform/memory.hpp"
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "model/mesh/decimate.hpp"
 #include "model/mesh/marching_tetrahedra.hpp"
 #include "model/mesh/mesh_ops.hpp"
@@ -790,6 +792,166 @@ int choose_brick_edge(const Eigen::Vector3d& bbox_min, const Eigen::Vector3d& bb
     return 8;
 }
 
+/// The resumable form of fuse_out_of_core's pipeline: the same phases, with the
+/// histogram and the solver state kept on disk under `options.resume_root` and
+/// recorded in `options.checkpoint` as each finishes.
+///
+/// Recorded units: "histogram" (the histogram volume is complete), "state_ready"
+/// (the state volume holds the initial field, and the sweeps counter below is
+/// valid), "sweeps" (output: sweeps done), and "sweeps_open" (set while a block of
+/// sweeps runs: if it is still there on resume the process died inside a sweep and
+/// the state volume cannot be trusted).
+OocSurface fuse_resumable(const DepthMapReader& reader, const std::vector<BrickCamera>& cameras,
+                          const OocFusionOptions& options, const VolumeSpec& spec,
+                          core::MemoryBudget& budget, const Progress& progress,
+                          const OocPhaseObserver* observer) {
+    namespace fs = std::filesystem;
+    Checkpoint& cp = *options.checkpoint;
+    ScratchDir histogram_scratch = ScratchDir::adopt(options.resume_root / "histogram");
+    ScratchDir state_scratch = ScratchDir::adopt(options.resume_root / "state");
+    const fs::path histogram_dir = histogram_scratch.path() / "ooc_volume";
+    const fs::path state_dir = state_scratch.path() / "ooc_volume";
+    const std::string k_histogram = cp.unit_key("histogram");
+    const std::string k_state = cp.unit_key("state_ready");
+    const std::string k_sweeps = cp.unit_key("sweeps");
+    const std::string k_open = cp.unit_key("sweeps_open");
+
+    // The histogram volume is only written, brick by brick, so its cache gets a
+    // small budget of its own, as in the plain path.
+    std::unique_ptr<core::MemoryBudget> histogram_budget;
+    if (budget.limit() != 0) {
+        histogram_budget = std::make_unique<core::MemoryBudget>(
+            std::max<std::uint64_t>(budget.limit() / 4, 8ULL * 1024ULL * 1024ULL),
+            "out-of-core histogram");
+    }
+    core::MemoryBudget& histogram_cache = histogram_budget ? *histogram_budget : budget;
+
+    // A sweep block that never finished: the state volume is half updated.
+    if (cp.done(k_open)) {
+        Log::write(LogLevel::Warn,
+                   "BuildModel: the interrupted run died inside a sweep; the sweeps start over");
+        cp.forget(k_open);
+        cp.forget(k_state);
+        cp.forget(k_sweeps);
+        std::error_code remove_ec;
+        fs::remove_all(state_scratch.path(), remove_ec);
+        cp.flush();
+    }
+
+    std::optional<OutOfCoreVolume> state;
+    if (cp.done(k_state)) {
+        try {
+            state.emplace(OutOfCoreVolume::open(state_dir, budget));
+        } catch (const std::exception& e) {
+            Log::write(LogLevel::Warn, std::string("BuildModel: the saved solver state cannot be "
+                                                   "opened (") + e.what() + "); rebuilding it");
+            cp.forget(k_state);
+            cp.forget(k_sweeps);
+        }
+    }
+    if (!state) {
+        std::optional<OutOfCoreVolume> histogram;
+        if (cp.done(k_histogram)) {
+            try {
+                histogram.emplace(OutOfCoreVolume::open(histogram_dir, histogram_cache));
+            } catch (const std::exception& e) {
+                Log::write(LogLevel::Warn,
+                           std::string("BuildModel: the saved histogram cannot be opened (") +
+                               e.what() + "); rebuilding it");
+                cp.forget(k_histogram);
+            }
+        }
+        if (!histogram) {
+            histogram.emplace(OutOfCoreVolume::create(spec, histogram_scratch, histogram_cache));
+            {
+                const Phase phase(observer, "histogram");
+                BrickHistogramOptions histogram_options;
+                histogram_options.truncation_voxels = options.truncation_voxels;
+                histogram_options.front_band = options.front_band;
+                histogram_options.pixel_step = options.pixel_step;
+                accumulate_brick_histograms(*histogram, reader, cameras, histogram_options,
+                                            scaled(progress, "build_volume", 0.0, 0.2));
+                // Never record the histogram as finished when a cancel arrived during it.
+                if (progress.is_cancelled()) {
+                    throw CancelledError("fuse_out_of_core: cancelled");
+                }
+            }
+            histogram->flush();
+            cp.mark(k_histogram);
+            cp.flush();
+        } else {
+            progress.update("build_volume", 0.2);
+        }
+        {
+            const Phase phase(observer, "initialise");
+            state.emplace(make_sweep_volume(*histogram, 0, SweepFunctional::TV, state_scratch,
+                                            budget, word_to_float(kUnassigned)));
+        }
+        histogram.reset();  // its files stay for a sweep restart
+        platform::release_free_memory();
+        {
+            const Phase phase(observer, "initialise");
+            fill_unmeasured_field(*state, 0, scaled(progress, "build_volume", 0.2, 0.25));
+        }
+        state->flush();
+        cp.forget(k_sweeps);
+        cp.mark(k_state);
+        cp.flush();
+    }
+
+    {
+        const Phase phase(observer, "sweeps");
+        int done = 0;
+        const std::string recorded = cp.output(k_sweeps);
+        if (!recorded.empty()) {
+            try {
+                done = std::max(0, std::min(options.iterations, std::stoi(recorded)));
+            } catch (const std::exception&) {
+                done = 0;
+            }
+        }
+        const Progress sweep_progress = scaled(progress, "build_volume", 0.25, 1.0);
+        const double step = standard_sweep_step(SweepFunctional::TV);
+        const double iterations = static_cast<double>(std::max(1, options.iterations));
+        if (done > 0) {
+            sweep_progress.update("volume sweeps", static_cast<double>(done) / iterations);
+        }
+        while (done < options.iterations) {
+            const int block_end = std::min(options.iterations, done + kSweepBlock);
+            cp.mark(k_open, "1");
+            cp.flush();
+            for (; done < block_end; ++done) {
+                if (progress.is_cancelled()) {
+                    // Between two sweeps the state is consistent: record how far it got.
+                    state->flush();
+                    cp.mark(k_sweeps, std::to_string(done));
+                    cp.forget(k_open);
+                    cp.flush();
+                    throw CancelledError("fuse_out_of_core: cancelled");
+                }
+                state->sweep(0, SweepFunctional::TV, options.lambda, step, step, 1.0,
+                             options.sweep);
+                sweep_progress.update("volume sweeps", static_cast<double>(done + 1) / iterations);
+            }
+            state->flush();
+            cp.mark(k_sweeps, std::to_string(done));
+            cp.forget(k_open);
+            cp.flush();
+        }
+    }
+
+    const Phase phase(observer, "extract");
+    OocMeshOptions mesh_options;
+    mesh_options.mask_radius = options.mask_radius;
+    OocSurface surface = extract_out_of_core_surface(
+        *state, 0, mesh_options, scaled(progress, "extract_surface", 0.0, 0.5));
+    // The surface is in memory: nothing on disk is needed any more.
+    state.reset();
+    histogram_scratch.discard();
+    state_scratch.discard();
+    return surface;
+}
+
 }  // namespace
 
 OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<BrickCamera>& cameras,
@@ -829,6 +991,10 @@ OocSurface fuse_out_of_core(const DepthMapReader& reader, const std::vector<Bric
     spec.level_resolution = options.resolution;
     spec.brick = options.brick > 0 ? options.brick : choose_brick_edge(bbox_min, bbox_max, options.resolution, budget.limit());
     spec.layout = BrickLayout::Histogram;
+
+    if (options.checkpoint != nullptr) {
+        return fuse_resumable(reader, cameras, options, spec, budget, progress, observer);
+    }
 
     const std::uint64_t serial = g_scratch_counter.fetch_add(1);
     const std::string tag = "ooc-model-" + std::to_string(serial);
