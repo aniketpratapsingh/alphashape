@@ -36,11 +36,11 @@ Granularity per task:
   The histogram volume is kept while the sweeps run, so a resumable run uses more
   scratch space than a plain one. The in-memory path starts over.
 - **`BuildDem`, out-of-core path: one tile of the aggregation and of the hole fill.**
-  The samples are gathered again (that part is repeated); finished tiles are read from
-  the stores. The wide-hole fill and the smoothing rewrite the stores in place and
-  run to the end once begun: a cancel is taken between tiles of the first two passes
-  and not after, and a process killed inside the later passes restarts the build from
-  the first tile. The in-memory path starts over.
+  The samples are gathered again; aggregation of the tiles still to be filled is repeated
+  from them, and filled tiles are read from the stores. The wide-hole fill and the
+  smoothing rewrite the stores in place and run to the end once begun: a cancel is taken
+  between tiles of the first two passes and not after, and a process killed inside the
+  later passes restarts the build from the first tile. The in-memory path starts over.
 - **`BuildOrthomosaic`, out-of-core path: one block.** The seam labels are saved
   every 32 blocks and when the run is cancelled; the output store keeps the blocks
   already written. A run killed while a block was being written, or inside the final

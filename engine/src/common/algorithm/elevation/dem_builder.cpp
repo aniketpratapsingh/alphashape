@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <limits>
@@ -1602,28 +1603,31 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     std::vector<int> row_first(static_cast<std::size_t>(grid.height), -1);
     std::vector<int> row_last(static_cast<std::size_t>(grid.height), -1);
 
-    // The fill pass of an interrupted run may have been writing tile k when it died.
-    // That tile's cells are not trustworthy, so its aggregation is redone (from the
-    // samples alone) before the fill continues at k.
+    // The fill pass writes tiles in row-major order and records how many are done in
+    // fill_next. If a run died or was cancelled inside the fill, tiles from fill_start
+    // onward may hold filled (or half-filled) values; their aggregation is therefore
+    // redone from the samples, which restores the raw aggregated store a fresh run
+    // has at fill_start, and the fill continues from there in the same order.
     std::size_t fill_start = 0;
+    bool fill_begun = false;
     const std::string k_fill_next = checkpoint ? checkpoint->unit_key("fill_next") : std::string();
-    const std::string k_fill_open = checkpoint ? checkpoint->unit_key("fill_open") : std::string();
+    const std::string k_fill_begun =
+        checkpoint ? checkpoint->unit_key("fill_begun") : std::string();
     const auto agg_key_of = [&](int tx, int ty) {
         return checkpoint->unit_key("agg:" + std::to_string(tx) + ":" + std::to_string(ty));
     };
     if (checkpoint) {
-        const std::string next = checkpoint->output(k_fill_next);
-        if (!next.empty()) {
-            fill_start = static_cast<std::size_t>(std::stoull(next));
-        }
-        const std::string open = checkpoint->output(k_fill_open);
-        if (!open.empty()) {
-            const std::size_t torn = static_cast<std::size_t>(std::stoull(open));
-            const int torn_ty = static_cast<int>(torn / static_cast<std::size_t>(tile_cols));
-            const int torn_tx = static_cast<int>(torn % static_cast<std::size_t>(tile_cols));
-            checkpoint->forget(agg_key_of(torn_tx, torn_ty));
-            checkpoint->forget(k_fill_open);
-            fill_start = std::min(fill_start, torn);
+        fill_begun = checkpoint->done(k_fill_begun);
+        if (fill_begun) {
+            const std::string next = checkpoint->output(k_fill_next);
+            if (!next.empty()) {
+                try {
+                    fill_start =
+                        std::min(tile_count, static_cast<std::size_t>(std::stoull(next)));
+                } catch (const std::exception&) {
+                    fill_start = 0;
+                }
+            }
         }
     }
     // Fold one aggregated tile's measured cells into the per-row extremes.
@@ -1658,7 +1662,6 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         }
         tail_begun = true;
         checkpoint->mark(k_fill_next, std::to_string(tile_count));
-        checkpoint->forget(k_fill_open);
         checkpoint->flush();
         if (cancel_requested()) {
             stop_for_cancel();
@@ -1675,9 +1678,14 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
             const int y0 = ty * tile;
             const std::size_t tile_cells =
                 static_cast<std::size_t>(tw) * static_cast<std::size_t>(th);
-            if (checkpoint && checkpoint->done(agg_key_of(tx, ty))) {
-                // Finished by the interrupted run: its cells are in the stores; only
-                // the per-row extremes (memory only) need the tile's kind bits.
+            const std::size_t linear =
+                static_cast<std::size_t>(ty) * static_cast<std::size_t>(tile_cols) +
+                static_cast<std::size_t>(tx);
+            if (checkpoint && checkpoint->done(agg_key_of(tx, ty)) &&
+                (!fill_begun || linear < fill_start)) {
+                // Finished by the interrupted run and still raw: its cells are in
+                // the stores; only the per-row extremes (memory only) need the tile's
+                // kind bits.
                 std::vector<std::uint8_t> done_kind(tile_cells);
                 kind_store.read_tile(tx, ty, done_kind.data());
                 fold_rows(done_kind, x0, y0, tw, th);
@@ -1876,6 +1884,10 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 global_region = interior_hole_region(grid.width, grid.height, measured_mask);
             }
         }
+        if (checkpoint) {
+            checkpoint->mark(k_fill_begun, "1");
+            checkpoint->flush();
+        }
         for (int ty = 0; ty < tile_rows; ++ty) {
             for (int tx = 0; tx < tile_cols; ++tx) {
                 const std::size_t linear = static_cast<std::size_t>(ty) *
@@ -1938,16 +1950,12 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                                             : std::numeric_limits<float>::quiet_NaN();
                     }
                 }
-                if (checkpoint) {
-                    // Recorded on disk BEFORE the write: a process killed inside it
-                    // leaves this marker, and the resume redoes the tile.
-                    checkpoint->mark(k_fill_open, std::to_string(linear));
-                    checkpoint->flush();
-                }
                 store.write_tile(tx, ty, tile_data.data());
                 if (checkpoint) {
+                    // Recorded after the write; Checkpoint flushes every 32 marks, and
+                    // a cancel flushes the exact count. A stale durable value only makes
+                    // the resume redo more aggregation, never less.
                     checkpoint->mark(k_fill_next, std::to_string(linear + 1U));
-                    checkpoint->forget(k_fill_open);
                 }
             }
         }

@@ -882,9 +882,11 @@ TEST(Checkpoint, NoScratchLeak) {
 
 TEST(Checkpoint, OverheadSmall) {
     // The cost of recording progress: the out-of-core DEM build with resume on against off,
-    // best of three each, on a 1200 x 1200 grid of 128-cell tiles (the size of the tiled-DEM
-    // tests, where a tile takes real time). Asserted at 5 % to stay clear of timing noise; the
-    // measured figure is printed.
+    // on a 1200 x 1200 grid of 128-cell tiles (the size of the tiled-DEM tests, where a tile
+    // takes real time). Each pair runs the two settings next to each other, alternating which
+    // goes first, so a slow drift hits both alike; the reported overhead is the median of the
+    // five pairwise percentages. Asserted at 5 % to stay clear of timing noise; the measured
+    // figure is printed.
     constexpr int kTile = 128;
     clear_resume_dirs();
     Document document = dem_document(1200.0, kTile);
@@ -897,11 +899,23 @@ TEST(Checkpoint, OverheadSmall) {
     seconds_of(false);  // warm the caches and the allocator
     double off = 1.0e30;
     double on = 1.0e30;
-    for (int run = 0; run < 3; ++run) {  // alternate, so drift hits both the same way
-        off = std::min(off, seconds_of(false));
-        on = std::min(on, seconds_of(true));
+    std::vector<double> overheads;
+    for (int pair = 0; pair < 5; ++pair) {
+        double off_seconds = 0.0;
+        double on_seconds = 0.0;
+        if (pair % 2 == 0) {
+            off_seconds = seconds_of(false);
+            on_seconds = seconds_of(true);
+        } else {
+            on_seconds = seconds_of(true);
+            off_seconds = seconds_of(false);
+        }
+        off = std::min(off, off_seconds);
+        on = std::min(on, on_seconds);
+        overheads.push_back(100.0 * (on_seconds - off_seconds) / off_seconds);
     }
-    const double overhead_percent = 100.0 * (on - off) / off;
+    std::sort(overheads.begin(), overheads.end());
+    const double overhead_percent = overheads[overheads.size() / 2];
     std::printf("[checkpoint-overhead] %.2f\n", overhead_percent);
     std::printf("[checkpoint-overhead-seconds] off=%.3f on=%.3f\n", off, on);
 #if !defined(ALPHASHAPE_SANITIZED_BUILD)
