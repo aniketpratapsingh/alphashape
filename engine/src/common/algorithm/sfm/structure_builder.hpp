@@ -83,7 +83,9 @@ struct BuilderOptions {
     std::size_t min_pair_inliers = 30;     ///< initial-pair candidates
     double min_init_parallax_deg = 3.0;    ///< initial pair: median triangulation angle
     std::size_t init_pair_candidates = 30; ///< evaluate the top-N pairs by match count
-    std::size_t min_resection_points = 12;
+    /// P3P needs 3; with 6 the RANSAC has outlier support while staying usable
+    /// on blocks where neighbouring views share few triangulated points.
+    std::size_t min_resection_points = 6;
     double resection_threshold_px = 4.0;
     double triangulation_min_parallax_deg = 1.5;
     double max_reprojection_px = 4.0;  ///< filter threshold after BA
