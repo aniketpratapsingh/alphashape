@@ -200,8 +200,6 @@ sections below give the engineering detail behind each item.
 - Every scene run end to end has no lens distortion, so speed on a real distorted
   lens is unmeasured.
 - Python returns depth maps as nested lists; slow for large images.
-- View selection is all-pairs over tracks; projects with thousands of photos need
-  a spatial pre-filter.
 - Re-aligning cameras does not invalidate existing depth maps.
 - *(Fixed in M9.)* The multi-view cost counted neighbours that could not see a pixel as failed matches, which erased most pixels on low-overlap (nadir grid) blocks. Per-camera coverage on the aerial block rose from 26–54% to 74–95%.
 - Ground seen by only one camera gets no depth: there is no single-view or shape-from-shading fallback.
@@ -235,12 +233,14 @@ sections below give the engineering detail behind each item.
 - Point-cloud (Poisson) meshing needs the cloud filtered by confidence first; an
   unfiltered cloud produces floating blobs from weakly supported points.
 - Depth maps can live on disk (`depth_storage`). The in-memory TV-L1 meshing reads a stored set back under a memory reservation and refuses with a clear error when it does not fit; `out_of_core` "auto" (the BuildModel default) takes the brick-streamed path instead when the in-memory volume plus the stored maps would exceed a quarter of the memory budget, and that path reads the maps one camera at a time. The cross-view filter reads neighbours pixel by pixel from the store but holds the reference map being filtered whole (the speckle pass labels connected regions); only `filter_mode` "disabled" runs strip by strip. A tiled search runs on the CPU (the GPU path searches whole maps) and covers frame cameras only; fisheye and spherical cameras are searched whole.
-- The in-memory TV-L1 fusion volume is held in one piece. The automatic
-  `volume_resolution` picks about eight depth-map pixel footprints per voxel
-  (at least 128 voxels on the longest side, at most 1024) and backs off to keep
-  the grid near 1.5 GB; an explicit `volume_resolution` (up to 512) with
-  `out_of_core` on goes finer. Automatic height-field
-  cells are capped at 4 million, which coarsens the cell on very large blocks.
+- The in-memory TV-L1 fusion volume is held in one piece; `out_of_core = "auto"`
+  (the BuildModel default) switches to the brick-streamed path (the next bullet)
+  when the in-memory estimate exceeds a quarter of the memory budget. The
+  automatic `volume_resolution` picks about eight depth-map pixel footprints per
+  voxel (at least 128 voxels on the longest side, at most 1024) and backs off to
+  keep the grid near 1.5 GB; an explicit `volume_resolution` (up to 512) with
+  `out_of_core` on goes finer. Automatic height-field cells are capped at 4
+  million, which coarsens the cell on very large blocks.
 - The out-of-core sweep holds a slab as wide as the whole lattice cross-section
   and one brick layer tall, so a large lattice needs thin bricks under a small
   budget: BuildModel picks a brick edge of 32, 16 or 8 voxels so that the slab
@@ -276,21 +276,26 @@ sections below give the engineering detail behind each item.
 - Not built: multi-band ("natural") blending, ghosting filter, de-lighting,
   multi-page atlases, orthophoto/spherical/camera mapping modes.
 - `ghosting_filter` is accepted but does nothing (logs a warning).
-- Baking is single-pass on the CPU; a 4096 px texture on a large mesh is slow
-  until it is tiled or moved to the GPU.
+- Tiled baking (`out_of_core`, default `auto`) splits diffuse pages into an
+  on-disk page store, but natural blending, multispectral textures, geometry
+  maps, texture transfer and `ImportTexture` still work in memory; the tiled
+  path uses the CPU (the GPU bake needs the whole page); face-view selection
+  still builds the whole per-face assignment in memory before writing the
+  table; and consumers that read `Chunk::model_textures()` compose every
+  disk-backed page into memory (see `../LIMITATIONS.md`).
 
 ## M9 — DEM and orthomosaic
 
 - **Projections:** only three coordinate systems are supported: local, WGS84 geographic (EPSG:4326) and WGS84 UTM (EPSG:326xx/327xx). There is no general coordinate-system engine and no datum transformations; any other EPSG code is rejected. The UTM series is truncated at order n³ (sub-millimetre within a zone).
 - UTM zone selection ignores the Norway/Svalbard exceptions; the auto zone is the standard 6° zone of the chunk origin.
-- **GeoTIFF:** no overview pyramids and no Cloud-Optimized GeoTIFF layout. Float rasters are single-band only; 8-bit rasters can be grey, RGB or RGBA. The coordinate system is carried in the GeoKeys: an authority-coded horizontal CRS as its EPSG code plus a name citation, and a custom CRS (or a code above 65535) as user-defined 32767 plus its full WKT2 in the citation. The reader also accepts citation WKT from `GTCitationGeoKey` and an `ESRI PE String = ` prefix. Limits: a vertical, geocentric or compound CRS has no GeoTIFF model type, so it is written as user-defined in the geographic key with its full WKT2 citation — a reader that trusts the geographic model type still sees only the horizontal part of a compound CRS, and the CRS engine does not expose the horizontal sub-CRS; the decomposed GeoTIFF projection keys (3075 and above: false easting/northing, scale, projection parameters) are not written or interpreted — only the single type code is. The switch to BigTIFF for files over 3.5 GB has not been tested at that size.
+- **GeoTIFF:** the writer supports the Cloud-Optimized layout, BigTIFF (forced or automatic above a classic-TIFF size), overview pyramids (tiled in memory or strip-wise when streaming) and none/deflate/LZW/PackBits/JPEG compression; the export options are opt-in and their defaults keep the historical bytes. JPEG needs an 8-bit grey or RGB raster in a tiled or 16-aligned strip layout and is not accepted by the strip-and-overview writer. Float rasters are single-band only; 8-bit rasters can be grey, RGB or RGBA. The coordinate system is carried in the GeoKeys: an authority-coded horizontal CRS as its EPSG code plus a name citation, and a custom CRS (or a code above 65535) as user-defined 32767 plus its full WKT2 in the citation. The reader also accepts citation WKT from `GTCitationGeoKey` and an `ESRI PE String = ` prefix. Limits: a vertical, geocentric or compound CRS has no GeoTIFF model type, so it is written as user-defined in the geographic key with its full WKT2 citation — a reader that trusts the geographic model type still sees only the horizontal part of a compound CRS, and the CRS engine does not expose the horizontal sub-CRS; the decomposed GeoTIFF projection keys (3075 and above: false easting/northing, scale, projection parameters) are not written or interpreted — only the single type code is. The switch to BigTIFF for files over 3.5 GB has not been tested at that size.
 - **Persistence:** the DEM and orthomosaic are saved inside the project zip as GeoTIFF side files (`elevation/dem.tif` float32, `orthomosaic/ortho.tif` RGBA u8) with an `AOL1` seam-label sidecar (`orthomosaic/labels.bin`) and an `<elevation>` / `<orthomosaic>` element in doc.xml carrying the grid, EPSG, nodata and source/surface metadata. Older projects load unchanged (a missing element means an empty product). Both are written only when non-empty, so an earlier project keeps its exact bytes. Limitations:
-  - The GeoTIFF codec is file-based, so saving writes each raster to a temporary file and reads it back — an extra full copy of the product on disk (and in memory) during save/load. A streaming encoder would remove it.
+  - Each GeoTIFF sidecar is encoded to a scratch file and streamed into the zip, and extracted back to a scratch file on load, so a full encoded copy exists on disk during save/load; the raster itself is not copied into memory. A store-backed DEM or orthomosaic streams tile by tile to and from that file, and one whose payload reaches the project stream threshold (256 MiB by default) loads into a store; an in-memory product is written from its in-memory raster.
   - Tiled (256 px) + deflate on save; the user's Export* options are not preserved in the project file.
   - Corrupt, missing or doc.xml/TIFF-mismatched side files are a hard `ProjectIOError`; there is no repair path.
   - Seam labels are stored as raw int32 per cell. On the aerial block that is 640 KB raw, larger than the ortho itself (327 KB) and left to the zip's deflate. A run-length or 16-bit encoding would shrink it.
 - **Python access:** `chunk.elevation` / `chunk.orthomosaic` return views (`None` before the task runs) with the grid metadata, `heights()` / `pixels()` / `labels()` as nested lists, and `data` as raw bytes. `chunk.buildDem(...)`, `chunk.buildOrthomosaic(...)`, `chunk.exportDem(...)`, `chunk.exportOrthomosaic(...)` are thin wrappers over `run_task` (same schema, same meta recording). The module does not depend on numpy, so the nested-list accessors are slow and memory-hungry on a real product (a 4k×4k ortho is ~67M Python ints); prefer `data` for bulk transfer.
-- **TGV DEM smoothing:** plain Chambolle–Pock with fixed steps, no preconditioning or multigrid. It does not reach its tolerance in the default 500 iterations; energy is still ~1.7% above the converged value. About 0.4 s for a 128² grid, so a 4k² DEM needs tiling or a GPU port. There is no tiled or multi-GPU solver. The whole grid is held in memory in one piece.
+- **TGV DEM smoothing:** plain Chambolle–Pock with fixed steps, no preconditioning or multigrid. It does not reach its tolerance in the default 500 iterations; energy is still ~1.7% above the converged value. About 0.4 s for a 128² grid; `tgv_tiled` solves overlapping tiles with a coarse warm start, and the out-of-core build smooths through on-disk stores, so a 4k² DEM no longer needs the whole grid in memory (the tiled solve differs from the whole-grid solve at its seams; see the out-of-core notes in `../LIMITATIONS.md`). There is no multi-GPU solver and no GPU TGV path.
 - **TGV near cliffs:** an outlier spike right at a height discontinuity (building edge) can survive. In tests, up to 6.9 units on a +10 spike sitting on a 14–18-unit step, against ≤ 0.33 everywhere else. The L2 data term barely helps with outliers (RMSE 1.44 → 1.21); use L1.
 - **Hole filling (natural neighbour):** in Build DEM, a hole bordered by at most `sibson_exact_max_sites` data cells (off by default; e.g. 20 000 enables it) is filled with exact Sibson interpolation on the Delaunay triangulation of those cells, which reproduces planes exactly. Larger holes, cells outside the convex hull of their bordering cells, and the orthomosaic's colour hole fill still use the grid-based approximation (Park et al. 2006): the ring of filled cells right next to the data gets few samples, so a small step can appear there (up to ~3× the local slope × one cell, about 1.5% of range on the test plane), and its cost grows with the area of the largest hole (r²). The exact pass runs after the approximation and costs one extra byte per cell. IDW's neighbour set can slightly exceed the requested k.
   - **Filled cells degrade with distance to measurement.** On the aerial-nadir benchmark (run 40877081029 against the unfilled control 40891206988), bounded by distance to the nearest measured cell, NMAD / p95 / bias:
@@ -307,7 +312,7 @@ sections below give the engineering detail behind each item.
   - Per-cell aggregation is the median (point cloud and depth maps) or the max (mesh); there is no point-class filtering.
   - TGV uses DEM-specific weights (α1 = 0.2, α0 = 0.4) and treats interpolated cells as unit-weight data. On the aerial scene it gives no measurable gain over no smoothing (p90 0.0293 vs 0.0296 m); the generic defaults smeared metre-scale steps.
 - **Orthomosaic core:** the output is processed in memory-bounded blocks. A grid whose whole-run estimate fits the machine's budget is built as one piece (byte-identical to the pre-blocking code); a larger one is split into square blocks with a margin, each block rectifying only the cameras that reach it and copying only its interior into the assembled RGBA output. Two consequences remain:
-  - The assembled output (`rgb+alpha` 4 B/cell plus the seam-label field 4 B/cell, 8 B/cell of the FULL grid) is still resident as one piece; only the per-block windows are bounded. At the owner's 28 M-cell case that is ~0.22 GB, and a site large enough for that alone to matter (gigapixels) still wants a streamed/tiled final raster.
+  - The in-memory path keeps the assembled output (`rgb+alpha` 4 B/cell plus the seam-label field 4 B/cell, 8 B/cell of the FULL grid) resident as one piece; only the per-block windows are bounded. With `out_of_core = "auto"` (the default), a build whose whole-grid working set exceeds a quarter of the memory budget keeps the assembled RGBA in an on-disk tiled store instead, and saves and exports it streaming (see the out-of-core orthomosaic notes in `../LIMITATIONS.md` for the remaining materialising consumers and the differences: blocked mosaic blending, the window-wise hole fill, and the unsupported multiband/texture-hole-fill combinations).
   - The seam labeller in a block sees only block+margin, not the whole grid, so a blocked labelling is not bit-identical to a whole-grid one. Continuity is enforced by pinning, in raster order, the overlap an earlier block already decided, out to the blend pyramid's reach; cells nearer the border stay free, so the optimiser keeps a full window of context instead of inheriting whatever its neighbour's window edge chose. A seam that would have been optimal by crossing two full blocks away cannot be found. Mosaic blending is a local operator up to its pyramid support, and the block margin covers that support twice (once for the pyramid read, once for the colour grown into each tile's invalid cells) plus a 64-cell alignment slack. A window truncated at the OUTPUT border is edge-padded to the size the whole grid's pyramid depth needs, so every block applies the same depth and an edge block cannot blend with a shallower operator. The blocked bundle is nonetheless not bit-identical: the masks and the Gaussian/Laplacian levels are edge-clamped blurs, so near a validity edge a block's value can differ from the whole grid's by a grey level or two. Measured on the aerial fixture at 0.125 m (950x722, 3x2 blocks of 464):
 
   * **seam refinement off** (the render is a pure function of the per-cell argmax, so the two labellings cannot differ): coverage identical to the pixel and all but a fraction of a percent of pixels within one grey level, worst case a handful of levels. This is the case the colour-equivalence test pins.
@@ -331,7 +336,7 @@ sections below give the engineering detail behind each item.
   - Peak memory is estimated per stage (rectify, seams, blend, finalize; the peak is the largest, not the sum) from the cell count, the summed camera footprint, the plane→local node map and one decoded photograph; the seam stage's push-relabel graph is included at the 2× pyramid level that alpha-expansion actually solves, and a ghosting run counts its full-resolution graph (bounded to the marked cells' neighbourhood, costed at the whole-grid worst case) plus the mask and speckle scratch planes. A run whose estimate exceeds 60% of physical RAM (or `ALPHASHAPE_MEMORY_BUDGET_MB`) is handled two ways:
     - **With the default (automatic) resolution**, the cell is **coarsened automatically** to the finest value that fits (three significant figures), the run completes, and a Warning names the measured GSD, the estimated requirement, the budget and the chosen cell, with how to override it. This is what makes an 8 GB laptop build a small block without a manual setting.
     - **With an explicit resolution**, the run is refused with a message naming a coarser resolution, because an explicit cell is the user's decision and must not be silently changed.
-  - Block-wise processing bounds the per-block windows, but the assembled output raster is still one piece (see the Orthomosaic core entry above), so a low-memory machine can still be limited by it. When even a 512-cell block cannot fit, the automatic cell is coarsened (with a Warning) or an explicit cell is refused.
+  - Block-wise processing bounds the per-block windows; on the out-of-core path (`out_of_core = "auto"`, the default when the whole-grid working set exceeds a quarter of the budget) the assembled RGBA lives in an on-disk tiled store, while `out_of_core = "off"` keeps the in-memory assembled raster as one piece (see the Orthomosaic core entry above), so a low-memory machine can still be limited by it. When even a 512-cell block cannot fit, the automatic cell is coarsened (with a Warning) or an explicit cell is refused.
   - Ortho from a mesh surface is less complete (91% coverage, error 15 vs 10–11 grey levels) because the DSM is rasterised from the mesh at ortho resolution.
 - **Validation scene:** the aerial test scene is synthetic: 12 photos with no lighting or shadows, no lens distortion, and exact GPS. Its outer edges (about 1 m at y = ±45) are not seen by any camera. Accuracy on real imagery is not yet measured.
 - Heights are ellipsoidal (WGS84). No geoid model, so DEM heights are not orthometric ("above sea level").
@@ -1949,3 +1954,12 @@ close-out (WP-12.12). The engine guide is
   `AddPhotos(primary_channel=...)` recorded (0 when unset); changing it after
   import means re-importing the photos.
 
+
+
+## M16 — Out-of-core and scale
+
+- The out-of-core paths (depth maps, fusion volume, texture bake, DEM,
+  orthomosaic, point cloud) and their remaining gaps are described in
+  `../LIMITATIONS.md`; scale validation is in `docs/scale-validation.md`.
+- Measured stage peaks: <!-- scale numbers: pending re-run --> Scale-run
+  numbers will be added after the full re-run.
