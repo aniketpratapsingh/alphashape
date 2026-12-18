@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -29,6 +30,7 @@
 #include "common/algorithm/match/preselection.hpp"
 #include "common/algorithm/match/ransac_3d.hpp"
 #include "common/algorithm/match/tracks.hpp"
+#include "common/algorithm/sfm/essential.hpp"
 #include "common/algorithm/sfm/fundamental.hpp"
 #include "common/io/camera_image.hpp"
 #include "common/core/frame.hpp"
@@ -49,10 +51,12 @@ namespace {
 /// RANSAC only ever sees pairs that already look promising.
 constexpr std::size_t kMinPairInliers = 15;
 
-/// Epipolar inlier threshold in radians: the symmetric point-to-epipolar-line
-/// distance the fundamental-matrix verification allows in both views, expressed
-/// as an angle so it does not shrink with the image size (2 px at a 500 px
-/// focal is 0.004 rad, the resolution the alignment fixtures use).
+/// Epipolar inlier threshold in pixels for a calibrated sensor's essential-matrix
+/// check (the historical behaviour, 2 px).
+constexpr double kEpipolarThresholdPx = 2.0;
+/// Epipolar inlier threshold in radians for the fundamental-matrix check used when
+/// the lens calibration is only a guess (2 px at a 500 px focal is 0.004 rad).
+/// Expressing it as an angle keeps the tolerance from shrinking with image size.
 constexpr double kEpipolarThresholdRad = 0.004;
 
 /// Deterministic per-pair RANSAC seed: a splitmix64 mix of the two camera ids,
@@ -281,6 +285,22 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     std::vector<std::int32_t> camera_ids;
     std::unordered_map<std::int32_t, const Sensor*> sensor_of;
     std::unordered_map<std::int32_t, const Camera*> camera_by_id;
+    // Sensors whose seed focal came from the AddPhotos fallback (no metric focal
+    // in EXIF or XMP) are verified with a fundamental matrix, which tolerates
+    // the calibration error; calibrated sensors keep the essential-matrix check.
+    std::unordered_set<std::int32_t> estimated_sensor_indices;
+    if (const std::string* listed = chunk->meta().find("AddPhotos/estimated_focal_sensors")) {
+        std::istringstream stream(*listed);
+        std::int32_t index = 0;
+        while (stream >> index) estimated_sensor_indices.insert(index);
+    }
+    auto sensor_index_of = [chunk](const Sensor* sensor) -> std::int32_t {
+        for (std::size_t i = 0; i < chunk->sensors().size(); ++i) {
+            if (&chunk->sensors()[i] == sensor) return static_cast<std::int32_t>(i);
+        }
+        return -1;
+    };
+    std::unordered_set<std::int32_t> estimated_cameras;
     for (const Camera& camera : chunk->cameras()) {
         if (frame_of.find(camera.id) == frame_of.end()) {
             continue;  // no frame: not part of this match run
@@ -317,6 +337,9 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         camera_ids.push_back(camera.id);
         sensor_of[camera.id] = &sensor;
         camera_by_id[camera.id] = &camera;
+        if (estimated_sensor_indices.count(sensor_index_of(&sensor)) != 0) {
+            estimated_cameras.insert(camera.id);
+        }
     }
     std::sort(camera_ids.begin(), camera_ids.end());  // camera-id order
     progress.update("initialize", 1.0);
@@ -536,9 +559,13 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     std::vector<std::uint32_t> epipolar_inliers(pair_count, 0);  // best model's inliers
     if (Log::enabled(LogLevel::Info) && !camera_ids.empty()) {
         const Calibration& cal = sensor_of.at(camera_ids.front())->calibration;
+        const bool first_estimated = estimated_cameras.count(camera_ids.front()) != 0;
         log(LogLevel::Info) << "MatchPhotos: first camera's calibration " << cal.width << "x" << cal.height
                             << " px, f " << cal.f << " px, c (" << cal.cx << ", " << cal.cy << "), k1 "
-                            << cal.k1 << ", epipolar threshold " << kEpipolarThresholdRad * cal.f << " px (" << kEpipolarThresholdRad << " rad)";
+                            << cal.k1 << ", epipolar threshold "
+                            << (first_estimated ? kEpipolarThresholdRad * cal.f : kEpipolarThresholdPx)
+                            << " px" << (first_estimated ? " (estimated lens, fundamental matrix)"
+                                                           : " (essential matrix)");
         const Sensor& first_sensor = *sensor_of.at(camera_ids.front());
         log(LogLevel::Info) << "MatchPhotos: first sensor '" << first_sensor.model << "' focal length "
                             << first_sensor.focal_length_mm << " mm, pixel size " << first_sensor.pixel_size_um
@@ -571,53 +598,75 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         continue;  // matched[index] stays nullopt
                     }
 
-                    // Verification uses an uncalibrated fundamental matrix on the
-                    // pixel coordinates. An essential matrix needs the camera's
-                    // focal length to be right: with a lens whose focal is only a
-                    // default guess, a wrong focal bends the epipolar residual by
-                    // tens of pixels as soon as the pair has any relative
-                    // rotation, and good matches are rejected. A fundamental
-                    // matrix absorbs any wrong intrinsic matrix exactly, so the
-                    // check tests the correspondences, not the calibration seed.
-                    // The matches are ordered by descriptor distance first so the
-                    // sampler explores the most similar correspondences early.
-                    std::vector<std::size_t> order(putative.size());
-                    for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
-                    std::vector<int> descriptor_distance(putative.size(), 0);
-                    for (std::size_t k = 0; k < putative.size(); ++k) {
-                        descriptor_distance[k] = match::hamming(
-                            set_a.descriptors[putative[k].index_a],
-                            set_b.descriptors[putative[k].index_b]);
-                    }
-                    std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
-                        if (descriptor_distance[x] != descriptor_distance[y]) {
-                            return descriptor_distance[x] < descriptor_distance[y];
-                        }
-                        return x < y;
-                    });
-                    std::vector<Eigen::Vector2d> px_a(putative.size());
-                    std::vector<Eigen::Vector2d> px_b(putative.size());
-                    for (std::size_t k = 0; k < order.size(); ++k) {
-                        const KeypointMatch& m = putative[order[k]];
-                        px_a[k] = keypoint_to_pixel(set_a.keypoints[m.index_a]);
-                        px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
-                    }
-
-                    const double f_geo =
-                        std::sqrt(sensor_of.at(pair.a)->calibration.f *
-                                  sensor_of.at(pair.b)->calibration.f);
-                    sfm::FundamentalOptions options;
-                    options.threshold_px = kEpipolarThresholdRad * f_geo;
-                    options.seed = pair_seed(pair.a, pair.b);
-                    options.progressive = true;
-                    const sfm::FundamentalResult geometric =
-                        sfm::estimate_fundamental_ransac(px_a, px_b, options);
                     std::vector<std::uint8_t> inlier(putative.size(), 0);
-                    for (std::size_t k = 0; k < order.size(); ++k) {
-                        inlier[order[k]] = geometric.inliers[k];
+                    std::size_t geometric_inliers = 0;
+                    const bool estimated_lens =
+                        estimated_cameras.count(pair.a) != 0 ||
+                        estimated_cameras.count(pair.b) != 0;
+                    if (estimated_lens) {
+                        // A guessed lens focal breaks the essential constraint by
+                        // tens of pixels on any rotated pair. A fundamental matrix
+                        // absorbs any wrong intrinsics, so it verifies the
+                        // correspondences rather than the calibration seed.
+                        std::vector<std::size_t> order(putative.size());
+                        for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+                        std::vector<int> descriptor_distance(putative.size(), 0);
+                        for (std::size_t k = 0; k < putative.size(); ++k) {
+                            descriptor_distance[k] = match::hamming(
+                                set_a.descriptors[putative[k].index_a],
+                                set_b.descriptors[putative[k].index_b]);
+                        }
+                        std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+                            if (descriptor_distance[x] != descriptor_distance[y]) {
+                                return descriptor_distance[x] < descriptor_distance[y];
+                            }
+                            return x < y;
+                        });
+                        std::vector<Eigen::Vector2d> px_a(putative.size());
+                        std::vector<Eigen::Vector2d> px_b(putative.size());
+                        for (std::size_t k = 0; k < order.size(); ++k) {
+                            const KeypointMatch& m = putative[order[k]];
+                            px_a[k] = keypoint_to_pixel(set_a.keypoints[m.index_a]);
+                            px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
+                        }
+                        const double f_geo = std::sqrt(
+                            sensor_of.at(pair.a)->calibration.f *
+                            sensor_of.at(pair.b)->calibration.f);
+                        sfm::FundamentalOptions options;
+                        options.threshold_px = kEpipolarThresholdRad * f_geo;
+                        options.seed = pair_seed(pair.a, pair.b);
+                        options.progressive = true;
+                        const sfm::FundamentalResult geometric =
+                            sfm::estimate_fundamental_ransac(px_a, px_b, options);
+                        for (std::size_t k = 0; k < order.size(); ++k) {
+                            inlier[order[k]] = geometric.inliers[k];
+                        }
+                        geometric_inliers = geometric.inlier_count;
+                        if (!geometric.success) geometric_inliers = 0;
+                    } else {
+                        const Calibration& cal_a = sensor_of.at(pair.a)->calibration;
+                        const Calibration& cal_b = sensor_of.at(pair.b)->calibration;
+                        std::vector<Eigen::Vector3d> b_a;
+                        std::vector<Eigen::Vector3d> b_b;
+                        b_a.reserve(putative.size());
+                        b_b.reserve(putative.size());
+                        for (const KeypointMatch& m : putative) {
+                            b_a.push_back(
+                                cal_a.unproject(keypoint_to_pixel(set_a.keypoints[m.index_a])));
+                            b_b.push_back(
+                                cal_b.unproject(keypoint_to_pixel(set_b.keypoints[m.index_b])));
+                        }
+                        sfm::RansacOptions options;
+                        options.threshold_rad =
+                            kEpipolarThresholdPx / std::sqrt(cal_a.f * cal_b.f);
+                        options.seed = pair_seed(pair.a, pair.b);
+                        const sfm::EssentialResult essential =
+                            sfm::estimate_essential_ransac(b_a, b_b, options);
+                        inlier = essential.inliers;
+                        geometric_inliers = essential.success ? essential.inlier_count : 0;
                     }
-                    epipolar_inliers[index] = static_cast<std::uint32_t>(geometric.inlier_count);
-                    if (!geometric.success || geometric.inlier_count < kMinPairInliers) {
+                    epipolar_inliers[index] = static_cast<std::uint32_t>(geometric_inliers);
+                    if (geometric_inliers < kMinPairInliers) {
                         reject_reason[index] = 2;
                         continue;
                     }
