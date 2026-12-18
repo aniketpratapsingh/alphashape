@@ -625,6 +625,13 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
             sensor_id >= static_cast<std::int32_t>(staged.sensors().size())) {
             continue;
         }
+        if (Log::enabled(LogLevel::Info)) {
+            const Sensor& before = staged.sensors()[static_cast<std::size_t>(sensor_id)];
+            log(LogLevel::Info) << "AlignCameras: self-calibrated sensor " << sensor_id << " ('"
+                                << before.label << "'): f " << before.calibration.f << " -> "
+                                << calibration.f << " px, k1 " << before.calibration.k1 << " -> "
+                                << calibration.k1;
+        }
         staged.sensors()[static_cast<std::size_t>(sensor_id)].calibration = calibration;
     }
     // A slave sensor shares its master's calibration, so it receives the same
