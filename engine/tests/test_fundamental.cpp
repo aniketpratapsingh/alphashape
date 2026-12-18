@@ -35,8 +35,9 @@ PairScene make_pair(double wrong_focal, std::size_t true_matches, std::size_t ou
     std::mt19937_64 rng(2024);
     const double focal = 500.0;
     const double cx = 240.0, cy = 180.0;
-    const Eigen::Matrix3d R = Eigen::AngleAxisd(3.0 * kPi / 180.0, Eigen::Vector3d::UnitX()) *
-                              Eigen::AngleAxisd(2.0 * kPi / 180.0, Eigen::Vector3d::UnitY());
+    const Eigen::Matrix3d R =
+        Eigen::AngleAxisd(3.0 * kPi / 180.0, Eigen::Vector3d::UnitX()).toRotationMatrix() *
+        Eigen::AngleAxisd(2.0 * kPi / 180.0, Eigen::Vector3d::UnitY()).toRotationMatrix();
     const Eigen::Vector3d t(2.0, 0.5, 0.0);
     PairScene scene;
     for (std::size_t i = 0; i < true_matches; ++i) {
