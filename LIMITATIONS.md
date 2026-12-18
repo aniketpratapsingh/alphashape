@@ -292,7 +292,7 @@ materialises both.
 ## Scale validation
 
 The out-of-core pipeline is exercised by a dataset-gated scale run on a
-524-photograph, 18 MP block; the harness, budgets and current measurements are in
+524-photograph, 18 MP block; the harness, budgets and workflow are in
 `engine/docs/scale-validation.md`. Measured stage peaks:
 <!-- scale numbers: pending re-run --> Scale-run numbers will be added after the
 full re-run.
