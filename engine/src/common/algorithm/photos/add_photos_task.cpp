@@ -1,6 +1,7 @@
 #include "common/algorithm/photos/add_photos_task.hpp"
 
 #include <algorithm>
+#include <sstream>
 #include <cctype>
 #include <cmath>
 #include <cstddef>
@@ -321,6 +322,9 @@ struct PendingCamera {
     /// The XMP lens calibration this photo asks for, when load_xmp_calibration
     /// is on and the packet carries one. Applied to the sensor once, below.
     std::optional<Calibration> xmp_calibration;
+    /// True when the sensor's focal came from the unknown-lens fallback rather
+    /// than EXIF/XMP metric data.
+    bool focal_from_fallback = false;
 };
 
 std::int32_t next_camera_id(const Chunk& chunk) {
@@ -608,6 +612,11 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
 
             const std::optional<double> pixel_size_um = corrected_pixel_size_um(exif, info.width);
             const double focal_pixels = initial_focal_pixels(exif, info.width, info.height, pixel_size_um);
+            const bool metric_focal =
+                (exif.focal_length_mm.has_value() && *exif.focal_length_mm > 0.0 &&
+                 pixel_size_um.has_value() && *pixel_size_um > 0.0) ||
+                (exif.focal_length_35mm.has_value() && *exif.focal_length_35mm > 0.0);
+            item.focal_from_fallback = !metric_focal;
 
             item.key = SensorKey{or_default(exif.make), or_default(exif.model),
                                  exif.focal_length_mm.value_or(0.0), info.width, info.height};
@@ -768,14 +777,17 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
         }
     }
 
+    std::vector<std::int32_t> estimated_sensors;
     for (PendingCamera& item : pending) {
         if (item.needs_sensor) {
+            bool estimated = item.focal_from_fallback;
             // A sensor created by this call takes the first XMP lens
             // calibration its photos carried, when the option is on. The
             // EXIF-seeded calibration stays otherwise.
             if (const std::optional<Calibration>& xmp_calibration =
                     sensor_xmp_calibration[item.sensor_index]) {
                 item.sensor.calibration = *xmp_calibration;
+                estimated = false;
                 // Keep the reported pixel pitch consistent with the applied
                 // focal: when EXIF gave a focal length in mm but no pitch, the
                 // calibrated focal in pixels recovers it. A pitch EXIF already
@@ -786,6 +798,9 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
                         item.sensor.focal_length_mm * 1000.0 / xmp_calibration->f;
                 }
             }
+            if (estimated) {
+                estimated_sensors.push_back(static_cast<std::int32_t>(item.sensor_index));
+            }
             chunk->sensors().push_back(std::move(item.sensor));
         } else if (chunk->sensors()[item.sensor_index].serial != item.serial) {
             chunk->sensors()[item.sensor_index].serial.clear();  // mixed bodies
@@ -793,6 +808,26 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
         item.camera.sensor_id = static_cast<std::int32_t>(item.sensor_index);
         chunk->cameras().push_back(std::move(item.camera));
         chunk->frames().push_back(std::move(item.frame));
+    }
+
+    if (!estimated_sensors.empty()) {
+        // Record which sensors were seeded from the unknown-lens fallback so
+        // alignment can refine them even with fit_intrinsics off.
+        std::vector<std::int32_t> merged = estimated_sensors;
+        if (const std::string* listed =
+                chunk->meta().find("AddPhotos/estimated_focal_sensors")) {
+            std::istringstream stream(*listed);
+            std::int32_t index = 0;
+            while (stream >> index) merged.push_back(index);
+        }
+        std::sort(merged.begin(), merged.end());
+        merged.erase(std::unique(merged.begin(), merged.end()), merged.end());
+        std::string text;
+        for (const std::int32_t index : merged) {
+            if (!text.empty()) text.push_back(' ');
+            text += std::to_string(index);
+        }
+        chunk->meta().set("AddPhotos/estimated_focal_sensors", text);
     }
 
     if (group_by_folder) {
