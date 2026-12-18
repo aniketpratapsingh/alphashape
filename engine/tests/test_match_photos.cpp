@@ -264,15 +264,15 @@ TEST(MatchPhotos, VerifiesPairsWithAWrongFocalSeed) {
 }
 
 // A calibrated sensor (no image/focal_estimated marker) keeps the historical
-// essential-matrix verification: with a wrong focal seed the 2 px essential
-// threshold rejects the pairs, exactly as before the fundamental-matrix path
-// was added for estimated lenses.
+// essential-matrix verification: with a badly wrong focal seed the 2 px
+// essential threshold rejects the pairs, while the fundamental-matrix path used
+// for estimated lenses would keep them.
 TEST(MatchPhotos, CalibratedSensorKeepsTheEssentialCheck) {
     Document document = make_scene_document();
     Chunk& chunk = *document.active_chunk();
     ASSERT_EQ(chunk.sensors().size(), 1U);
     const double true_focal = chunk.sensors()[0].calibration.f;
-    chunk.sensors()[0].calibration.f = true_focal * 1.6;
+    chunk.sensors()[0].calibration.f = true_focal * 10.0;
     for (const Camera& camera : chunk.cameras()) {
         EXPECT_EQ(camera.meta.find("image/focal_estimated"), nullptr);
     }
@@ -280,6 +280,18 @@ TEST(MatchPhotos, CalibratedSensorKeepsTheEssentialCheck) {
     run_match_photos(document);
     EXPECT_LT(chunk.tie_points().matches.size(), 3U)
         << "a calibrated sensor must still take the essential-matrix branch";
+
+    // The same seed marked as estimated is verified by the fundamental matrix.
+    Document estimated = make_scene_document();
+    Chunk& estimated_chunk = *estimated.active_chunk();
+    ASSERT_EQ(estimated_chunk.sensors().size(), 1U);
+    estimated_chunk.sensors()[0].calibration.f =
+        true_focal * 10.0;
+    for (Camera& camera : estimated_chunk.cameras()) {
+        camera.meta.set("image/focal_estimated", "1");
+    }
+    run_match_photos(estimated);
+    EXPECT_EQ(estimated_chunk.tie_points().matches.size(), 3U);
 }
 
 TEST(MatchPhotos, RecoveredPoseMatchesGroundTruth) {
