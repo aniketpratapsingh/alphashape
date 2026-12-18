@@ -248,6 +248,8 @@ TEST(MatchPhotos, VerifiesPairsWithAWrongFocalSeed) {
     ASSERT_EQ(chunk.sensors().size(), 1U);
     const double true_focal = chunk.sensors()[0].calibration.f;
     chunk.sensors()[0].calibration.f = true_focal * 1.6;
+    // Mark the sensor the way AddPhotos marks an unknown-lens fallback.
+    chunk.meta().set("AddPhotos/estimated_focal_sensors", "0");
 
     run_match_photos(document);
     ASSERT_EQ(chunk.tie_points().matches.size(), 3U);
