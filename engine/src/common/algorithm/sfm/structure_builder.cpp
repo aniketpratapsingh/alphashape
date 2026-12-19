@@ -75,7 +75,7 @@ constexpr double kMinResectionInlierRatio = 0.5;
 /// Ours: the inlier reprojection RMS must stay within the per-observation
 /// resection tolerance (resection_threshold_px); a pose whose inliers only
 /// barely pass individually is not trusted as a camera registration.
-constexpr double kMaxResectionRmsPx = 4.0;
+constexpr double kMaxResectionRmsPx = 3.0;
 /// Angular epipolar threshold for the fundamental-matrix check of a pair on an
 /// estimated lens, the same model MatchPhotos uses for such a sensor (0.004 rad,
 /// about 2 px at a 500 px focal).
