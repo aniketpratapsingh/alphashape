@@ -1112,6 +1112,7 @@ bool choose_initial_pair(Scene& s) {
     bool have_parallax_best = false, have_any_best = false;
     std::size_t par_a = kNoIndex, par_b = kNoIndex, any_a = kNoIndex, any_b = kNoIndex;
     std::size_t par_inliers = 0;
+    double par_parallax = 0.0;
     double any_parallax = -1.0;
     RelativePose par_pose, any_pose;
 
@@ -1170,6 +1171,7 @@ bool choose_initial_pair(Scene& s) {
         if (median >= min_parallax && (!have_parallax_best || essential.inlier_count > par_inliers)) {
             have_parallax_best = true;
             par_inliers = essential.inlier_count;
+            par_parallax = median;
             par_a = ca;
             par_b = cb;
             par_pose = essential.pose;
@@ -1184,6 +1186,14 @@ bool choose_initial_pair(Scene& s) {
                                                                     : "no pair verified"))
                             << ", median parallax " << (have_any_best ? any_parallax * 180.0 / kPi : 0.0)
                             << " deg (best), inliers " << par_inliers;
+    }
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "AlignCameras: chosen seed pair "
+                            << s.camera_id[have_parallax_best ? par_a : any_a] << " - "
+                            << s.camera_id[have_parallax_best ? par_b : any_b] << ", median parallax "
+                            << (have_parallax_best ? par_parallax * 180.0 / kPi
+                                                   : any_parallax * 180.0 / kPi)
+                            << " deg, inliers " << par_inliers;
     }
     if (have_parallax_best) {
         s.index_a = par_a;

@@ -608,6 +608,15 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     }
     const Region new_region = region_from_points(points, chunk->region());
 
+    if (Log::enabled(LogLevel::Info)) {
+        for (std::size_t k = 0; k < input_ids.size(); ++k) {
+            if (!result.poses[k].has_value()) continue;
+            const sfm::AbsolutePose& pose = *result.poses[k];
+            const Eigen::Vector3d centre = -pose.R.transpose() * pose.t;
+            log(LogLevel::Info) << "AlignCameras: pose camera " << input_ids[k] << " centre "
+                                << centre.x() << " " << centre.y() << " " << centre.z();
+        }
+    }
     // -- stage the result on a copy and georeference it ----------------------
     // Everything below is pure computation on a copy of the chunk; the real
     // chunk is replaced only once georeferencing has succeeded, so an exception
