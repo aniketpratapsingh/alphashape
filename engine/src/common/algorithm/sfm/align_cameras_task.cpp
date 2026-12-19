@@ -42,6 +42,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"  // keypoint_to_pixel
+#include "common/algorithm/photos/add_photos_task.hpp"
 #include "common/algorithm/sfm/absolute_pose.hpp"
 #include "common/algorithm/sfm/components.hpp"
 #include "common/algorithm/sfm/georeference.hpp"
@@ -169,6 +170,11 @@ void AlignCamerasTask::declare_params(Params& params) const {
                     "is known to be wrong, e.g. a strong-distortion lens seeded from EXIF "
                     "with zero distortion; otherwise keep it off and refine with Optimize "
                     "Cameras after alignment."});
+    params.declare({"bridge_registration", ParamType::Bool, false,
+                    "When no camera can be resected (a block with little overlap, where no "
+                    "point is seen by three views), place a camera that is verified against "
+                    "two or more registered cameras from those pair geometries, then refine "
+                    "by bundle adjustment. Off by default: it changes which cameras register."});
     ParamSpec group_size{"group_size", ParamType::Int, std::int64_t{0},
                          "Hierarchical alignment: 0 (default) aligns incrementally. A value of "
                          "3 or more cuts the camera graph into groups of at most this many "
@@ -187,6 +193,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     const bool reset_alignment = params.get_bool("reset_alignment");
     const bool fit_intrinsics = params.get_bool("fit_intrinsics");
     const bool by_reference = params.get_bool("by_reference");
+    const bool bridge_registration = params.get_bool("bridge_registration");
     const std::vector<std::string> selection = params.get_string_list("cameras");
     const bool subset = !selection.empty();
     const std::int64_t group_size = params.get_int("group_size");
@@ -356,11 +363,21 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
             used_sensors.push_back(camera.sensor_id);
         }
     }
+    // Sensors whose seed focal came from the AddPhotos fallback (no metric focal
+    // in EXIF or XMP) are refined automatically by the builder.
+    std::unordered_set<std::int32_t> estimated_sensors;
+    for (const Camera& camera : chunk->cameras()) {
+        const std::string* flagged = camera.meta.find(kMetaFocalEstimated);
+        if (flagged != nullptr && *flagged == "1" && camera.sensor_id >= 0) {
+            estimated_sensors.insert(effective_sensor_id(chunk->sensors(), camera.sensor_id));
+        }
+    }
     for (const std::int32_t effective : sensor_ids) {
         sfm::BuilderSensor sensor;
         sensor.id = effective;
         sensor.fixed_params =
             chunk->sensors()[static_cast<std::size_t>(effective)].fixed_params;
+        sensor.estimated_focal = estimated_sensors.count(effective) != 0;
         input.sensors.push_back(std::move(sensor));
     }
     input.matches = solve_matches;
@@ -451,6 +468,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     progress.update("align", 0.0);
     sfm::BuilderOptions builder_options;
     builder_options.fit_intrinsics = fit_intrinsics;
+    builder_options.bridge_registration = bridge_registration;
     const auto cancelled = [&progress]() { return progress.is_cancelled(); };
     std::vector<std::vector<std::int32_t>> component_cameras;
     sfm::BuilderResult result;
@@ -605,6 +623,13 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
         if (sensor_id < 0 ||
             sensor_id >= static_cast<std::int32_t>(staged.sensors().size())) {
             continue;
+        }
+        if (Log::enabled(LogLevel::Info)) {
+            const Sensor& before = staged.sensors()[static_cast<std::size_t>(sensor_id)];
+            log(LogLevel::Info) << "AlignCameras: self-calibrated sensor " << sensor_id << " ('"
+                                << before.label << "'): f " << before.calibration.f << " -> "
+                                << calibration.f << " px, k1 " << before.calibration.k1 << " -> "
+                                << calibration.k1;
         }
         staged.sensors()[static_cast<std::size_t>(sensor_id)].calibration = calibration;
     }

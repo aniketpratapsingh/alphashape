@@ -190,6 +190,7 @@ TEST(AddPhotos, FocalPlaneRouteProducesTheExpectedFocalLength) {
     // Sanity: this fixture does have a focal-plane resolution, so the route is
     // the metric one and not the fallback.
     EXPECT_TRUE(read_exif(fixture("cam_a1.jpg")).pixel_size_um().has_value());
+    EXPECT_EQ(chunk.cameras().front().meta.find("image/focal_estimated"), nullptr);
 }
 
 TEST(AddPhotos, ThirtyFiveMillimetreRouteProducesTheExpectedFocalLength) {
@@ -218,6 +219,10 @@ TEST(AddPhotos, FallbackRouteUsesTheDefaultConstantAndUnknownLabel) {
     EXPECT_EQ(sensor.label, "Unknown");
     EXPECT_EQ(sensor.pixel_size_um, 0.0);
     EXPECT_EQ(sensor.focal_length_mm, 0.0);
+    ASSERT_EQ(chunk.cameras().size(), 1U);
+    const std::string* estimated = chunk.cameras().front().meta.find("image/focal_estimated");
+    ASSERT_NE(estimated, nullptr) << "the fallback focal must be marked as estimated";
+    EXPECT_EQ(*estimated, "1");
 }
 
 TEST(AddPhotos, GpsIsLoadedWithLongitudeLatitudeAltitude) {

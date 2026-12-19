@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -29,6 +30,7 @@
 #include "common/algorithm/match/ransac_3d.hpp"
 #include "common/algorithm/match/tracks.hpp"
 #include "common/algorithm/sfm/essential.hpp"
+#include "common/algorithm/sfm/fundamental.hpp"
 #include "common/io/camera_image.hpp"
 #include "common/core/frame.hpp"
 #include "model/camera/calibration.hpp"
@@ -44,15 +46,17 @@ namespace {
 /// attempted, and the minimum number of RANSAC inliers to keep the pair.
 ///
 /// The first use also bounds RANSAC's cost: a pair that does not clear this
-/// floor is rejected before estimate_essential_ransac runs, so the expensive
-/// geometric verification only ever sees pairs that already look promising.
+/// floor is rejected before the geometric verification runs, so the expensive
+/// RANSAC only ever sees pairs that already look promising.
 constexpr std::size_t kMinPairInliers = 15;
 
-/// Epipolar inlier threshold in pixels. It is converted, per pair, to a
-/// symmetric angular threshold on the unit sphere by
-///     threshold_rad = kEpipolarThresholdPx / sqrt(f_a * f_b)
-/// which is the small-angle form of theta ~= r / f for both views.
+/// Epipolar inlier threshold in pixels for a calibrated sensor's essential-matrix
+/// check (the historical behaviour, 2 px).
 constexpr double kEpipolarThresholdPx = 2.0;
+/// Epipolar inlier threshold in radians for the fundamental-matrix check used when
+/// the lens calibration is only a guess (2 px at a 500 px focal is 0.004 rad).
+/// Expressing it as an angle keeps the tolerance from shrinking with image size.
+constexpr double kEpipolarThresholdRad = 0.004;
 
 /// Deterministic per-pair RANSAC seed: a splitmix64 mix of the two camera ids,
 /// so the sampled hypothesis set does not depend on thread scheduling. The
@@ -280,6 +284,10 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     std::vector<std::int32_t> camera_ids;
     std::unordered_map<std::int32_t, const Sensor*> sensor_of;
     std::unordered_map<std::int32_t, const Camera*> camera_by_id;
+    // Sensors whose seed focal came from the AddPhotos fallback (no metric focal
+    // in EXIF or XMP) are verified with a fundamental matrix, which tolerates
+    // the calibration error; calibrated sensors keep the essential-matrix check.
+    std::unordered_set<std::int32_t> estimated_cameras;
     for (const Camera& camera : chunk->cameras()) {
         if (frame_of.find(camera.id) == frame_of.end()) {
             continue;  // no frame: not part of this match run
@@ -316,6 +324,10 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         camera_ids.push_back(camera.id);
         sensor_of[camera.id] = &sensor;
         camera_by_id[camera.id] = &camera;
+        if (const std::string* flagged = camera.meta.find("image/focal_estimated");
+            flagged != nullptr && *flagged == "1") {
+            estimated_cameras.insert(camera.id);
+        }
     }
     std::sort(camera_ids.begin(), camera_ids.end());  // camera-id order
     progress.update("initialize", 1.0);
@@ -382,6 +394,54 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     for (const KeypointSet& set : keypoint_sets) {
         set_of[set.camera_id] = &set;
     }
+    if (Log::enabled(LogLevel::Info) && !camera_ids.empty()) {
+        std::vector<std::size_t> counts;
+        for (const std::int32_t id : camera_ids) {
+            const auto it = set_of.find(id);
+            counts.push_back(it == set_of.end() ? 0 : it->second->keypoints.size());
+        }
+        std::sort(counts.begin(), counts.end());
+        const KeypointSet& first = *set_of.at(camera_ids.front());
+        std::vector<float> scales;
+        for (const Keypoint& kp : first.keypoints) scales.push_back(kp.scale);
+        std::sort(scales.begin(), scales.end());
+        if (!scales.empty()) {
+            log(LogLevel::Info) << "MatchPhotos: first camera's keypoint scale (sigma, px) 10th/50th/90th percentile "
+                                << scales[scales.size() / 10] << "/" << scales[scales.size() / 2] << "/"
+                                << scales[scales.size() * 9 / 10];
+        }
+        {
+            // Capture geometry from the references: spacing of consecutive cameras and height range.
+            std::vector<double> spacing, heights;
+            std::optional<Eigen::Vector3d> previous;
+            for (const std::int32_t id : camera_ids) {
+                const Camera* camera = camera_by_id.at(id);
+                if (!camera->reference.location.has_value()) {
+                    previous.reset();
+                    continue;
+                }
+                const Eigen::Vector3d& p = *camera->reference.location;
+                heights.push_back(p.z());
+                if (previous.has_value()) {
+                    const double dy = (p.y() - previous->y()) * 111320.0;
+                    const double dx = (p.x() - previous->x()) * 111320.0 * std::cos(p.y() * 3.14159265358979 / 180.0);
+                    spacing.push_back(std::sqrt(dx * dx + dy * dy + (p.z() - previous->z()) * (p.z() - previous->z())));
+                }
+                previous = p;
+            }
+            std::sort(spacing.begin(), spacing.end());
+            std::sort(heights.begin(), heights.end());
+            if (!spacing.empty() && !heights.empty()) {
+                log(LogLevel::Info) << "MatchPhotos: " << heights.size() << " referenced camera(s); distance between consecutive cameras (m) 10th/50th/90th percentile "
+                                    << spacing[spacing.size() / 10] << "/" << spacing[spacing.size() / 2] << "/"
+                                    << spacing[spacing.size() * 9 / 10] << ", reference height (m) min/median/max "
+                                    << heights.front() << "/" << heights[heights.size() / 2] << "/" << heights.back();
+            }
+        }
+        log(LogLevel::Info) << "MatchPhotos: " << camera_ids.size() << " camera(s), keypoints per image min "
+                            << counts.front() << ", median " << counts[counts.size() / 2]
+                            << ", max " << counts.back();
+    }
 
     // -- preselect candidate pairs ------------------------------------------
     progress.update("preselect", 0.0);
@@ -443,6 +503,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         candidates = match::unfiltered_pairs(camera_ids);  // warns when large
     }
 
+    const std::size_t reference_candidates = candidates.size();
     // Generic prematch only ever keeps a subset of its candidates, so with
     // reference preselection on as well the result is the intersection of the
     // two candidate sets.
@@ -468,12 +529,36 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                          candidates.end());
     }
     progress.update("preselect", 1.0);
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "MatchPhotos: preselection " << reference_candidates
+                            << " candidate pair(s) before the generic prematch, " << candidates.size()
+                            << " to match";
+    }
 
     // -- match each candidate pair, geometrically verified with RANSAC --------
     progress.update("match", 0.0);
     const std::size_t pair_count = candidates.size();
     std::vector<std::optional<PairMatches>> matched(pair_count);
     std::vector<std::string> match_errors(pair_count);
+    // Why a pair was not kept: 1 too few putative matches, 2 geometric verification
+    // failed or left too few inliers, 3 masks left too few; 0 kept.
+    std::vector<std::uint8_t> reject_reason(pair_count, 0);
+    std::vector<std::uint32_t> putative_count(pair_count, 0);  // matches before verification
+    std::vector<std::uint32_t> epipolar_inliers(pair_count, 0);  // best model's inliers
+    if (Log::enabled(LogLevel::Info) && !camera_ids.empty()) {
+        const Calibration& cal = sensor_of.at(camera_ids.front())->calibration;
+        const bool first_estimated = estimated_cameras.count(camera_ids.front()) != 0;
+        log(LogLevel::Info) << "MatchPhotos: first camera's calibration " << cal.width << "x" << cal.height
+                            << " px, f " << cal.f << " px, c (" << cal.cx << ", " << cal.cy << "), k1 "
+                            << cal.k1 << ", epipolar threshold "
+                            << (first_estimated ? kEpipolarThresholdRad * cal.f : kEpipolarThresholdPx)
+                            << " px" << (first_estimated ? " (estimated lens, fundamental matrix)"
+                                                           : " (essential matrix)");
+        const Sensor& first_sensor = *sensor_of.at(camera_ids.front());
+        log(LogLevel::Info) << "MatchPhotos: first sensor '" << first_sensor.model << "' focal length "
+                            << first_sensor.focal_length_mm << " mm, pixel size " << first_sensor.pixel_size_um
+                            << " um; focal length as a fraction of the longer side " << cal.f / std::max(cal.width, cal.height);
+    }
 
     if (pair_count > 0) {
         const std::ptrdiff_t total = static_cast<std::ptrdiff_t>(pair_count);
@@ -492,33 +577,85 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                     const KeypointSet& set_b = *set_of.at(pair.b);
 
                     // RANSAC cost is bounded here: a pair with too few putative
-                    // matches is rejected before estimate_essential_ransac runs.
+                    // matches is rejected before geometric verification runs.
                     const std::vector<KeypointMatch> putative = match::match_descriptors(
                         set_a.descriptors, set_b.descriptors, match::MatchOptions{});
+                    putative_count[index] = static_cast<std::uint32_t>(putative.size());
                     if (putative.size() < kMinPairInliers) {
+                        reject_reason[index] = 1;
                         continue;  // matched[index] stays nullopt
                     }
 
-                    const Calibration& cal_a = sensor_of.at(pair.a)->calibration;
-                    const Calibration& cal_b = sensor_of.at(pair.b)->calibration;
-                    const double f_a = cal_a.f;
-                    const double f_b = cal_b.f;
-
-                    std::vector<Eigen::Vector3d> b_a;
-                    std::vector<Eigen::Vector3d> b_b;
-                    b_a.reserve(putative.size());
-                    b_b.reserve(putative.size());
-                    for (const KeypointMatch& m : putative) {
-                        b_a.push_back(cal_a.unproject(keypoint_to_pixel(set_a.keypoints[m.index_a])));
-                        b_b.push_back(cal_b.unproject(keypoint_to_pixel(set_b.keypoints[m.index_b])));
+                    std::vector<std::uint8_t> inlier(putative.size(), 0);
+                    std::size_t geometric_inliers = 0;
+                    const bool estimated_lens =
+                        estimated_cameras.count(pair.a) != 0 ||
+                        estimated_cameras.count(pair.b) != 0;
+                    if (estimated_lens) {
+                        // A guessed lens focal breaks the essential constraint by
+                        // tens of pixels on any rotated pair. A fundamental matrix
+                        // absorbs any wrong intrinsics, so it verifies the
+                        // correspondences rather than the calibration seed.
+                        std::vector<std::size_t> order(putative.size());
+                        for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+                        std::vector<int> descriptor_distance(putative.size(), 0);
+                        for (std::size_t k = 0; k < putative.size(); ++k) {
+                            descriptor_distance[k] = match::hamming(
+                                set_a.descriptors[putative[k].index_a],
+                                set_b.descriptors[putative[k].index_b]);
+                        }
+                        std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+                            if (descriptor_distance[x] != descriptor_distance[y]) {
+                                return descriptor_distance[x] < descriptor_distance[y];
+                            }
+                            return x < y;
+                        });
+                        std::vector<Eigen::Vector2d> px_a(putative.size());
+                        std::vector<Eigen::Vector2d> px_b(putative.size());
+                        for (std::size_t k = 0; k < order.size(); ++k) {
+                            const KeypointMatch& m = putative[order[k]];
+                            px_a[k] = keypoint_to_pixel(set_a.keypoints[m.index_a]);
+                            px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
+                        }
+                        const double f_geo = std::sqrt(
+                            sensor_of.at(pair.a)->calibration.f *
+                            sensor_of.at(pair.b)->calibration.f);
+                        sfm::FundamentalOptions options;
+                        options.threshold_px = kEpipolarThresholdRad * f_geo;
+                        options.seed = pair_seed(pair.a, pair.b);
+                        options.progressive = true;
+                        const sfm::FundamentalResult geometric =
+                            sfm::estimate_fundamental_ransac(px_a, px_b, options);
+                        for (std::size_t k = 0; k < order.size(); ++k) {
+                            inlier[order[k]] = geometric.inliers[k];
+                        }
+                        geometric_inliers = geometric.inlier_count;
+                        if (!geometric.success) geometric_inliers = 0;
+                    } else {
+                        const Calibration& cal_a = sensor_of.at(pair.a)->calibration;
+                        const Calibration& cal_b = sensor_of.at(pair.b)->calibration;
+                        std::vector<Eigen::Vector3d> b_a;
+                        std::vector<Eigen::Vector3d> b_b;
+                        b_a.reserve(putative.size());
+                        b_b.reserve(putative.size());
+                        for (const KeypointMatch& m : putative) {
+                            b_a.push_back(
+                                cal_a.unproject(keypoint_to_pixel(set_a.keypoints[m.index_a])));
+                            b_b.push_back(
+                                cal_b.unproject(keypoint_to_pixel(set_b.keypoints[m.index_b])));
+                        }
+                        sfm::RansacOptions options;
+                        options.threshold_rad =
+                            kEpipolarThresholdPx / std::sqrt(cal_a.f * cal_b.f);
+                        options.seed = pair_seed(pair.a, pair.b);
+                        const sfm::EssentialResult essential =
+                            sfm::estimate_essential_ransac(b_a, b_b, options);
+                        inlier = essential.inliers;
+                        geometric_inliers = essential.success ? essential.inlier_count : 0;
                     }
-
-                    sfm::RansacOptions options;
-                    options.threshold_rad = kEpipolarThresholdPx / std::sqrt(f_a * f_b);
-                    options.seed = pair_seed(pair.a, pair.b);
-                    const sfm::EssentialResult essential =
-                        sfm::estimate_essential_ransac(b_a, b_b, options);
-                    if (!essential.success || essential.inlier_count < kMinPairInliers) {
+                    epipolar_inliers[index] = static_cast<std::uint32_t>(geometric_inliers);
+                    if (geometric_inliers < kMinPairInliers) {
+                        reject_reason[index] = 2;
                         continue;
                     }
 
@@ -536,7 +673,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                     result.camera_a = pair.a;
                     result.camera_b = pair.b;
                     for (std::size_t k = 0; k < putative.size(); ++k) {
-                        if (essential.inliers[k] == 0) {
+                        if (inlier[k] == 0) {
                             continue;
                         }
                         if (mask_a != nullptr) {
@@ -556,6 +693,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         result.matches.push_back(putative[k]);
                     }
                     if (result.matches.size() < kMinPairInliers) {
+                        reject_reason[index] = 3;
                         continue;
                     }
                     sort_pairs_matches(result.matches);  // sorted by index_a
@@ -576,6 +714,69 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         }
     }
     progress.update("match", 1.0);
+    if (Log::enabled(LogLevel::Info) && pair_count > 0) {
+        std::size_t few_putative = 0, failed_geometry = 0, masked = 0, kept = 0;
+        std::vector<std::size_t> inliers;
+        for (std::size_t i = 0; i < pair_count; ++i) {
+            few_putative += reject_reason[i] == 1;
+            failed_geometry += reject_reason[i] == 2;
+            masked += reject_reason[i] == 3;
+            if (matched[i].has_value()) {
+                ++kept;
+                inliers.push_back(matched[i]->matches.size());
+            }
+        }
+        std::sort(inliers.begin(), inliers.end());
+        std::vector<std::uint32_t> putative_sorted = putative_count;
+        std::vector<std::uint32_t> failed_inliers;
+        for (std::size_t i = 0; i < pair_count; ++i) {
+            if (reject_reason[i] == 2) failed_inliers.push_back(epipolar_inliers[i]);
+        }
+        std::sort(putative_sorted.begin(), putative_sorted.end());
+        std::sort(failed_inliers.begin(), failed_inliers.end());
+        log(LogLevel::Info) << "MatchPhotos: putative matches per pair median "
+                            << putative_sorted[putative_sorted.size() / 2] << ", 90th percentile "
+                            << putative_sorted[putative_sorted.size() * 9 / 10]
+                            << "; best epipolar inliers of the failing pairs median "
+                            << (failed_inliers.empty() ? 0 : failed_inliers[failed_inliers.size() / 2])
+                            << ", 90th percentile "
+                            << (failed_inliers.empty() ? 0 : failed_inliers[failed_inliers.size() * 9 / 10]);
+        {
+            // Verification by distance in capture order: neighbours in a strip should
+            // verify nearly always, so this separates weak matching from a bad pair list.
+            std::unordered_map<std::int32_t, std::size_t> position;
+            for (std::size_t i = 0; i < camera_ids.size(); ++i) position[camera_ids[i]] = i;
+            const std::size_t edges[] = {1, 2, 5, 20, static_cast<std::size_t>(-1)};
+            std::size_t total[5] = {0, 0, 0, 0, 0}, ok[5] = {0, 0, 0, 0, 0};
+            std::vector<std::uint32_t> adjacent_putative;
+            for (std::size_t i = 0; i < pair_count; ++i) {
+                const std::size_t pa = position.at(candidates[i].a);
+                const std::size_t pb = position.at(candidates[i].b);
+                const std::size_t gap = pa > pb ? pa - pb : pb - pa;
+                std::size_t bucket = 0;
+                while (gap > edges[bucket]) ++bucket;
+                ++total[bucket];
+                ok[bucket] += matched[i].has_value();
+                if (gap == 1) adjacent_putative.push_back(putative_count[i]);
+            }
+            std::sort(adjacent_putative.begin(), adjacent_putative.end());
+            log(LogLevel::Info) << "MatchPhotos: verified/candidate by capture-order gap: 1: " << ok[0]
+                                << "/" << total[0] << ", 2: " << ok[1] << "/" << total[1] << ", 3-5: "
+                                << ok[2] << "/" << total[2] << ", 6-20: " << ok[3] << "/" << total[3]
+                                << ", >20: " << ok[4] << "/" << total[4]
+                                << "; putative matches of gap-1 pairs median "
+                                << (adjacent_putative.empty()
+                                        ? 0
+                                        : adjacent_putative[adjacent_putative.size() / 2]);
+        }
+        log(LogLevel::Info) << "MatchPhotos: " << kept << "/" << pair_count << " pair(s) verified ("
+                            << few_putative << " with too few putative matches, " << failed_geometry
+                            << " failing the epipolar check, " << masked << " lost to masks)"
+                            << (inliers.empty() ? std::string{}
+                                                : ", inliers per verified pair min " +
+                                                      std::to_string(inliers.front()) + ", median " +
+                                                      std::to_string(inliers[inliers.size() / 2]));
+    }
 
     // -- merge with existing pairs (or replace) ------------------------------
     std::vector<PairMatches> all_matches;
@@ -588,6 +789,71 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         }
     }
     sort_pairs(all_matches);
+
+    if (Log::enabled(LogLevel::Info) && !camera_ids.empty()) {
+        std::map<std::string, std::size_t> kinds;
+        for (const std::int32_t id : camera_ids) {
+            const Camera* camera = camera_by_id.at(id);
+            const Calibration& cal = sensor_of.at(id)->calibration;
+            ++kinds["orientation " + std::to_string(camera->orientation) + ", sensor " + std::to_string(cal.width) + "x" +
+                    std::to_string(cal.height) + ", f " + std::to_string(static_cast<int>(cal.f))];
+        }
+        std::string text;
+        for (const auto& kind : kinds) text += " [" + kind.first + ": " + std::to_string(kind.second) + "]";
+        log(LogLevel::Info) << "MatchPhotos: cameras by EXIF orientation, sensor size and focal:" << text;
+    }
+    if (Log::enabled(LogLevel::Info) && camera_ids.size() > 1) {
+        // Verification of each referenced camera's nearest neighbours by position,
+        // independent of capture order and of which pairs were preselected.
+        std::unordered_map<std::uint64_t, std::size_t> verified_count;
+        for (const PairMatches& pair : all_matches) {
+            verified_count[pair_key(pair.camera_a, pair.camera_b)] = pair.matches.size();
+        }
+        struct Placed { std::int32_t id; Eigen::Vector3d xyz; };
+        std::vector<Placed> placed_cameras;
+        for (const std::int32_t id : camera_ids) {
+            const Camera* camera = camera_by_id.at(id);
+            if (!camera->reference.location.has_value()) continue;
+            const Eigen::Vector3d& p = *camera->reference.location;
+            placed_cameras.push_back({id, Eigen::Vector3d(p.x() * 111320.0 * std::cos(p.y() * 3.14159265358979 / 180.0),
+                                                          p.y() * 111320.0, p.z())});
+        }
+        std::vector<std::size_t> nn_inliers;
+        std::size_t listed = 0;
+        std::string listing;
+        for (const Placed& a : placed_cameras) {
+            std::vector<std::pair<double, const Placed*>> near;
+            for (const Placed& b : placed_cameras) {
+                if (b.id != a.id) near.emplace_back((a.xyz - b.xyz).norm(), &b);
+            }
+            const std::size_t take = std::min<std::size_t>(3, near.size());
+            std::partial_sort(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(take), near.end(),
+                              [](const auto& x, const auto& y) { return x.first < y.first; });
+            for (std::size_t k = 0; k < take; ++k) {
+                const std::int32_t lo = std::min(a.id, near[k].second->id);
+                const std::int32_t hi = std::max(a.id, near[k].second->id);
+                const auto it = verified_count.find(pair_key(lo, hi));
+                const std::size_t count = it == verified_count.end() ? 0 : it->second;
+                nn_inliers.push_back(count);
+                if (k == 0 && listed < 10 && &a == &placed_cameras[listed * 7 % placed_cameras.size()]) {
+                    ++listed;
+                    listing += " [" + camera_by_id.at(a.id)->label + " - " + camera_by_id.at(near[k].second->id)->label +
+                               " " + std::to_string(static_cast<int>(near[k].first)) + " m: " + std::to_string(count) + "]";
+                }
+            }
+        }
+        std::sort(nn_inliers.begin(), nn_inliers.end());
+        if (!nn_inliers.empty()) {
+            std::size_t verified = 0;
+            for (const std::size_t n : nn_inliers) verified += n > 0;
+            log(LogLevel::Info) << "MatchPhotos: each camera's 3 nearest neighbours by position: " << verified << "/"
+                                << nn_inliers.size() << " verified, inliers median (zero when unverified) "
+                                << nn_inliers[nn_inliers.size() / 2] << ", median of the verified "
+                                << [&] { std::vector<std::size_t> v; for (auto n : nn_inliers) if (n) v.push_back(n);
+                                         return v.empty() ? std::size_t{0} : v[v.size() / 2]; }()
+                                << ";" << listing;
+        }
+    }
 
     // -- guided matching: needs an alignment; its matches are 3-D checked inside
     progress.update("guided", 0.0);
@@ -765,6 +1031,38 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         match::compact_keypoints(keypoint_sets, all_matches, tracks);
     }
     progress.update("finalize", 1.0);
+    if (Log::enabled(LogLevel::Info)) {
+        // Connected components of the verified view graph: the alignment can only
+        // ever register one component.
+        std::unordered_map<std::int32_t, std::int32_t> parent;
+        for (const std::int32_t id : camera_ids) parent[id] = id;
+        const auto find = [&parent](std::int32_t x) {
+            while (parent[x] != x) {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        };
+        for (const PairMatches& pair : all_matches) {
+            if (parent.count(pair.camera_a) == 0 || parent.count(pair.camera_b) == 0) continue;
+            parent[find(pair.camera_a)] = find(pair.camera_b);
+        }
+        std::unordered_map<std::int32_t, std::size_t> sizes;
+        for (const std::int32_t id : camera_ids) ++sizes[find(id)];
+        std::size_t largest = 0;
+        for (const auto& entry : sizes) largest = std::max(largest, entry.second);
+        std::size_t observed_cameras = 0;
+        {
+            std::unordered_set<std::int32_t> seen;
+            for (const Track& track : tracks)
+                for (const Observation& o : track.observations) seen.insert(o.camera_id);
+            observed_cameras = seen.size();
+        }
+        log(LogLevel::Info) << "MatchPhotos: " << all_matches.size() << " verified pair(s), "
+                            << tracks.size() << " track(s) seen by " << observed_cameras
+                            << " camera(s); view graph has " << sizes.size()
+                            << " component(s), largest " << largest << " camera(s)";
+    }
 
     // -- commit atomically: every stage succeeded, so the chunk may change ----
     TiePoints& tie_points = chunk->tie_points();

@@ -28,7 +28,9 @@
 
 #include "base/utils/error.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"
+#include "common/algorithm/match/hamming_matcher.hpp"
 #include "common/algorithm/sfm/essential.hpp"
+#include "common/algorithm/sfm/fundamental.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/project_io.hpp"
@@ -51,6 +53,16 @@ std::string fixture(const std::string& name) { return (kDataDir / name).string()
 /// Our threshold is 2.0 px; on the square 500 px focal length fixture this is
 /// 2/500 rad. The test uses the same value so it re-verifies the stored inliers.
 double scene_threshold_rad() { return 2.0 / 500.0; }
+
+/// Same deterministic per-pair seed the task uses.
+std::uint64_t pair_seed_for(std::int32_t camera_a, std::int32_t camera_b) {
+    std::uint64_t x = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(camera_a)) << 32) |
+                      static_cast<std::uint64_t>(static_cast<std::uint32_t>(camera_b));
+    x += 0x9E3779B97F4A7C15ULL;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+    return x ^ (x >> 31);
+}
 
 // ---------------------------------------------------------------------------
 // Minimal parser for data/scene_truth.json's "pairs" array. Each object holds
@@ -236,6 +248,128 @@ TEST(MatchPhotos, ProducesAllThreePairsWithEnoughInliers) {
                 << "pair matches are not sorted by index_a";
         }
     }
+}
+
+// The lens focal length is only a default guess when the EXIF carries no
+// sensor size and no 35 mm equivalent. The pair check must still verify the
+// scene's correspondences: an essential-matrix check with the wrong focal and
+// the 2 px threshold rejects them as soon as the pair has relative rotation.
+TEST(MatchPhotos, VerifiesPairsWithAWrongFocalSeed) {
+    Document document = make_scene_document();
+    Chunk& chunk = *document.active_chunk();
+    ASSERT_EQ(chunk.sensors().size(), 1U);
+    const double true_focal = chunk.sensors()[0].calibration.f;
+    chunk.sensors()[0].calibration.f = true_focal * 1.6;
+    // Mark the camera the way AddPhotos marks an unknown-lens fallback.
+    ASSERT_EQ(chunk.cameras().size(), 3U);
+    for (Camera& camera : chunk.cameras()) {
+        camera.meta.set("image/focal_estimated", "1");
+    }
+
+    run_match_photos(document);
+    ASSERT_EQ(chunk.tie_points().matches.size(), 3U);
+    for (const PairMatches& pair : chunk.tie_points().matches) {
+        EXPECT_GE(pair.matches.size(), 50U)
+            << "pair " << pair.camera_a << "," << pair.camera_b
+            << " has too few inliers under a wrong focal seed";
+    }
+}
+
+// A calibrated sensor (no image/focal_estimated marker) keeps the historical
+// essential-matrix verification. Reproduce the essential branch's inlier set
+// with the same seed and threshold and require the stored matches to equal it
+// exactly; the fundamental-matrix inlier set on the same putative matches is
+// different, so taking that branch would fail this comparison.
+TEST(MatchPhotos, CalibratedSensorKeepsTheEssentialCheck) {
+    Document document = make_scene_document();
+    Chunk& chunk = *document.active_chunk();
+    ASSERT_EQ(chunk.sensors().size(), 1U);
+    const double true_focal = chunk.sensors()[0].calibration.f;
+    chunk.sensors()[0].calibration.f = true_focal * 1.6;
+    for (const Camera& camera : chunk.cameras()) {
+        EXPECT_EQ(camera.meta.find("image/focal_estimated"), nullptr);
+    }
+
+    run_match_photos(document);
+    ASSERT_EQ(chunk.tie_points().matches.size(), 3U);
+    bool any_fundamental_differs = false;
+    for (const PairMatches& pair : chunk.tie_points().matches) {
+        const KeypointSet& set_a = *set_for(chunk, pair.camera_a);
+        const KeypointSet& set_b = *set_for(chunk, pair.camera_b);
+        const Calibration& cal_a = calibration_for(chunk, pair.camera_a);
+        const Calibration& cal_b = calibration_for(chunk, pair.camera_b);
+        const std::vector<KeypointMatch> putative =
+            match::match_descriptors(set_a.descriptors, set_b.descriptors, match::MatchOptions{});
+        std::vector<Eigen::Vector3d> b_a, b_b;
+        for (const KeypointMatch& m : putative) {
+            b_a.push_back(cal_a.unproject(keypoint_to_pixel(set_a.keypoints[m.index_a])));
+            b_b.push_back(cal_b.unproject(keypoint_to_pixel(set_b.keypoints[m.index_b])));
+        }
+        sfm::RansacOptions options;
+        options.threshold_rad = 2.0 / std::sqrt(cal_a.f * cal_b.f);
+        options.seed = pair_seed_for(pair.camera_a, pair.camera_b);
+        const sfm::EssentialResult essential =
+            sfm::estimate_essential_ransac(b_a, b_b, options);
+        ASSERT_TRUE(essential.success);
+        std::vector<KeypointMatch> expected;
+        for (std::size_t k = 0; k < putative.size(); ++k) {
+            if (essential.inliers[k] != 0) {
+                expected.push_back(putative[k]);
+            }
+        }
+        std::sort(expected.begin(), expected.end(),
+                  [](const KeypointMatch& x, const KeypointMatch& y) {
+                      return x.index_a < y.index_a;
+                  });
+        ASSERT_EQ(expected.size(), pair.matches.size()) << "pair " << pair.camera_a << ","
+                                                       << pair.camera_b;
+        for (std::size_t k = 0; k < expected.size(); ++k) {
+            EXPECT_EQ(expected[k].index_a, pair.matches[k].index_a);
+            EXPECT_EQ(expected[k].index_b, pair.matches[k].index_b);
+        }
+
+        // Show the fundamental branch would select a different set here.
+        std::vector<std::size_t> order(putative.size());
+        for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+        std::vector<int> distance(putative.size(), 0);
+        for (std::size_t k = 0; k < putative.size(); ++k) {
+            distance[k] = match::hamming(set_a.descriptors[putative[k].index_a],
+                                         set_b.descriptors[putative[k].index_b]);
+        }
+        std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+            if (distance[x] != distance[y]) return distance[x] < distance[y];
+            return x < y;
+        });
+        std::vector<Eigen::Vector2d> px_a(putative.size()), px_b(putative.size());
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            const KeypointMatch& m = putative[order[k]];
+            px_a[k] = keypoint_to_pixel(set_a.keypoints[m.index_a]);
+            px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
+        }
+        sfm::FundamentalOptions foptions;
+        foptions.threshold_px = 0.004 * std::sqrt(cal_a.f * cal_b.f);
+        foptions.seed = pair_seed_for(pair.camera_a, pair.camera_b);
+        foptions.progressive = true;
+        const sfm::FundamentalResult fundamental =
+            sfm::estimate_fundamental_ransac(px_a, px_b, foptions);
+        std::vector<KeypointMatch> f_expected;
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            if (fundamental.inliers[k] != 0) f_expected.push_back(putative[order[k]]);
+        }
+        std::sort(f_expected.begin(), f_expected.end(),
+                  [](const KeypointMatch& x, const KeypointMatch& y) {
+                      return x.index_a < y.index_a;
+                  });
+        if (f_expected.size() != expected.size() ||
+            !std::equal(f_expected.begin(), f_expected.end(), expected.begin(),
+                        [](const KeypointMatch& x, const KeypointMatch& y) {
+                            return x.index_a == y.index_a && x.index_b == y.index_b;
+                        })) {
+            any_fundamental_differs = true;
+        }
+    }
+    EXPECT_TRUE(any_fundamental_differs)
+        << "the fixture must distinguish the essential and fundamental branches";
 }
 
 TEST(MatchPhotos, RecoveredPoseMatchesGroundTruth) {

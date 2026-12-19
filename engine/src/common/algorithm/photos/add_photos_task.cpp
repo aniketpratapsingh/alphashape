@@ -336,6 +336,9 @@ struct PendingCamera {
     /// The XMP lens calibration this photo asks for, when load_xmp_calibration
     /// is on and the packet carries one. Applied to the sensor once, below.
     std::optional<Calibration> xmp_calibration;
+    /// True when the sensor's focal came from the unknown-lens fallback rather
+    /// than EXIF/XMP metric data.
+    bool focal_from_fallback = false;
 };
 
 std::int32_t next_camera_id(const Chunk& chunk) {
@@ -623,6 +626,11 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
 
             const std::optional<double> pixel_size_um = corrected_pixel_size_um(exif, info.width);
             const double focal_pixels = initial_focal_pixels(exif, info.width, info.height, pixel_size_um);
+            const bool metric_focal =
+                (exif.focal_length_mm.has_value() && *exif.focal_length_mm > 0.0 &&
+                 pixel_size_um.has_value() && *pixel_size_um > 0.0) ||
+                (exif.focal_length_35mm.has_value() && *exif.focal_length_35mm > 0.0);
+            item.focal_from_fallback = !metric_focal;
 
             item.key = SensorKey{or_default(exif.make), or_default(exif.model),
                                  exif.focal_length_mm.value_or(0.0), info.width, info.height};
@@ -783,14 +791,28 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
         }
     }
 
+    // Sensors seeded from the unknown-lens fallback are marked on their cameras
+    // so alignment can refine the lens and verify pairs without assuming it.
+    std::vector<std::uint8_t> sensor_estimated(known_keys.size(), 0);
+    for (const Camera& camera : chunk->cameras()) {
+        if (camera.sensor_id >= 0 &&
+            static_cast<std::size_t>(camera.sensor_id) < sensor_estimated.size()) {
+            const std::string* flagged = camera.meta.find(kMetaFocalEstimated);
+            if (flagged != nullptr && *flagged == "1") {
+                sensor_estimated[static_cast<std::size_t>(camera.sensor_id)] = 1;
+            }
+        }
+    }
     for (PendingCamera& item : pending) {
         if (item.needs_sensor) {
+            bool estimated = item.focal_from_fallback;
             // A sensor created by this call takes the first XMP lens
             // calibration its photos carried, when the option is on. The
             // EXIF-seeded calibration stays otherwise.
             if (const std::optional<Calibration>& xmp_calibration =
                     sensor_xmp_calibration[item.sensor_index]) {
                 item.sensor.calibration = *xmp_calibration;
+                estimated = false;
                 // Keep the reported pixel pitch consistent with the applied
                 // focal: when EXIF gave a focal length in mm but no pitch, the
                 // calibrated focal in pixels recovers it. A pitch EXIF already
@@ -801,11 +823,17 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
                         item.sensor.focal_length_mm * 1000.0 / xmp_calibration->f;
                 }
             }
+            if (estimated) {
+                sensor_estimated[item.sensor_index] = 1;
+            }
             chunk->sensors().push_back(std::move(item.sensor));
         } else if (chunk->sensors()[item.sensor_index].serial != item.serial) {
             chunk->sensors()[item.sensor_index].serial.clear();  // mixed bodies
         }
         item.camera.sensor_id = static_cast<std::int32_t>(item.sensor_index);
+        if (sensor_estimated[item.sensor_index] != 0) {
+            item.camera.meta.set(kMetaFocalEstimated, "1");
+        }
         chunk->cameras().push_back(std::move(item.camera));
         chunk->frames().push_back(std::move(item.frame));
     }

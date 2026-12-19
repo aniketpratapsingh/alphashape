@@ -194,15 +194,58 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
 
     // Strongest first; ties broken by position so output is deterministic
     // regardless of thread scheduling.
-    std::sort(detections.begin(), detections.end(), [](const Detection& a, const Detection& b) {
+    const auto strongest_first = [](const Detection& a, const Detection& b) {
         if (a.response != b.response) return a.response > b.response;
         if (a.keypoint.y != b.keypoint.y) return a.keypoint.y < b.keypoint.y;
         if (a.keypoint.x != b.keypoint.x) return a.keypoint.x < b.keypoint.x;
         return a.keypoint.orientation < b.keypoint.orientation;
-    });
+    };
+    std::sort(detections.begin(), detections.end(), strongest_first);
     const std::size_t cap =
         keypoint_cap_from_limits(keypoint_limit, keypoint_limit_per_mpx, width, height);
-    if (detections.size() > cap) detections.resize(cap);
+    if (detections.size() > cap) {
+        // Culling the strongest detections globally clusters the budget on the
+        // few high-contrast structures (fences, roofs, edges) and leaves large
+        // parts of the frame with no keypoints at all, which starves matching.
+        // Take detections round-robin over a grid of about 192 square cells
+        // instead, so the budget covers the whole frame; within each cell the
+        // strongest come first. The result is re-sorted strongest-first so the
+        // stored order stays independent of the grid.
+        const double cell_area =
+            static_cast<double>(width) * static_cast<double>(height) / 192.0;
+        const double cell_side = std::sqrt(std::max(1.0, cell_area));
+        const int cells_x = std::clamp(
+            static_cast<int>(std::lround(static_cast<double>(width) / cell_side)), 1, width);
+        const int cells_y = std::clamp(
+            static_cast<int>(std::lround(static_cast<double>(height) / cell_side)), 1, height);
+        std::vector<std::vector<Detection>> cells(static_cast<std::size_t>(cells_x) *
+                                                  static_cast<std::size_t>(cells_y));
+        for (const Detection& d : detections) {
+            const int cx = std::clamp(
+                static_cast<int>(static_cast<double>(d.keypoint.x) * cells_x / static_cast<double>(width)),
+                0, cells_x - 1);
+            const int cy = std::clamp(
+                static_cast<int>(static_cast<double>(d.keypoint.y) * cells_y / static_cast<double>(height)),
+                0, cells_y - 1);
+            cells[static_cast<std::size_t>(cy) * static_cast<std::size_t>(cells_x) +
+                  static_cast<std::size_t>(cx)].push_back(d);
+        }
+        std::vector<std::size_t> cursor(cells.size(), 0);
+        std::vector<Detection> kept;
+        kept.reserve(cap);
+        while (kept.size() < cap) {
+            bool any = false;
+            for (std::size_t c = 0; c < cells.size() && kept.size() < cap; ++c) {
+                if (cursor[c] < cells[c].size()) {
+                    kept.push_back(cells[c][cursor[c]++]);
+                    any = true;
+                }
+            }
+            if (!any) break;
+        }
+        std::sort(kept.begin(), kept.end(), strongest_first);
+        detections = std::move(kept);
+    }
 
     KeypointSet set;
     set.camera_id = frame.camera_id();
