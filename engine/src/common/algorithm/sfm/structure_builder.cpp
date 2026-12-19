@@ -1248,6 +1248,10 @@ bool resect_camera(Scene& s, std::size_t cam) {
         }
     }
     if (world.size() < s.opt->min_resection_points) {
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "resect camera " << cam << ": world " << world.size()
+                                << " too few";
+        }
         return false;
     }
     RansacOptions options;
@@ -1256,6 +1260,10 @@ bool resect_camera(Scene& s, std::size_t cam) {
     const AbsolutePoseResult result =
         estimate_absolute_pose_ransac(world, obs_bearings, options);
     if (!result.success || result.inlier_count < s.opt->min_resection_points) {
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "resect camera " << cam << ": world " << world.size()
+                                << " failed ransac inliers " << result.inlier_count;
+        }
         return false;
     }
     const Calibration& cal = camera_calibration(s, cam);
@@ -1269,10 +1277,18 @@ bool resect_camera(Scene& s, std::size_t cam) {
         // Every inlier must lie in front of the camera (shared convention:
         // positive depth means p_cam . bearing > 0) and project cleanly.
         if (!(p_cam.dot(obs_bearings[i]) > 0.0)) {
+            if (Log::enabled(LogLevel::Info)) {
+                log(LogLevel::Info) << "resect camera " << cam << ": world " << world.size()
+                                    << " inliers " << result.inlier_count << " behind camera";
+            }
             return false;
         }
         Eigen::Vector2d px;
         if (!cal.try_project(p_cam, &px)) {
+            if (Log::enabled(LogLevel::Info)) {
+                log(LogLevel::Info) << "resect camera " << cam << ": world " << world.size()
+                                    << " inliers " << result.inlier_count << " project failed";
+            }
             return false;
         }
         const double error = (px - s.in->cameras[cam].pixels[obs_keypoints[i]]).norm();
@@ -1282,13 +1298,28 @@ bool resect_camera(Scene& s, std::size_t cam) {
         sum_squared += error * error;
         ++verified;
     }
-    if (verified < s.opt->min_resection_points ||
-        static_cast<double>(verified) <
-            kMinResectionInlierRatio * static_cast<double>(world.size())) {
+    const double rms = verified > 0 ? std::sqrt(sum_squared / static_cast<double>(verified)) : 0.0;
+    const double ratio = static_cast<double>(verified) / static_cast<double>(world.size());
+    if (verified < s.opt->min_resection_points || ratio < kMinResectionInlierRatio) {
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "resect camera " << cam << ": world " << world.size()
+                                << " inliers " << result.inlier_count << " verified " << verified
+                                << " ratio " << ratio << " rms " << rms << " rejected ratio";
+        }
         return false;
     }
-    if (std::sqrt(sum_squared / static_cast<double>(verified)) > kMaxResectionRmsPx) {
+    if (rms > kMaxResectionRmsPx) {
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "resect camera " << cam << ": world " << world.size()
+                                << " inliers " << result.inlier_count << " verified " << verified
+                                << " ratio " << ratio << " rms " << rms << " rejected rms";
+        }
         return false;
+    }
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "resect camera " << cam << ": world " << world.size()
+                            << " inliers " << result.inlier_count << " verified " << verified
+                            << " ratio " << ratio << " rms " << rms << " accepted";
     }
     s.pose[cam] = result.pose;
     s.registered[cam] = 1;

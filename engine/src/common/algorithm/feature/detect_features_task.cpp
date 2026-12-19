@@ -15,6 +15,7 @@
 #include "base/platform/env.hpp"
 #include "base/platform/memory.hpp"
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "common/algorithm/feature/dog_detector.hpp"
 #include "common/algorithm/feature/mldb_descriptor.hpp"
 #include "common/algorithm/mask/mask_application.hpp"
@@ -203,6 +204,20 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
     std::sort(detections.begin(), detections.end(), strongest_first);
     const std::size_t cap =
         keypoint_cap_from_limits(keypoint_limit, keypoint_limit_per_mpx, width, height);
+    if (Log::enabled(LogLevel::Info) && !detections.empty()) {
+        const float max_response = detections.front().response;
+        std::size_t above10 = 0, above20 = 0, above40 = 0;
+        for (const Detection& d : detections) {
+            if (d.response >= 0.1F * max_response) ++above10;
+            if (d.response >= 0.2F * max_response) ++above20;
+            if (d.response >= 0.4F * max_response) ++above40;
+        }
+        log(LogLevel::Info) << "DetectFeatures: camera " << frame.camera_id() << " detections "
+                            << detections.size() << " cap " << cap << " response max "
+                            << max_response << " median " << detections[detections.size() / 2].response
+                            << " min " << detections.back().response << " above 10/20/40%: "
+                            << above10 << "/" << above20 << "/" << above40;
+    }
     if (detections.size() > cap) {
         // Culling the strongest detections globally clusters the budget on the
         // few high-contrast structures (fences, roofs, edges) and leaves large
