@@ -1246,6 +1246,11 @@ bool resect_camera(Scene& s, std::size_t cam) {
     const AbsolutePoseResult result =
         estimate_absolute_pose_ransac(world, obs_bearings, options);
     if (!result.success || result.inlier_count < s.opt->min_resection_points) {
+        if (Log::enabled(LogLevel::Info)) {
+            log(LogLevel::Info) << "resect camera " << s.camera_id[cam] << ": rejected, inliers "
+                                << result.inlier_count << "/" << world.size() << " (min "
+                                << s.opt->min_resection_points << ")";
+        }
         return false;
     }
     const Calibration& cal = camera_calibration(s, cam);
@@ -1272,12 +1277,16 @@ bool resect_camera(Scene& s, std::size_t cam) {
         sum_squared += error * error;
         ++verified;
     }
-    if (verified < s.opt->min_resection_points ||
-        static_cast<double>(verified) <
-            kMinResectionInlierRatio * static_cast<double>(world.size())) {
+    const double rms_so_far = verified > 0 ? std::sqrt(sum_squared / static_cast<double>(verified)) : 0.0;
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "resect camera " << s.camera_id[cam] << ": world " << world.size()
+                            << " inliers " << result.inlier_count << " verified " << verified
+                            << " rms " << rms_so_far;
+    }
+    if (verified < s.opt->min_resection_points) {
         return false;
     }
-    if (std::sqrt(sum_squared / static_cast<double>(verified)) > kMaxResectionRmsPx) {
+    if (rms_so_far > kMaxResectionRmsPx) {
         return false;
     }
     s.pose[cam] = result.pose;
