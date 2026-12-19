@@ -211,13 +211,8 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
         // instead, so the budget covers the whole frame; within each cell the
         // strongest come first. The result is re-sorted strongest-first so the
         // stored order stays independent of the grid.
-        const double cell_area =
-            static_cast<double>(width) * static_cast<double>(height) / 192.0;
-        const double cell_side = std::sqrt(std::max(1.0, cell_area));
-        const int cells_x = std::clamp(
-            static_cast<int>(std::lround(static_cast<double>(width) / cell_side)), 1, width);
-        const int cells_y = std::clamp(
-            static_cast<int>(std::lround(static_cast<double>(height) / cell_side)), 1, height);
+        const int cells_x = std::min(4, width);
+        const int cells_y = std::min(3, height);
         std::vector<std::vector<Detection>> cells(static_cast<std::size_t>(cells_x) *
                                                   static_cast<std::size_t>(cells_y));
         for (const Detection& d : detections) {
