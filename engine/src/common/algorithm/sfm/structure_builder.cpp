@@ -1251,10 +1251,12 @@ bool resect_camera(Scene& s, std::size_t cam) {
     const Calibration& cal = camera_calibration(s, cam);
     std::size_t verified = 0;
     double sum_squared = 0.0;
+    std::vector<Eigen::Vector3d> inlier_world;
     for (std::size_t i = 0; i < world.size(); ++i) {
         if (result.inliers[i] == 0) {
             continue;
         }
+        inlier_world.push_back(world[i]);
         const Eigen::Vector3d p_cam = result.pose.R * world[i] + result.pose.t;
         // Every inlier must lie in front of the camera (shared convention:
         // positive depth means p_cam . bearing > 0) and project cleanly.
@@ -1271,6 +1273,27 @@ bool resect_camera(Scene& s, std::size_t cam) {
         }
         sum_squared += error * error;
         ++verified;
+    }
+    // condition number of the inlier points
+    double spread = 1.0;
+    if (inlier_world.size() >= 3) {
+        Eigen::Vector3d centroid = Eigen::Vector3d::Zero();
+        for (const Eigen::Vector3d& p : inlier_world) centroid += p;
+        centroid /= static_cast<double>(inlier_world.size());
+        Eigen::Matrix3d cov = Eigen::Matrix3d::Zero();
+        for (const Eigen::Vector3d& p : inlier_world) {
+            const Eigen::Vector3d d = p - centroid;
+            cov += d * d.transpose();
+        }
+        cov /= static_cast<double>(inlier_world.size());
+        Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> es(cov);
+        const Eigen::Vector3d ev = es.eigenvalues();
+        spread = ev(2) > 0.0 ? ev(0) / ev(2) : 0.0;
+    }
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "resect camera " << cam << ": world " << world.size()
+                            << " inliers " << result.inlier_count << " verified " << verified
+                            << " spread " << spread;
     }
     if (verified < s.opt->min_resection_points ||
         static_cast<double>(verified) <
