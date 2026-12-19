@@ -469,6 +469,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     sfm::BuilderOptions builder_options;
     builder_options.fit_intrinsics = fit_intrinsics;
     builder_options.bridge_registration = bridge_registration;
+    builder_options.post_ba_filters = true;
     const auto cancelled = [&progress]() { return progress.is_cancelled(); };
     std::vector<std::vector<std::int32_t>> component_cameras;
     sfm::BuilderResult result;
