@@ -86,7 +86,7 @@ struct BuilderOptions {
     /// P3P needs 3; with 6 the RANSAC has outlier support while staying usable
     /// on blocks where neighbouring views share few triangulated points. A
     /// resection must also leave at least this many inliers after the solve.
-    std::size_t min_resection_points = 6;
+    std::size_t min_resection_points = 12;
     double resection_threshold_px = 4.0;
     double triangulation_min_parallax_deg = 1.5;
     double max_reprojection_px = 4.0;  ///< filter threshold after BA
