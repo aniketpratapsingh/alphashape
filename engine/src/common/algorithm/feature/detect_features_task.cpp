@@ -204,6 +204,11 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
     const std::size_t cap =
         keypoint_cap_from_limits(keypoint_limit, keypoint_limit_per_mpx, width, height);
     if (detections.size() > cap) {
+        // Limit the spatial spread to the strongest 2 x cap detections so very weak
+        // responses are not promoted over strong ones.
+        if (detections.size() > cap * 2) {
+            detections.resize(cap * 2);
+        }
         // Culling the strongest detections globally clusters the budget on the
         // few high-contrast structures (fences, roofs, edges) and leaves large
         // parts of the frame with no keypoints at all, which starves matching.
