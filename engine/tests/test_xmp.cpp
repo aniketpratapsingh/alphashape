@@ -1043,6 +1043,54 @@ TEST(Xmp, AddPhotosCalibratedFocalOnlyGivesZeroDistortion) {
     remove_file(path);
 }
 
+TEST(Xmp, AddPhotosZeroOpticalCentreKeepsFocalAndImageCentre) {
+    // The Autel XT705 packet (the Helenenschacht RTK block) carries a valid
+    // CalibratedFocalLength next to zeroed CalibratedOpticalCenterX/Y
+    // placeholders, an all-zero DewarpData and DewarpFlag 0. Reading the zeros
+    // as an absolute optical centre would place the principal point at pixel
+    // (0, 0), i.e. cx = -width/2, cy = -height/2, which breaks matching and
+    // alignment. The focal still applies; the principal point stays centred.
+    const std::string packet = attribute_packet(
+        "drone-dji:CalibratedFocalLength=\"4404.166667\" "
+        "drone-dji:CalibratedOpticalCenterX=\"0.000000\" "
+        "drone-dji:CalibratedOpticalCenterY=\"0.000000\" "
+        "drone-dji:DewarpFlag=\"0\" drone-dji:DewarpData=\" 1970-01-01;"
+        "0.000000000000,0.000000000000,0.000000000000,0.000000000000,"
+        "0.000000000000,0.000000000000,0.000000000000,0.000000000000,"
+        "0.000000000000\"");
+    const std::string path = temp_path(".jpg");
+    write_bytes(path, jpeg_with_packet(read_bytes(fixture("cam_b1.jpg")), packet));
+
+    Document document = document_with_chunk();
+    run_add_photos_with_calibration(document, path, /*load_xmp_calibration=*/true);
+    const Calibration& c = document.active_chunk()->sensors().front().calibration;
+    EXPECT_DOUBLE_EQ(c.f, 4404.166667);
+    EXPECT_DOUBLE_EQ(c.cx, 0.0);
+    EXPECT_DOUBLE_EQ(c.cy, 0.0);
+    EXPECT_DOUBLE_EQ(c.k1, 0.0);
+    EXPECT_DOUBLE_EQ(c.p1, 0.0);
+    remove_file(path);
+}
+
+TEST(Xmp, AddPhotosOutOfFrameOpticalCentreIsIgnored) {
+    // A centre outside the frame cannot describe the lens either; both axes
+    // stay at the image centre while the focal length still applies.
+    const std::string packet = attribute_packet(
+        "drone-dji:CalibratedFocalLength=\"3666.666504\" "
+        "drone-dji:CalibratedOpticalCenterX=\"-5.0\" "
+        "drone-dji:CalibratedOpticalCenterY=\"500.0\"");
+    const std::string path = temp_path(".jpg");
+    write_bytes(path, jpeg_with_packet(read_bytes(fixture("cam_b1.jpg")), packet));
+
+    Document document = document_with_chunk();
+    run_add_photos_with_calibration(document, path, /*load_xmp_calibration=*/true);
+    const Calibration& c = document.active_chunk()->sensors().front().calibration;
+    EXPECT_DOUBLE_EQ(c.f, 3666.666504);
+    EXPECT_DOUBLE_EQ(c.cx, 0.0);
+    EXPECT_DOUBLE_EQ(c.cy, 0.0);
+    remove_file(path);
+}
+
 TEST(Xmp, AddPhotosWithoutXmpCalibrationKeepsExifSeed) {
     // The option is on but the packet carries no lens calibration: the sensor
     // keeps the EXIF-seeded focal length.

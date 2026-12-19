@@ -207,16 +207,31 @@ std::optional<Calibration> calibration_from_dewarp(const XmpDewarpCalibration& d
     return calibration;
 }
 
+/// True when an XMP optical-centre coordinate is an actual position inside the
+/// image. Some firmware writes the DJI calibration fields with 0.0 placeholders
+/// next to a real CalibratedFocalLength (an Autel XT705 packet has
+/// CalibratedOpticalCenterX/Y = 0.0): reading 0 as an absolute pixel coordinate
+/// put the principal point at the top-left corner (cx = -width/2), which
+/// breaks matching over the whole block. Such a value is treated as unset, so
+/// the principal point stays at the frame centre.
+bool valid_optical_center(double value, int extent) {
+    return std::isfinite(value) && value > 0.0 && value < static_cast<double>(extent);
+}
+
 /// A zero-distortion calibration from a focal length in pixels and the
-/// principal point, given as absolute image coordinates when available.
+/// principal point, given as absolute image coordinates when available. An
+/// optical-centre coordinate outside the image is ignored (see
+/// valid_optical_center) and that axis stays centred.
 Calibration calibration_from_focal(double focal_pixels, const XmpReference& xmp, int width,
                                    int height) {
     Calibration calibration =
         Calibration::initial(CameraType::Frame, width, height, focal_pixels);
-    if (xmp.calibrated_optical_center_x.has_value()) {
+    if (xmp.calibrated_optical_center_x.has_value() &&
+        valid_optical_center(*xmp.calibrated_optical_center_x, width)) {
         calibration.cx = *xmp.calibrated_optical_center_x - static_cast<double>(width) / 2.0;
     }
-    if (xmp.calibrated_optical_center_y.has_value()) {
+    if (xmp.calibrated_optical_center_y.has_value() &&
+        valid_optical_center(*xmp.calibrated_optical_center_y, height)) {
         calibration.cy = *xmp.calibrated_optical_center_y - static_cast<double>(height) / 2.0;
     }
     return calibration;
