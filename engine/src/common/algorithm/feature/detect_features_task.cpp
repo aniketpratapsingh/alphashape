@@ -230,18 +230,49 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
             cells[static_cast<std::size_t>(cy) * static_cast<std::size_t>(cells_x) +
                   static_cast<std::size_t>(cx)].push_back(d);
         }
-        std::vector<std::size_t> cursor(cells.size(), 0);
-        std::vector<Detection> kept;
-        kept.reserve(cap);
-        while (kept.size() < cap) {
-            bool any = false;
-            for (std::size_t c = 0; c < cells.size() && kept.size() < cap; ++c) {
-                if (cursor[c] < cells[c].size()) {
-                    kept.push_back(cells[c][cursor[c]++]);
-                    any = true;
+        // Allocate the budget to cells in proportion to their strongest
+        // responses instead of equally: a cell holding only weak detections
+        // (flat sky, blurred ground) should not promote them ahead of reliable
+        // texture elsewhere. Within a cell the strongest still come first.
+        std::vector<double> weight(cells.size(), 0.0);
+        double total_weight = 0.0;
+        for (std::size_t c = 0; c < cells.size(); ++c) {
+            const std::size_t take = std::min<std::size_t>(cells[c].size(), 4);
+            for (std::size_t k = 0; k < take; ++k) {
+                const double r = static_cast<double>(cells[c][k].response);
+                weight[c] += r * r;
+            }
+            total_weight += weight[c];
+        }
+        std::vector<std::size_t> quota(cells.size(), 0);
+        std::size_t allotted = 0;
+        for (std::size_t c = 0; c < cells.size(); ++c) {
+            if (total_weight > 0.0) {
+                quota[c] = static_cast<std::size_t>(
+                    static_cast<double>(cap) * weight[c] / total_weight);
+            }
+            quota[c] = std::min(quota[c], cells[c].size());
+            allotted += quota[c];
+        }
+        while (allotted < cap) {
+            std::size_t best = cells.size();
+            double best_ratio = 0.0;
+            for (std::size_t c = 0; c < cells.size(); ++c) {
+                if (quota[c] >= cells[c].size()) continue;
+                const double ratio = weight[c] / static_cast<double>(quota[c] + 1);
+                if (best == cells.size() || ratio > best_ratio) {
+                    best = c;
+                    best_ratio = ratio;
                 }
             }
-            if (!any) break;
+            if (best == cells.size()) break;
+            ++quota[best];
+            ++allotted;
+        }
+        std::vector<Detection> kept;
+        kept.reserve(cap);
+        for (std::size_t c = 0; c < cells.size(); ++c) {
+            for (std::size_t k = 0; k < quota[c]; ++k) kept.push_back(cells[c][k]);
         }
         std::sort(kept.begin(), kept.end(), strongest_first);
         detections = std::move(kept);
