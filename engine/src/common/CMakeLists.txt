@@ -22,6 +22,7 @@ add_library(alphashape_core STATIC
     core/budget_tile_gate.cpp
     core/depth_map_store.cpp
     tasks/registry.cpp
+    tasks/checkpoint.cpp
     tasks/params.cpp
     commands/command.cpp
     commands/command_transaction.cpp

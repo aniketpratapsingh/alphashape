@@ -135,6 +135,15 @@ struct DemOptions {
     /// Project path used to place the store's ScratchDir under the project's
     /// `.files/scratch`; empty uses the system temporary directory.
     std::string project_path;
+    /// Resume support for the store-backed path. When `resume` is set the store
+    /// lives in a folder named after the project, the task and `params_hash`, with
+    /// a progress file that records every aggregated tile and how many hole-fill
+    /// tiles are done; `cancelled` is polled between tiles so a cancel keeps the
+    /// finished ones. The in-memory path ignores both. Off by default, in which
+    /// case no poll is made and no file is written.
+    bool resume = false;
+    std::uint64_t params_hash = 0;
+    std::function<bool()> cancelled;
 };
 
 /// The smallest cell size >= `cell` for which a grid covering

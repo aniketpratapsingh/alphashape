@@ -280,6 +280,9 @@ struct ResolvedOptions {
     bool ooc_tgv_mesh = false;  ///< extract with adaptive_cubes (opt-in)
     std::int64_t ooc_tgv_level = 0;
     std::int64_t ooc_block_voxels = 64;
+    /// resume: keep the out-of-core volumes in a resumable folder (see Checkpoint).
+    bool resume = false;
+    std::uint64_t params_hash = 0;  ///< params_fingerprint of the run, for the folder name
 };
 
 /// The depth maps whose camera exists and is enabled, together with the pose
@@ -645,6 +648,22 @@ Mesh build_mesh_out_of_core(const Document& document, const Chunk& chunk,
             break;
     }
     options.project_path = document.path();
+    // A resumable run keeps its volumes in a folder of its own and records the
+    // finished phases in a progress file there; both go when the surface exists.
+    std::optional<ScratchDir> resume_scratch;
+    std::optional<Checkpoint> checkpoint;
+    if (resolved.resume) {
+        resume_scratch.emplace(open_resume_scratch(document.path(), "BuildModel",
+                                                   resolved.params_hash, chunk.id()));
+        checkpoint.emplace(resume_scratch->path(), "BuildModel", resolved.params_hash,
+                           chunk_input_hash(chunk));
+        options.checkpoint = &*checkpoint;
+        options.resume_root = resume_scratch->path();
+        if (checkpoint->resumed()) {
+            log(LogLevel::Info) << "BuildModel: resuming an interrupted out-of-core run ("
+                                << checkpoint->unit_count() << " recorded step(s))";
+        }
+    }
     core::MemoryBudget* budget = core::current_budget();
     if (budget == nullptr) {
         budget = &core::MemoryBudget::global();
@@ -652,6 +671,10 @@ Mesh build_mesh_out_of_core(const Document& document, const Chunk& chunk,
     g_out_of_core_runs.fetch_add(1);
     meshing::OocSurface surface =
         meshing::fuse_out_of_core(reader, cameras, bbox_min, bbox_max, options, *budget, progress);
+    if (checkpoint) {
+        checkpoint->finish();
+        resume_scratch->discard();
+    }
     progress.update("build_volume", 1.0);
     progress.update("extract_surface", 0.5);
 
@@ -1064,6 +1087,15 @@ void BuildModelTask::declare_params(Params& params) const {
         "ooc_tgv_mesh; \"on\" refuses them and \"auto\" stays in memory."};
     out_of_core.choices = {"auto", "off", "on"};
     params.declare(out_of_core);
+    params.declare({"resume", ParamType::Bool, false,
+                    "Make an interrupted out-of-core run resumable. The histogram and solver "
+                    "volumes are kept in a scratch folder named after the project, the task "
+                    "and these settings, with a progress file; a cancelled or killed run "
+                    "leaves them, and a later run with resume on skips the finished phases "
+                    "and continues the sweeps from the last recorded block (the histogram "
+                    "volume is kept until the surface is extracted, so the run uses more "
+                    "scratch space). Only the out-of-core path resumes; an in-memory run "
+                    "starts over. A successful run removes the folder. Off by default."});
     params.declare({"vertex_colors", ParamType::Bool, true,
                     "Colour the mesh vertices from the source images."});
     params.declare({"vertex_confidence", ParamType::Bool, true,
@@ -1289,6 +1321,8 @@ void BuildModelTask::apply(Document& document, Params& params, const Progress& p
                                  "ooc_tgv_mesh; use out_of_core=\"off\"");
             }
         }
+        r.resume = params.get_bool("resume");
+        r.params_hash = params_fingerprint(params);
         r.vertex_colors = params.get_bool("vertex_colors");
         r.vertex_confidence = params.get_bool("vertex_confidence");
         return r;

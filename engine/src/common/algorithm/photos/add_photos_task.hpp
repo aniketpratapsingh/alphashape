@@ -49,8 +49,11 @@
 // JPEG) keeps the focal length and principal point but zeroes the distortion.
 // The option is on by default: a DJI factory calibration is a far better seed
 // than a focal length with zero distortion, and a strong-distortion lens seeded
-// without it bends the aligned block. A photo without that XMP, or a DJI photo
-// imported with the option off, keeps the EXIF-seeded calibration above.
+// without it bends the aligned block. An optical-centre coordinate outside the
+// image (some firmware writes 0 placeholders beside a valid focal length) is
+// ignored and that axis stays at the image centre. A photo without that XMP, or
+// a DJI photo imported with the option off, keeps the EXIF-seeded calibration
+// above.
 //
 // ---------------------------------------------------------------------------
 // Undo

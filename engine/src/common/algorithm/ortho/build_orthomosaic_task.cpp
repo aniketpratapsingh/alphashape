@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <limits>
 #include <list>
@@ -50,6 +52,7 @@
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "common/core/out_of_core_policy.hpp"
+#include "common/tasks/checkpoint.hpp"
 #include "image/io/image_io.hpp"
 
 namespace alphashape {
@@ -833,6 +836,10 @@ struct ResolvedOptions {
     /// The block side (cells, a multiple of 64) an out_of_core run falls back to
     /// when the memory plan alone would process the grid in one piece.
     int band_rows = 256;
+    /// resume: keep an out-of-core run's store, its seam labels and a progress file in a
+    /// resumable folder (see Checkpoint). Ignored when the run is not store-backed.
+    bool resume = false;
+    std::uint64_t params_hash = 0;
 };
 
 /// Parse the `color_correction` choice. The parameter used to be a Bool; a
@@ -991,6 +998,8 @@ ResolvedOptions resolve_options(const Params& params) {
         throw ValueError("BuildOrthomosaic: band_rows must be a multiple of 64 within [64, 4096]");
     }
     options.band_rows = static_cast<int>(band_rows);
+    options.resume = params.get_bool("resume");
+    options.params_hash = params_fingerprint(params);
     return options;
 }
 
@@ -2052,7 +2061,7 @@ std::vector<std::array<double, 3>> estimate_camera_gains(
     tiles.reserve(cameras.size());
     for (std::size_t k = 0; k < cameras.size(); ++k) {
         if (progress.is_cancelled()) {
-            throw Error("BuildOrthomosaic cancelled");
+            throw CancelledError("BuildOrthomosaic cancelled");
         }
         const CameraEntry& entry = cameras[k];
         Image scratch;
@@ -2310,7 +2319,7 @@ std::vector<ortho::CameraColour> estimate_camera_colours(
     std::size_t point_count = 0;
     for (std::uint64_t y = 0; y < rows; ++y) {
         if (progress.is_cancelled()) {
-            throw Error("BuildOrthomosaic cancelled");
+            throw CancelledError("BuildOrthomosaic cancelled");
         }
         for (std::uint64_t x = 0; x < columns; ++x) {
             const int col = static_cast<int>(x) * dem_stride;
@@ -2374,7 +2383,7 @@ std::vector<ortho::CameraColour> estimate_camera_colours(
     std::vector<std::vector<std::array<float, 3>>> colour(camera_count);
     for (std::size_t k = 0; k < camera_count; ++k) {
         if (progress.is_cancelled()) {
-            throw Error("BuildOrthomosaic cancelled");
+            throw CancelledError("BuildOrthomosaic cancelled");
         }
         if (points_by_camera[k].empty()) {
             continue;
@@ -3078,11 +3087,139 @@ std::mutex g_block_stats_mutex;
 OrthoBlockRunStats g_block_stats;
 }  // namespace
 
-void record_block_run_stats(std::size_t total, std::size_t reused) {
+namespace {
+
+/// The seam labels of a resumable run, saved beside the progress file: the number of
+/// blocks complete when it was taken, the grid size, then each row as runs of
+/// (end column, camera id). Everything is little-endian 32-bit.
+constexpr char kLabelSnapshotMagic[4] = {'A', 'L', 'B', '1'};
+
+void put_u32(std::ostream& out, std::uint32_t value) {
+    char bytes[4];
+    for (int i = 0; i < 4; ++i) {
+        bytes[i] = static_cast<char>((value >> (8 * i)) & 0xFFU);
+    }
+    out.write(bytes, 4);
+}
+
+/// Write `labels` (taken after `blocks_complete` blocks) to `file`, replacing it only
+/// once the new copy is complete.
+void save_label_snapshot(const fs::path& file, int blocks_complete,
+                         const RunLengthLabels& labels) {
+    fs::path temporary = file;
+    temporary += ".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            throw Error("BuildOrthomosaic: cannot write '" + temporary.string() + "'");
+        }
+        out.write(kLabelSnapshotMagic, 4);
+        put_u32(out, static_cast<std::uint32_t>(blocks_complete));
+        put_u32(out, static_cast<std::uint32_t>(labels.width()));
+        put_u32(out, static_cast<std::uint32_t>(labels.height()));
+        std::vector<std::int32_t> row(static_cast<std::size_t>(labels.width()));
+        std::vector<std::pair<std::uint32_t, std::int32_t>> runs;
+        for (int y = 0; y < labels.height(); ++y) {
+            labels.read_row(y, 0, labels.width(), row.data());
+            runs.clear();
+            for (int x = 0; x < labels.width(); ++x) {
+                if (!runs.empty() && runs.back().second == row[static_cast<std::size_t>(x)]) {
+                    runs.back().first = static_cast<std::uint32_t>(x + 1);
+                } else {
+                    runs.emplace_back(static_cast<std::uint32_t>(x + 1),
+                                      row[static_cast<std::size_t>(x)]);
+                }
+            }
+            put_u32(out, static_cast<std::uint32_t>(runs.size()));
+            for (const auto& run : runs) {
+                put_u32(out, run.first);
+                put_u32(out, static_cast<std::uint32_t>(run.second));
+            }
+        }
+        out.flush();
+        if (!out) {
+            throw Error("BuildOrthomosaic: cannot write '" + temporary.string() + "'");
+        }
+    }
+    std::error_code ec;
+    fs::rename(temporary, file, ec);
+    if (ec) {
+        throw Error("BuildOrthomosaic: cannot replace '" + file.string() + "': " + ec.message());
+    }
+}
+
+/// Read a snapshot written for a `width` x `height` grid into `labels`. Returns the
+/// number of blocks it was taken after, or -1 when the file is missing, damaged or for
+/// another grid (`labels` is then left empty).
+int load_label_snapshot(const fs::path& file, int width, int height, RunLengthLabels& labels) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        return -1;
+    }
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(in)),
+                                  std::istreambuf_iterator<char>());
+    std::size_t at = 0;
+    const auto get_u32 = [&](std::uint32_t& value) {
+        if (at + 4 > bytes.size()) {
+            return false;
+        }
+        value = 0;
+        for (int i = 0; i < 4; ++i) {
+            value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + static_cast<std::size_t>(i)]))
+                     << (8 * i);
+        }
+        at += 4;
+        return true;
+    };
+    if (bytes.size() < 16 || std::memcmp(bytes.data(), kLabelSnapshotMagic, 4) != 0) {
+        return -1;
+    }
+    at = 4;
+    std::uint32_t blocks = 0;
+    std::uint32_t file_width = 0;
+    std::uint32_t file_height = 0;
+    if (!get_u32(blocks) || !get_u32(file_width) || !get_u32(file_height) ||
+        static_cast<int>(file_width) != width || static_cast<int>(file_height) != height) {
+        return -1;
+    }
+    RunLengthLabels restored(width, height, -1);
+    std::vector<std::int32_t> row(static_cast<std::size_t>(width));
+    for (int y = 0; y < height; ++y) {
+        std::uint32_t run_count = 0;
+        if (!get_u32(run_count) || run_count == 0 || run_count > static_cast<std::uint32_t>(width)) {
+            return -1;
+        }
+        std::uint32_t start = 0;
+        for (std::uint32_t r = 0; r < run_count; ++r) {
+            std::uint32_t end = 0;
+            std::uint32_t label = 0;
+            if (!get_u32(end) || !get_u32(label) || end <= start ||
+                end > static_cast<std::uint32_t>(width)) {
+                return -1;
+            }
+            std::fill(row.begin() + static_cast<std::ptrdiff_t>(start),
+                      row.begin() + static_cast<std::ptrdiff_t>(end),
+                      static_cast<std::int32_t>(label));
+            start = end;
+        }
+        if (start != static_cast<std::uint32_t>(width)) {
+            return -1;
+        }
+        restored.write_row(y, 0, width, row.data());
+    }
+    labels = std::move(restored);
+    return static_cast<int>(blocks);
+}
+
+}  // namespace
+
+void record_block_run_stats(std::size_t total, std::size_t reused, std::size_t resumed) {
     const std::lock_guard<std::mutex> lock(g_block_stats_mutex);
+    const std::size_t all_reused = reused + resumed;
     g_block_stats.blocks_total = total;
-    g_block_stats.blocks_reused = reused;
-    g_block_stats.blocks_processed = total >= reused ? total - reused : 0;
+    g_block_stats.blocks_reused = all_reused;
+    g_block_stats.blocks_resumed = resumed;
+    g_block_stats.blocks_processed = total >= all_reused ? total - all_reused : 0;
 }
 
 OrthoBlockRunStats last_orthomosaic_block_stats() {
@@ -3229,6 +3366,16 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
                         "time, not quality."};
     band_rows.minimum = std::int64_t{64};
     params.declare(band_rows);
+    params.declare({"resume", ParamType::Bool, false,
+                    "Make an interrupted out-of-core build resumable. The output store, the "
+                    "seam labels (saved every 32 blocks and when the run is cancelled) and a "
+                    "progress file live in a scratch folder named after the project, the task "
+                    "and these settings; a cancelled or killed run leaves the folder and a "
+                    "later run with resume on continues at the first unfinished block, "
+                    "producing the same bytes as an uninterrupted run. A kill inside the "
+                    "final hole fill or while a block is being written restarts the build. "
+                    "A run that is not out of core does not resume. A successful run leaves "
+                    "no progress file. Off by default."});
 
     params.declare({"seamlines_layer", ParamType::String, std::string{},
                     "Name of a shape layer (normally \"seamlines\") whose hand-drawn shapes "
@@ -4148,8 +4295,39 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // under a scratch tree the finished orthomosaic owns.
     std::shared_ptr<ScratchDir> output_scratch;
     std::shared_ptr<TiledRasterStore<std::uint8_t>> output_store;
+    // A resumable run keeps the store in a folder of its own, with a progress file and
+    // the seam labels; its store is created over the tiles an interrupted run left.
+    std::optional<Checkpoint> checkpoint;
+    fs::path labels_snapshot_file;
+    const bool resumable = use_store && options.resume;
+    if (options.resume && !use_store) {
+        log(LogLevel::Info) << "BuildOrthomosaic: resume applies to the out-of-core path; this "
+                               "run builds in memory and starts from the beginning";
+    }
     if (use_store) {
-        output_scratch = std::make_shared<ScratchDir>(document.path(), "ortho-out-of-core");
+        if (resumable) {
+            output_scratch = std::make_shared<ScratchDir>(
+                open_resume_scratch(document.path(), "BuildOrthomosaic", options.params_hash,
+                                    chunk->id()));
+            std::vector<std::string> shape_layers;
+            if (!options.seamlines_layer.empty()) {
+                shape_layers.push_back(options.seamlines_layer);
+            }
+            checkpoint.emplace(output_scratch->path(), "BuildOrthomosaic", options.params_hash,
+                               chunk_input_hash(*chunk, shape_layers));
+            labels_snapshot_file = output_scratch->path() / "labels.bin";
+            // A run that died while a block was being written, or inside the final hole
+            // fill, left tiles that cannot be trusted: nothing short of a clean start works.
+            if (checkpoint->resumed() &&
+                (checkpoint->done(checkpoint->unit_key("block_open")) ||
+                 checkpoint->done(checkpoint->unit_key("tail_open")))) {
+                log(LogLevel::Warn) << "BuildOrthomosaic: the interrupted run died while writing; "
+                                       "starting from the first block";
+                checkpoint->reset();
+            }
+        } else {
+            output_scratch = std::make_shared<ScratchDir>(document.path(), "ortho-out-of-core");
+        }
         TiledRasterOptions<std::uint8_t> store_options;
         store_options.tile_size = 512;
         store_options.channels = 4;
@@ -4639,10 +4817,60 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const auto visit_index_of = [columns](int br, int bc) {
         return br * columns + ((br % 2 == 0) ? bc : (columns - 1 - bc));
     };
-    for (int visit = 0; visit < total_blocks; ++visit, ++block_index) {
+    // -- resume: where the interrupted run stopped ---------------------------
+    // The block loop's only state that outlives a block is the seam label field (the
+    // seam pinning reads it) and the output store; both are on disk, so the loop restarts
+    // at the first block the snapshot does not cover.
+    int resume_visit = 0;
+    int completed_blocks = 0;  // blocks fully done when the current iteration began
+    int last_snapshot_blocks = 0;
+    const std::string k_block_open = checkpoint ? checkpoint->unit_key("block_open") : std::string();
+    const std::string k_blocks = checkpoint ? checkpoint->unit_key("blocks") : std::string();
+    if (checkpoint && checkpoint->resumed()) {
+        RunLengthLabels restored;
+        const int blocks =
+            load_label_snapshot(labels_snapshot_file, grid.width, grid.height, restored);
+        if (blocks > 0 && blocks <= total_blocks) {
+            result.labels = std::move(restored);
+            resume_visit = blocks;
+            log(LogLevel::Info) << "BuildOrthomosaic: resuming at block " << blocks << " of "
+                                << total_blocks;
+        }
+    }
+    completed_blocks = resume_visit;
+    last_snapshot_blocks = resume_visit;
+    block_index = resume_visit;
+    // Save the labels and record the finished blocks, so a cancel or a crash after this
+    // point resumes here.
+    const auto snapshot = [&](int blocks_complete) {
+        if (!checkpoint) {
+            return;
+        }
+        if (blocks_complete > 0 && !result.labels.empty()) {
+            save_label_snapshot(labels_snapshot_file, blocks_complete, result.labels);
+        }
+        for (int v = last_snapshot_blocks; v < blocks_complete; ++v) {
+            checkpoint->mark(checkpoint->unit_key("block:" + std::to_string(v)));
+        }
+        checkpoint->mark(k_blocks, std::to_string(blocks_complete));
+        checkpoint->forget(k_block_open);
+        checkpoint->flush();
+        last_snapshot_blocks = blocks_complete;
+    };
+    try {
+    for (int visit = resume_visit; visit < total_blocks; ++visit, ++block_index) {
+        completed_blocks = visit;
         const auto [br, bc] = block_at(visit);
         if (progress.is_cancelled()) {
-            throw Error("BuildOrthomosaic cancelled");
+            throw CancelledError("BuildOrthomosaic cancelled");
+        }
+        if (checkpoint) {
+            if (visit - last_snapshot_blocks >= static_cast<int>(Checkpoint::kFlushInterval)) {
+                snapshot(visit);
+            }
+            // On disk before the block writes anything: a crash inside it is detected.
+            checkpoint->mark(k_block_open, std::to_string(visit));
+            checkpoint->flush();
         }
         const int side = plan.block_cells > 0 ? plan.block_cells : std::max(grid.width, grid.height);
         const int bx0 = bc * side;
@@ -5037,7 +5265,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             std::vector<ortho::OrthoTile> coarse_tiles(block_cameras.size());
             for (const std::size_t k : fetch_order) {
                 if (progress.is_cancelled()) {
-                    throw Error("BuildOrthomosaic cancelled");
+                    throw CancelledError("BuildOrthomosaic cancelled");
                 }
                 const CameraEntry& entry = cameras[block_cameras[k]];
                 ortho::OrthoCamera camera;
@@ -5147,7 +5375,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         std::size_t rectified = 0;
         for (const std::size_t k : fetch_order) {
             if (progress.is_cancelled()) {
-                throw Error("BuildOrthomosaic cancelled");
+                throw CancelledError("BuildOrthomosaic cancelled");
             }
             // Label-first: a camera needed nowhere at fine is not rectified at
             // all; its tile stays empty, so blend and seams skip it.
@@ -5663,6 +5891,27 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         }
     }
 
+    } catch (const CancelledError&) {
+        // Between blocks (or inside one, before it wrote anything) the labels and the
+        // store agree: keep the blocks finished so far.
+        if (checkpoint) {
+            try {
+                snapshot(completed_blocks);
+            } catch (const Error& e) {
+                log(LogLevel::Warn) << "BuildOrthomosaic: could not save the resume point: "
+                                    << e.what();
+            }
+        }
+        throw;
+    }
+    if (checkpoint) {
+        // Every block is done. The hole fill below rewrites the store in place, so mark
+        // the point of no return first.
+        snapshot(total_blocks);
+        checkpoint->mark(checkpoint->unit_key("tail_open"), "1");
+        checkpoint->flush();
+    }
+
     // The single-piece path assembled a dense label vector; convert it to the
     // run container now that the one block is done, then release the dense copy
     // so the fill stage's peak matches the planner's run-length allowance.
@@ -5696,7 +5945,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << " deviant camera-cell(s) and removed "
                             << ghost_speckles_removed << " speckle component(s)";
     }
-    record_block_run_stats(static_cast<std::size_t>(total_blocks), edit_reused_blocks);
+    record_block_run_stats(static_cast<std::size_t>(total_blocks), edit_reused_blocks,
+                           static_cast<std::size_t>(resume_visit));
     if (!options.seamlines_layer.empty() && Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildOrthomosaic: seam constraints from layer \""
                             << options.seamlines_layer << "\": " << edit_constraints.size()
@@ -5861,6 +6111,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         output_store->flush();
         result.store = output_store;
         result.store_scratch = output_scratch;
+        if (checkpoint) {
+            // Done: the folder is the product's own scratch from here on.
+            checkpoint->finish();
+            std::error_code remove_ec;
+            fs::remove(labels_snapshot_file, remove_ec);
+            output_scratch->unkeep();
+        }
     }
     // Each run APPENDS a new orthomosaic asset and makes it active, so an
     // earlier orthomosaic is never overwritten.

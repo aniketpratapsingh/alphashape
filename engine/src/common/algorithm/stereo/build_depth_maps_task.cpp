@@ -79,6 +79,7 @@
 #include "common/core/frame.hpp"
 #include "common/core/memory_budget.hpp"
 #include "common/core/out_of_core_policy.hpp"
+#include "common/tasks/checkpoint.hpp"
 #include "common/io/camera_image.hpp"
 #include "gpu/gpu.hpp"
 #include "image/image.hpp"
@@ -421,6 +422,14 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
                     "instead of adding a new set. With no active set a new one is added. "
                     "Other sets are never touched."});
 
+    params.declare({"resume", ParamType::Bool, false,
+                    "Make an interrupted run resumable. A progress file in a scratch folder "
+                    "named after the project, the task and these settings records every "
+                    "finished camera; a cancelled run keeps the folder and the maps it "
+                    "finished, and a later run with resume on continues from them (it "
+                    "implies reuse_depth). A successful run removes the folder. Off by "
+                    "default."});
+
     // Coarse-to-fine search (WP-17.14). Automatic is the default because it is
     // what makes the stage faster: the coarse levels decide the basin at a
     // quarter of the pixels each, and the reference-resolution level only has to
@@ -567,7 +576,10 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     const std::int64_t downscale_value = params.get_int("downscale");
     const std::string filter_mode_text = params.get_string("filter_mode");
     const std::int64_t max_neighbors = params.get_int("max_neighbors");
-    const bool reuse_depth = params.get_bool("reuse_depth");
+    const bool resume = params.get_bool("resume");
+    // A resumed run continues from the maps the interrupted run kept, so it always
+    // reuses them, whatever reuse_depth says.
+    const bool reuse_depth = params.get_bool("reuse_depth") || resume;
     const bool replace_active = params.get_bool("replace_active");
     const std::int64_t pyramid_levels_value = params.get_int("pyramid_levels");
     const std::int64_t pyramid_min_size = params.get_int("pyramid_min_size");
@@ -1074,6 +1086,31 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             }
         }
     }
+    // Resume bookkeeping: a progress file in the task's own scratch folder lists the
+    // cameras whose maps are finished. The maps themselves live where a cancel
+    // always left them (the chunk's partial set, or the raw store), and reuse above
+    // decides from their fingerprints which are still valid, so there is one
+    // mechanism for skipping a camera; the file records it per camera and ties the
+    // run to its settings.
+    std::optional<ScratchDir> resume_scratch;
+    std::optional<Checkpoint> checkpoint;
+    if (resume) {
+        const std::uint64_t params_hash = params_fingerprint(params);
+        resume_scratch.emplace(open_resume_scratch(document.path(), "BuildDepthMaps",
+                                                   params_hash, chunk->id()));
+        checkpoint.emplace(resume_scratch->path(), "BuildDepthMaps", params_hash,
+                           camera_input_hash(*chunk));
+        if (checkpoint->resumed()) {
+            log(LogLevel::Info) << "BuildDepthMaps: resuming, " << checkpoint->unit_count()
+                                << " camera(s) were finished by the interrupted run";
+        }
+    }
+    const auto note_camera_done = [&](std::int32_t camera_id) {
+        if (checkpoint) {
+            checkpoint->mark(checkpoint->unit_key("camera:" + std::to_string(camera_id) + ":" +
+                                                  hex64(fingerprint_of(camera_id))));
+        }
+    };
     progress.update("initialize", 1.0);
 
     // -- build depth maps (sequential over cameras) --------------------------
@@ -1189,6 +1226,9 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     // from, or into the set this run already wrote, and marks it "partial".
     // Without that, cancelling N times would leave N nearly-identical sets.
     const auto checkpoint_and_throw = [&](const std::string& message) {
+        if (checkpoint) {
+            checkpoint->flush();  // the cameras finished so far survive the cancel
+        }
         if (use_disk) {
             // The raw store already holds every finished map (reused ones were
             // copied in up front); keep it as the chunk's set, marked partial. A
@@ -1313,6 +1353,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                     if (!use_disk) {
                         built.push_back(*MapView(*existing_reader, hood.camera_id));
                     }
+                    note_camera_done(hood.camera_id);
                     progress.update("buildDepthMaps",
                                     (static_cast<double>(i) + 1.0) / camera_count);
                     if (progress.is_cancelled()) {
@@ -1553,6 +1594,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             } else {
                 built.push_back(std::move(map));
             }
+            note_camera_done(hood.camera_id);
         } catch (const CancelledError&) {
             // Keep what finished: those maps are valid and labelled with their
             // downscale and fingerprint, so a re-run skips them.
@@ -1569,6 +1611,9 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         if (!error.empty()) {
             throw Error("BuildDepthMaps: " + error);
         }
+    }
+    if (checkpoint) {
+        checkpoint->flush();  // end of the camera-search stage
     }
     progress.update("buildDepthMaps", 1.0);
 
@@ -1892,6 +1937,11 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         staged.set_depth_map_store(nullptr);
     }
     *chunk = std::move(staged);
+    if (checkpoint) {
+        // Finished: nothing is left to resume, so the folder goes with the file.
+        checkpoint->finish();
+        resume_scratch->discard();
+    }
     progress.update("finalize", 1.0);
 
     if (Log::enabled(LogLevel::Info)) {
