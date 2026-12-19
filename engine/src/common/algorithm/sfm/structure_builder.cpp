@@ -71,7 +71,7 @@ constexpr double kBehindCameraErrorPx = 1.0e9;
 /// Ours: a resected camera must support its pose with at least half of the
 /// triangulated observations it made available, so a pose fitted to a handful
 /// of points in a noisy set is not accepted.
-constexpr double kMinResectionInlierRatio = 0.5;
+constexpr double kMinResectionInlierRatio = 0.70;
 /// Ours: the inlier reprojection RMS must stay within the per-observation
 /// resection tolerance (resection_threshold_px); a pose whose inliers only
 /// barely pass individually is not trusted as a camera registration.
