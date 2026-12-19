@@ -204,13 +204,15 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
     const std::size_t cap =
         keypoint_cap_from_limits(keypoint_limit, keypoint_limit_per_mpx, width, height);
     if (detections.size() > cap) {
-        // Culling the strongest detections globally clusters the budget on the
-        // few high-contrast structures (fences, roofs, edges) and leaves large
-        // parts of the frame with no keypoints at all, which starves matching.
-        // Take detections round-robin over a grid of about 192 square cells
-        // instead, so the budget covers the whole frame; within each cell the
-        // strongest come first. The result is re-sorted strongest-first so the
-        // stored order stays independent of the grid.
+        // Keep the strongest half of the budget globally, then spend the rest
+        // uniformly over a grid of about 192 square cells. The strong half
+        // anchors matching on reliable features; the grid half reaches parts of
+        // the frame the global ranking leaves empty.
+        const std::size_t strong = cap / 2;
+        std::vector<Detection> kept;
+        kept.reserve(cap);
+        kept.insert(kept.end(), detections.begin(),
+                    detections.begin() + static_cast<std::ptrdiff_t>(strong));
         const double cell_area =
             static_cast<double>(width) * static_cast<double>(height) / 192.0;
         const double cell_side = std::sqrt(std::max(1.0, cell_area));
@@ -220,7 +222,8 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
             static_cast<int>(std::lround(static_cast<double>(height) / cell_side)), 1, height);
         std::vector<std::vector<Detection>> cells(static_cast<std::size_t>(cells_x) *
                                                   static_cast<std::size_t>(cells_y));
-        for (const Detection& d : detections) {
+        for (std::size_t i = strong; i < detections.size(); ++i) {
+            const Detection& d = detections[i];
             const int cx = std::clamp(
                 static_cast<int>(static_cast<double>(d.keypoint.x) * cells_x / static_cast<double>(width)),
                 0, cells_x - 1);
@@ -231,8 +234,6 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
                   static_cast<std::size_t>(cx)].push_back(d);
         }
         std::vector<std::size_t> cursor(cells.size(), 0);
-        std::vector<Detection> kept;
-        kept.reserve(cap);
         while (kept.size() < cap) {
             bool any = false;
             for (std::size_t c = 0; c < cells.size() && kept.size() < cap; ++c) {
