@@ -201,6 +201,16 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
         return a.keypoint.orientation < b.keypoint.orientation;
     };
     std::sort(detections.begin(), detections.end(), strongest_first);
+    if (!detections.empty()) {
+        // Do not promote detections far below the strongest response merely to
+        // fill a cell: such weak extrema localise poorly and match ambiguously.
+        const float floor_response = 0.25F * detections.front().response;
+        detections.erase(std::remove_if(detections.begin(), detections.end(),
+                                        [floor_response](const Detection& d) {
+                                            return d.response < floor_response;
+                                        }),
+                         detections.end());
+    }
     const std::size_t cap =
         keypoint_cap_from_limits(keypoint_limit, keypoint_limit_per_mpx, width, height);
     if (detections.size() > cap) {
