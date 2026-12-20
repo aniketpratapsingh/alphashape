@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <iomanip>
 #include <map>
 #include <optional>
 #include <string>
@@ -350,6 +351,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         const std::ptrdiff_t total = static_cast<std::ptrdiff_t>(detect_ids.size());
         std::vector<std::optional<KeypointSet>> results(detect_ids.size());
         std::vector<std::string> errors(detect_ids.size());
+        std::vector<KeypointSelectionCoverage> coverages(detect_ids.size());
         // Each detection holds a full scale space, so fewer images run at once
         // when every thread's would not fit the memory budget.
         std::vector<const Frame*> detect_frames;
@@ -371,7 +373,8 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                     results[static_cast<std::size_t>(i)] = detect_keypoints_for_frame(
                         document, *chunk, *frame_of.at(id), keypoint_limit,
                         keypoint_limit_per_mpx, 0.0,
-                        mask::matching_mask(*chunk, id, apply_masks));
+                        mask::matching_mask(*chunk, id, apply_masks),
+                        &coverages[static_cast<std::size_t>(i)]);
                 } catch (const std::exception& e) {
                     errors[static_cast<std::size_t>(i)] =
                         "camera " + std::to_string(id) + ": " + e.what();
@@ -386,6 +389,20 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         for (const std::string& error : errors) {
             if (!error.empty()) throw Error(error);
         }
+        // Measurement build: per-image values plus the per-run summary.
+        if (Log::enabled(LogLevel::Info)) {
+            for (std::size_t i = 0; i < coverages.size(); ++i) {
+                const KeypointSelectionCoverage& c = coverages[i];
+                if (!c.measured) continue;
+                log(LogLevel::Info) << std::setprecision(6) << "KeypointCoverage MatchPhotos "
+                                    << detect_ids[i] << " occupied1 " << c.occupied1
+                                    << " occupied2 " << c.occupied2 << " occupied4 "
+                                    << c.occupied4 << " occupied8 " << c.occupied8 << " entropy "
+                                    << c.entropy << " maxshare " << c.max_share << " selected "
+                                    << c.selected << " cells " << c.cells;
+            }
+        }
+        log_keypoint_coverage_summary("MatchPhotos", coverages);
         for (auto& result : results) keypoint_sets.push_back(std::move(*result));
     }
     progress.update("detect", 1.0);

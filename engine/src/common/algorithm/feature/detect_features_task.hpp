@@ -50,12 +50,35 @@ public:
 /// cap and before descriptors are computed (WP-15.2): the image is decoded once
 /// and masked descriptors are never built. The caller resolves whether masks
 /// apply (see mask::matching_mask).
+/// How the strongest-first global keypoint selection covers the frame, measured
+/// on the same grid of square cells the spatial keypoint cull uses. Filled by
+/// detect_keypoints_for_frame when a non-null `coverage` is passed, from the
+/// selection made BEFORE any spatial culling, so a task can log the spread of
+/// what the cap would have kept.
+struct KeypointSelectionCoverage {
+    bool measured = false;      // false when the image had no detections
+    std::size_t cells = 0;      // grid cells in the frame
+    std::size_t selected = 0;   // keypoints in the global selection
+    double occupied1 = 0.0;     // fraction of cells with >= 1 selected keypoint
+    double occupied2 = 0.0;
+    double occupied4 = 0.0;
+    double occupied8 = 0.0;
+    double entropy = 0.0;       // normalised entropy of the per-cell counts, 0..1
+    double max_share = 0.0;     // largest cell's share of the selection
+};
+
+/// Log a per-run summary (min/median/max over images) of the selection
+/// spread at Info level, under the task name given.
+void log_keypoint_coverage_summary(const char* task,
+                                   const std::vector<KeypointSelectionCoverage>& coverage);
+
 KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& chunk,
                                        const Frame& frame,
                                        std::int64_t keypoint_limit,
                                        std::int64_t keypoint_limit_per_mpx,
                                        double fiducial_exclusion_mm = 0.0,
-                                       const Mask* mask = nullptr);
+                                       const Mask* mask = nullptr,
+                                       KeypointSelectionCoverage* coverage = nullptr);
 
 /// Peak bytes one image's detection holds per image pixel, from the buffers
 /// detect_keypoints_for_frame keeps alive at once: the float luminance (4), the

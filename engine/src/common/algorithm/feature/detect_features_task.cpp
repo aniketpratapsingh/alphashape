@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <iomanip>
 #include <limits>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <vector>
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
@@ -15,6 +17,7 @@
 #include "base/platform/env.hpp"
 #include "base/platform/memory.hpp"
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "common/algorithm/feature/dog_detector.hpp"
 #include "common/algorithm/feature/mldb_descriptor.hpp"
 #include "common/algorithm/mask/mask_application.hpp"
@@ -66,7 +69,121 @@ std::size_t keypoint_cap_from_limits(std::int64_t limit, std::int64_t per_mpx, i
     return cap;
 }
 
+/// Grid of square cells covering the frame, about 192 cells in total. The
+/// spatial keypoint cull and the selection-coverage statistic both use it, so
+/// they measure and act on the same partition of the image.
+struct KeypointGrid {
+    int cells_x = 1;
+    int cells_y = 1;
+};
+
+KeypointGrid keypoint_grid(int width, int height) {
+    const double cell_area =
+        static_cast<double>(width) * static_cast<double>(height) / 192.0;
+    const double cell_side = std::sqrt(std::max(1.0, cell_area));
+    KeypointGrid grid;
+    grid.cells_x = std::clamp(
+        static_cast<int>(std::lround(static_cast<double>(width) / cell_side)), 1, width);
+    grid.cells_y = std::clamp(
+        static_cast<int>(std::lround(static_cast<double>(height) / cell_side)), 1, height);
+    return grid;
+}
+
+std::size_t keypoint_grid_cell(const Detection& detection, int width, int height,
+                               const KeypointGrid& grid) {
+    const int cx = std::clamp(
+        static_cast<int>(static_cast<double>(detection.keypoint.x) * grid.cells_x /
+                         static_cast<double>(width)),
+        0, grid.cells_x - 1);
+    const int cy = std::clamp(
+        static_cast<int>(static_cast<double>(detection.keypoint.y) * grid.cells_y /
+                         static_cast<double>(height)),
+        0, grid.cells_y - 1);
+    return static_cast<std::size_t>(cy) * static_cast<std::size_t>(grid.cells_x) +
+           static_cast<std::size_t>(cx);
+}
+
+/// Per-cell counts of the first `selected` detections of the strongest-first
+/// list, on the shared grid.
+std::vector<std::size_t> keypoint_cell_counts(const std::vector<Detection>& detections,
+                                              std::size_t selected, int width, int height,
+                                              const KeypointGrid& grid) {
+    std::vector<std::size_t> counts(static_cast<std::size_t>(grid.cells_x) *
+                                        static_cast<std::size_t>(grid.cells_y),
+                                    0);
+    const std::size_t taken = std::min(selected, detections.size());
+    for (std::size_t i = 0; i < taken; ++i) {
+        ++counts[keypoint_grid_cell(detections[i], width, height, grid)];
+    }
+    return counts;
+}
+
+/// Coverage statistics of the global strongest-first selection of `cap`
+/// keypoints over the frame. `detections` is already sorted strongest-first.
+KeypointSelectionCoverage selection_coverage(const std::vector<Detection>& detections,
+                                             std::size_t cap, int width, int height,
+                                             const KeypointGrid& grid) {
+    KeypointSelectionCoverage coverage;
+    coverage.selected = std::min(cap, detections.size());
+    if (coverage.selected == 0) return coverage;
+    coverage.measured = true;
+    const std::vector<std::size_t> counts =
+        keypoint_cell_counts(detections, coverage.selected, width, height, grid);
+    coverage.cells = counts.size();
+    std::size_t occupied1 = 0, occupied2 = 0, occupied4 = 0, occupied8 = 0, max_count = 0;
+    double entropy = 0.0;
+    const double total = static_cast<double>(coverage.selected);
+    for (const std::size_t count : counts) {
+        if (count == 0) continue;
+        if (count >= 1) ++occupied1;
+        if (count >= 2) ++occupied2;
+        if (count >= 4) ++occupied4;
+        if (count >= 8) ++occupied8;
+        max_count = std::max(max_count, count);
+        const double p = static_cast<double>(count) / total;
+        entropy -= p * std::log(p);
+    }
+    const double cells = static_cast<double>(coverage.cells);
+    coverage.occupied1 = static_cast<double>(occupied1) / cells;
+    coverage.occupied2 = static_cast<double>(occupied2) / cells;
+    coverage.occupied4 = static_cast<double>(occupied4) / cells;
+    coverage.occupied8 = static_cast<double>(occupied8) / cells;
+    coverage.entropy = coverage.cells > 1 ? entropy / std::log(cells) : 0.0;
+    coverage.max_share = static_cast<double>(max_count) / total;
+    return coverage;
+}
+
 }  // namespace
+
+void log_keypoint_coverage_summary(const char* task,
+                                   const std::vector<KeypointSelectionCoverage>& coverage) {
+    if (!Log::enabled(LogLevel::Info)) return;
+    std::vector<double> occupied1, occupied2, occupied4, occupied8, entropy, max_share;
+    for (const KeypointSelectionCoverage& c : coverage) {
+        if (!c.measured) continue;
+        occupied1.push_back(c.occupied1);
+        occupied2.push_back(c.occupied2);
+        occupied4.push_back(c.occupied4);
+        occupied8.push_back(c.occupied8);
+        entropy.push_back(c.entropy);
+        max_share.push_back(c.max_share);
+    }
+    if (occupied1.empty()) return;
+    // min/median/max of a set of values, as a scalar triple.
+    const auto triple = [](std::vector<double> values) {
+        std::sort(values.begin(), values.end());
+        std::ostringstream out;
+        out.precision(4);
+        out << values.front() << "/" << values[values.size() / 2] << "/" << values.back();
+        return out.str();
+    };
+    log(LogLevel::Info)
+        << task << ": keypoint selection coverage over " << occupied1.size()
+        << " image(s), min/median/max: cells with >=1 selected " << triple(occupied1)
+        << ", >=2 " << triple(occupied2) << ", >=4 " << triple(occupied4) << ", >=8 "
+        << triple(occupied8) << "; normalised entropy " << triple(entropy)
+        << "; max cell share " << triple(max_share);
+}
 
 int detection_concurrency(int threads, double image_pixels, std::uint64_t budget_bytes) {
     const int wanted = std::max(1, threads);
@@ -101,7 +218,8 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
                                        std::int64_t keypoint_limit,
                                        std::int64_t keypoint_limit_per_mpx,
                                        double fiducial_exclusion_mm,
-                                       const Mask* mask) {
+                                       const Mask* mask,
+                                       KeypointSelectionCoverage* coverage) {
     if (frame.camera_id() < 0) {
         throw Error("frame '" + frame.path() + "' is not linked to a camera");
     }
@@ -203,49 +321,13 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
     std::sort(detections.begin(), detections.end(), strongest_first);
     const std::size_t cap =
         keypoint_cap_from_limits(keypoint_limit, keypoint_limit_per_mpx, width, height);
-    if (detections.size() > cap) {
-        // Culling the strongest detections globally clusters the budget on the
-        // few high-contrast structures (fences, roofs, edges) and leaves large
-        // parts of the frame with no keypoints at all, which starves matching.
-        // Take detections round-robin over a grid of about 192 square cells
-        // instead, so the budget covers the whole frame; within each cell the
-        // strongest come first. The result is re-sorted strongest-first so the
-        // stored order stays independent of the grid.
-        const double cell_area =
-            static_cast<double>(width) * static_cast<double>(height) / 192.0;
-        const double cell_side = std::sqrt(std::max(1.0, cell_area));
-        const int cells_x = std::clamp(
-            static_cast<int>(std::lround(static_cast<double>(width) / cell_side)), 1, width);
-        const int cells_y = std::clamp(
-            static_cast<int>(std::lround(static_cast<double>(height) / cell_side)), 1, height);
-        std::vector<std::vector<Detection>> cells(static_cast<std::size_t>(cells_x) *
-                                                  static_cast<std::size_t>(cells_y));
-        for (const Detection& d : detections) {
-            const int cx = std::clamp(
-                static_cast<int>(static_cast<double>(d.keypoint.x) * cells_x / static_cast<double>(width)),
-                0, cells_x - 1);
-            const int cy = std::clamp(
-                static_cast<int>(static_cast<double>(d.keypoint.y) * cells_y / static_cast<double>(height)),
-                0, cells_y - 1);
-            cells[static_cast<std::size_t>(cy) * static_cast<std::size_t>(cells_x) +
-                  static_cast<std::size_t>(cx)].push_back(d);
-        }
-        std::vector<std::size_t> cursor(cells.size(), 0);
-        std::vector<Detection> kept;
-        kept.reserve(cap);
-        while (kept.size() < cap) {
-            bool any = false;
-            for (std::size_t c = 0; c < cells.size() && kept.size() < cap; ++c) {
-                if (cursor[c] < cells[c].size()) {
-                    kept.push_back(cells[c][cursor[c]++]);
-                    any = true;
-                }
-            }
-            if (!any) break;
-        }
-        std::sort(kept.begin(), kept.end(), strongest_first);
-        detections = std::move(kept);
+    const KeypointGrid grid = keypoint_grid(width, height);
+    if (coverage != nullptr) {
+        *coverage = selection_coverage(detections, cap, width, height, grid);
     }
+    // Measurement build: the spatial cull is disabled, so the global selection
+    // is what every image uses; only the coverage statistic above is recorded.
+    if (detections.size() > cap) detections.resize(cap);
 
     KeypointSet set;
     set.camera_id = frame.camera_id();
@@ -277,6 +359,7 @@ void DetectFeaturesTask::apply(Document& document, Params& params, const Progres
     const auto total = static_cast<std::ptrdiff_t>(frames.size());
     std::vector<std::optional<KeypointSet>> results(frames.size());
     std::vector<std::string> errors(frames.size());
+    std::vector<KeypointSelectionCoverage> coverages(frames.size());
 
     if (total == 0) {
         progress.update("detect", 1.0);
@@ -312,7 +395,8 @@ void DetectFeaturesTask::apply(Document& document, Params& params, const Progres
                     params.get_int("keypoint_limit_per_mpx"),
                     params.get_float("fiducial_exclusion_mm"),
                     mask::matching_mask(*chunk, frames[idx]->camera_id(),
-                                        params.get_bool("apply_masks")));
+                                        params.get_bool("apply_masks")),
+                    &coverages[idx]);
             } catch (const std::exception& e) {
                 errors[idx] = "frame '" + frames[idx]->path() + "': " + e.what();
             }
@@ -327,6 +411,22 @@ void DetectFeaturesTask::apply(Document& document, Params& params, const Progres
     for (const std::string& error : errors) {
         if (!error.empty()) throw Error(error);
     }
+
+    // Measurement build: per-image values so the whole distribution is visible,
+    // plus the required per-run min/median/max summary.
+    if (Log::enabled(LogLevel::Info)) {
+        for (std::size_t i = 0; i < coverages.size(); ++i) {
+            const KeypointSelectionCoverage& c = coverages[i];
+            if (!c.measured) continue;
+            log(LogLevel::Info) << std::setprecision(6) << "KeypointCoverage DetectFeatures "
+                                << frames[i]->camera_id() << " occupied1 " << c.occupied1
+                                << " occupied2 " << c.occupied2 << " occupied4 " << c.occupied4
+                                << " occupied8 " << c.occupied8 << " entropy " << c.entropy
+                                << " maxshare " << c.max_share << " selected " << c.selected
+                                << " cells " << c.cells;
+        }
+    }
+    log_keypoint_coverage_summary("DetectFeatures", coverages);
 
     // Two frames linked to the same camera would collide below: either the
     // second silently overwrites the first, or the chunk ends up with two sets
