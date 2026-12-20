@@ -59,12 +59,18 @@ struct KeypointSelectionCoverage {
     bool measured = false;      // false when the image had no detections
     std::size_t cells = 0;      // grid cells in the frame
     std::size_t selected = 0;   // keypoints in the global selection
+    std::size_t detections = 0; // detections before the cap
     double occupied1 = 0.0;     // fraction of cells with >= 1 selected keypoint
     double occupied2 = 0.0;
     double occupied4 = 0.0;
     double occupied8 = 0.0;
     double entropy = 0.0;       // normalised entropy of the per-cell counts, 0..1
     double max_share = 0.0;     // largest cell's share of the selection
+    double all_occupied1 = 0.0; // same over ALL detections before the cap
+    double all_entropy = 0.0;
+    double all_max_share = 0.0;
+    double cap_response = 0.0;  // response of the weakest selected detection
+    double max_response = 0.0;  // response of the strongest detection
 };
 
 /// Log a per-run summary (min/median/max over images) of the selection

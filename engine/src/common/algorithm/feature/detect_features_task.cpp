@@ -124,6 +124,7 @@ KeypointSelectionCoverage selection_coverage(const std::vector<Detection>& detec
                                              std::size_t cap, int width, int height,
                                              const KeypointGrid& grid) {
     KeypointSelectionCoverage coverage;
+    coverage.detections = detections.size();
     coverage.selected = std::min(cap, detections.size());
     if (coverage.selected == 0) return coverage;
     coverage.measured = true;
@@ -150,6 +151,24 @@ KeypointSelectionCoverage selection_coverage(const std::vector<Detection>& detec
     coverage.occupied8 = static_cast<double>(occupied8) / cells;
     coverage.entropy = coverage.cells > 1 ? entropy / std::log(cells) : 0.0;
     coverage.max_share = static_cast<double>(max_count) / total;
+    coverage.max_response = detections.front().response;
+    coverage.cap_response = detections[coverage.selected - 1].response;
+    // The same spread over every detection, before the cap, for reference.
+    const std::vector<std::size_t> all_counts =
+        keypoint_cell_counts(detections, detections.size(), width, height, grid);
+    std::size_t all_occupied = 0, all_max = 0;
+    double all_entropy = 0.0;
+    const double all_total = static_cast<double>(detections.size());
+    for (const std::size_t count : all_counts) {
+        if (count == 0) continue;
+        ++all_occupied;
+        all_max = std::max(all_max, count);
+        const double p = static_cast<double>(count) / all_total;
+        all_entropy -= p * std::log(p);
+    }
+    coverage.all_occupied1 = static_cast<double>(all_occupied) / cells;
+    coverage.all_max_share = static_cast<double>(all_max) / all_total;
+    coverage.all_entropy = coverage.cells > 1 ? all_entropy / std::log(cells) : 0.0;
     return coverage;
 }
 
@@ -423,7 +442,11 @@ void DetectFeaturesTask::apply(Document& document, Params& params, const Progres
                                 << " occupied2 " << c.occupied2 << " occupied4 " << c.occupied4
                                 << " occupied8 " << c.occupied8 << " entropy " << c.entropy
                                 << " maxshare " << c.max_share << " selected " << c.selected
-                                << " cells " << c.cells;
+                                << " cells " << c.cells << " total " << c.detections
+                                << " allocc1 " << c.all_occupied1 << " allentropy "
+                                << c.all_entropy << " allmaxshare " << c.all_max_share
+                                << " capresp " << c.cap_response << " maxresp "
+                                << c.max_response;
         }
     }
     log_keypoint_coverage_summary("DetectFeatures", coverages);

@@ -399,7 +399,11 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                                     << " occupied2 " << c.occupied2 << " occupied4 "
                                     << c.occupied4 << " occupied8 " << c.occupied8 << " entropy "
                                     << c.entropy << " maxshare " << c.max_share << " selected "
-                                    << c.selected << " cells " << c.cells;
+                                    << c.selected << " cells " << c.cells << " total "
+                                    << c.detections << " allocc1 " << c.all_occupied1
+                                    << " allentropy " << c.all_entropy << " allmaxshare "
+                                    << c.all_max_share << " capresp " << c.cap_response
+                                    << " maxresp " << c.max_response;
             }
         }
         log_keypoint_coverage_summary("MatchPhotos", coverages);
