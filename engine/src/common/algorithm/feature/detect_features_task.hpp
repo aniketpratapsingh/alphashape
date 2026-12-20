@@ -46,6 +46,28 @@ public:
 /// marks sit at identical positions in every frame and would otherwise match
 /// with zero parallax and poison the adjustment.
 ///
+/// Selection coverage of the strongest-first global keypoint cap: the fraction
+/// of the detector's keypoints the cap retains, minus the mean of two
+/// normalised coverage measures of the retained keypoints on the grid of square
+/// cells the spatial cull uses (192 cells): the entropy of their per-cell counts
+/// and the fraction of cells holding at least one of them. On the frame, the
+/// retained fraction r and both coverage measures run 0..1; the score
+/// r - (H + C)/2 is high when the cap already expresses the detector's output
+/// (it keeps most detections, or the strongest ones stay concentrated) and low
+/// when the cap is the binding constraint: a small share of detections spread
+/// thin over the grid. Filled by detect_keypoints_for_frame when `coverage` is
+/// non-null, from the selection made before any spatial culling.
+struct KeypointSelectionCoverage {
+    bool measured = false;   // false when the frame had no detections
+    bool culled = false;     // true when the spatial grid cull replaced the cap
+    double coverage = 1.0;   // r - (H + C)/2; higher means leave the cap alone
+};
+
+/// Log a per-run summary (min/median/max over images) of the selection
+/// coverage at Info level, under the task name given.
+void log_keypoint_selection_coverage(const char* task,
+                                     const std::vector<KeypointSelectionCoverage>& coverage);
+
 /// `mask`, when non-null, drops every keypoint on a masked-out pixel before the
 /// cap and before descriptors are computed (WP-15.2): the image is decoded once
 /// and masked descriptors are never built. The caller resolves whether masks
@@ -55,7 +77,8 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
                                        std::int64_t keypoint_limit,
                                        std::int64_t keypoint_limit_per_mpx,
                                        double fiducial_exclusion_mm = 0.0,
-                                       const Mask* mask = nullptr);
+                                       const Mask* mask = nullptr,
+                                       KeypointSelectionCoverage* coverage = nullptr);
 
 /// Peak bytes one image's detection holds per image pixel, from the buffers
 /// detect_keypoints_for_frame keeps alive at once: the float luminance (4), the

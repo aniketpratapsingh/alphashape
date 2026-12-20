@@ -1,10 +1,14 @@
 Fixed
 
-- **DetectFeatures: keypoint caps are spread over the frame.** When the keypoint
-  limit (including `keypoint_limit_per_mpx`) cuts the detections, the strongest
-  are no longer taken globally from the few high-contrast structures: the
-  budget is dealt round-robin over a grid of square cells, strongest first
-  within each cell, then re-sorted strongest-first. On an 18 MP block at 250
+- **DetectFeatures: keypoint caps are spread over the frame when the cap is
+  the limiting factor.** When the keypoint limit (including
+  `keypoint_limit_per_mpx`) cuts the detections, the selection coverage — the
+  fraction of detected keypoints the cap keeps, minus the mean of the normalised
+  entropy of their counts and the occupied-cell fraction over the 192-cell
+  grid — decides. Below the threshold
+  the budget is dealt round-robin over a grid of square cells, strongest first
+  within each cell, then re-sorted strongest-first; above it the global
+  strongest-first selection stays exactly as before. On an 18 MP block at 250
   keypoints per megapixel this raised the verified pairs from 229 to 370 and the
   largest connected view-graph component from 70 to 98 of 100 photographs.
 - **MatchPhotos: pair verification for an unknown lens.** When a sensor's focal

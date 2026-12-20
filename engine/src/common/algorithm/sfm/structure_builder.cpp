@@ -1273,8 +1273,9 @@ bool resect_camera(Scene& s, std::size_t cam) {
         ++verified;
     }
     if (verified < s.opt->min_resection_points ||
-        static_cast<double>(verified) <
-            kMinResectionInlierRatio * static_cast<double>(world.size())) {
+        (s.opt->resection_inlier_ratio_guard &&
+         static_cast<double>(verified) <
+             kMinResectionInlierRatio * static_cast<double>(world.size()))) {
         return false;
     }
     if (std::sqrt(sum_squared / static_cast<double>(verified)) > kMaxResectionRmsPx) {
