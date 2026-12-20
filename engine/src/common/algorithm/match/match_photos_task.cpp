@@ -394,7 +394,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         for (const KeypointSelectionCoverage& c : coverages) {
             any_spatial_cull = any_spatial_cull || c.culled;
         }
-        if (const std::string* previous = chunk->meta().find("DetectFeatures/spatial_cull");
+        if (const std::string* previous = chunk->meta().find("DetectFeatures/spatial_cull/active");
             previous != nullptr && *previous == "1" && !have_set.empty()) {
             any_spatial_cull = true;  // reused keypoint sets may have been culled
         }
@@ -1082,7 +1082,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     tie_points.matches = std::move(all_matches);
     tie_points.tracks = std::move(tracks);
     if (detected_here) {
-        chunk->meta().set("DetectFeatures/spatial_cull", any_spatial_cull ? "1" : "0");
+        chunk->meta().set("DetectFeatures/spatial_cull/active", any_spatial_cull ? "1" : "0");
     }
     if (guided_result.has_value()) {
         Meta& meta = chunk->meta();
