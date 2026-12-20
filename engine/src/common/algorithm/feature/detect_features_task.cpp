@@ -490,7 +490,7 @@ void DetectFeaturesTask::apply(Document& document, Params& params, const Progres
             tie_points.tracks = match::build_tracks(matches);
         }
     }
-    chunk->meta().set("DetectFeatures/spatial_cull", any_culled ? "1" : "0");
+    chunk->meta().set("DetectFeatures/spatial_cull/active", any_culled ? "1" : "0");
     progress.update("detect", 1.0);
 }
 
