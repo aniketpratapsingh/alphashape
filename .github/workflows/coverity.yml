@@ -104,7 +104,7 @@ jobs:
             --form "version=${version}" \
             --form "description=alphashape ${version} (weekly scan)" \
             "${base}/init")
-          cat init-response.json
+          # The response holds a signed upload URL (a short-lived credential): never print it.
           [ "$init_code" = "200" ] || [ "$init_code" = "201" ] || { echo "::error::Coverity build init failed (HTTP $init_code)"; exit 1; }
 
           upload_url=$(python3 -c 'import json; print(json.load(open("init-response.json"))["url"])')
@@ -113,6 +113,7 @@ jobs:
             echo "::error::Coverity init response is missing url or build_id"
             exit 1
           fi
+          echo "Coverity build id: $build_id"
 
           # Upload the tarball to the signed URL.
           put_code=$(curl -sS -o upload-response.txt -w '%{http_code}' -X PUT \
