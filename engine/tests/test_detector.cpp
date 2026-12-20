@@ -301,16 +301,15 @@ TEST_F(DetectorTaskFixture, CullSpreadsKeypointsAcrossTheFrame) {
             }
         }
     };
-    // A dense strong cluster in the top-left quarter and weaker blobs everywhere else.
+    // Weaker blobs cover the whole frame, then a dense strong cluster in the
+    // top-left quarter dominates the strongest-first selection.
+    for (int y = 4; y < kW; y += 8) {
+        for (int x = 4; x < kW; x += 8) {
+            blob(x, y, 2, 170);
+        }
+    }
     for (int i = 0; i < 40; ++i) {
         blob(8 + (i * 13) % 96, 8 + (i * 29) % 96, 2 + i % 3, 250);
-    }
-    for (int y = 24; y < kW; y += 32) {
-        for (int x = 24; x < kW; x += 32) {
-            if (x < 110 && y < 110) continue;
-            blob(x, y, 3, 150);
-            blob((x + 16) % kW, (y + 16) % kW, 2, 140);
-        }
     }
     const fs::path path_a = dir_ / "spread_a.pgm";
     write_pnm(image, path_a.string());
@@ -327,17 +326,76 @@ TEST_F(DetectorTaskFixture, CullSpreadsKeypointsAcrossTheFrame) {
     document.set_path(path("spread.psx"));
 
     Params params = make_params(builtin_registry().require("DetectFeatures"));
-    params.set("keypoint_limit", std::int64_t{24});
+    params.set("keypoint_limit", std::int64_t{12});
     run_task(builtin_registry(), document, "DetectFeatures", params);
     ASSERT_EQ(chunk.tie_points().keypoint_sets.size(), 1U);
     const KeypointSet& set = chunk.tie_points().keypoint_sets.front();
-    ASSERT_LE(set.keypoints.size(), 24U);
+    ASSERT_LE(set.keypoints.size(), 12U);
     ASSERT_FALSE(set.keypoints.empty());
     std::size_t outside_cluster = 0;
     for (const Keypoint& kp : set.keypoints) {
         if (kp.x > 120.0F || kp.y > 120.0F) ++outside_cluster;
     }
     EXPECT_GE(outside_cluster, 4U) << "the cap spent all keypoints in the strong corner";
+}
+
+/// Features spread evenly over the whole frame: the global strongest-first cap
+/// already expresses the detector's output, so the adaptive grid cull does not
+/// fire and the keypoints and descriptors are byte-identical to the plain cap.
+TEST_F(DetectorTaskFixture, EvenlySpreadFeaturesKeepTheGlobalSelection) {
+    constexpr int kW = 256;
+    Image image(kW, kW, 1);
+    for (int y = 0; y < kW; ++y) {
+        for (int x = 0; x < kW; ++x) image.at(x, y) = 60;
+    }
+    const auto disc = [&](int cx, int cy, int radius, int value) {
+        for (int y = cy - radius; y <= cy + radius; ++y) {
+            for (int x = cx - radius; x <= cx + radius; ++x) {
+                if (x < 0 || y < 0 || x >= kW || y >= kW) continue;
+                const int dx = x - cx, dy = y - cy;
+                if (dx * dx + dy * dy <= radius * radius) {
+                    image.at(x, y) = static_cast<std::uint8_t>(value);
+                }
+            }
+        }
+    };
+    for (int gy = 0; gy < 16; ++gy) {
+        for (int gx = 0; gx < 16; ++gx) {
+            disc(8 + gx * 16, 8 + gy * 16, 2, 240);
+        }
+    }
+    const fs::path even_path = dir_ / "even.pgm";
+    write_pnm(image, even_path.string());
+
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("chunk");
+    document.set_active_chunk_id(chunk.id());
+    chunk.cameras().push_back(Camera{});
+    chunk.cameras().back().id = 0;
+    auto frame = std::make_shared<Frame>(even_path.string(), kW, kW);
+    frame->set_id(0);
+    frame->set_camera_id(0);
+    chunk.frames().push_back(frame);
+    document.set_path(path("even.psx"));
+
+    Params params = make_params(builtin_registry().require("DetectFeatures"));
+    params.set("keypoint_limit", std::int64_t{0});
+    params.set("keypoint_limit_per_mpx", std::int64_t{0});
+    run_task(builtin_registry(), document, "DetectFeatures", params);
+    ASSERT_EQ(chunk.tie_points().keypoint_sets.size(), 1U);
+    const KeypointSet full = chunk.tie_points().keypoint_sets.front();
+    ASSERT_GT(full.keypoints.size(), 100U) << "fixture needs enough detections to cap";
+    const std::size_t cap = full.keypoints.size() - 1;
+    params.set("keypoint_limit", static_cast<std::int64_t>(cap));
+    run_task(builtin_registry(), document, "DetectFeatures", params);
+
+    ASSERT_EQ(chunk.tie_points().keypoint_sets.size(), 1U);
+    const KeypointSet& capped = chunk.tie_points().keypoint_sets.front();
+    ASSERT_EQ(capped.keypoints.size(), cap);
+    for (std::size_t i = 0; i < cap; ++i) {
+        ASSERT_EQ(capped.keypoints[i], full.keypoints[i]) << "at index " << i;
+        ASSERT_EQ(capped.descriptors[i], full.descriptors[i]) << "at index " << i;
+    }
 }
 
 TEST_F(DetectorTaskFixture, UnlinkedFrameThrowsAndLeavesTiePointsUnchanged) {

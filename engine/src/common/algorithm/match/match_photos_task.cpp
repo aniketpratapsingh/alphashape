@@ -345,11 +345,14 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         if (have_set.find(id) == have_set.end()) detect_ids.push_back(id);
     }
 
+    const bool detected_here = !detect_ids.empty();
+    bool any_spatial_cull = false;
     progress.update("detect", 0.0);
     if (!detect_ids.empty()) {
         const std::ptrdiff_t total = static_cast<std::ptrdiff_t>(detect_ids.size());
         std::vector<std::optional<KeypointSet>> results(detect_ids.size());
         std::vector<std::string> errors(detect_ids.size());
+        std::vector<KeypointSelectionCoverage> coverages(detect_ids.size());
         // Each detection holds a full scale space, so fewer images run at once
         // when every thread's would not fit the memory budget.
         std::vector<const Frame*> detect_frames;
@@ -371,7 +374,8 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                     results[static_cast<std::size_t>(i)] = detect_keypoints_for_frame(
                         document, *chunk, *frame_of.at(id), keypoint_limit,
                         keypoint_limit_per_mpx, 0.0,
-                        mask::matching_mask(*chunk, id, apply_masks));
+                        mask::matching_mask(*chunk, id, apply_masks),
+                        &coverages[static_cast<std::size_t>(i)]);
                 } catch (const std::exception& e) {
                     errors[static_cast<std::size_t>(i)] =
                         "camera " + std::to_string(id) + ": " + e.what();
@@ -385,6 +389,14 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         }
         for (const std::string& error : errors) {
             if (!error.empty()) throw Error(error);
+        }
+        log_keypoint_selection_coverage("MatchPhotos", coverages);
+        for (const KeypointSelectionCoverage& c : coverages) {
+            any_spatial_cull = any_spatial_cull || c.culled;
+        }
+        if (const std::string* previous = chunk->meta().find("DetectFeatures/spatial_cull");
+            previous != nullptr && *previous == "1" && !have_set.empty()) {
+            any_spatial_cull = true;  // reused keypoint sets may have been culled
         }
         for (auto& result : results) keypoint_sets.push_back(std::move(*result));
     }
@@ -1069,6 +1081,9 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     tie_points.keypoint_sets = std::move(keypoint_sets);
     tie_points.matches = std::move(all_matches);
     tie_points.tracks = std::move(tracks);
+    if (detected_here) {
+        chunk->meta().set("DetectFeatures/spatial_cull", any_spatial_cull ? "1" : "0");
+    }
     if (guided_result.has_value()) {
         Meta& meta = chunk->meta();
         meta.set("MatchPhotos/guided/proposed", std::to_string(guided_result->proposed));

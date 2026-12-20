@@ -11,9 +11,10 @@ Changed
   outlier while letting a camera resect in sparse-overlap areas where
   neighbouring views share only a handful of triangulated tracks. A camera is
   registered only when at least the configured minimum (6) observations are
-  inliers, at least half of its triangulated observations are inliers, the
-  inliers have positive depth and their reprojection RMS stays within the
-  resection pixel bound. On the 524-photograph block this takes registration
+  inliers, the inliers have positive depth and their reprojection RMS stays
+  within the resection pixel bound; when the keypoints were spread over the
+  frame by the grid cap below, at least half of its triangulated observations
+  must also be inliers. On the 524-photograph block this takes registration
   from 492 to 505 cameras.
 - **`bridge_registration` for AlignCameras (opt-in, off by default).** When no
   camera can be resected (each camera is verified against its neighbours but no

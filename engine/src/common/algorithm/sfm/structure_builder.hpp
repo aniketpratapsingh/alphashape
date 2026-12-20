@@ -132,6 +132,18 @@ struct BuilderOptions {
     double max_rms_rise_factor = 1.05;
     double max_rms_rise_factor_estimated = 1.25;
 
+    /// Require a resected camera's verified inliers to cover at least half of
+    /// its triangulated observations. Off restores the pre-validation rule
+    /// (only the minimum inlier count, positive depth, pixel-space reprojection
+    /// and the RMS bound apply). AlignCameras turns it off for a chunk whose
+    /// keypoints came from the plain global selection: the relative rule is
+    /// there to reject cameras fitted to the noisy tracks a spatial keypoint
+    /// spread can promote, and on an ordinary block it rejects valid cameras
+    /// whose long-range tracks are merely scattered. On a 30-image terrestrial
+    /// block it cut registration from 17 to 11 cameras, while with it off the
+    /// result was identical to the plain strongest-first selection.
+    bool resection_inlier_ratio_guard = true;
+
     /// Local bundle adjustment. Off by default so every existing alignment keeps
     /// today's schedule. When on, a model with at least `global_ba_small_model`
     /// registered cameras refines only the `local_ba_window` most recently
