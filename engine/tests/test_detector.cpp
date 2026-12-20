@@ -303,13 +303,13 @@ TEST_F(DetectorTaskFixture, CullSpreadsKeypointsAcrossTheFrame) {
     };
     // Weaker blobs cover the whole frame, then a dense strong cluster in the
     // top-left quarter dominates the strongest-first selection.
-    for (int y = 4; y < kW; y += 8) {
-        for (int x = 4; x < kW; x += 8) {
-            blob(x, y, 2, 170);
+    for (int y = 8; y < kW; y += 16) {
+        for (int x = 8; x < kW; x += 16) {
+            blob(x, y, 4, 150);
         }
     }
     for (int i = 0; i < 40; ++i) {
-        blob(8 + (i * 13) % 96, 8 + (i * 29) % 96, 2 + i % 3, 250);
+        blob(8 + (i * 13) % 96, 8 + (i * 29) % 96, 5 + i % 3, 250);
     }
     const fs::path path_a = dir_ / "spread_a.pgm";
     write_pnm(image, path_a.string());
@@ -359,9 +359,9 @@ TEST_F(DetectorTaskFixture, EvenlySpreadFeaturesKeepTheGlobalSelection) {
             }
         }
     };
-    for (int gy = 0; gy < 16; ++gy) {
-        for (int gx = 0; gx < 16; ++gx) {
-            disc(8 + gx * 16, 8 + gy * 16, 2, 240);
+    for (int gy = 0; gy < 14; ++gy) {
+        for (int gx = 0; gx < 14; ++gx) {
+            disc(8 + gx * 18, 8 + gy * 18, 4, 240);
         }
     }
     const fs::path even_path = dir_ / "even.pgm";
