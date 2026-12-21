@@ -1299,7 +1299,7 @@ struct LargeHoleMask {
 };
 
 LargeHoleMask build_large_hole_mask(const TiledRasterStore<std::uint8_t>& kind_store,
-                                    const RasterGrid& grid) {
+                                    const RasterGrid& grid, int tile) {
     LargeHoleMask result;
     const int block = coarse_hole_block(grid);
     const int cw = (grid.width + block - 1) / block;
@@ -1310,23 +1310,29 @@ LargeHoleMask build_large_hole_mask(const TiledRasterStore<std::uint8_t>& kind_s
     std::vector<std::uint8_t> measured(static_cast<std::size_t>(cw) *
                                            static_cast<std::size_t>(ch),
                                        0U);
-    std::vector<std::uint8_t> band(static_cast<std::size_t>(grid.width) *
+    // One tile-width strip of one coarse block row at a time: the band is at
+    // most tile x block fine cells, independent of the grid width.
+    const int strip = std::max(1, std::min(tile, grid.width));
+    std::vector<std::uint8_t> band(static_cast<std::size_t>(strip) *
                                        static_cast<std::size_t>(block),
                                    0U);
     for (int cy = 0; cy < ch; ++cy) {
         const int fy0 = cy * block;
         const int fh = std::min(block, grid.height - fy0);
-        kind_store.read_window(0, fy0, grid.width, fh, std::uint8_t{0}, band.data());
-        for (int y = 0; y < fh; ++y) {
-            for (int x = 0; x < grid.width; ++x) {
-                if ((band[static_cast<std::size_t>(y) * static_cast<std::size_t>(grid.width) +
-                           static_cast<std::size_t>(x)] &
-                     kCellMeasured) == 0U) {
-                    continue;
+        for (int sx0 = 0; sx0 < grid.width; sx0 += strip) {
+            const int sw = std::min(strip, grid.width - sx0);
+            kind_store.read_window(sx0, fy0, sw, fh, std::uint8_t{0}, band.data());
+            for (int y = 0; y < fh; ++y) {
+                for (int x = 0; x < sw; ++x) {
+                    if ((band[static_cast<std::size_t>(y) * static_cast<std::size_t>(sw) +
+                               static_cast<std::size_t>(x)] &
+                         kCellMeasured) == 0U) {
+                        continue;
+                    }
+                    const int cx = std::min(cw - 1, (sx0 + x) / block);
+                    measured[static_cast<std::size_t>(cy) * static_cast<std::size_t>(cw) +
+                             static_cast<std::size_t>(cx)] = 1U;
                 }
-                const int cx = std::min(cw - 1, x / block);
-                measured[static_cast<std::size_t>(cy) * static_cast<std::size_t>(cw) +
-                         static_cast<std::size_t>(cx)] = 1U;
             }
         }
     }
@@ -1425,8 +1431,10 @@ LargeHoleMask build_large_hole_mask(const TiledRasterStore<std::uint8_t>& kind_s
 /// when the caller is not using the interior-only rule); `fill_options` carries
 /// the method and max distance. The block size is at least 2 fine cells (so the
 /// coarse sample resolves the relief a tile-sized block average would erase) and
-/// is raised as needed to keep the coarse grid at most 512 x 512 cells, so its
-/// buffers stay bounded by one tile's cell count.
+/// is raised as needed to keep the coarse grid at most 512 x 512 cells. The
+/// working fine bands are one tile-width strip of one coarse block row, so the
+/// pass holds O(tile x block) fine values beside the coarse grid and region,
+/// never a whole-grid-width band.
 void fill_large_holes(TiledRasterStore<float>& store, const RasterGrid& grid,
                       const TiledRasterStore<std::uint8_t>& kind_store,
                       const std::vector<std::uint8_t>& global_region,
@@ -1438,49 +1446,59 @@ void fill_large_holes(TiledRasterStore<float>& store, const RasterGrid& grid,
         return;  // the grid is already about one block: the per-tile pass covers it
     }
     // Downsample level 0 into the coarse grid by a block x block average of the
-    // MEASURED cells, reading the fine store in bands of `block` rows so the
-    // working set is one fine row band, not the whole grid. Values written by the
-    // per-tile fill are not data: they are approximations this pass exists to
-    // replace where the window could not see the whole hole.
+    // MEASURED cells, reading the fine store in strips of at most one tile's
+    // width (a multiple of `block` when the tile is wide enough, so each coarse
+    // cell stays in one strip and its sample order is unchanged) for one coarse
+    // block row at a time. The working set is one strip band, O(tile x block)
+    // fine cells, not one grid-width band. Values written by the per-tile fill
+    // are not data: they are approximations this pass exists to replace where
+    // the window could not see the whole hole.
+    const int tile = std::max(1, store.tile_size());
+    const int strip = tile >= block ? std::max(block, (tile / block) * block) : tile;
     std::vector<float> coarse(static_cast<std::size_t>(coarse_w) *
                                   static_cast<std::size_t>(coarse_h),
                               std::numeric_limits<float>::quiet_NaN());
-    std::vector<float> band(static_cast<std::size_t>(grid.width) *
-                                static_cast<std::size_t>(block),
+    std::vector<float> band(static_cast<std::size_t>(strip) * static_cast<std::size_t>(block),
                             std::numeric_limits<float>::quiet_NaN());
-    std::vector<std::uint8_t> kind_band(static_cast<std::size_t>(grid.width) *
-                                            static_cast<std::size_t>(block),
-                                        0U);
+    std::vector<std::uint8_t> kind_band(
+        static_cast<std::size_t>(strip) * static_cast<std::size_t>(block), 0U);
+    std::vector<double> row_sum(static_cast<std::size_t>(coarse_w), 0.0);
+    std::vector<int> row_count(static_cast<std::size_t>(coarse_w), 0);
     for (int cy = 0; cy < coarse_h; ++cy) {
         const int fy0 = cy * block;
         const int fh = std::min(block, grid.height - fy0);
-        store.read_window(0, fy0, grid.width, fh, std::numeric_limits<float>::quiet_NaN(),
-                          band.data());
-        kind_store.read_window(0, fy0, grid.width, fh, std::uint8_t{0}, kind_band.data());
-        for (int cx = 0; cx < coarse_w; ++cx) {
-            const int fx0 = cx * block;
-            const int fw = std::min(block, grid.width - fx0);
-            double sum = 0.0;
-            int count = 0;
+        std::fill(row_sum.begin(), row_sum.end(), 0.0);
+        std::fill(row_count.begin(), row_count.end(), 0);
+        for (int sx0 = 0; sx0 < grid.width; sx0 += strip) {
+            const int sw = std::min(strip, grid.width - sx0);
+            store.read_window(sx0, fy0, sw, fh, std::numeric_limits<float>::quiet_NaN(),
+                              band.data());
+            kind_store.read_window(sx0, fy0, sw, fh, std::uint8_t{0}, kind_band.data());
             for (int y = 0; y < fh; ++y) {
-                for (int x = 0; x < fw; ++x) {
-                    const std::size_t bi = static_cast<std::size_t>(y) *
-                                               static_cast<std::size_t>(grid.width) +
-                                           static_cast<std::size_t>(fx0 + x);
+                for (int x = 0; x < sw; ++x) {
+                    const std::size_t bi =
+                        static_cast<std::size_t>(y) * static_cast<std::size_t>(sw) +
+                        static_cast<std::size_t>(x);
                     if ((kind_band[bi] & kCellMeasured) == 0U) {
                         continue;
                     }
                     const float v = band[bi];
-                    if (std::isfinite(v)) {
-                        sum += static_cast<double>(v);
-                        ++count;
+                    if (!std::isfinite(v)) {
+                        continue;
                     }
+                    const std::size_t cx =
+                        static_cast<std::size_t>((sx0 + x) / block);
+                    row_sum[cx] += static_cast<double>(v);
+                    ++row_count[cx];
                 }
             }
-            if (count > 0) {
+        }
+        for (int cx = 0; cx < coarse_w; ++cx) {
+            if (row_count[static_cast<std::size_t>(cx)] > 0) {
                 coarse[static_cast<std::size_t>(cy) * static_cast<std::size_t>(coarse_w) +
-                       static_cast<std::size_t>(cx)] =
-                    static_cast<float>(sum / static_cast<double>(count));
+                       static_cast<std::size_t>(cx)] = static_cast<float>(
+                    row_sum[static_cast<std::size_t>(cx)] /
+                    static_cast<double>(row_count[static_cast<std::size_t>(cx)]));
             }
         }
     }
@@ -1941,7 +1959,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         // beyond a few blocks) go wholly to the whole-grid coarse pass: a rim
         // cell filled from the part of the boundary inside one window differs
         // from the in-memory whole-grid fill far more than the coarse pass does.
-        const LargeHoleMask large_holes = build_large_hole_mask(kind_store, grid);
+        const LargeHoleMask large_holes = build_large_hole_mask(kind_store, grid, tile);
         HoleFillOptions fill_options;
         fill_options.method = options.fill;
         fill_options.interior_only = options.interpolation == "enabled";
