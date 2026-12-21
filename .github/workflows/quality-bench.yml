@@ -63,6 +63,10 @@ on:
       # fix) affordable. It reaches run_bench.py through an environment
       # variable, never interpolated into `run:`, and the protocol rejects an
       # unknown name.
+      detect_only:
+        description: "Probe: only import and match the dataset, then print keypoint coverage"
+        type: string
+        default: ""
       gcp_variants:
         description: 'Comma-separated gcp-rtk diagnostic variant allowlist (empty = all)'
         type: string
@@ -440,7 +444,40 @@ jobs:
           # Validated by `--memory-budget-mb`; empty on every run that did not ask
           # for it, which is what keeps those runs identical.
           MEMORY_BUDGET_MB: ${{ github.event.inputs.memory_budget_mb }}
+          DETECT_ONLY: ${{ github.event.inputs.detect_only }}
         run: |
+          if [ -n "${DETECT_ONLY:-}" ]; then
+            python3 - <<'PY'
+          import os
+          import sys
+          from pathlib import Path
+          sys.path.insert(0, "tools/bench")
+          sys.path.insert(0, os.environ["ALPHASHAPE_PYTHON_DIR"])
+          print(f"python dir: {os.environ['ALPHASHAPE_PYTHON_DIR']}", flush=True)
+          import run_bench as rb
+          manifest = rb.load_manifest()
+          dataset = manifest["datasets"]["gcp-rtk"]
+          work = Path("build/bench")
+          work.mkdir(parents=True, exist_ok=True)
+          cache = work / "cache"
+          cache.mkdir(parents=True, exist_ok=True)
+          for path, remote in rb.downloads_for(dataset):
+              rb.download(remote, cache / Path(path).name)
+          archive = cache / dataset["images_archive"]["download"]
+          image_root = work / "images"
+          if not any(image_root.rglob("*")):
+              rb.extract_archive(archive, image_root)
+          images = rb.collect_images(dataset, work)
+          print(f"probe: {len(images)} images", flush=True)
+          import alphashape
+          doc = alphashape.Document()
+          chunk = doc.add_chunk("probe")
+          doc.active_chunk = chunk
+          doc.run_task("AddPhotos", filenames=[str(p) for p in images])
+          doc.run_task("MatchPhotos", keypoint_limit_per_mpx=500)
+          PY
+            exit 0
+          fi
           mkdir -p build/bench
           set +e
           python3 tools/bench/run_bench.py \
