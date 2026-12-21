@@ -1774,6 +1774,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     // the measured hull the support mask needs without any whole-grid mask.
     std::vector<int> row_first(static_cast<std::size_t>(grid.height), -1);
     std::vector<int> row_last(static_cast<std::size_t>(grid.height), -1);
+    std::size_t measured_cell_count = 0;
 
     // The fill pass writes tiles in row-major order and records how many are done in
     // fill_next. If a run died or was cancelled inside the fill, tiles from fill_start
@@ -1812,6 +1813,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 if ((kind_tile[static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
                                static_cast<std::size_t>(x)] &
                      kCellMeasured) != 0U) {
+                    ++measured_cell_count;
                     if (first < 0 || x0 + x < first) {
                         first = x0 + x;
                     }
@@ -1959,7 +1961,11 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         // beyond a few blocks) go wholly to the whole-grid coarse pass: a rim
         // cell filled from the part of the boundary inside one window differs
         // from the in-memory whole-grid fill far more than the coarse pass does.
-        const LargeHoleMask large_holes = build_large_hole_mask(kind_store, grid, tile);
+        const std::size_t grid_cells = static_cast<std::size_t>(grid.width) *
+                                       static_cast<std::size_t>(grid.height);
+        const bool has_unmeasured = measured_cell_count < grid_cells;
+        const LargeHoleMask large_holes =
+            has_unmeasured ? build_large_hole_mask(kind_store, grid, tile) : LargeHoleMask{};
         HoleFillOptions fill_options;
         fill_options.method = options.fill;
         fill_options.interior_only = options.interpolation == "enabled";
@@ -2102,6 +2108,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 // neighbour search use approximations as if they were measured,
                 // so a filled cell could seed the cascade into the next tile.
                 std::vector<std::uint8_t> measured(window.size(), 0U);
+                bool any_unmeasured = false;
                 for (std::size_t i = 0; i < window.size(); ++i) {
                     measured[i] = ((kind_window[i] & kCellMeasured) != 0U &&
                                    std::isfinite(window[i]))
@@ -2109,7 +2116,16 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                                       : std::uint8_t{0};
                     if (measured[i] == 0U) {
                         window[i] = std::numeric_limits<float>::quiet_NaN();
+                        any_unmeasured = true;
                     }
+                }
+                if (!any_unmeasured) {
+                    // Every cell in the window is measured and the tile holds its
+                    // aggregated values already: no fill or EDT is needed.
+                    if (checkpoint) {
+                        checkpoint->mark(k_fill_next, std::to_string(linear + 1U));
+                    }
+                    continue;
                 }
                 // Distance from each window cell to its nearest measured cell in
                 // the window, taken before the fill changes its validity mask. A
@@ -2188,7 +2204,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         // left nodata above. Fill those on a downsampled copy of the whole
         // grid built from measured cells and upsample into the still-nodata
         // cells.
-        if (need_large_hole_fill) {
+        if (need_large_hole_fill && has_unmeasured) {
             fill_large_holes(store, grid, kind_store, global_region, fill_options);
         }
     }
