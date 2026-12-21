@@ -142,6 +142,14 @@ struct DemOptions {
     /// finished ones. The in-memory path ignores both. Off by default, in which
     /// case no poll is made and no file is written.
     bool resume = false;
+    /// Optional output for a resumable run: how many times the progress file was
+    /// written and the total bytes written, recorded at the end of the build.
+    /// Untouched when `resume` is off.
+    struct CheckpointWork {
+        std::size_t writes = 0;
+        std::uint64_t bytes = 0;
+    };
+    CheckpointWork* checkpoint_work = nullptr;
     std::uint64_t params_hash = 0;
     std::function<bool()> cancelled;
 };

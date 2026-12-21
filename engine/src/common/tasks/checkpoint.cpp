@@ -842,6 +842,7 @@ void Checkpoint::flush() {
     }
     unflushed_ = 0;
     ++flush_count_;
+    bytes_written_ += text.size();
 }
 
 void Checkpoint::wipe_directory() noexcept {

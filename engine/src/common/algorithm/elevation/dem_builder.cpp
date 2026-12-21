@@ -2659,6 +2659,10 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         // from here on, removed with it like any other out-of-core DEM.
         checkpoint->finish();
         scratch->unkeep();
+        if (options.checkpoint_work != nullptr) {
+            options.checkpoint_work->writes = checkpoint->flush_count();
+            options.checkpoint_work->bytes = checkpoint->bytes_written();
+        }
     }
     tick(1.0);
     return elevation;

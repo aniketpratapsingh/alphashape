@@ -145,6 +145,8 @@ public:
     std::size_t unit_count() const { return units_.size(); }
     /// How many times progress.json was written (tests).
     std::size_t flush_count() const { return flush_count_; }
+    /// Total bytes written to progress.json so far (tests).
+    std::uint64_t bytes_written() const { return bytes_written_; }
 
     /// Write progress.json now (write-then-rename). Throws Error when the file cannot
     /// be written.
@@ -170,6 +172,7 @@ private:
     std::unordered_map<std::string, std::size_t> index_;
     std::size_t unflushed_ = 0;
     std::size_t flush_count_ = 0;
+    std::uint64_t bytes_written_ = 0;
     bool resumed_ = false;
     bool finished_ = false;
     std::string rejection_;
