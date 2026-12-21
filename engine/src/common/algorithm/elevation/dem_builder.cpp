@@ -1266,6 +1266,147 @@ std::vector<std::uint8_t> tile_keep_mask(const RasterGrid& sub, const KeepRegion
 
 namespace {
 
+/// The fine-cell block edge of the coarse hole-fill grid: at least 8 cells,
+/// raised so the coarse grid never exceeds 512 x 512 cells.
+int coarse_hole_block(const RasterGrid& grid) {
+    int block = 8;
+    while ((grid.width + block - 1) / block > 512 || (grid.height + block - 1) / block > 512) {
+        block <<= 1;
+    }
+    return block;
+}
+
+/// Coarse cells (of `coarse_hole_block`) that belong to a hole too wide for a
+/// per-tile fill to see its whole boundary (more than 8 coarse cells, i.e. 64
+/// fine cells, from the nearest measured cell). Built from the measured-cell
+/// kind store alone, so it costs O((grid/block)^2) bytes, and dilated one coarse
+/// cell so the hole's mixed rim blocks are included too.
+struct LargeHoleMask {
+    int block = 0;
+    int cols = 0;
+    int rows = 0;
+    std::vector<std::uint8_t> cells;
+
+    bool contains(int x, int y) const {
+        if (cells.empty() || block <= 0) {
+            return false;
+        }
+        const int cx = std::min(cols - 1, x / block);
+        const int cy = std::min(rows - 1, y / block);
+        return cells[static_cast<std::size_t>(cy) * static_cast<std::size_t>(cols) +
+                     static_cast<std::size_t>(cx)] != 0U;
+    }
+};
+
+LargeHoleMask build_large_hole_mask(const TiledRasterStore<std::uint8_t>& kind_store,
+                                    const RasterGrid& grid) {
+    LargeHoleMask result;
+    const int block = coarse_hole_block(grid);
+    const int cw = (grid.width + block - 1) / block;
+    const int ch = (grid.height + block - 1) / block;
+    if (cw < 2 || ch < 2) {
+        return result;
+    }
+    std::vector<std::uint8_t> measured(static_cast<std::size_t>(cw) *
+                                           static_cast<std::size_t>(ch),
+                                       0U);
+    std::vector<std::uint8_t> band(static_cast<std::size_t>(grid.width) *
+                                       static_cast<std::size_t>(block),
+                                   0U);
+    for (int cy = 0; cy < ch; ++cy) {
+        const int fy0 = cy * block;
+        const int fh = std::min(block, grid.height - fy0);
+        kind_store.read_window(0, fy0, grid.width, fh, std::uint8_t{0}, band.data());
+        for (int y = 0; y < fh; ++y) {
+            for (int x = 0; x < grid.width; ++x) {
+                if ((band[static_cast<std::size_t>(y) * static_cast<std::size_t>(grid.width) +
+                           static_cast<std::size_t>(x)] &
+                     kCellMeasured) == 0U) {
+                    continue;
+                }
+                const int cx = std::min(cw - 1, x / block);
+                measured[static_cast<std::size_t>(cy) * static_cast<std::size_t>(cw) +
+                         static_cast<std::size_t>(cx)] = 1U;
+            }
+        }
+    }
+    const NearestSites edt = nearest_sites(cw, ch, measured);
+    std::vector<std::uint8_t> visited(measured.size(), 0U);
+    std::vector<std::uint8_t> large(measured.size(), 0U);
+    std::vector<std::size_t> component;
+    std::vector<std::size_t> stack;
+    const std::size_t cells = measured.size();
+    for (std::size_t seed = 0; seed < cells; ++seed) {
+        if (measured[seed] != 0U || visited[seed] != 0U) {
+            continue;
+        }
+        component.clear();
+        stack.clear();
+        stack.push_back(seed);
+        visited[seed] = 1U;
+        std::size_t edge = 0;
+        while (edge < stack.size()) {
+            const std::size_t i = stack[edge++];
+            component.push_back(i);
+            const int x = static_cast<int>(i % static_cast<std::size_t>(cw));
+            const int y = static_cast<int>(i / static_cast<std::size_t>(cw));
+            const int nx[4] = {x - 1, x + 1, x, x};
+            const int ny[4] = {y, y, y - 1, y + 1};
+            for (int k = 0; k < 4; ++k) {
+                if (nx[k] < 0 || ny[k] < 0 || nx[k] >= cw || ny[k] >= ch) {
+                    continue;
+                }
+                const std::size_t ni = static_cast<std::size_t>(ny[k]) *
+                                           static_cast<std::size_t>(cw) +
+                                       static_cast<std::size_t>(nx[k]);
+                if (measured[ni] == 0U && visited[ni] == 0U) {
+                    visited[ni] = 1U;
+                    stack.push_back(ni);
+                }
+            }
+        }
+        bool big = false;
+        for (const std::size_t i : component) {
+            if (static_cast<double>(edt.distance[i]) > 8.0) {
+                big = true;
+                break;
+            }
+        }
+        if (big) {
+            for (const std::size_t i : component) {
+                large[i] = 1U;
+            }
+        }
+    }
+    // Dilate one coarse cell so the hole's rim blocks (which also hold measured
+    // cells and so are not part of the invalid component) skip per-tile fill as
+    // well; the coarse pass then fills the whole hole.
+    std::vector<std::uint8_t> dilated = large;
+    for (std::size_t i = 0; i < cells; ++i) {
+        if (large[i] == 0U) {
+            continue;
+        }
+        const int x = static_cast<int>(i % static_cast<std::size_t>(cw));
+        const int y = static_cast<int>(i / static_cast<std::size_t>(cw));
+        for (int dy = -1; dy <= 1; ++dy) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int nx = x + dx;
+                const int ny = y + dy;
+                if (nx < 0 || ny < 0 || nx >= cw || ny >= ch) {
+                    continue;
+                }
+                dilated[static_cast<std::size_t>(ny) * static_cast<std::size_t>(cw) +
+                        static_cast<std::size_t>(nx)] = 1U;
+            }
+        }
+    }
+    result.block = block;
+    result.cols = cw;
+    result.rows = ch;
+    result.cells = std::move(dilated);
+    return result;
+}
+
 /// Fill the holes a per-tile pass leaves: a hole cell whose nearest valid cell
 /// inside its tile's halo is farther than the halo cannot be filled from that
 /// window alone, so the per-tile pass leaves it nodata.
@@ -1289,10 +1430,7 @@ void fill_large_holes(TiledRasterStore<float>& store, const RasterGrid& grid,
                       const TiledRasterStore<std::uint8_t>& kind_store,
                       const std::vector<std::uint8_t>& global_region,
                       const HoleFillOptions& fill_options) {
-    int block = 8;
-    while ((grid.width + block - 1) / block > 512 || (grid.height + block - 1) / block > 512) {
-        block <<= 1;
-    }
+    const int block = coarse_hole_block(grid);
     const int coarse_w = (grid.width + block - 1) / block;
     const int coarse_h = (grid.height + block - 1) / block;
     if (coarse_w < 2 || coarse_h < 2) {
@@ -1798,6 +1936,11 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     // too wide for the window are left to the coarse pass below.
     const int halo = std::min(tile, 128);
     if (options.interpolation != "disabled") {
+        // Holes wider than a per-tile window can see (their coarse EDT reaches
+        // beyond a few blocks) go wholly to the whole-grid coarse pass: a rim
+        // cell filled from the part of the boundary inside one window differs
+        // from the in-memory whole-grid fill far more than the coarse pass does.
+        const LargeHoleMask large_holes = build_large_hole_mask(kind_store, grid);
         HoleFillOptions fill_options;
         fill_options.method = options.fill;
         fill_options.interior_only = options.interpolation == "enabled";
@@ -1974,10 +2117,14 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                         const std::size_t wi =
                             static_cast<std::size_t>(y0 + y - hy0) * static_cast<std::size_t>(hw) +
                             static_cast<std::size_t>(x0 + x - hx0);
-                        const bool keep_cell =
-                            valid[wi] != 0U &&
-                            static_cast<double>(window_edt.distance[wi]) <=
+                        bool keep_cell = valid[wi] != 0U;
+                        if (keep_cell && static_cast<double>(window_edt.distance[wi]) > 0.0) {
+                            const bool window_reach =
+                                static_cast<double>(window_edt.distance[wi]) <=
                                 static_cast<double>(halo);
+                            keep_cell = window_reach &&
+                                        !large_holes.contains(x0 + x, y0 + y);
+                        }
                         tile_data[static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
                                   static_cast<std::size_t>(x)] =
                             keep_cell ? window[wi] : std::numeric_limits<float>::quiet_NaN();
