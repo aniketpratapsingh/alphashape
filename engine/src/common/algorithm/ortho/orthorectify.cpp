@@ -77,8 +77,7 @@ double dem_max(const GeoRaster<float>& dem, float nodata) {
 /// (x east, y north, z up), unit length. The gradient is a central difference
 /// over the DEM's own cells, nodata-aware: a missing neighbour falls back to the
 /// one-sided difference, and a cell with no valid neighbour at all returns the
-/// vertical (0, 0, 1) so the incidence test degrades to the view-vs-vertical
-/// floor rather than inventing a slope.
+/// vertical (0, 0, 1) rather than inventing a slope.
 ///
 /// `metres_per_unit_x/y` scale the plane's x/y axes to ground metres: a
 /// Geographic plane carries degrees there while z is metres, so the gradient's
@@ -87,8 +86,8 @@ double dem_max(const GeoRaster<float>& dem, float nodata) {
 ///
 /// The normal is what the incidence is measured against. A steep DEM cell (a
 /// wall, a fake ramp, an extrapolated edge) has a normal far from vertical, so a
-/// near-nadir camera hits it at a grazing incidence -- which is the stretch the
-/// view-vs-vertical test cannot see.
+/// near-nadir camera hits it at a grazing incidence -- the stretch a
+/// view-vs-vertical test alone cannot see.
 Eigen::Vector3d surface_normal(const GeoRaster<float>& dem, float nodata, double x, double y,
                               double metres_per_unit_x, double metres_per_unit_y) {
     const RasterGrid& grid = dem.grid;
@@ -492,16 +491,6 @@ bool march_occluded(const GeoRaster<float>& dem, float nodata, double tol,
 constexpr double kMaxGroundStretch = 4.0;
 constexpr double kMinIncidenceCosine = 1.0 / kMaxGroundStretch;
 
-/// The smallest cosine of the view angle against VERTICAL a cell may be coloured
-/// from. This is a cheap, surface-independent pre-filter: a ray more than about
-/// 80 degrees from vertical (cos < 0.174) is a grazing look no matter how the
-/// surface is oriented. It is NOT the stretch test (which is the incidence
-/// against the local normal, above): on a nadir flight the view angle is never
-/// more than ~40 degrees from vertical, so this floor never fires there and can
-/// only catch a genuinely edge-on camera. Kept because it also avoids sampling a
-/// footprint that runs past the reconstructed area entirely.
-constexpr double kMinViewCosine = 0.17;
-
 /// DEM samples taken by the occlusion march since the last reset. Test-only:
 /// the cost contract (samples per output cell must not follow the output grid)
 /// is otherwise unobservable from a tile's contents.
@@ -688,9 +677,14 @@ bool project_surface_point(const GeoRaster<float>& dem, float dem_nodata,
     const double edge = std::min(std::min(u, iw - u), std::min(v, ih - v));
     const double taper = std::clamp(edge / taper_span, 0.0, 1.0);
     const double cos_view = std::clamp(dir.z(), 0.0, 1.0);
-    // The same grazing-view rejection orthorectify() applies: a view this oblique
-    // is not a colour measurement, so the point is not "seen" for sampling.
-    if (cos_view < kMinViewCosine) {
+    // The same stretch rejection orthorectify() applies: the view is admitted by
+    // its INCIDENCE against the local DEM normal, so a surface facing an oblique
+    // camera is still a measurement while an edge-on look at it is not. Testing
+    // view-vs-vertical alone rejects valid cells on steep ground whose footprint
+    // is hardly stretched.
+    const Eigen::Vector3d normal =
+        surface_normal(dem, dem_nodata, p.x(), p.y(), mx, my);
+    if (dir.dot(normal) < kMinIncidenceCosine) {
         return false;
     }
     out.u = u;
@@ -1180,19 +1174,16 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
 
             // -- score: cos(view vs vertical) * border taper ----------------
             const double cos_view = std::clamp(dir.z(), 0.0, 1.0);  // plane-frame vertical
-            // A grazing view is not a measurement of the surface colour. Two
-            // tests, both required:
-            //   1. the view-vs-vertical floor (a cheap, surface-independent
-            //      pre-filter for a genuinely edge-on camera), and
-            //   2. the INCIDENCE against the local DEM normal, which is the real
-            //      stretch test: a near-nadir camera over a steep or wrongly
-            //      interpolated surface still hits it at a grazing incidence, and
-            //      that is the stretched roof / wavy border artefact. A view whose
-            //      footprint is stretched by more than kMaxGroundStretch is not
-            //      used for this cell; with no better view the cell stays invalid.
-            if (cos_view < kMinViewCosine) {
-                continue;
-            }
+            // A grazing view is not a measurement of the surface colour. The
+            // stretch is the INCIDENCE against the local DEM normal: a near-nadir
+            // camera over a steep or wrongly interpolated surface hits it at a
+            // grazing incidence and is rejected, while a genuinely grazing ray
+            // over flat ground is rejected too. A view whose footprint is
+            // stretched by more than kMaxGroundStretch is not used for this cell;
+            // with no better view the cell stays invalid. A separate
+            // view-vs-vertical floor is not applied: it also rejects cells on
+            // steep ground that a camera faces squarely, whose footprint is not
+            // stretched at all.
             const Eigen::Vector3d normal = surface_normal(dem, dem_nodata, x, y, mx, my);
             const double cos_incidence = dir.dot(normal);
             if (!(cos_incidence >= kMinIncidenceCosine)) {
