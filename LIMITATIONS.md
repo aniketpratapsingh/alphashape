@@ -114,9 +114,13 @@ default) streams it into a store too; a smaller one loads into memory.
 the memory budget) keeps the assembled RGBA in an on-disk tiled store. The block
 loop, seam pinning and blend are the existing blocked build; only the sink
 changes. The store-backed product is byte-identical to the in-memory blocked
-build at the same block size (asserted in `OrthoTiled.TiledMatchesWhole`), and
-`band_rows` is the block side used when the memory plan alone would not split the
-grid.
+build at the same block size (asserted in `OrthoTiled.TiledMatchesWhole`). When
+the grid fits the budget and the plan would run one piece, a store-backed run
+uses the largest power-of-two block side that fits its estimate (up to 4096,
+which is one block over the grid and equals the whole-grid output); `band_rows`
+is only the fallback when no such side fits. The output store's tile edge is
+chosen as the largest multiple-of-16 divisor of the block side up to 512, so a
+block writes whole tiles without a tile read-modify-write.
 
 - **Mosaic blending with more than one block differs from a single whole-grid
   blend.** This is a property of the existing blocked path, not of the store.
@@ -125,20 +129,26 @@ grid.
   whole-grid run, and the worst difference is 6 levels. One block over the grid
   and the `average` blend are byte-identical to the whole grid.
 - **Memory.** A store-backed run plans against the normal budget share. Beyond
-  the per-stage window model it charges every camera that reaches the busiest
-  window with about 30 B per window cell (`kStoreBytesPerCameraWindowCell`) and
-  a fixed 112 MiB for the store cache and staging, and plans to 90% of the
-  budget (the model's measured run-to-run error is about 5%). The 30 B is a calibration:
-  on the 8200x8200, 16-camera build (window reached by up to 6 cameras) the
+  the per-stage window model it charges the cameras' summed footprints clipped
+  to the busiest window with about 30 B per footprint cell
+  (`kStoreBytesPerCameraWindowCell`) and a fixed 112 MiB for the store cache and
+  staging, and plans to 90% of the budget (the model's measured run-to-run error
+  is about 5%). Using the clipped footprint area rather than every reaching
+  camera times the whole window is the same charge when the cameras cover the
+  window (the calibration scene) and avoids forcing a sparse/high-overlap
+  flight (many small footprints in one window) into needlessly tiny blocks. The
+  30 B is a calibration:
+  on the 8200x8200, 16-camera build (window reached by up to 6 cameras, their
+  footprints covering the window) the
   window model alone ran 1.3-1.5x low. Measured on macOS CI with the plan it now picks (256-cell blocks, predicted
   423 MB): growth 384, 486 and 510 MB across identical runs (the spread is the
   runner's, not the model's), 373 MB on the same flight at 4100x4100. Earlier
   512-cell plans grew 505-520 MB. The spread tracks the OpenMP worker count (each worker keeps its own
   allocator cache), so `MemoryBounded` pins two workers and asserts the
   measured peak is within 1.25x of the plan's prediction; about 350 MB is a window-independent term
-  that is not accounted for byte by byte. The term scales with the camera count of
-  the busiest window and the window size, not with the output size. 256-cell
-  blocks are allowed for a store-backed run.
+  that is not accounted for byte by byte. The term scales with the total tile
+  footprint in the busiest window, not with the output size. 256-cell blocks
+  are allowed for a store-backed run.
 - **The hole fill runs window by window from the store.** A hole deeper than a
   window's reach is completed from a coarse level capped at about 1 M cells
   (the in-memory fill allows 16 M), so such a hole is filled from a coarser

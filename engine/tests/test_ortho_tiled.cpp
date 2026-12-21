@@ -410,6 +410,99 @@ TEST(OrthoTiled, TiledMatchesWhole) {
         << "label differences must stay within the halo of a band boundary";
 }
 
+TEST(OrthoTiled, StorePlanChargesFootprintsNotWholeWindows) {
+    // A sparse flight: 16 cameras whose 200x150-cell footprints reach a window
+    // scattered across a 2048x2048 grid. A store-backed plan used to charge
+    // each reaching camera the WHOLE window (30 B per camera per window cell),
+    // which under a 256 MiB budget coarsened the plan to 256-cell blocks while
+    // the in-memory plan kept 512; the real peak tracks the summed footprints.
+    OrthoBlockPlanInput input;
+    input.grid_width = 2048;
+    input.grid_height = 2048;
+    input.photo_cells = 512.0 * 384.0;
+    input.camera_count = 16;
+    input.has_node_map = false;
+    input.fill_holes = false;
+    input.budget_bytes = 256ULL * 1024ULL * 1024ULL;
+    input.footprint_cells = 0.0;
+    for (int row = 0; row < 4; ++row) {
+        for (int col = 0; col < 4; ++col) {
+            const int cx = (2 * col + 1) * input.grid_width / 8;
+            const int cy = (2 * row + 1) * input.grid_height / 8;
+            ortho::TileBounds box;
+            box.x0 = std::max(0, std::min(input.grid_width - 200, cx - 100));
+            box.y0 = std::max(0, std::min(input.grid_height - 150, cy - 75));
+            box.width = 200;
+            box.height = 150;
+            input.camera_boxes.push_back(box);
+            input.footprint_cells += 200.0 * 150.0;
+        }
+    }
+    input.store_backed_output = false;
+    const OrthoBlockPlan in_memory = plan_ortho_blocks(input);
+    input.store_backed_output = true;
+    const OrthoBlockPlan store = plan_ortho_blocks(input);
+    std::cout << "[ortho-tiled] StorePlan: in-memory block " << in_memory.block_cells
+              << " (coarsened " << in_memory.coarsened << "), store block "
+              << store.block_cells << " (coarsened " << store.coarsened << ")\n";
+    EXPECT_EQ(in_memory.block_cells, 512);
+    EXPECT_EQ(store.block_cells, in_memory.block_cells)
+        << "the store plan picked a smaller block than the in-memory plan";
+    EXPECT_FALSE(store.coarsened);
+}
+
+TEST(OrthoTiled, StoreWholeGridMatchesWholeInMemory) {
+    // A grid that fits the budget runs whole-grid in memory. out_of_core="on"
+    // must use a single block over the same grid (the largest side that fits)
+    // rather than falling back to the band_rows default of 256 cells, which
+    // turned one block into 4x3 blocks with a different mosaic and more work.
+    Scene scene{SceneSpec{}};
+    ScopedBudget budget("512");
+
+    const auto timed_build = [&](const std::string& out_of_core, double& seconds) {
+        std::vector<std::string> phase_lines;
+        const LogLevel previous = Log::level();
+        Log::set_level(LogLevel::Info);
+        Log::set_sink([&phase_lines](LogLevel, const std::string& message) {
+            if (message.find("phase totals") != std::string::npos ||
+                message.find("processing in") != std::string::npos) {
+                phase_lines.push_back(message);
+            }
+        });
+        Params params = ortho_params(kSmallCell, out_of_core, false);
+        const auto start = std::chrono::steady_clock::now();
+        scene.build(params);
+        seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        Log::set_sink(nullptr);
+        Log::set_level(previous);
+        for (const std::string& line : phase_lines) {
+            std::cout << "[ortho-tiled] " << out_of_core << ": " << line << "\n";
+        }
+    };
+
+    double memory_seconds = 0.0;
+    timed_build("off", memory_seconds);
+    const Orthomosaic memory_ortho = *newest_asset(scene).data;
+    ASSERT_FALSE(memory_ortho.store_backed());
+
+    double store_seconds = 0.0;
+    timed_build("on", store_seconds);
+    const OrthomosaicAsset& store_asset = newest_asset(scene);
+    ASSERT_NE(store_asset.data, nullptr);
+    ASSERT_TRUE(store_asset.data->store_backed());
+    const GeoRaster<std::uint8_t> store_pixels = store_asset.data->materialise();
+    EXPECT_EQ(store_pixels.data, memory_ortho.raster.data)
+        << "one-block store-backed output must equal the whole-grid in-memory output";
+    EXPECT_TRUE(store_asset.data->labels == memory_ortho.labels);
+    std::cout << "[ortho-tiled] StoreWholeGrid: in-memory " << memory_seconds
+              << " s, out-of-core " << store_seconds << " s (ratio "
+              << (memory_seconds > 0.0 ? store_seconds / memory_seconds : 0.0) << ")\n";
+    // The store adds one tiled write of the output; it must not cost the
+    // in-memory build's time again.
+    EXPECT_LE(store_seconds, 1.5 * memory_seconds + 1.0)
+        << "out-of-core single-block build is much slower than in memory";
+}
+
 TEST(OrthoTiled, SeamsNoBandEdges) {
     // With seam optimisation ON (the shipping default) the tiled run's labels
     // must not show a straight horizontal discontinuity along a band boundary:

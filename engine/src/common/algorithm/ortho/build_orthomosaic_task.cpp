@@ -51,6 +51,7 @@
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
+#include "common/core/memory_budget.hpp"
 #include "common/core/out_of_core_policy.hpp"
 #include "common/tasks/checkpoint.hpp"
 #include "image/io/image_io.hpp"
@@ -2791,21 +2792,18 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
         // The fixed part: one window's stages plus the assembled raster, and the
         // assembled-grid fill_holes that runs after the last block. Whichever is
         // larger is the block's own peak; the cache comes on top of the larger.
-        // A store-backed run charges every camera that reaches the busiest window
-        // with its working planes (see kStoreBytesPerCameraWindowCell), using the
-        // TRUE maximum camera count over the blocks, from the footprints.
+        // A store-backed run charges the cameras' working planes beyond the
+        // window model by the area they actually rectify in the busiest window
+        // (the summed camera footprints clipped to the window, already computed
+        // above as `window_footprint`), not by camera_count * full window cells:
+        // a sparse or high-overlap flight has many small footprints reaching one
+        // window, and charging each the whole window made the plan pick a needlessly
+        // tiny block (4x more blocks and decodes) while peak memory stayed flat.
+        // When footprints cover the window this equals the calibrated
+        // cameras * window_cells charge exactly.
         double per_camera_window_bytes = 0.0;
         if (input.store_backed_output) {
-            int cameras_here = std::max(1, input.camera_count);
-            if (!input.camera_boxes.empty()) {
-                cameras_here = std::max(
-                    1, max_window_cameras(static_cast<int>(width), static_cast<int>(height), side,
-                                          out.margin_cells, out.columns, out.rows,
-                                          input.camera_boxes));
-            }
-            per_camera_window_bytes = static_cast<double>(window_cells) *
-                                      static_cast<double>(cameras_here) *
-                                      kStoreBytesPerCameraWindowCell;
+            per_camera_window_bytes = window_footprint * kStoreBytesPerCameraWindowCell;
         }
         const double staged =
             estimate_peak_bytes(window_cells, window_footprint, input.has_node_map,
@@ -3358,12 +3356,11 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
     out_of_core.choices = {"auto", "off", "on"};
     params.declare(out_of_core);
     ParamSpec band_rows{"band_rows", ParamType::Int, std::int64_t{256},
-                        "out_of_core: the block side in cells (a multiple of 64 in "
-                        "[64, 4096]) used when the memory plan alone would process the "
-                        "grid in one piece. When the budget already forces blocks, the "
-                        "planned size is used. Each block is processed with a margin that "
-                        "covers the blend pyramid's support, so a smaller side costs "
-                        "time, not quality."};
+                        "out_of_core: fallback block side in cells (a multiple of 64 in "
+                        "[64, 4096]) when the whole grid fits but no power-of-two "
+                        "store-backed block side fits the estimate. Each block is "
+                        "processed with a margin that covers the blend pyramid's support, "
+                        "so a smaller side costs time, not quality."};
     band_rows.minimum = std::int64_t{64};
     params.declare(band_rows);
     params.declare({"resume", ParamType::Bool, false,
@@ -3636,7 +3633,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // The surface reprojection holds the DEM AND its result at once. Check
         // that pair against the budget before either exists, so an impossible
         // request fails with an explanation instead of a bare bad_alloc.
-        const std::uint64_t budget = platform::memory_budget_bytes();
+        const std::uint64_t budget = core::default_limit_bytes();
         const double needed = 2.0 * static_cast<double>(dem.full_raster().data.size()) *
                               static_cast<double>(sizeof(float));
         if (budget != 0 && needed > static_cast<double>(budget)) {
@@ -3895,7 +3892,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         }
     }
 
-    const std::uint64_t budget = platform::memory_budget_bytes();
+    // Honor ALPHASHAPE_MEMORY_LIMIT_MB like the other tasks (and the platform
+    // ALPHASHAPE_MEMORY_BUDGET_MB / physical memory when it is unset).
+    const std::uint64_t budget = core::default_limit_bytes();
     const double photo_cells = largest_photograph_cells(cameras);
     HeightRange heights;
     if (streamed_surface) {
@@ -4048,8 +4047,29 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         }
         OrthoBlockPlan planned = plan_ortho_blocks(input);
         if (store_output && planned.block_cells == 0) {
-            input.forced_block_cells = options.band_rows;
-            planned = plan_ortho_blocks(input);
+            // The whole-grid estimate fit, so plan_ortho_blocks returned the
+            // single-piece layout. A store-backed run must stay blocked (the
+            // single-piece path assembles a dense label grid), but forcing the
+            // small band_rows default here made every out-of-core run on a grid
+            // that fits use 256-cell blocks (132 blocks at 2851x2658) instead of
+            // the largest side that fits, which cost several times the in-memory
+            // run's time. Pick the largest fitting power-of-two side instead.
+            bool picked = false;
+            for (int side = kMaxBlockCells; side >= kMinStoreBlockCells; side /= 2) {
+                OrthoBlockPlanInput candidate_input = input;
+                candidate_input.forced_block_cells = side;
+                OrthoBlockPlan candidate = plan_ortho_blocks(candidate_input);
+                if (candidate.estimated_peak_bytes <=
+                    static_cast<double>(candidate_input.budget_bytes)) {
+                    planned = candidate;
+                    picked = true;
+                    break;
+                }
+            }
+            if (!picked) {
+                input.forced_block_cells = options.band_rows;
+                planned = plan_ortho_blocks(input);
+            }
         }
         return planned;
     };
@@ -4329,7 +4349,24 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             output_scratch = std::make_shared<ScratchDir>(document.path(), "ortho-out-of-core");
         }
         TiledRasterOptions<std::uint8_t> store_options;
+        // Match the store tile to the block side so each block writes whole tiles
+        // aligned to its own origin. A fixed 512-cell tile under a smaller block
+        // (the store plan's 256-cell minimum, or a forced 192-cell band) turned
+        // every block write into a read-modify-write of the same tile: up to one
+        // full encode, write and decode per quadrant. The largest multiple-of-16
+        // divisor of the side up to 512 keeps blocks and tiles aligned.
         store_options.tile_size = 512;
+        if (plan.block_cells > 0) {
+            int tile = 0;
+            for (int candidate = 16; candidate <= 512; candidate += 16) {
+                if (plan.block_cells % candidate == 0) {
+                    tile = candidate;
+                }
+            }
+            if (tile > 0) {
+                store_options.tile_size = tile;
+            }
+        }
         store_options.channels = 4;
         store_options.grid = grid;
         store_options.root = output_scratch->file("ortho");
