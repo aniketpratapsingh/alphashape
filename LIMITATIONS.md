@@ -170,12 +170,12 @@ grid.
   differ from the whole raster's in the last bit of a double; the test scene
   (dyadic cell and origin) is byte-identical, and a real DEM can only differ where
   a colour sits within about 1e-12 pixels of a rounding boundary. Outside this
-  build, the consumers listed under *Store-backed DEM consumers* still
-  materialise the DEM (with the logged warning); within the build those are
-  reprojecting the DEM into another CRS, `surface_data` of `model` or
-  `point_cloud`, `color_correction` of `gain` or `affine` (the estimators
-  rectify the whole grid at a coarse step), `roof_edge_interpolation` and
-  `seam_roof_edges`.
+  build, the consumers that need the whole grid under *Store-backed DEM
+  consumers* still materialise the DEM (with the logged warning); within the
+  build those are reprojecting the DEM into another CRS, `surface_data` of
+  `model` or `point_cloud`, `color_correction` of `gain` or `affine` (the
+  estimators rectify the whole grid at a coarse step), `roof_edge_interpolation`
+  and `seam_roof_edges`.
 
 ## Out-of-core point cloud (`BuildPointCloud` `out_of_core`)
 
@@ -280,10 +280,16 @@ DEM whose height payload is at least the project stream threshold streams it int
 a store. Other consumers that need the whole grid materialise it on demand
 (`Elevation::full_raster()` / `materialise()`), which logs a warning with the
 size and defeats the out-of-core saving for that call: these are `ExportDem`
-(including its palette and reprojection paths), the DEM queries and palette
-render, `TransformRaster`, reprojecting the DEM into another CRS, `surface_data`
+(including its palette and reprojection paths), the whole-grid DEM queries
+(`slope_aspect`, `pick_point`, `volume`, `statistics`) and palette render,
+`TransformRaster`, reprojecting the DEM into another CRS, `surface_data`
 of `model` or `point_cloud`, `color_correction` of `gain` or `affine`, and
-`roof_edge_interpolation` / `seam_roof_edges`. A DEM edit materialises the DEM
+`roof_edge_interpolation` / `seam_roof_edges`. The point height query
+(`elevation::altitude()`, used by the Python `Elevation.height_at()` and
+`profile()`) reads only the 2x2 window around the point through the store, and
+the Python `Elevation.data` and `heights()` read the full extent through the
+store into the returned array (with the same logged warning, without keeping a
+cache). A DEM edit materialises the DEM
 into memory first (`Elevation::ensure_in_memory()`), so an edit on a store-backed
 DEM loads the whole grid, and comparing two DEMs where either is store-backed
 materialises both.
