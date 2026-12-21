@@ -1,6 +1,7 @@
 #include "common/algorithm/elevation/dem_builder.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -1490,16 +1491,30 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     // does not clear them), so the tiles recorded as finished are simply read.
     std::shared_ptr<ScratchDir> scratch;
     std::optional<Checkpoint> checkpoint;
+    // Checkpoint-related work that happens outside the Checkpoint class on this
+    // path: opening/locating the resume folder, hashing the chunk inputs for the
+    // progress file, and formatting the unit ids it is handed. Added to the
+    // class's own work_seconds() so the reported cost covers the whole resume path.
+    double checkpoint_extra_seconds = 0.0;
+    const auto timed_checkpoint_work = [&checkpoint_extra_seconds](auto&& work) {
+        const auto started = std::chrono::steady_clock::now();
+        auto result = work();
+        checkpoint_extra_seconds +=
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        return result;
+    };
     if (options.resume) {
-        scratch = std::make_shared<ScratchDir>(
-            open_resume_scratch(options.project_path, "BuildDem", options.params_hash,
-                                chunk.id()));
-        std::vector<std::string> shape_layers;
-        if (options.clip_to_boundary) {
-            shape_layers.push_back(options.boundary_layer);
-        }
-        checkpoint.emplace(scratch->path(), "BuildDem", options.params_hash,
-                           chunk_input_hash(chunk, shape_layers));
+        const std::uint64_t input_hash = timed_checkpoint_work([&]() {
+            scratch = std::make_shared<ScratchDir>(
+                open_resume_scratch(options.project_path, "BuildDem", options.params_hash,
+                                    chunk.id()));
+            std::vector<std::string> shape_layers;
+            if (options.clip_to_boundary) {
+                shape_layers.push_back(options.boundary_layer);
+            }
+            return chunk_input_hash(chunk, shape_layers);
+        });
+        checkpoint.emplace(scratch->path(), "BuildDem", options.params_hash, input_hash);
         // A run that died inside the smoothing leaves the stores half updated in
         // place; nothing short of a clean start is correct then.
         if (checkpoint->resumed() && checkpoint->done(checkpoint->unit_key("tail_open"))) {
@@ -1619,7 +1634,9 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     const std::string k_fill_begun =
         checkpoint ? checkpoint->unit_key("fill_begun") : std::string();
     const auto agg_key_of = [&](int tx, int ty) {
-        return checkpoint->unit_key("agg:" + std::to_string(tx) + ":" + std::to_string(ty));
+        const std::string unit_id = timed_checkpoint_work(
+            [&]() { return "agg:" + std::to_string(tx) + ":" + std::to_string(ty); });
+        return checkpoint->unit_key(unit_id);
     };
     if (checkpoint) {
         fill_begun = checkpoint->done(k_fill_begun);
@@ -1666,7 +1683,9 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
             return;
         }
         tail_begun = true;
-        checkpoint->mark(k_fill_next, std::to_string(tile_count));
+        const std::string total = timed_checkpoint_work(
+            [&]() { return std::to_string(tile_count); });
+        checkpoint->mark(k_fill_next, total);
         checkpoint->flush();
         if (cancel_requested()) {
             stop_for_cancel();
@@ -1960,7 +1979,9 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                     // Recorded after the write; Checkpoint flushes every 32 marks, and
                     // a cancel flushes the exact count. A stale durable value only makes
                     // the resume redo more aggregation, never less.
-                    checkpoint->mark(k_fill_next, std::to_string(linear + 1U));
+                    const std::string next = timed_checkpoint_work(
+                        [&]() { return std::to_string(linear + 1U); });
+                    checkpoint->mark(k_fill_next, next);
                 }
             }
         }
@@ -2662,6 +2683,8 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         if (options.checkpoint_work != nullptr) {
             options.checkpoint_work->writes = checkpoint->flush_count();
             options.checkpoint_work->bytes = checkpoint->bytes_written();
+            options.checkpoint_work->seconds =
+                checkpoint->work_seconds() + checkpoint_extra_seconds;
         }
     }
     tick(1.0);

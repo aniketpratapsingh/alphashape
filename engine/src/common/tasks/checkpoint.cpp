@@ -1,6 +1,7 @@
 #include "common/tasks/checkpoint.hpp"
 
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
@@ -674,12 +675,46 @@ bool parse_progress(const std::string& text, Parsed& out) {
 
 // -- Checkpoint --------------------------------------------------------------------
 
+namespace {
+
+/// Charges one Checkpoint entry point's steady_clock time to `seconds`. Nested
+/// entry points (mark -> flush, constructor -> flush, reset -> flush) are counted
+/// once, by the outermost call: only that call reads the clock twice.
+class WorkTimer {
+public:
+    WorkTimer(double& seconds, int& depth) : seconds_(seconds), depth_(depth) {
+        outer_ = depth_++ == 0;
+        if (outer_) {
+            started_ = std::chrono::steady_clock::now();
+        }
+    }
+    ~WorkTimer() {
+        if (outer_) {
+            seconds_ += std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                                      started_)
+                            .count();
+        }
+        --depth_;
+    }
+    WorkTimer(const WorkTimer&) = delete;
+    WorkTimer& operator=(const WorkTimer&) = delete;
+
+private:
+    double& seconds_;
+    int& depth_;
+    bool outer_ = false;
+    std::chrono::steady_clock::time_point started_{};
+};
+
+}  // namespace
+
 Checkpoint::Checkpoint(fs::path directory, std::string task, std::uint64_t params_hash,
                        std::uint64_t input_revision_hash)
     : directory_(std::move(directory)),
       task_(std::move(task)),
       params_hash_(params_hash),
       input_hash_(input_revision_hash) {
+    const WorkTimer work(work_seconds_, work_depth_);
     std::error_code ec;
     fs::create_directories(directory_, ec);
     if (ec) {
@@ -705,6 +740,7 @@ Checkpoint::~Checkpoint() {
     if (finished_ || unflushed_ == 0) {
         return;
     }
+    const WorkTimer work(work_seconds_, work_depth_);
     try {
         flush();
     } catch (...) {
@@ -760,7 +796,18 @@ bool Checkpoint::load(std::string& reason) {
     return true;
 }
 
+bool Checkpoint::resumed() const {
+    const WorkTimer work(work_seconds_, work_depth_);
+    return resumed_;
+}
+
+std::size_t Checkpoint::unit_count() const {
+    const WorkTimer work(work_seconds_, work_depth_);
+    return units_.size();
+}
+
 std::string Checkpoint::unit_key(std::string_view unit_id) const {
+    const WorkTimer work(work_seconds_, work_depth_);
     Fnv1a hash;
     hash.add(unit_id);
     hash.add(input_hash_);
@@ -769,15 +816,18 @@ std::string Checkpoint::unit_key(std::string_view unit_id) const {
 }
 
 bool Checkpoint::done(const std::string& key) const {
+    const WorkTimer work(work_seconds_, work_depth_);
     return index_.count(key) != 0;
 }
 
 std::string Checkpoint::output(const std::string& key) const {
+    const WorkTimer work(work_seconds_, work_depth_);
     const auto found = index_.find(key);
     return found == index_.end() ? std::string() : units_[found->second].second;
 }
 
 void Checkpoint::mark(const std::string& key, const std::string& text) {
+    const WorkTimer work(work_seconds_, work_depth_);
     const auto found = index_.find(key);
     if (found != index_.end()) {
         units_[found->second].second = text;
@@ -791,6 +841,7 @@ void Checkpoint::mark(const std::string& key, const std::string& text) {
 }
 
 void Checkpoint::forget(const std::string& key) {
+    const WorkTimer work(work_seconds_, work_depth_);
     const auto found = index_.find(key);
     if (found == index_.end()) {
         return;
@@ -807,6 +858,7 @@ void Checkpoint::flush() {
     if (finished_) {
         return;
     }
+    const WorkTimer work(work_seconds_, work_depth_);
     std::string text = "{\"version\":" + std::to_string(kVersion) + ",\"task\":";
     append_escaped(text, task_);
     text += ",\"params_hash\":\"" + hex64(params_hash_) + "\",\"input_revision_hash\":\"" +
@@ -860,6 +912,7 @@ void Checkpoint::wipe_directory() noexcept {
 }
 
 void Checkpoint::reset() {
+    const WorkTimer work(work_seconds_, work_depth_);
     units_.clear();
     index_.clear();
     unflushed_ = 0;
@@ -869,6 +922,7 @@ void Checkpoint::reset() {
 }
 
 void Checkpoint::finish() noexcept {
+    const WorkTimer work(work_seconds_, work_depth_);
     finished_ = true;
     std::error_code ec;
     fs::remove(file_path(), ec);

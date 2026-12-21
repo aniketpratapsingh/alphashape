@@ -1126,9 +1126,13 @@ TEST(Checkpoint, OverheadSmall) {
     // 1200 x 1200 grid of 128-cell tiles (the size of the tiled-DEM tests, where a tile
     // takes real time) that is a deterministic handful of small writes, so the test
     // asserts the write count and total bytes directly. A flush per tile or per mark
-    // would multiply both by an order of magnitude. The wall-clock overhead of resume on
-    // against off is printed as a diagnostic only: on shared CI runners a ratio over
-    // multi-second runs is timing-sensitive even with alternating pairs.
+    // would multiply both by an order of magnitude. The claimed overhead "resume costs
+    // at most 5% of the build" is asserted on the Checkpoint's own steady-clock work
+    // (its constructor, hashing, marks, flushes and finish, plus the resume-folder
+    // lookup and input hash on the build path) against the same resume-on build's
+    // wall-clock time, so it needs no comparison of two multi-second runs. The resume-on
+    // against off wall-clock ratio is printed as a diagnostic only: on shared CI runners
+    // it is timing-sensitive even with alternating pairs.
     constexpr int kTile = 128;
     constexpr double kExtent = 1200.0;
     constexpr std::size_t kTilesPerSide = 10;  // ceil(1200 / 128)
@@ -1147,23 +1151,31 @@ TEST(Checkpoint, OverheadSmall) {
     seconds_of(false, nullptr);  // warm the caches and the allocator
     double off = 1.0e30;
     double on = 1.0e30;
+    double checkpoint_seconds = 1.0e30;
     for (int pair = 0; pair < 2; ++pair) {
         double off_seconds = 0.0;
         double on_seconds = 0.0;
+        elevation::DemOptions::CheckpointWork pair_work;
         if (pair % 2 == 0) {
             off_seconds = seconds_of(false, nullptr);
-            on_seconds = seconds_of(true, &work);
+            on_seconds = seconds_of(true, &pair_work);
         } else {
-            on_seconds = seconds_of(true, &work);
+            on_seconds = seconds_of(true, &pair_work);
             off_seconds = seconds_of(false, nullptr);
         }
         off = std::min(off, off_seconds);
         on = std::min(on, on_seconds);
+        if (pair_work.seconds < checkpoint_seconds) {
+            checkpoint_seconds = pair_work.seconds;
+            work = pair_work;
+        }
     }
     std::printf("[checkpoint-overhead] %.2f\n", 100.0 * (on - off) / off);
     std::printf("[checkpoint-overhead-seconds] off=%.3f on=%.3f\n", off, on);
     std::printf("[checkpoint-progress] writes=%zu bytes=%llu\n", work.writes,
                 static_cast<unsigned long long>(work.bytes));
+    std::printf("[checkpoint-work] seconds=%.6f build=%.3f percent=%.4f\n",
+                work.seconds, on, 100.0 * work.seconds / on);
     // Both tile stages (aggregation and hole filling) record each tile once, so
     // automatic flushes are at most (2 * kTiles) / kFlushInterval; the constructor and
     // stage boundaries add a small constant. A flush per tile or per mark would be 100
@@ -1177,6 +1189,10 @@ TEST(Checkpoint, OverheadSmall) {
     // serialised file stays a few KiB; the bound sits well above the measured total and
     // far below writing tile data or rewriting a full file per item.
     EXPECT_LE(work.bytes, 128U * 1024U);
+#if !defined(ALPHASHAPE_SANITIZED_BUILD)
+    EXPECT_LE(work.seconds, 0.05 * on)
+        << "checkpoint work took " << work.seconds << " s of the " << on << " s build";
+#endif
 }
 
 }  // namespace alphashape
