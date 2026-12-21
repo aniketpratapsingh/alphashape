@@ -87,14 +87,20 @@ by a tiled one:
   grid.
 - **Hole filling runs per tile with a halo, then a coarse pass for large holes.**
   A hole near a tile border sees the data across it through a halo of
-  min(tile, 128) cells. A hole wider than the tile plus that halo has no valid
-  cell inside any one window, so it is
-  filled on a downsampled copy of the whole grid (a 2x box downsample per level,
-  nodata-aware) and the result is upsampled back into the still-nodata cells.
-  That coarse fill is a close approximation of the in-memory whole-grid fill, not
-  identical: a very large gap is filled from the coarse grid's nearest data
-  rather than the fine grid's, so its surface can differ by about 2% of the
-  height range at worst (measured worst 2.0%, 99th percentile 1.4%).
+  min(tile, 128) cells. Each tile's window uses only MEASURED cells as data:
+  the distance transform and interpolation ignore values an earlier tile wrote
+  into the halo. A filled cell whose nearest measured cell inside its
+  window is farther than that halo is left for the coarse pass rather than
+  filled from a partial rim, so a hole wider than the tile plus the halo goes
+  entirely to the coarse pass. That pass builds a coarse copy of the whole grid
+  from the MEASURED cells alone, averaging at least 2x2 fine cells per coarse
+  cell (more on very large grids, keeping the coarse grid at most 512x512
+  cells), fills the remaining holes there and upsamples the result into the
+  still-nodata fine cells. It is a close approximation of the in-memory
+  whole-grid fill, not identical: a very large gap is filled from the coarse
+  grid's nearest data rather than the fine grid's, so its surface can differ by
+  about 2% of the height range at worst (measured worst 1.03% on the
+  large-hole test scene).
 - **`refine_edges` needs the whole grid.** The step-edge pass region-grows
   aligned gradient evidence and fits one line per segment across the whole grid,
   so it cannot run per tile without breaking segments at tile borders. Under
