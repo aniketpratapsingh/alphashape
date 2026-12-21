@@ -156,13 +156,20 @@ KeypointSelectionCoverage selection_coverage(const std::vector<Detection>& detec
 ///   gcp-eurosdr (430 x 20 MP at 250):          -0.79 / -0.43 / +0.10
 ///   gcp-rtk (176 x 20 MP at 500):              -0.88 / -0.73 / -0.59
 /// With the threshold at -0.18 the cull fires on 97% of the scale block, 100%
-/// of aerial-nadir, 82% of gcp-eurosdr and 100% of gcp-rtk, and on none of
-/// terrestrial-laser: its lowest frame (-0.152, a frame where the cap keeps
-/// 61% of the detections spread over most cells) is above the threshold by
-/// 0.03. The one dataset that regresses when its weakest detections are
-/// promoted is the one with the high score. Images where the cap does not cut
-/// the detections have r = 1 and never enter the cull branch.
+/// of aerial-nadir and 82% of gcp-eurosdr, and on none of terrestrial-laser:
+/// its lowest frame (-0.152, a frame where the cap keeps 61% of the detections
+/// spread over most cells) is above the threshold by 0.03. Images where the
+/// cap does not cut the detections have r = 1 and never enter the cull branch.
+///
+/// The grid spread is only applied when the cap is also sparse: below this many
+/// keypoints per grid cell the strongest-first selection runs out of budget
+/// across the frame, while a denser cap already gives every cell a usable share
+/// and promoting weaker detections there only trades strong keypoints for weak
+/// ones without gaining coverage. gcp-rtk's 500 kp/mpx cap is 9980 keypoints
+/// over about 187 cells (53 per cell) and keeps the global selection; the
+/// 250 kp/mpx blocks are 4494-4990 keypoints (23-27 per cell).
 constexpr double kSelectionCoverageThreshold = -0.18;
+constexpr std::size_t kMinSparseKeypointsPerGridCell = 32;
 
 }  // namespace
 
@@ -327,7 +334,12 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
         measured = selection_coverage(detections, cap, width, height, grid);
     }
     if (detections.size() > cap) {
-        if (measured.measured && measured.coverage < kSelectionCoverageThreshold) {
+        const std::size_t grid_cells =
+            static_cast<std::size_t>(grid.cells_x) * static_cast<std::size_t>(grid.cells_y);
+        const bool sparse_cap =
+            cap < grid_cells * kMinSparseKeypointsPerGridCell;
+        if (sparse_cap && measured.measured &&
+            measured.coverage < kSelectionCoverageThreshold) {
             // The cap is the binding constraint: the global strongest-first
             // selection keeps only a small share of the detector's output and
             // spreads it thin over the grid, which clusters the budget on the
