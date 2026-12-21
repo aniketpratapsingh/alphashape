@@ -189,7 +189,7 @@ struct Scene {
 /// The ortho params the geometry tests share: a fixed cell, no colour model (the
 /// per-camera brightness is the signal), and no seam optimisation unless asked.
 Params ortho_params(double resolution, const std::string& out_of_core, bool refine_seams,
-                    std::int64_t block_size = 0, std::int64_t band_rows = 0) {
+                    std::int64_t block_size = 0, std::int64_t band_rows = 256) {
     Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
     params.set("resolution", ParamValue{resolution});
     params.set("color_correction", ParamValue{std::string("none")});
@@ -479,12 +479,12 @@ TEST(OrthoTiled, OddPrimeBlockSideUsesValidStoreTiles) {
     // still equals the in-memory blocked build.
     Scene scene{SceneSpec{}};
     constexpr std::int64_t kSide = 193;
-    Params memory_params = ortho_params(kSmallCell, "off", false, kSide);
+    Params memory_params = ortho_params(kSmallCell, "off", false, kSide, 0);
     scene.build(memory_params);
     const Orthomosaic memory = *newest_asset(scene).data;
     ASSERT_FALSE(memory.store_backed());
 
-    Params store_params = ortho_params(kSmallCell, "on", false, kSide);
+    Params store_params = ortho_params(kSmallCell, "on", false, kSide, 0);
     scene.build(store_params);
     const OrthomosaicAsset& asset = newest_asset(scene);
     ASSERT_NE(asset.data, nullptr);
@@ -580,7 +580,7 @@ TEST(OrthoTiled, DefaultBandRowsBlockedStoreMatchesInMemory) {
     ASSERT_GT(planned_blocks, 1) << "the small budget must force several blocks";
     ASSERT_GT(block_side, 0);
 
-    Params blocked_params = ortho_params(0.1, "off", false, block_side);
+    Params blocked_params = ortho_params(0.1, "off", false, block_side, 0);
     scene.build(blocked_params);
     const Orthomosaic& memory = *newest_asset(scene).data;
     ASSERT_FALSE(memory.store_backed());
@@ -613,6 +613,7 @@ TEST(OrthoTiled, MemoryBoundedSparseFlight) {
     params.set("color_correction", ParamValue{std::string("none")});
     params.set("refine_seamlines", ParamValue{false});
     params.set("out_of_core", ParamValue{std::string("on")});
+    params.set("band_rows", ParamValue{0});
 
     std::map<std::string, std::uint64_t> phase_peak;
     base::RssSampler sampler(std::chrono::milliseconds(25), 65536);
@@ -693,7 +694,7 @@ TEST(OrthoTiled, MemoryBoundedSparseFlight) {
 
 TEST(OrthoTiled, StoreWholeGridMatchesWholeInMemory) {
     // A grid that fits the budget runs whole-grid in memory. out_of_core="on"
-    // with the default band_rows=0 must use a single block over the same grid
+    // with band_rows=0 must use a single block over the same grid
     // (the largest side that fits) rather than the old unconditional 256-cell
     // side, which turned one block into 4x3 blocks with a different mosaic.
     Scene scene{SceneSpec{}};
@@ -714,6 +715,7 @@ TEST(OrthoTiled, StoreWholeGridMatchesWholeInMemory) {
             params.set("color_correction", ParamValue{std::string("none")});
             params.set("refine_seamlines", ParamValue{false});
             params.set("out_of_core", ParamValue{out_of_core});
+            params.set("band_rows", ParamValue{0});
             const auto start = std::chrono::steady_clock::now();
             scene.build(params);
             seconds =
