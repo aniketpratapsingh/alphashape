@@ -117,8 +117,8 @@ changes. The store-backed product is byte-identical to the in-memory blocked
 build at the same block size (asserted in `OrthoTiled.TiledMatchesWhole`). When
 the grid fits the budget and the plan would run one piece, a store-backed run
 uses the largest power-of-two block side that fits its estimate (up to 4096,
-which is one block over the grid and equals the whole-grid output); `band_rows`
-is only the fallback when no such side fits. The output store's tile edge is
+which is one block over the grid and equals the whole-grid output) unless
+`band_rows` is set explicitly to a non-zero side. The output store's tile edge is
 chosen as the largest multiple-of-16 divisor of the block side up to 512, so a
 block writes whole tiles without a tile read-modify-write.
 

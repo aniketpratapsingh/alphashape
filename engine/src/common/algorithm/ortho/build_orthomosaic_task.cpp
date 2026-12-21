@@ -995,8 +995,9 @@ ResolvedOptions resolve_options(const Params& params) {
                          options.out_of_core + "\")");
     }
     const std::int64_t band_rows = params.get_int("band_rows");
-    if (band_rows < 64 || band_rows > 4096 || band_rows % 64 != 0) {
-        throw ValueError("BuildOrthomosaic: band_rows must be a multiple of 64 within [64, 4096]");
+    if (band_rows != 0 && (band_rows < 64 || band_rows > 4096 || band_rows % 64 != 0)) {
+        throw ValueError(
+            "BuildOrthomosaic: band_rows must be 0 or a multiple of 64 within [64, 4096]");
     }
     options.band_rows = static_cast<int>(band_rows);
     options.resume = params.get_bool("resume");
@@ -3355,13 +3356,14 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
         "(\"on\" refuses them, \"auto\" stays in memory)."};
     out_of_core.choices = {"auto", "off", "on"};
     params.declare(out_of_core);
-    ParamSpec band_rows{"band_rows", ParamType::Int, std::int64_t{256},
-                        "out_of_core: fallback block side in cells (a multiple of 64 in "
-                        "[64, 4096]) when the whole grid fits but no power-of-two "
-                        "store-backed block side fits the estimate. Each block is "
-                        "processed with a margin that covers the blend pyramid's support, "
-                        "so a smaller side costs time, not quality."};
-    band_rows.minimum = std::int64_t{64};
+    ParamSpec band_rows{"band_rows", ParamType::Int, std::int64_t{0},
+                        "out_of_core: block side in cells when the whole grid fits the "
+                        "memory budget (0 chooses the largest power-of-two side that fits, "
+                        "up to one block over the grid; an explicit multiple of 64 in "
+                        "[64, 4096] forces that side). Each block is processed with a margin "
+                        "that covers the blend pyramid's support, so a smaller side costs "
+                        "time, not quality."};
+    band_rows.minimum = std::int64_t{0};
     params.declare(band_rows);
     params.declare({"resume", ParamType::Bool, false,
                     "Make an interrupted out-of-core build resumable. The output store, the "
@@ -4049,25 +4051,31 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         if (store_output && planned.block_cells == 0) {
             // The whole-grid estimate fit, so plan_ortho_blocks returned the
             // single-piece layout. A store-backed run must stay blocked (the
-            // single-piece path assembles a dense label grid), but forcing the
-            // small band_rows default here made every out-of-core run on a grid
-            // that fits use 256-cell blocks (132 blocks at 2851x2658) instead of
-            // the largest side that fits, which cost several times the in-memory
-            // run's time. Pick the largest fitting power-of-two side instead.
+            // single-piece path assembles a dense label grid). An explicit
+            // band_rows side is used as before; the default 0 picks the largest
+            // power-of-two side that fits, which is one block over the grid when
+            // that fits, instead of the old unconditional 256-cell default that
+            // turned every fitting out-of-core run into many tiny blocks.
             bool picked = false;
-            for (int side = kMaxBlockCells; side >= kMinStoreBlockCells; side /= 2) {
-                OrthoBlockPlanInput candidate_input = input;
-                candidate_input.forced_block_cells = side;
-                OrthoBlockPlan candidate = plan_ortho_blocks(candidate_input);
-                if (candidate.estimated_peak_bytes <=
-                    static_cast<double>(candidate_input.budget_bytes)) {
-                    planned = candidate;
-                    picked = true;
-                    break;
+            if (options.band_rows > 0) {
+                input.forced_block_cells = options.band_rows;
+                planned = plan_ortho_blocks(input);
+                picked = true;
+            } else {
+                for (int side = kMaxBlockCells; side >= kMinStoreBlockCells; side /= 2) {
+                    OrthoBlockPlanInput candidate_input = input;
+                    candidate_input.forced_block_cells = side;
+                    OrthoBlockPlan candidate = plan_ortho_blocks(candidate_input);
+                    if (candidate.estimated_peak_bytes <=
+                        static_cast<double>(candidate_input.budget_bytes)) {
+                        planned = candidate;
+                        picked = true;
+                        break;
+                    }
                 }
             }
             if (!picked) {
-                input.forced_block_cells = options.band_rows;
+                input.forced_block_cells = kMinStoreBlockCells;
                 planned = plan_ortho_blocks(input);
             }
         }

@@ -454,9 +454,9 @@ TEST(OrthoTiled, StorePlanChargesFootprintsNotWholeWindows) {
 
 TEST(OrthoTiled, StoreWholeGridMatchesWholeInMemory) {
     // A grid that fits the budget runs whole-grid in memory. out_of_core="on"
-    // must use a single block over the same grid (the largest side that fits)
-    // rather than falling back to the band_rows default of 256 cells, which
-    // turned one block into 4x3 blocks with a different mosaic and more work.
+    // with the default band_rows=0 must use a single block over the same grid
+    // (the largest side that fits) rather than the old unconditional 256-cell
+    // side, which turned one block into 4x3 blocks with a different mosaic.
     Scene scene{SceneSpec{}};
     ScopedBudget budget("512");
 
@@ -470,7 +470,11 @@ TEST(OrthoTiled, StoreWholeGridMatchesWholeInMemory) {
                 phase_lines.push_back(message);
             }
         });
-        Params params = ortho_params(kSmallCell, out_of_core, false);
+        Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+        params.set("resolution", ParamValue{kSmallCell});
+        params.set("color_correction", ParamValue{std::string("none")});
+        params.set("refine_seamlines", ParamValue{false});
+        params.set("out_of_core", ParamValue{out_of_core});
         const auto start = std::chrono::steady_clock::now();
         scene.build(params);
         seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
