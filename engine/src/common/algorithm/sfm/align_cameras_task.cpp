@@ -473,9 +473,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     // keypoint cap was spread over the frame; on a chunk whose keypoints came
     // from the plain global selection it only rejects valid cameras, so it is
     // applied only when a detection run recorded that it spread the cap.
-    const std::string* spatial_cull = chunk->meta().find("DetectFeatures/spatial_cull/active");
-    builder_options.resection_inlier_ratio_guard =
-        spatial_cull != nullptr && *spatial_cull == "1";
+    builder_options.resection_inlier_ratio_guard = false;
     const auto cancelled = [&progress]() { return progress.is_cancelled(); };
     std::vector<std::vector<std::int32_t>> component_cameras;
     sfm::BuilderResult result;
