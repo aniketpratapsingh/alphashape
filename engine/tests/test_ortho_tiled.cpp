@@ -254,14 +254,16 @@ private:
 };
 
 /// A sparse flight: 16 cameras over a 204.8 m square (2048 x 2048 output cells
-/// at 0.1 m) whose small footprints leave gaps between neighbours. The store
-/// plan charges the clipped footprints rather than every camera the whole window.
-SceneSpec sparse_flight_spec() {
+/// at 0.1 m). Small photographs leave gaps between neighbours; larger ones make
+/// the cameras overlap heavily while keeping the sum of clipped footprints below
+/// the camera count times the window. The store plan charges the clipped
+/// footprints rather than every camera the whole window.
+SceneSpec sparse_flight_spec(int image_width = 480, int image_height = 360) {
     SceneSpec spec;
     spec.cols = 4;
     spec.rows = 4;
-    spec.image_width = 480;
-    spec.image_height = 360;
+    spec.image_width = image_width;
+    spec.image_height = image_height;
     spec.focal = 1000.0;
     spec.height = 60.0;
     spec.spacing_x = 51.2;
@@ -591,11 +593,11 @@ TEST(OrthoTiled, DefaultBandRowsBlockedStoreMatchesInMemory) {
 TEST(OrthoTiled, MemoryBoundedSparseFlight) {
     // The footprint charge that replaced camera-count times whole window in the
     // store planner must bound a real build, not only the planner's arithmetic:
-    // a sparse flight planned at 512-cell blocks under 384 MiB stays inside its
-    // predicted peak and the budget.
-    Scene scene{sparse_flight_spec()};
+    // a high-overlap flight (96 x 72 m footprints on a 51.2 m grid) planned at
+    // 512-cell blocks under 600 MiB stays inside its predicted peak and budget.
+    Scene scene{sparse_flight_spec(1600, 1200)};
     ASSERT_EQ(scene.chunk->cameras().size(), 16U);
-    ScopedBudget budget("384");
+    ScopedBudget budget("600");
     int default_threads = 0;
     int pinned_threads = 0;
 #ifdef _OPENMP
@@ -681,7 +683,7 @@ TEST(OrthoTiled, MemoryBoundedSparseFlight) {
 #if defined(ALPHASHAPE_SANITIZED_BUILD)
     (void)growth_mb;
 #else
-    EXPECT_LE(growth_mb, 384.0) << "resident set grew by " << growth_mb << " MB";
+    EXPECT_LE(growth_mb, 600.0) << "resident set grew by " << growth_mb << " MB";
     ASSERT_GT(predicted_mb, 0.0) << "the plan line carried no predicted peak";
     EXPECT_TRUE(growth_mb <= 1.25 * predicted_mb)
         << "the memory model under-predicts: measured " << growth_mb << " MB, predicted "
