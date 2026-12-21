@@ -1974,13 +1974,14 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                         const std::size_t wi =
                             static_cast<std::size_t>(y0 + y - hy0) * static_cast<std::size_t>(hw) +
                             static_cast<std::size_t>(x0 + x - hx0);
-                        const bool keep = valid[wi] != 0U &&
-                                          static_cast<double>(window_edt.distance[wi]) <=
-                                              static_cast<double>(halo);
+                        const bool keep_cell =
+                            valid[wi] != 0U &&
+                            static_cast<double>(window_edt.distance[wi]) <=
+                                static_cast<double>(halo);
                         tile_data[static_cast<std::size_t>(y) * static_cast<std::size_t>(tw) +
                                   static_cast<std::size_t>(x)] =
-                            keep ? window[wi] : std::numeric_limits<float>::quiet_NaN();
-                        if (!keep &&
+                            keep_cell ? window[wi] : std::numeric_limits<float>::quiet_NaN();
+                        if (!keep_cell &&
                             (global_region.empty() ||
                              global_region[static_cast<std::size_t>(y0 + y) *
                                                static_cast<std::size_t>(grid.width) +
