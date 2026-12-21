@@ -469,13 +469,6 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     sfm::BuilderOptions builder_options;
     builder_options.fit_intrinsics = fit_intrinsics;
     builder_options.bridge_registration = bridge_registration;
-    // The resection inlier-ratio guard protects against noisy tracks when the
-    // keypoint cap was spread over the frame; on a chunk whose keypoints came
-    // from the plain global selection it only rejects valid cameras, so it is
-    // applied only when a detection run recorded that it spread the cap.
-    const std::string* spatial_cull = chunk->meta().find("DetectFeatures/spatial_cull/active");
-    builder_options.resection_inlier_ratio_guard =
-        spatial_cull != nullptr && *spatial_cull == "1";
     const auto cancelled = [&progress]() { return progress.is_cancelled(); };
     std::vector<std::vector<std::int32_t>> component_cameras;
     sfm::BuilderResult result;

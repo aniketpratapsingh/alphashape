@@ -83,10 +83,14 @@ struct BuilderOptions {
     std::size_t min_pair_inliers = 30;     ///< initial-pair candidates
     double min_init_parallax_deg = 3.0;    ///< initial pair: median triangulation angle
     std::size_t init_pair_candidates = 30; ///< evaluate the top-N pairs by match count
-    /// P3P needs 3; with 6 the RANSAC has outlier support while staying usable
-    /// on blocks where neighbouring views share few triangulated points. A
-    /// resection must also leave at least this many inliers after the solve.
-    std::size_t min_resection_points = 6;
+    /// Minimum triangulated observations a calibrated camera needs before a
+    /// resection is attempted (the historical 12).
+    std::size_t min_resection_points = 12;
+    /// For a sensor whose focal is only a guess, P3P needs 3 and 6 leaves the
+    /// RANSAC room to reject an outlier while staying usable on blocks where
+    /// neighbouring views share few triangulated points; such a resection must
+    /// also leave this many validated inliers after the solve.
+    std::size_t min_resection_points_estimated = 6;
     double resection_threshold_px = 4.0;
     double triangulation_min_parallax_deg = 1.5;
     double max_reprojection_px = 4.0;  ///< filter threshold after BA
@@ -131,18 +135,6 @@ struct BuilderOptions {
     /// keep the original 5%.
     double max_rms_rise_factor = 1.05;
     double max_rms_rise_factor_estimated = 1.25;
-
-    /// Require a resected camera's verified inliers to cover at least half of
-    /// its triangulated observations. Off restores the pre-validation rule
-    /// (only the minimum inlier count, positive depth, pixel-space reprojection
-    /// and the RMS bound apply). AlignCameras turns it off for a chunk whose
-    /// keypoints came from the plain global selection: the relative rule is
-    /// there to reject cameras fitted to the noisy tracks a spatial keypoint
-    /// spread can promote, and on an ordinary block it rejects valid cameras
-    /// whose long-range tracks are merely scattered. On a 30-image terrestrial
-    /// block it cut registration from 17 to 11 cameras, while with it off the
-    /// result was identical to the plain strongest-first selection.
-    bool resection_inlier_ratio_guard = true;
 
     /// Local bundle adjustment. Off by default so every existing alignment keeps
     /// today's schedule. When on, a model with at least `global_ba_small_model`

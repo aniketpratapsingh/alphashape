@@ -68,11 +68,7 @@ namespace {
 constexpr std::size_t kNoIndex = static_cast<std::size_t>(-1);
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kBehindCameraErrorPx = 1.0e9;
-/// Ours: a resected camera must support its pose with at least half of the
-/// triangulated observations it made available, so a pose fitted to a handful
-/// of points in a noisy set is not accepted.
-constexpr double kMinResectionInlierRatio = 0.5;
-/// Ours: the inlier reprojection RMS must stay within the per-observation
+/// Ours: the validated inlier reprojection RMS must stay within the per-observation
 /// resection tolerance (resection_threshold_px); a pose whose inliers only
 /// barely pass individually is not trusted as a camera registration.
 constexpr double kMaxResectionRmsPx = 4.0;
@@ -1215,11 +1211,20 @@ std::size_t resection_point_count(const Scene& s, std::size_t cam) {
     return n;
 }
 
+std::size_t min_resection_points_for(const Scene& s, std::size_t cam) {
+    return s.cam_sensor[cam] < s.sensor_estimated.size() &&
+                   s.sensor_estimated[s.cam_sensor[cam]] != 0
+               ? s.opt->min_resection_points_estimated
+               : s.opt->min_resection_points;
+}
+
 /// Resect camera `cam` against the triangulated tracks it observes. Returns true
-/// on success and writes its pose. The RANSAC's acceptance (4 inliers) is only
-/// a solver result; registering the camera additionally requires at least
-/// min_resection_points inliers, an inlier ratio, a bounded inlier RMS and
-/// positive depth, so a small or outlier-supported fit is rejected.
+/// on success and writes its pose. A calibrated sensor keeps the historical
+/// acceptance: min_resection_points observations available and a successful
+/// RANSAC. A sensor whose focal is a guess is held to its lower observation
+/// minimum but additionally validated: enough inliers, positive depth, clean
+/// pixel projection and a bounded inlier RMS, so a small or outlier-supported
+/// fit is rejected.
 bool resect_camera(Scene& s, std::size_t cam) {
     std::vector<Eigen::Vector3d> world, obs_bearings;
     std::vector<std::uint32_t> obs_keypoints;
@@ -1237,7 +1242,11 @@ bool resect_camera(Scene& s, std::size_t cam) {
             obs_keypoints.push_back(kp);
         }
     }
-    if (world.size() < s.opt->min_resection_points) {
+    const bool estimated_lens =
+        s.cam_sensor[cam] < s.sensor_estimated.size() &&
+        s.sensor_estimated[s.cam_sensor[cam]] != 0;
+    const std::size_t min_points = min_resection_points_for(s, cam);
+    if (world.size() < min_points) {
         return false;
     }
     RansacOptions options;
@@ -1245,7 +1254,15 @@ bool resect_camera(Scene& s, std::size_t cam) {
     options.seed = mix_seed(s.opt->seed, s.camera_id[cam], 0);
     const AbsolutePoseResult result =
         estimate_absolute_pose_ransac(world, obs_bearings, options);
-    if (!result.success || result.inlier_count < s.opt->min_resection_points) {
+    if (!result.success) {
+        return false;
+    }
+    if (!estimated_lens) {
+        s.pose[cam] = result.pose;
+        s.registered[cam] = 1;
+        return true;
+    }
+    if (result.inlier_count < min_points) {
         return false;
     }
     const Calibration& cal = camera_calibration(s, cam);
@@ -1272,10 +1289,7 @@ bool resect_camera(Scene& s, std::size_t cam) {
         sum_squared += error * error;
         ++verified;
     }
-    if (verified < s.opt->min_resection_points ||
-        (s.opt->resection_inlier_ratio_guard &&
-         static_cast<double>(verified) <
-             kMinResectionInlierRatio * static_cast<double>(world.size()))) {
+    if (verified < min_points) {
         return false;
     }
     if (std::sqrt(sum_squared / static_cast<double>(verified)) > kMaxResectionRmsPx) {
@@ -1664,7 +1678,7 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
                 continue;
             }
             const std::size_t count = resection_point_count(s, c);
-            if (count < options.min_resection_points) {
+            if (count < min_resection_points_for(s, c)) {
                 continue;
             }
             if (count > best_count) {
@@ -1753,8 +1767,8 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
                             << " resection(s) rejected, " << points_filtered
                             << " point(s) filtered); unregistered: " << no_tracks
                             << " without tracks, " << no_points << " seeing no triangulated point, "
-                            << few_points << " seeing fewer than " << options.min_resection_points
-                            << ", " << rejected << " failing resection";
+                            << few_points << " seeing fewer than the resection minimum, "
+                            << rejected << " failing resection";
     }
 
     // Step 4: final BA, final filter, RMS.
