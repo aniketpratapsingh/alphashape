@@ -46,6 +46,7 @@
 #include "app_backend.hpp"
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "common/algorithm/calibration/calibration_io.hpp"
 #include "common/algorithm/elevation/dem_queries.hpp"
 #include "common/algorithm/elevation/palette.hpp"
@@ -479,41 +480,23 @@ py::dict depth_map_entry(const alphashape::DepthMap& map) {
     return entry;
 }
 
-/// Bilinear, nodata-aware height sample on a DEM (the orthorectifier's rule).
-/// Returns false when the point is off the grid or no valid cell contributes.
-bool sample_height(const alphashape::GeoRaster<float>& raster, float nodata, double x, double y,
-                   double& out) {
-    const alphashape::RasterGrid& grid = raster.grid;
-    const Eigen::Vector2d c = grid.to_pixel(x, y);
-    const double cf = c.x() - 0.5;
-    const double rf = c.y() - 0.5;
-    const int c0 = static_cast<int>(std::floor(cf));
-    const int r0 = static_cast<int>(std::floor(rf));
-    const double fx = cf - static_cast<double>(c0);
-    const double fy = rf - static_cast<double>(r0);
-    double sum = 0.0;
-    double weight = 0.0;
-    for (int dr = 0; dr <= 1; ++dr) {
-        for (int dc = 0; dc <= 1; ++dc) {
-            const int col = c0 + dc;
-            const int row = r0 + dr;
-            if (!grid.contains_pixel(col, row)) {
-                continue;
-            }
-            const float h = raster.at(col, row);
-            if (h == nodata || std::isnan(h)) {
-                continue;
-            }
-            const double w = (dc == 0 ? 1.0 - fx : fx) * (dr == 0 ? 1.0 - fy : fy);
-            sum += w * static_cast<double>(h);
-            weight += w;
-        }
+/// The whole grid of a store-backed DEM, read through its store in one
+/// full-extent window. Logs the same warning materialise() does, since this
+/// still asks for every cell; callers use `raster.data` directly when in memory.
+std::vector<float> store_elevation_samples(const alphashape::Elevation& elevation) {
+    const int width = elevation.raster.grid.width;
+    const int height = elevation.raster.grid.height;
+    const std::size_t count =
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    if (alphashape::Log::enabled(alphashape::LogLevel::Warn)) {
+        alphashape::log(alphashape::LogLevel::Warn)
+            << "Elevation: materialising a store-backed DEM of " << width << "x" << height
+            << " cells (" << count * sizeof(float)
+            << " bytes) into memory; a windowed read would avoid this";
     }
-    if (!(weight > 0.0)) {
-        return false;
-    }
-    out = sum / weight;
-    return true;
+    std::vector<float> samples(count);
+    elevation.read_window(0, 0, width, height, samples.data());
+    return samples;
 }
 
 /// C++-side state attached to a Python Document under `_undo_stack`.
@@ -1967,8 +1950,14 @@ void alphashape_python_bind_module(py::module_& m) {
         // bytes. The companion of `heights()` for callers that want numpy
         // without the per-value boxing.
         .def_property_readonly("data", [](const ElevationView& v) {
-            return py::bytes(reinterpret_cast<const char*>(v.elevation->raster.data.data()),
-                             v.elevation->raster.data.size() * sizeof(float));
+            if (!v.elevation->store_backed()) {
+                const std::vector<float>& samples = v.elevation->raster.data;
+                return py::bytes(reinterpret_cast<const char*>(samples.data()),
+                                 samples.size() * sizeof(float));
+            }
+            const std::vector<float> samples = store_elevation_samples(*v.elevation);
+            return py::bytes(reinterpret_cast<const char*>(samples.data()),
+                             samples.size() * sizeof(float));
         })
         // -- raster tools (part 1): edit state and palettes ---------------------
         // The per-cell EDITED mask the asset stores (1 = written by a DEM edit),
@@ -2002,7 +1991,13 @@ void alphashape_python_bind_module(py::module_& m) {
         // they are (the sentinel, not None), so a caller can test
         // `value == dem.nodata` without a second pass over the grid.
         .def("heights", [](const ElevationView& v) {
-            return reshape_scalar(v.elevation->raster.data, v.elevation->raster.grid.height,
+            if (!v.elevation->store_backed()) {
+                return reshape_scalar(v.elevation->raster.data,
+                                      v.elevation->raster.grid.height,
+                                      v.elevation->raster.grid.width);
+            }
+            const std::vector<float> samples = store_elevation_samples(*v.elevation);
+            return reshape_scalar(samples, v.elevation->raster.grid.height,
                                   v.elevation->raster.grid.width);
         })
         // Bilinear height at a world (x, y) in the grid's plane frame, or None
@@ -2010,11 +2005,12 @@ void alphashape_python_bind_module(py::module_& m) {
         .def(
             "height_at",
             [](const ElevationView& v, double x, double y) -> py::object {
-                double h = 0.0;
-                if (!sample_height(v.elevation->raster, v.elevation->nodata, x, y, h)) {
+                const std::optional<double> height =
+                    alphashape::elevation::altitude(*v.elevation, x, y);
+                if (!height) {
                     return py::none();
                 }
-                return py::float_(h);
+                return py::float_(*height);
             },
             py::arg("x"), py::arg("y"))
         // (height, slope in degrees, aspect in degrees clockwise from north) of
