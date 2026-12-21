@@ -1125,10 +1125,9 @@ TEST(Checkpoint, ResumedWithDifferentMemoryLimitMatchesFresh) {
         }
     };
     OrthoScene scene;
-    const auto build_captured = [&scene, kResolution](bool resume,
-                                                      const std::string& limit_mb,
-                                                      const Progress& progress,
-                                                      std::vector<std::string>& lines) {
+    const auto build_captured = [&scene](bool resume, const std::string& limit_mb,
+                                        const Progress& progress,
+                                        std::vector<std::string>& lines) {
         ScopedMemoryLimit limit(limit_mb);
         ScopedLogSink sink(LogLevel::Info, [&lines](LogLevel, const std::string& message) {
             lines.push_back(message);
