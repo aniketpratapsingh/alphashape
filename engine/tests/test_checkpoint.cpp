@@ -23,8 +23,10 @@
 #include "dense_fixture.hpp"
 
 #include "base/io/scratch_dir.hpp"
+#include "base/platform/env.hpp"
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "common/algorithm/elevation/dem_builder.hpp"
 #include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/algorithm/stereo/build_depth_maps_task.hpp"
@@ -187,6 +189,40 @@ bool same_maps(const std::vector<DepthMap>& a, const std::vector<DepthMap>& b) {
     }
     return true;
 }
+
+/// Scoped ALPHASHAPE_MEMORY_LIMIT_MB; an empty previous value restores "unset".
+class ScopedMemoryLimit {
+public:
+    explicit ScopedMemoryLimit(const std::string& megabytes)
+        : previous_(platform::get_env("ALPHASHAPE_MEMORY_LIMIT_MB")) {
+        platform::set_env("ALPHASHAPE_MEMORY_LIMIT_MB", megabytes);
+    }
+    ~ScopedMemoryLimit() { platform::set_env("ALPHASHAPE_MEMORY_LIMIT_MB", previous_); }
+    ScopedMemoryLimit(const ScopedMemoryLimit&) = delete;
+    ScopedMemoryLimit& operator=(const ScopedMemoryLimit&) = delete;
+
+private:
+    std::string previous_;
+};
+
+/// Sets the log level and sink for a scope and always restores the logger, so a
+/// throwing build cannot leave a sink that points at destroyed test locals.
+class ScopedLogSink {
+public:
+    ScopedLogSink(LogLevel level, Log::Sink sink) : previous_level_(Log::level()) {
+        Log::set_level(level);
+        Log::set_sink(std::move(sink));
+    }
+    ~ScopedLogSink() {
+        Log::set_sink({});
+        Log::set_level(previous_level_);
+    }
+    ScopedLogSink(const ScopedLogSink&) = delete;
+    ScopedLogSink& operator=(const ScopedLogSink&) = delete;
+
+private:
+    LogLevel previous_level_;
+};
 
 }  // namespace
 
@@ -876,13 +912,13 @@ struct OrthoScene {
     }
 };
 
-Params ortho_params(bool resume) {
+Params ortho_params(bool resume, double resolution = 0.15, std::int64_t band_rows = 192) {
     Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
-    params.set("resolution", ParamValue{0.15});
+    params.set("resolution", ParamValue{resolution});
     params.set("color_correction", ParamValue{std::string("none")});
     params.set("refine_seamlines", ParamValue{false});
     params.set("out_of_core", ParamValue{std::string("on")});
-    params.set("band_rows", ParamValue{std::int64_t{192}});
+    params.set("band_rows", ParamValue{band_rows});
     params.set("resume", ParamValue{resume});
     return params;
 }
@@ -1068,6 +1104,76 @@ TEST(Checkpoint, ResumedEqualsFresh) {
         EXPECT_EQ(resumed_stats.blocks_processed + resumed_stats.blocks_reused,
                   resumed_stats.blocks_total);
     }
+}
+
+TEST(Checkpoint, ResumedWithDifferentMemoryLimitMatchesFresh) {
+    clear_resume_dirs();
+    // A 1600x1200 output over the 12-camera scene. At a 470 MB limit the plan
+    // picks 512-cell blocks; at 360 MB it picks 256. A resumable build cancelled
+    // after a few blocks and resumed under the smaller limit must stay on the
+    // block and store-tile layout its store was written with, not read finished
+    // tiles under a different grid, and finish byte-identical to a fresh
+    // uninterrupted build of the same layout.
+    constexpr double kResolution = 0.075;
+    const auto print_plan_lines = [](const std::vector<std::string>& lines) {
+        for (const std::string& line : lines) {
+            if (line.find("blocks of ") != std::string::npos ||
+                line.find("resuming") != std::string::npos ||
+                line.find("checkpoint") != std::string::npos) {
+                std::cout << "[checkpoint-ortho-limit] " << line << "\n";
+            }
+        }
+    };
+    OrthoScene scene;
+    const auto build_captured = [&scene](bool resume, const std::string& limit_mb,
+                                        const Progress& progress,
+                                        std::vector<std::string>& lines) {
+        ScopedMemoryLimit limit(limit_mb);
+        ScopedLogSink sink(LogLevel::Info, [&lines](LogLevel, const std::string& message) {
+            lines.push_back(message);
+        });
+        Params params = ortho_params(resume, kResolution, 0);
+        run_task(builtin_registry(), scene.document, "BuildOrthomosaic", params, progress);
+    };
+
+    // Fresh reference at the larger limit (512-cell blocks).
+    std::vector<std::string> fresh_lines;
+    build_captured(false, "470", Progress{}, fresh_lines);
+    print_plan_lines(fresh_lines);
+    const std::size_t fresh_assets = scene.chunk->orthomosaics().size();
+    ASSERT_EQ(fresh_assets, 1U);
+    const Orthomosaic& fresh = *scene.chunk->orthomosaics().back().data;
+    ASSERT_TRUE(fresh.store_backed());
+    const std::vector<std::uint8_t> expected_pixels = fresh.materialise().data;
+    const auto expected_labels = fresh.labels;
+
+    // Interrupt the resumable run partway through the block loop.
+    std::vector<std::string> cancel_lines;
+    CancelWhen cancel;
+    cancel.when = [](const std::string& stage, double value) {
+        return stage == "blend" && value >= 0.35;
+    };
+    EXPECT_THROW(build_captured(true, "470", cancel.progress(), cancel_lines), CancelledError);
+    print_plan_lines(cancel_lines);
+    ASSERT_EQ(interrupted_dirs("BuildOrthomosaic"), 1U);
+
+    // Resume under a limit whose own plan would pick a smaller block side.
+    std::vector<std::string> resume_lines;
+    build_captured(true, "360", Progress{}, resume_lines);
+    print_plan_lines(resume_lines);
+    const OrthoBlockRunStats stats = last_orthomosaic_block_stats();
+    std::cout << "[checkpoint-ortho-limit] resumed blocks total " << stats.blocks_total
+              << ", processed " << stats.blocks_processed << ", reused " << stats.blocks_reused
+              << ", resumed " << stats.blocks_resumed << "\n";
+    ASSERT_EQ(scene.chunk->orthomosaics().size(), fresh_assets + 1U);
+    const Orthomosaic& resumed = *scene.chunk->orthomosaics().back().data;
+    ASSERT_TRUE(resumed.store_backed());
+    EXPECT_EQ(resumed.materialise().data, expected_pixels)
+        << "the resumed build differs from a fresh uninterrupted build";
+    EXPECT_TRUE(resumed.labels == expected_labels)
+        << "the resumed seam labels differ from a fresh uninterrupted build";
+    EXPECT_GT(stats.blocks_resumed, 0U) << "the smaller limit must not throw the resume away";
+    EXPECT_EQ(interrupted_dirs("BuildOrthomosaic"), 0U);
 }
 
 TEST(Checkpoint, NoScratchLeak) {
