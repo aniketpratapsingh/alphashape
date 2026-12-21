@@ -38,6 +38,7 @@
 #include "base/utils/log.hpp"
 #include "base/utils/rss_sampler.hpp"
 #include "common/algorithm/ortho/fill_holes_detail.hpp"
+#include "common/algorithm/ortho/build_orthomosaic_task.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
