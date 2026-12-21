@@ -150,16 +150,16 @@ KeypointSelectionCoverage selection_coverage(const std::vector<Detection>& detec
 /// The coverage score (kept fraction r minus the mean of the normalised per-cell
 /// entropy H and the occupied-cell fraction C of the kept keypoints) measured
 /// with the trigger disabled, as min / median / max over each run's images:
-///   scale block (524 x 18 MP at 250 kp/mpx):   -0.91 / -0.75 / +0.25
-///   aerial-nadir (30 x 20 MP at 250 kp/mpx):   -0.88 / -0.62 / -0.25
-///   terrestrial-laser (30 x 24 MP at 250):     -0.16 / +0.22 / +0.42
-///   gcp-eurosdr (430 x 20 MP at 250):          -0.80 / -0.44 / +0.10
+///   scale block (524 x 18 MP at 250 kp/mpx):   -0.88 / -0.71 / +0.25
+///   aerial-nadir (30 x 20 MP at 250 kp/mpx):   -0.85 / -0.58 / -0.18
+///   terrestrial-laser (30 x 24 MP at 250):     -0.15 / +0.23 / +0.42
+///   gcp-eurosdr (430 x 20 MP at 250):          -0.79 / -0.43 / +0.10
 ///   gcp-rtk (176 x 20 MP at 500):              -0.88 / -0.73 / -0.59
 /// With the threshold at -0.18 the cull fires on 97% of the scale block, 100%
 /// of aerial-nadir, 82% of gcp-eurosdr and 100% of gcp-rtk, and on none of
-/// terrestrial-laser: its lowest frame (-0.160, a frame where the cap keeps
+/// terrestrial-laser: its lowest frame (-0.152, a frame where the cap keeps
 /// 61% of the detections spread over most cells) is above the threshold by
-/// 0.02. The one dataset that regresses when its weakest detections are
+/// 0.03. The one dataset that regresses when its weakest detections are
 /// promoted is the one with the high score. Images where the cap does not cut
 /// the detections have r = 1 and never enter the cull branch.
 constexpr double kSelectionCoverageThreshold = -0.18;
