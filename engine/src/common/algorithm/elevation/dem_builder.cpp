@@ -1266,10 +1266,10 @@ std::vector<std::uint8_t> tile_keep_mask(const RasterGrid& sub, const KeepRegion
 
 namespace {
 
-/// The fine-cell block edge of the coarse hole-fill grid: at least 4 cells,
+/// The fine-cell block edge of the coarse hole-fill grid: at least 2 cells,
 /// raised so the coarse grid never exceeds 512 x 512 cells.
 int coarse_hole_block(const RasterGrid& grid) {
-    int block = 4;
+    int block = 2;
     while ((grid.width + block - 1) / block > 512 || (grid.height + block - 1) / block > 512) {
         block <<= 1;
     }
@@ -1423,7 +1423,7 @@ LargeHoleMask build_large_hole_mask(const TiledRasterStore<std::uint8_t>& kind_s
 /// `store` is the fine height store (read and written in place); `kind_store`
 /// carries the measured-cell bits; `global_region` is the fill region (empty
 /// when the caller is not using the interior-only rule); `fill_options` carries
-/// the method and max distance. The block size is at least 4 fine cells (so the
+/// the method and max distance. The block size is at least 2 fine cells (so the
 /// coarse sample resolves the relief a tile-sized block average would erase) and
 /// is raised as needed to keep the coarse grid at most 512 x 512 cells, so its
 /// buffers stay bounded by one tile's cell count.

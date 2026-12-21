@@ -91,7 +91,7 @@ by a tiled one:
   window is farther than that halo is left for the coarse pass rather than
   filled from a partial rim, so a hole wider than the tile plus the halo goes
   entirely to the coarse pass. That pass builds a coarse copy of the whole grid
-  from the MEASURED cells alone, averaging at least 4x4 fine cells per coarse
+  from the MEASURED cells alone, averaging at least 2x2 fine cells per coarse
   cell (more on very large grids, keeping the coarse grid at most 512x512
   cells), fills the remaining holes there and upsamples the result into the
   still-nodata fine cells. It is a close approximation of the in-memory

@@ -4,7 +4,7 @@ Fixed
   Holes wider than a per-tile window can see (coarse EDT over 64 cells) go
   wholly to a whole-grid coarse pass instead of having their rim filled from one
   partial window; smaller holes still fill per tile with the halo. The coarse
-  pass averages at least 4x4 fine cells per coarse cell (instead of one cell
+  pass averages at least 2x2 fine cells per coarse cell (instead of one cell
   per store tile, which made a 512-cell tile an 8-bit coarse grid) and uses only
   measured cells, not values the per-tile fill had already written. The
   store-backed DEM agrees with the in-memory one on steep relief with large
