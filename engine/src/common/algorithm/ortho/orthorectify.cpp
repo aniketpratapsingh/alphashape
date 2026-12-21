@@ -491,6 +491,13 @@ bool march_occluded(const GeoRaster<float>& dem, float nodata, double tol,
 constexpr double kMaxGroundStretch = 4.0;
 constexpr double kMinIncidenceCosine = 1.0 / kMaxGroundStretch;
 
+/// The smallest cosine of the view angle against VERTICAL the colour-model
+/// sampler accepts. It is a cheap, surface-independent pre-filter for a ray that
+/// is nearly edge-on to the output plane, not the rectifier's stretch test: the
+/// rectifier admits a cell by its incidence against the local DEM normal, which
+/// also sees a steep surface under a near-nadir view.
+constexpr double kMinViewCosine = 0.17;
+
 /// DEM samples taken by the occlusion march since the last reset. Test-only:
 /// the cost contract (samples per output cell must not follow the output grid)
 /// is otherwise unobservable from a tile's contents.
@@ -677,14 +684,8 @@ bool project_surface_point(const GeoRaster<float>& dem, float dem_nodata,
     const double edge = std::min(std::min(u, iw - u), std::min(v, ih - v));
     const double taper = std::clamp(edge / taper_span, 0.0, 1.0);
     const double cos_view = std::clamp(dir.z(), 0.0, 1.0);
-    // The same stretch rejection orthorectify() applies: the view is admitted by
-    // its INCIDENCE against the local DEM normal, so a surface facing an oblique
-    // camera is still a measurement while an edge-on look at it is not. Testing
-    // view-vs-vertical alone rejects valid cells on steep ground whose footprint
-    // is hardly stretched.
-    const Eigen::Vector3d normal =
-        surface_normal(dem, dem_nodata, p.x(), p.y(), mx, my);
-    if (dir.dot(normal) < kMinIncidenceCosine) {
+    // A view this oblique is not offered as a colour-model sample.
+    if (cos_view < kMinViewCosine) {
         return false;
     }
     out.u = u;
