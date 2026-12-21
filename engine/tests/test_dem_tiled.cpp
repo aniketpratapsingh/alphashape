@@ -285,10 +285,10 @@ TEST(DemTiled, SteepReliefLargeHoles) {
     // tiles. The hole is wider than a tile's window (tile + 2*halo), so its
     // central window has no valid cell and its cells need the coarse whole-grid
     // fill; the rim tiles must not fill the hole from a one-sided rim, and the
-    // coarse grid must resolve the relief (measured smoke block: worst 38.5% of
-    // the range inside the holes, 99.19% within 1% overall against the
-    // documented 99.9% within 1e-3 outside coarse-filled holes and 2.02% worst
-    // in holes). TGV is off so the comparison isolates the hole fill.
+    // coarse grid must resolve the relief (measured: all cells outside the hole
+    // within 1e-3 (worst 0), all hole cells within the documented 2% bound
+    // (worst 1.03% of the range)). TGV is off so the comparison isolates the
+    // hole fill.
     Scene scene;
     constexpr int kTile = 64;
     constexpr double kExtent = 320.0;
@@ -366,7 +366,7 @@ TEST(DemTiled, SteepReliefLargeHoles) {
         if ((p - Eigen::Vector2d(cx, cy)).norm() < kHoleRadius + 2.0) {
             ++hole_cells;
             worst_hole = std::max(worst_hole, diff);
-            if (diff <= 3e-2 * range) {
+            if (diff <= 2e-2 * range) {
                 ++hole_within;
             }
             continue;
@@ -387,7 +387,7 @@ TEST(DemTiled, SteepReliefLargeHoles) {
               << (hole_cells > 0 ? 100.0 * static_cast<double>(hole_within) /
                                        static_cast<double>(hole_cells)
                                  : 100.0)
-              << "% within 3e-2, worst " << worst_hole << " ("
+              << "% within 2e-2, worst " << worst_hole << " ("
               << 100.0 * worst_hole / range << "% of range); coverage mismatch "
               << coverage_fraction * 100.0 << "%\n";
     EXPECT_LE(coverage_fraction, 0.001) << "valid/nodata coverage differs on too many cells";
