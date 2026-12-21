@@ -32,3 +32,15 @@ Fixed
   cluster could win over the block it was not part of (a 100-photograph subset of
   a drone block registered 5 cameras where the largest connected block holds 53).
   The pair is now chosen inside the connected set with the most cameras.
+- **BuildOrthomosaic: a coarse seam pass with no labels falls back to fine
+  rectification.** Label-first chooses seams on a stride-4 grid, then rectifies
+  each camera at full resolution only near the cells it won. A camera reaching
+  a window as a thin sliver can miss every coarse cell, so the coarse pass named
+  no camera and the window was left empty. When the coarse pass covers no cell,
+  the block now rectifies every reaching camera at full resolution, preserving
+  the coverage the previous path produced.
+- **Orthorectify: the stretch limit is the incidence against the surface
+  normal.** A separate view-vs-vertical floor also rejected cells on steep ground
+  that the camera faced squarely, where the footprint is not stretched at all.
+  Grazing views are still rejected by the incidence test against the local DEM
+  normal (cosine at least 0.25, a footprint stretched no more than 4x).
