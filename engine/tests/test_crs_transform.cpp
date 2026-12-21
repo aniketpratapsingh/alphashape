@@ -265,6 +265,27 @@ TEST(Crs, MatchesCs2cs) {
     EXPECT_LE(worst_height, 1e-6);
 }
 
+TEST(Crs, Gda2020Mga54UsesTheGridFreePipeline) {
+    // EPSG:7854 is GDA2020 / MGA zone 54. WGS 84 -> GDA2020 has a candidate
+    // operation that needs au_icsm_GDA94_GDA2020_conformal_and_distortion.tif
+    // (a grid a curated proj-data package may not ship), but PROJ's automatic
+    // pipeline selects the grid-free GDA2020 to WGS 84 (2) / WGS 84 to GDA2020
+    // (3) operations. The transform must run against a bundle with no
+    // Australian grids and produce the cs2cs value (Adelaide, 50 m ellipsoidal).
+    const CoordinateSystem mga54 = CoordinateSystem::from_epsg(7854);
+    ASSERT_EQ(mga54.name(), "GDA2020 / MGA zone 54");
+    const CrsTransform transform = CrsTransform::create(wgs84(), mga54);
+    const std::optional<CrsPoint> projected = transform.forward(CrsPoint{138.6, -34.9285, 50.0});
+    ASSERT_TRUE(projected.has_value());
+    EXPECT_NEAR(projected->x, 280783.437440, 1e-2);
+    EXPECT_NEAR(projected->y, 6132256.313584, 1e-2);
+    EXPECT_NEAR(projected->z, 50.0, 1e-4);
+    const std::optional<CrsPoint> back = transform.try_inverse(*projected);
+    ASSERT_TRUE(back.has_value());
+    EXPECT_NEAR(back->x, 138.6, 1e-6);
+    EXPECT_NEAR(back->y, -34.9285, 1e-6);
+}
+
 TEST(Crs, PreferredOperationIsHonoured) {
     // EPSG:16033 is the "UTM zone 33N" conversion, the operation PROJ picks for
     // this pair. Pinning it must be accepted and produce the same pipeline.
