@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -188,7 +189,7 @@ struct Scene {
 /// The ortho params the geometry tests share: a fixed cell, no colour model (the
 /// per-camera brightness is the signal), and no seam optimisation unless asked.
 Params ortho_params(double resolution, const std::string& out_of_core, bool refine_seams,
-                    std::int64_t block_size = 0, std::int64_t band_rows = 256) {
+                    std::int64_t block_size = 0, std::int64_t band_rows = 0) {
     Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
     params.set("resolution", ParamValue{resolution});
     params.set("color_correction", ParamValue{std::string("none")});
@@ -232,6 +233,65 @@ private:
 double to_mb(std::uint64_t bytes) { return static_cast<double>(bytes) / (1024.0 * 1024.0); }
 
 constexpr double kSmallCell = 0.15;  // ~800 x 600 cells over the small scene
+
+/// Sets the log level and sink for a scope and always restores the logger, so a
+/// throwing build cannot leave a sink that points at destroyed test locals.
+class ScopedLogSink {
+public:
+    ScopedLogSink(LogLevel level, Log::Sink sink) : previous_level_(Log::level()) {
+        Log::set_level(level);
+        Log::set_sink(std::move(sink));
+    }
+    ~ScopedLogSink() {
+        Log::set_sink({});
+        Log::set_level(previous_level_);
+    }
+    ScopedLogSink(const ScopedLogSink&) = delete;
+    ScopedLogSink& operator=(const ScopedLogSink&) = delete;
+
+private:
+    LogLevel previous_level_;
+};
+
+/// A sparse flight: 16 cameras over a 204.8 m square (2048 x 2048 output cells
+/// at 0.1 m) whose small footprints leave gaps between neighbours. The store
+/// plan charges the clipped footprints rather than every camera the whole window.
+SceneSpec sparse_flight_spec() {
+    SceneSpec spec;
+    spec.cols = 4;
+    spec.rows = 4;
+    spec.image_width = 480;
+    spec.image_height = 360;
+    spec.focal = 1000.0;
+    spec.height = 60.0;
+    spec.spacing_x = 51.2;
+    spec.spacing_y = 51.2;
+    spec.dem_extent_x = 204.8;
+    spec.dem_extent_y = 204.8;
+    spec.dem_cell = 0.8;
+    return spec;
+}
+
+/// Parse the "processing in CxR blocks of S" plan line from captured log lines.
+bool parse_plan_layout(const std::vector<std::string>& lines, int& columns, int& rows,
+                       int& side) {
+    for (const std::string& line : lines) {
+        const std::size_t at = line.find("processing in ");
+        if (at == std::string::npos) {
+            continue;
+        }
+        int c = 0;
+        int r = 0;
+        int s = 0;
+        if (std::sscanf(line.c_str() + at, "processing in %dx%d blocks of %d", &c, &r, &s) == 3) {
+            columns = c;
+            rows = r;
+            side = s;
+            return true;
+        }
+    }
+    return false;
+}
 
 }  // namespace
 
@@ -411,6 +471,29 @@ TEST(OrthoTiled, TiledMatchesWhole) {
         << "label differences must stay within the halo of a band boundary";
 }
 
+TEST(OrthoTiled, OddPrimeBlockSideUsesValidStoreTiles) {
+    // block_size accepts any positive side; a prime side has no multiple-of-16
+    // divisor, so the store falls back to a valid 512-cell tile and the output
+    // still equals the in-memory blocked build.
+    Scene scene{SceneSpec{}};
+    constexpr std::int64_t kSide = 193;
+    Params memory_params = ortho_params(kSmallCell, "off", false, kSide);
+    scene.build(memory_params);
+    const Orthomosaic memory = *newest_asset(scene).data;
+    ASSERT_FALSE(memory.store_backed());
+
+    Params store_params = ortho_params(kSmallCell, "on", false, kSide);
+    scene.build(store_params);
+    const OrthomosaicAsset& asset = newest_asset(scene);
+    ASSERT_NE(asset.data, nullptr);
+    ASSERT_TRUE(asset.data->store_backed());
+    ASSERT_NE(asset.data->store, nullptr);
+    EXPECT_EQ(asset.data->store->tile_size(), 512)
+        << "a side with no multiple-of-16 divisor must fall back to a valid tile size";
+    EXPECT_EQ(asset.data->materialise().data, memory.raster.data);
+    EXPECT_TRUE(asset.data->labels == memory.labels);
+}
+
 TEST(OrthoTiled, StorePlanChargesFootprintsNotWholeWindows) {
     // A sparse flight: 16 cameras whose 200x150-cell footprints reach a window
     // scattered across a 2048x2048 grid. A store-backed plan used to charge
@@ -452,6 +535,160 @@ TEST(OrthoTiled, StorePlanChargesFootprintsNotWholeWindows) {
     EXPECT_FALSE(store.coarsened);
 }
 
+TEST(OrthoTiled, DefaultBandRowsBlockedStoreMatchesInMemory) {
+    // band_rows defaults to 0; a small memory limit forces the sparse flight
+    // into several blocks. The store-backed product must equal the in-memory
+    // build blocked at the side the default plan chose.
+    Scene scene{sparse_flight_spec()};
+    ASSERT_EQ(scene.chunk->cameras().size(), 16U);
+
+    std::vector<std::uint8_t> store_pixels;
+    RunLengthLabels store_labels;
+    int block_side = 0;
+    int planned_blocks = 0;
+    {
+        ScopedBudget budget("384");
+        std::vector<std::string> plan_lines;
+        {
+            ScopedLogSink sink(LogLevel::Info,
+                               [&plan_lines](LogLevel, const std::string& message) {
+                                   if (message.find("processing in ") != std::string::npos) {
+                                       plan_lines.push_back(message);
+                                   }
+                               });
+            Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+            params.set("resolution", ParamValue{0.1});
+            params.set("color_correction", ParamValue{std::string("none")});
+            params.set("refine_seamlines", ParamValue{false});
+            params.set("out_of_core", ParamValue{std::string("on")});
+            scene.build(params);
+        }
+        const Orthomosaic& store = *newest_asset(scene).data;
+        ASSERT_TRUE(store.store_backed());
+        store_pixels = store.materialise().data;
+        store_labels = store.labels;
+        int columns = 0;
+        int rows = 0;
+        ASSERT_TRUE(parse_plan_layout(plan_lines, columns, rows, block_side))
+            << "the build logged no block plan";
+        planned_blocks = columns * rows;
+    }
+    std::cout << "[ortho-tiled] DefaultBandRows: default 0 planned " << planned_blocks
+              << " block(s) of side " << block_side << "\n";
+    ASSERT_GT(planned_blocks, 1) << "the small budget must force several blocks";
+    ASSERT_GT(block_side, 0);
+
+    Params blocked_params = ortho_params(0.1, "off", false, block_side);
+    scene.build(blocked_params);
+    const Orthomosaic& memory = *newest_asset(scene).data;
+    ASSERT_FALSE(memory.store_backed());
+    EXPECT_EQ(store_pixels, memory.raster.data)
+        << "default band_rows store output differs from the in-memory blocked build";
+    EXPECT_TRUE(store_labels == memory.labels)
+        << "default band_rows store labels differ from the in-memory blocked build";
+}
+
+TEST(OrthoTiled, MemoryBoundedSparseFlight) {
+    // The footprint charge that replaced camera-count times whole window in the
+    // store planner must bound a real build, not only the planner's arithmetic:
+    // a sparse flight planned at 512-cell blocks under 384 MiB stays inside its
+    // predicted peak and the budget.
+    Scene scene{sparse_flight_spec()};
+    ASSERT_EQ(scene.chunk->cameras().size(), 16U);
+    ScopedBudget budget("384");
+    int default_threads = 0;
+    int pinned_threads = 0;
+#ifdef _OPENMP
+    default_threads = omp_get_max_threads();
+    omp_set_num_threads(2);
+    pinned_threads = 2;
+#endif
+    std::cout << "[ortho-tiled] MemoryBoundedSparseFlight threads: default " << default_threads
+              << ", pinned " << pinned_threads << "\n";
+
+    Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+    params.set("resolution", ParamValue{0.1});
+    params.set("color_correction", ParamValue{std::string("none")});
+    params.set("refine_seamlines", ParamValue{false});
+    params.set("out_of_core", ParamValue{std::string("on")});
+
+    std::map<std::string, std::uint64_t> phase_peak;
+    base::RssSampler sampler(std::chrono::milliseconds(25), 65536);
+    const std::uint64_t baseline = platform::current_resident_set_bytes();
+    Progress progress;
+    progress.report = [&](const std::string& stage, double) {
+        const std::uint64_t current = platform::current_resident_set_bytes();
+        phase_peak[stage] = std::max(phase_peak[stage], std::max(sampler.peak(), current));
+    };
+
+    std::vector<std::string> plan_lines;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        ScopedLogSink sink(
+            LogLevel::Info, [&plan_lines](LogLevel, const std::string& message) {
+                if (message.find("BuildOrthomosaic: processing in") != std::string::npos ||
+                    message.find("phase totals") != std::string::npos) {
+                    plan_lines.push_back(message);
+                }
+            });
+        scene.build(params, progress);
+    }
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    const std::uint64_t peak = std::max(sampler.peak(), platform::current_resident_set_bytes());
+    sampler.stop();
+    for (const std::string& line : plan_lines) {
+        std::cout << "[ortho-tiled] sparse plan: " << line << "\n";
+    }
+
+    const OrthomosaicAsset& asset = newest_asset(scene);
+    ASSERT_NE(asset.data, nullptr);
+    ASSERT_TRUE(asset.data->store_backed());
+    EXPECT_EQ(asset.data->raster.grid.width, 2048);
+    EXPECT_EQ(asset.data->raster.grid.height, 2048);
+    // A camera centre covers its own cell, so the product has real content.
+    std::array<std::uint8_t, 4> centre{};
+    asset.data->read_window(1280, 768, 1, 1, centre.data());
+    EXPECT_EQ(centre[3], 255) << "a camera footprint must be covered";
+
+    const double growth_mb = to_mb(peak) - to_mb(baseline);
+    double predicted_mb = 0.0;
+    for (const std::string& line : plan_lines) {
+        const std::size_t at = line.find("predicted_peak_bytes=");
+        if (at != std::string::npos) {
+            predicted_mb = to_mb(static_cast<std::uint64_t>(
+                std::stod(line.substr(at + std::string("predicted_peak_bytes=").size()))));
+        }
+    }
+    int columns = 0;
+    int rows = 0;
+    int side = 0;
+    const bool have_plan = parse_plan_layout(plan_lines, columns, rows, side);
+    std::cout << "[ortho-tiled] MemoryBoundedSparseFlight: " << asset.data->raster.grid.width
+              << "x" << asset.data->raster.grid.height << " cells, " << columns << "x" << rows
+              << " blocks of " << side << ", " << seconds << " s, baseline RSS "
+              << to_mb(baseline) << " MB, peak RSS " << to_mb(peak) << " MB, growth "
+              << growth_mb << " MB, predicted " << predicted_mb << " MB (ratio "
+              << (predicted_mb > 0.0 ? growth_mb / predicted_mb : 0.0) << ")\n";
+    for (const auto& [stage, stage_peak] : phase_peak) {
+        std::cout << "[ortho-tiled] MemoryBoundedSparseFlight phase " << stage << ": peak "
+                  << to_mb(stage_peak) << " MB (growth " << to_mb(stage_peak) - to_mb(baseline)
+                  << " MB)\n";
+    }
+    EXPECT_TRUE(have_plan) << "the build logged no block plan";
+    EXPECT_GE(side, 512) << "the footprint charge must allow a large block on this sparse flight";
+    EXPECT_GT(columns * rows, 1) << "the budget must still split the grid";
+#if defined(ALPHASHAPE_SANITIZED_BUILD)
+    (void)growth_mb;
+#else
+    EXPECT_LE(growth_mb, 384.0) << "resident set grew by " << growth_mb << " MB";
+    ASSERT_GT(predicted_mb, 0.0) << "the plan line carried no predicted peak";
+    EXPECT_TRUE(growth_mb <= 1.25 * predicted_mb)
+        << "the memory model under-predicts: measured " << growth_mb << " MB, predicted "
+        << predicted_mb << " MB";
+#endif
+}
+
 TEST(OrthoTiled, StoreWholeGridMatchesWholeInMemory) {
     // A grid that fits the budget runs whole-grid in memory. out_of_core="on"
     // with the default band_rows=0 must use a single block over the same grid
@@ -462,24 +699,24 @@ TEST(OrthoTiled, StoreWholeGridMatchesWholeInMemory) {
 
     const auto timed_build = [&](const std::string& out_of_core, double& seconds) {
         std::vector<std::string> phase_lines;
-        const LogLevel previous = Log::level();
-        Log::set_level(LogLevel::Info);
-        Log::set_sink([&phase_lines](LogLevel, const std::string& message) {
-            if (message.find("phase totals") != std::string::npos ||
-                message.find("processing in") != std::string::npos) {
-                phase_lines.push_back(message);
-            }
-        });
-        Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
-        params.set("resolution", ParamValue{kSmallCell});
-        params.set("color_correction", ParamValue{std::string("none")});
-        params.set("refine_seamlines", ParamValue{false});
-        params.set("out_of_core", ParamValue{out_of_core});
-        const auto start = std::chrono::steady_clock::now();
-        scene.build(params);
-        seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        Log::set_sink(nullptr);
-        Log::set_level(previous);
+        {
+            ScopedLogSink sink(LogLevel::Info,
+                               [&phase_lines](LogLevel, const std::string& message) {
+                                   if (message.find("phase totals") != std::string::npos ||
+                                       message.find("processing in") != std::string::npos) {
+                                       phase_lines.push_back(message);
+                                   }
+                               });
+            Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+            params.set("resolution", ParamValue{kSmallCell});
+            params.set("color_correction", ParamValue{std::string("none")});
+            params.set("refine_seamlines", ParamValue{false});
+            params.set("out_of_core", ParamValue{out_of_core});
+            const auto start = std::chrono::steady_clock::now();
+            scene.build(params);
+            seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        }
         for (const std::string& line : phase_lines) {
             std::cout << "[ortho-tiled] " << out_of_core << ": " << line << "\n";
         }
@@ -1012,28 +1249,27 @@ static void run_memory_case(std::int64_t block_size, bool assert_model, double r
 
     // Surface the build's own plan and phase lines next to the RSS figures.
     std::vector<std::string> plan_lines;
-    const LogLevel previous_level = Log::level();
-    Log::set_level(LogLevel::Info);
     std::size_t block_lines = 0;
-    Log::set_sink([&plan_lines, &block_lines](LogLevel, const std::string& message) {
-        // Every 12th per-block line, so the RSS and label size per block are
-        // visible without printing the 1,000-odd lines.
-        if (message.find("rss_mb=") != std::string::npos && (block_lines++ % 12) == 0) {
-            plan_lines.push_back(message);
-        }
-        if (message.find("BuildOrthomosaic: processing in") != std::string::npos ||
-            message.find("photographs decoded") != std::string::npos ||
-            message.find("phase totals") != std::string::npos ||
-            message.find("assembled labels") != std::string::npos ||
-            message.find("output:") != std::string::npos) {
-            plan_lines.push_back(message);
-        }
-    });
     const std::uint64_t baseline = platform::current_resident_set_bytes();
     const auto start = std::chrono::steady_clock::now();
-    scene.build(params, progress);
-    Log::set_sink(nullptr);
-    Log::set_level(previous_level);
+    {
+        ScopedLogSink sink(
+            LogLevel::Info, [&plan_lines, &block_lines](LogLevel, const std::string& message) {
+                // Every 12th per-block line, so the RSS and label size per block are
+                // visible without printing the 1,000-odd lines.
+                if (message.find("rss_mb=") != std::string::npos && (block_lines++ % 12) == 0) {
+                    plan_lines.push_back(message);
+                }
+                if (message.find("BuildOrthomosaic: processing in") != std::string::npos ||
+                    message.find("photographs decoded") != std::string::npos ||
+                    message.find("phase totals") != std::string::npos ||
+                    message.find("assembled labels") != std::string::npos ||
+                    message.find("output:") != std::string::npos) {
+                    plan_lines.push_back(message);
+                }
+            });
+        scene.build(params, progress);
+    }
     for (const std::string& step : rss_steps) {
         std::cout << "[ortho-tiled] rss-step " << step << "\n";
     }

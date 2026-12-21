@@ -12,4 +12,8 @@ Fixed
   measured peak stayed flat. The output store's tile edge follows the block
   side, so a block writes aligned whole tiles rather than read-modify-writing a
   larger tile per quadrant. The orthomosaic now also honours
-  `ALPHASHAPE_MEMORY_LIMIT_MB` like the other tasks.
+  `ALPHASHAPE_MEMORY_LIMIT_MB` like the other tasks and reports it in its error
+  messages. Out-of-core output now uses those larger blocks, so pixels at block
+  seams can differ slightly from earlier versions and sit closer to the
+  whole-grid in-memory result. A resumed run keeps the block and store-tile
+  layout the interrupted run was written with even if the memory limit changed.
