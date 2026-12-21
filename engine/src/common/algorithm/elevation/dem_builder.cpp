@@ -2076,18 +2076,33 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 std::vector<float> window(static_cast<std::size_t>(hw) * static_cast<std::size_t>(hh));
                 store.read_window(hx0, hy0, hw, hh, std::numeric_limits<float>::quiet_NaN(),
                                   window.data());
-                std::vector<std::uint8_t> valid(window.size(), 0U);
+                std::vector<std::uint8_t> kind_window(window.size(), 0U);
+                kind_store.read_window(hx0, hy0, hw, hh, std::uint8_t{0}, kind_window.data());
+                // The window's data are the MEASURED cells only. Earlier tiles
+                // wrote their fills into the store and those values appear in this
+                // window's halo; treating them as valid would make the EDT and
+                // neighbour search use approximations as if they were measured,
+                // so a filled cell could seed the cascade into the next tile.
+                std::vector<std::uint8_t> measured(window.size(), 0U);
                 for (std::size_t i = 0; i < window.size(); ++i) {
-                    valid[i] = std::isfinite(window[i]) ? std::uint8_t{1} : std::uint8_t{0};
+                    measured[i] = ((kind_window[i] & kCellMeasured) != 0U &&
+                                   std::isfinite(window[i]))
+                                      ? std::uint8_t{1}
+                                      : std::uint8_t{0};
+                    if (measured[i] == 0U) {
+                        window[i] = std::numeric_limits<float>::quiet_NaN();
+                    }
                 }
-                // Distance from each window cell to its nearest valid cell in the
-                // window, taken before the fill changes `valid`. A cell farther
-                // than the halo from every valid cell cannot know whether a valid
-                // cell beyond the other window edge is nearer, and its natural
-                // neighbour / IDW support reaches boundary data this window does
-                // not hold; those cells are left for the whole-grid coarse pass
-                // below instead of being filled from a partial rim.
-                const NearestSites window_edt = nearest_sites(hw, hh, valid);
+                // Distance from each window cell to its nearest measured cell in
+                // the window, taken before the fill changes its validity mask. A
+                // cell farther than the halo from every measured cell cannot know
+                // whether a measured cell beyond the other window edge is nearer,
+                // and its natural neighbour / IDW support reaches boundary data
+                // this window does not hold; those cells are left for the
+                // whole-grid coarse pass below instead of being filled from a
+                // partial rim.
+                const NearestSites window_edt = nearest_sites(hw, hh, measured);
+                std::vector<std::uint8_t> valid = measured;
                 HoleFillOptions window_options = fill_options;
                 if (!global_region.empty()) {
                     // Hand the window its slice of the global interior region;
@@ -2119,7 +2134,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                             static_cast<std::size_t>(y0 + y - hy0) * static_cast<std::size_t>(hw) +
                             static_cast<std::size_t>(x0 + x - hx0);
                         bool keep_cell = valid[wi] != 0U;
-                        if (keep_cell && static_cast<double>(window_edt.distance[wi]) > 0.0) {
+                        if (keep_cell && measured[wi] == 0U) {
                             const bool window_reach =
                                 static_cast<double>(window_edt.distance[wi]) <=
                                 static_cast<double>(halo);
