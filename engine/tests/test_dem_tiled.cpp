@@ -280,6 +280,121 @@ TEST(DemTiled, OnMatchesOff) {
     EXPECT_GE(large_fraction, 0.99) << "the >tile hole differs from the in-memory fill";
 }
 
+TEST(DemTiled, SteepReliefLargeHoles) {
+    // A steep, curved terrain with one large hole spanning several 512-cell
+    // tiles. The hole is wider than a tile's window (tile + 2*halo), so its
+    // central window has no valid cell and its cells need the coarse whole-grid
+    // fill; the rim tiles must not fill the interior from a one-sided rim, and
+    // the coarse grid must resolve the relief (measured smoke block: worst
+    // 38.5% of the range inside the holes, 99.19% within 1% overall against the
+    // documented 99.9% within 1e-3 outside coarse-filled holes and 2.02% worst
+    // in holes). TGV is off so the comparison isolates the hole fill.
+    Scene scene;
+    constexpr int kTile = 512;
+    constexpr double kExtent = 1536.0;
+    constexpr double kHoleRadius = 560.0;
+    const double cx = 0.5 * kExtent;
+    const double cy = 0.5 * kExtent;
+    const auto terrain = [](double x, double y) {
+        return 0.03 * x + 0.015 * y + 9.0 * std::sin(x / 55.0) + 7.0 * std::cos(y / 47.0) +
+               5.0 * std::sin((x + y) / 83.0 + 0.6);
+    };
+    PointCloud& cloud = scene.chunk().point_cloud();
+    for (double x = 0.0; x <= kExtent + 1e-9; x += 1.0) {
+        for (double y = 0.0; y <= kExtent + 1e-9; y += 1.0) {
+            const double dx = x - cx;
+            const double dy = y - cy;
+            if (dx * dx + dy * dy < kHoleRadius * kHoleRadius) {
+                continue;
+            }
+            cloud.points.emplace_back(x, y, terrain(x, y));
+        }
+    }
+
+    elevation::DemOptions off_options = base_options();
+    off_options.out_of_core = "off";
+    off_options.tgv = false;
+    const Elevation off_dem = elevation::build_dem(scene.chunk(), off_options);
+
+    elevation::DemOptions on_options = off_options;
+    on_options.out_of_core = "on";
+    on_options.out_of_core_tile = kTile;
+    const Elevation on_dem = elevation::build_dem(scene.chunk(), on_options);
+    ASSERT_TRUE(on_dem.store_backed());
+
+    ASSERT_EQ(on_dem.raster.grid, off_dem.raster.grid);
+    const RasterGrid& grid = off_dem.raster.grid;
+    const int w = grid.width;
+    const int h = grid.height;
+    const std::size_t count = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    std::vector<float> on_values(count);
+    on_dem.read_window(0, 0, w, h, on_values.data());
+
+    double lo = std::numeric_limits<double>::infinity();
+    double hi = -std::numeric_limits<double>::infinity();
+    for (const float v : off_dem.raster.data) {
+        if (std::isfinite(v) && v != off_dem.nodata) {
+            lo = std::min(lo, static_cast<double>(v));
+            hi = std::max(hi, static_cast<double>(v));
+        }
+    }
+    const double range = hi - lo;
+    ASSERT_GT(range, 0.0);
+
+    std::size_t compared = 0;
+    std::size_t within = 0;
+    std::size_t coverage_mismatch = 0;
+    std::size_t hole_cells = 0;
+    std::size_t hole_within = 0;
+    double worst = 0.0;
+    double worst_hole = 0.0;
+    for (std::size_t i = 0; i < count; ++i) {
+        const float a = off_dem.raster.data[i];
+        const float b = on_values[i];
+        const bool a_valid = std::isfinite(a) && a != off_dem.nodata;
+        const bool b_valid = std::isfinite(b) && b != on_dem.nodata;
+        if (a_valid != b_valid) {
+            ++coverage_mismatch;
+        }
+        if (!a_valid || !b_valid) {
+            continue;
+        }
+        const int col = static_cast<int>(i % static_cast<std::size_t>(w));
+        const int row = static_cast<int>(i / static_cast<std::size_t>(w));
+        const Eigen::Vector2d p = grid.pixel_center(col, row);
+        const double diff = std::fabs(static_cast<double>(a) - static_cast<double>(b));
+        if ((p - Eigen::Vector2d(cx, cy)).norm() < kHoleRadius + 2.0) {
+            ++hole_cells;
+            worst_hole = std::max(worst_hole, diff);
+            if (diff <= 3e-2 * range) {
+                ++hole_within;
+            }
+            continue;
+        }
+        ++compared;
+        worst = std::max(worst, diff);
+        if (diff <= 1e-3 * range) {
+            ++within;
+        }
+    }
+    ASSERT_GT(compared, 0U);
+    const double fraction = static_cast<double>(within) / static_cast<double>(compared);
+    const double coverage_fraction =
+        static_cast<double>(coverage_mismatch) / static_cast<double>(count);
+    std::cout << "[dem-tiled] SteepReliefLargeHoles: outside " << compared
+              << " cells, " << fraction * 100.0 << "% within 1e-3 of the range, worst "
+              << worst << " (range " << range << "); hole " << hole_cells << " cells, "
+              << (hole_cells > 0 ? 100.0 * static_cast<double>(hole_within) /
+                                       static_cast<double>(hole_cells)
+                                 : 100.0)
+              << "% within 3e-2, worst " << worst_hole << " ("
+              << 100.0 * worst_hole / range << "% of range); coverage mismatch "
+              << coverage_fraction * 100.0 << "%\n";
+    EXPECT_LE(coverage_fraction, 0.001) << "valid/nodata coverage differs on too many cells";
+    EXPECT_GE(fraction, 0.999) << "store-backed and in-memory differ on too many cells";
+    EXPECT_EQ(hole_within, hole_cells) << "the large hole differs from the in-memory fill";
+}
+
 TEST(DemTiled, OnMatchesOffTgv) {
     // With TGV on, the store path solves each tile plus its halo with the
     // untiled solver, so the surface matches the in-memory solve to within the
