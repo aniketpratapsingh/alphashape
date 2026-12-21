@@ -281,7 +281,7 @@ TEST(DemTiled, OnMatchesOff) {
 }
 
 TEST(DemTiled, SteepReliefLargeHoles) {
-    // A steep, curved terrain with one large hole spanning several 256-cell
+    // A steep, curved terrain with one large hole spanning several 64-cell
     // tiles. The hole is wider than a tile's window (tile + 2*halo), so its
     // central window has no valid cell and its cells need the coarse whole-grid
     // fill; the rim tiles must not fill the hole from a one-sided rim, and the
@@ -290,9 +290,9 @@ TEST(DemTiled, SteepReliefLargeHoles) {
     // documented 99.9% within 1e-3 outside coarse-filled holes and 2.02% worst
     // in holes). TGV is off so the comparison isolates the hole fill.
     Scene scene;
-    constexpr int kTile = 256;
-    constexpr double kExtent = 768.0;
-    constexpr double kHoleRadius = 370.0;
+    constexpr int kTile = 64;
+    constexpr double kExtent = 320.0;
+    constexpr double kHoleRadius = 140.0;
     const double cx = 0.5 * kExtent;
     const double cy = 0.5 * kExtent;
     const auto terrain = [](double x, double y) {

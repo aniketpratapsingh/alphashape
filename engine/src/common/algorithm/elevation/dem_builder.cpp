@@ -1266,10 +1266,10 @@ std::vector<std::uint8_t> tile_keep_mask(const RasterGrid& sub, const KeepRegion
 
 namespace {
 
-/// The fine-cell block edge of the coarse hole-fill grid: at least 8 cells,
+/// The fine-cell block edge of the coarse hole-fill grid: at least 4 cells,
 /// raised so the coarse grid never exceeds 512 x 512 cells.
 int coarse_hole_block(const RasterGrid& grid) {
-    int block = 8;
+    int block = 4;
     while ((grid.width + block - 1) / block > 512 || (grid.height + block - 1) / block > 512) {
         block <<= 1;
     }
@@ -1277,10 +1277,10 @@ int coarse_hole_block(const RasterGrid& grid) {
 }
 
 /// Coarse cells (of `coarse_hole_block`) that belong to a hole too wide for a
-/// per-tile fill to see its whole boundary (more than 8 coarse cells, i.e. 64
-/// fine cells, from the nearest measured cell). Built from the measured-cell
-/// kind store alone, so it costs O((grid/block)^2) bytes, and dilated one coarse
-/// cell so the hole's mixed rim blocks are included too.
+/// per-tile fill to see its whole boundary (more than 64 fine cells from the
+/// nearest measured cell). Built from the measured-cell kind store alone, so it
+/// costs O((grid/block)^2) bytes, and dilated one coarse cell so the hole's
+/// mixed rim blocks are included too.
 struct LargeHoleMask {
     int block = 0;
     int cols = 0;
@@ -1366,8 +1366,9 @@ LargeHoleMask build_large_hole_mask(const TiledRasterStore<std::uint8_t>& kind_s
             }
         }
         bool big = false;
+        const double radius_threshold = 64.0 / static_cast<double>(block);
         for (const std::size_t i : component) {
-            if (static_cast<double>(edt.distance[i]) > 8.0) {
+            if (static_cast<double>(edt.distance[i]) > radius_threshold) {
                 big = true;
                 break;
             }
@@ -1422,8 +1423,8 @@ LargeHoleMask build_large_hole_mask(const TiledRasterStore<std::uint8_t>& kind_s
 /// `store` is the fine height store (read and written in place); `kind_store`
 /// carries the measured-cell bits; `global_region` is the fill region (empty
 /// when the caller is not using the interior-only rule); `fill_options` carries
-/// the method and max distance. The block size is at least 8 fine cells (so the
-/// coarse sample resolves the relief a 512-cell block average would erase) and
+/// the method and max distance. The block size is at least 4 fine cells (so the
+/// coarse sample resolves the relief a tile-sized block average would erase) and
 /// is raised as needed to keep the coarse grid at most 512 x 512 cells, so its
 /// buffers stay bounded by one tile's cell count.
 void fill_large_holes(TiledRasterStore<float>& store, const RasterGrid& grid,
