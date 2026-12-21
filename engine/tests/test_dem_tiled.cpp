@@ -626,13 +626,20 @@ TEST(DemTiled, ExportAndQueriesWork) {
     Elevation dem = elevation::build_dem(scene.chunk(), options);
     ASSERT_TRUE(dem.store_backed());
 
-    // Altitude query at a cell centre.
+    // Altitude query at a cell centre. It reads a 2x2 window through the store
+    // and must leave the whole-grid materialise counter untouched.
     const int w = dem.raster.grid.width;
     const int h = dem.raster.grid.height;
     const Eigen::Vector2d centre = dem.raster.grid.pixel_center(w / 2, h / 2);
+    Elevation::reset_materialise_count();
     const std::optional<double> height = elevation::altitude(dem, centre.x(), centre.y());
     ASSERT_TRUE(height.has_value());
     EXPECT_NEAR(*height, surface_height(centre.x(), centre.y()), 1.0);
+    float cell_value = 0.0F;
+    dem.read_window(w / 2, h / 2, 1, 1, &cell_value);
+    EXPECT_NEAR(*height, static_cast<double>(cell_value), 1e-9);
+    EXPECT_EQ(Elevation::materialise_count(), 0U)
+        << "a point query must read a window, not materialise the DEM";
 
     // Export to GeoTIFF through the streaming writer.
     const std::string path = (dir.path() / "export.tif").string();
