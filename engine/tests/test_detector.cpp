@@ -13,6 +13,7 @@
 
 #include <Eigen/Core>
 
+#include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"
 #include "common/algorithm/feature/dog_detector.hpp"
@@ -112,8 +113,12 @@ std::vector<Descriptor> describe(const FloatImage& luminance, const std::vector<
 class DetectorTaskFixture : public ::testing::Test {
 protected:
     void SetUp() override {
+        // The process id and gtest seed keep two concurrently running test
+        // processes (ctest --parallel) from sharing the same fixture path.
         dir_ = fs::temp_directory_path() /
-               ("alphashape_detector_" + std::to_string(reinterpret_cast<std::uintptr_t>(this)));
+               ("alphashape_detector_" + std::to_string(platform::process_id()) + "_" +
+                std::to_string(::testing::UnitTest::GetInstance()->random_seed()) + "_" +
+                std::to_string(reinterpret_cast<std::uintptr_t>(this)));
         std::error_code ec;
         fs::remove_all(dir_, ec);
         fs::create_directories(dir_, ec);
