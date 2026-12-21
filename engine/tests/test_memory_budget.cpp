@@ -165,6 +165,8 @@ TEST(Budget, GlobalDefaultFromEnv) {
     // A fresh budget with limit 0 re-reads the environment.
     MemoryBudget budget(0, "env");
     EXPECT_EQ(budget.limit(), 123 * kMb);
+    EXPECT_NE(core::describe_memory_limit().find("ALPHASHAPE_MEMORY_LIMIT_MB"),
+              std::string::npos);
     // Restore whatever was there before.
     platform::set_env("ALPHASHAPE_MEMORY_LIMIT_MB", previous);
 }

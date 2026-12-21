@@ -834,9 +834,11 @@ struct ResolvedOptions {
     /// "auto" | "off" | "on": keep the assembled RGBA in an on-disk tiled store
     /// instead of one grid-sized buffer. See BuildOrthomosaicTask.
     std::string out_of_core = "auto";
-    /// The block side (cells, a multiple of 64) an out_of_core run falls back to
-    /// when the memory plan alone would process the grid in one piece.
-    int band_rows = 256;
+    /// The block side (cells) a store-backed run uses when the memory plan
+    /// alone would process the grid in one piece: 0 picks the largest
+    /// power-of-two side that fits (up to one block over the grid), an explicit
+    /// multiple of 64 in [64, 4096] forces that side.
+    int band_rows = 0;
     /// resume: keep an out-of-core run's store, its seam labels and a progress file in a
     /// resumable folder (see Checkpoint). Ignored when the run is not store-backed.
     bool resume = false;
@@ -1541,6 +1543,48 @@ constexpr int kMaxBlockCells = 4096;
 constexpr int kMinBlockCells = 512;
 /// The smallest block side a store-backed run considers (see plan_ortho_blocks).
 constexpr int kMinStoreBlockCells = 256;
+
+/// The store tile side for a block side: the largest multiple of 16 up to 512
+/// that divides it, so each block's origin and extent are tile aligned. A side
+/// with no such divisor (an odd forced block_size) keeps the 512-cell tile,
+/// which is always a valid store geometry; its writes become read-modify-write.
+int store_tile_size_for_block(int block_cells) {
+    if (block_cells > 0) {
+        for (int candidate = 512; candidate >= 16; candidate -= 16) {
+            if (block_cells % candidate == 0) {
+                return candidate;
+            }
+        }
+    }
+    return 512;
+}
+
+/// The checkpoint record of the layout a resumable run builds with: the block
+/// side and store tile size, separated by a space.
+std::string encode_store_layout(int block_cells, int tile_size) {
+    return std::to_string(block_cells) + " " + std::to_string(tile_size);
+}
+
+/// Decode encode_store_layout(). False when the text is missing, malformed or
+/// outside the ranges the store and the block planner accept.
+bool decode_store_layout(const std::string& text, int& block_cells, int& tile_size) {
+    std::istringstream in(text);
+    int side = 0;
+    int tile = 0;
+    if (!(in >> side >> tile)) {
+        return false;
+    }
+    std::string extra;
+    if (in >> extra) {
+        return false;
+    }
+    if (side <= 0 || tile < 16 || tile > 4096 || tile % 16 != 0) {
+        return false;
+    }
+    block_cells = side;
+    tile_size = tile;
+    return true;
+}
 /// Extra margin cells beyond the blend pyramid's support. The pyramid's edge
 /// blurs clamp at the window border, so a cell exactly at the support distance
 /// still sees a slightly different neighbourhood; a small slack takes the
@@ -3642,7 +3686,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             throw ValueError(
                 "BuildOrthomosaic: not enough memory to reproject the surface (needs ~" +
                 platform::format_gb(needed) + " for the source DEM and its reprojected copy, " +
-                platform::describe_memory_budget() +
+                core::describe_memory_limit() +
                 "); build the DEM directly in the requested CRS (BuildDem projection) or "
                 "free memory.");
         }
@@ -4077,6 +4121,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             if (!picked) {
                 input.forced_block_cells = kMinStoreBlockCells;
                 planned = plan_ortho_blocks(input);
+                // The smallest store block did not fit the planner's budget
+                // either: flag it as over budget so the resolution guard below
+                // coarsens (or refuses) instead of running over the limit.
+                if (planned.estimated_peak_bytes >
+                    static_cast<double>(input.budget_bytes)) {
+                    planned.coarsened = true;
+                }
             }
         }
         return planned;
@@ -4123,7 +4174,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 " m even in " + std::to_string(kMinBlockCells) + "-cell blocks; this machine has " +
                 platform::format_gb(static_cast<double>(
                     platform::total_physical_memory_bytes())) +
-                " and " + platform::describe_memory_budget() +
+                " and " + core::describe_memory_limit() +
                 ". Set a coarser resolution (e.g. " +
                 format_number(round_sig3(resolution * 4.0)) + " m).");
         }
@@ -4161,7 +4212,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         if (!(fits > 0.0)) {
             throw ValueError(
                 "BuildOrthomosaic cannot fit even the smallest ortho in this machine's " +
-                platform::describe_memory_budget() +
+                core::describe_memory_limit() +
                 " (the decoded photographs alone need more). Close other applications "
                 "first, or free memory and retry.");
         }
@@ -4191,7 +4242,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         if (!fits_after_rounding) {
             throw ValueError(
                 "BuildOrthomosaic could not settle on a resolution that fits this " +
-                platform::describe_memory_budget() +
+                core::describe_memory_limit() +
                 ". Set a resolution explicitly, or close other applications and retry.");
         }
         grid = grid_at(chosen);
@@ -4203,7 +4254,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                                        : default_resolution)
             << " m but a " << format_number(default_resolution)
             << " m ortho needs ~" << platform::format_gb(default_peak) << " ("
-            << platform::describe_memory_budget() << "); building at "
+            << core::describe_memory_limit() << "); building at "
             << format_number(resolution)
             << " m instead. Set resolution explicitly to override (needs more memory) "
                "or free memory.";
@@ -4252,16 +4303,6 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                             "written to an on-disk store"
                                           : "in-memory output")
                             << " (out_of_core=" << options.out_of_core << ")";
-    }
-    if (plan.block_cells > 0) {
-        log(LogLevel::Info) << "BuildOrthomosaic: processing in " << plan.columns << "x"
-                            << plan.rows << " blocks of " << plan.block_cells << " (+"
-                            << plan.margin_cells << " margin, mosaic levels " << plan.levels
-                            << "), predicted peak ~"
-                            << platform::format_gb(plan.estimated_peak_bytes)
-                            << " (predicted_peak_bytes="
-                            << static_cast<std::uint64_t>(plan.estimated_peak_bytes) << "); "
-                            << platform::describe_memory_budget();
     }
 
     // The plane->local fallback height is a whole-DEM median: scanned once here
@@ -4333,6 +4374,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                "run builds in memory and starts from the beginning";
     }
     if (use_store) {
+        int store_tile_override = 0;
         if (resumable) {
             output_scratch = std::make_shared<ScratchDir>(
                 open_resume_scratch(document.path(), "BuildOrthomosaic", options.params_hash,
@@ -4353,6 +4395,49 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                        "starting from the first block";
                 checkpoint->reset();
             }
+            // The store already holds tiles from the interrupted run, so a resume
+            // must stay on the block side and store tile size they were written
+            // with: the memory limit (and so the freshly planned block side) can
+            // differ from the cancelled run's. Reuse the recorded layout when it
+            // matches what this run can build; reject an incompatible or missing
+            // record and start clean instead of mixing two layouts in one store.
+            int resumed_tile_size = 0;
+            if (checkpoint->resumed()) {
+                int recorded_side = 0;
+                int recorded_tile = 0;
+                if (!decode_store_layout(checkpoint->output(checkpoint->unit_key("plan")),
+                                         recorded_side, recorded_tile)) {
+                    log(LogLevel::Warn)
+                        << "BuildOrthomosaic: the checkpoint has no usable block layout; "
+                           "starting from the first block";
+                    checkpoint->reset();
+                } else {
+                    if (recorded_side != plan.block_cells) {
+                        OrthoBlockPlanInput resumed_input = plan_input;
+                        resumed_input.forced_block_cells = recorded_side;
+                        bool resumed_store = false;
+                        const OrthoBlockPlan resumed_plan =
+                            plan_with_output(resumed_input, resumed_store);
+                        if (!resumed_store || resumed_plan.block_cells != recorded_side) {
+                            log(LogLevel::Warn)
+                                << "BuildOrthomosaic: the checkpoint's block layout no longer "
+                                   "applies; starting from the first block";
+                            checkpoint->reset();
+                        } else {
+                            plan = resumed_plan;
+                            log(LogLevel::Info)
+                                << "BuildOrthomosaic: resuming with the recorded "
+                                << recorded_side << "-cell blocks";
+                        }
+                    }
+                    if (checkpoint->resumed()) {
+                        resumed_tile_size = recorded_tile;
+                    }
+                }
+            }
+            if (resumed_tile_size > 0) {
+                store_tile_override = resumed_tile_size;
+            }
         } else {
             output_scratch = std::make_shared<ScratchDir>(document.path(), "ortho-out-of-core");
         }
@@ -4363,18 +4448,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // every block write into a read-modify-write of the same tile: up to one
         // full encode, write and decode per quadrant. The largest multiple-of-16
         // divisor of the side up to 512 keeps blocks and tiles aligned.
-        store_options.tile_size = 512;
-        if (plan.block_cells > 0) {
-            int tile = 0;
-            for (int candidate = 16; candidate <= 512; candidate += 16) {
-                if (plan.block_cells % candidate == 0) {
-                    tile = candidate;
-                }
-            }
-            if (tile > 0) {
-                store_options.tile_size = tile;
-            }
-        }
+        store_options.tile_size = store_tile_override > 0
+                                      ? store_tile_override
+                                      : store_tile_size_for_block(plan.block_cells);
         store_options.channels = 4;
         store_options.grid = grid;
         store_options.root = output_scratch->file("ortho");
@@ -4383,6 +4459,24 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         store_options.source = "BuildOrthomosaic out-of-core";
         output_store = std::make_shared<TiledRasterStore<std::uint8_t>>(
             TiledRasterStore<std::uint8_t>::create(store_options));
+        if (checkpoint) {
+            // Record the layout before any block writes, so a later resume (even
+            // under a different memory limit) continues on the same blocks and
+            // store tiles.
+            checkpoint->mark(checkpoint->unit_key("plan"),
+                             encode_store_layout(plan.block_cells, store_options.tile_size));
+            checkpoint->flush();
+        }
+    }
+    if (plan.block_cells > 0) {
+        log(LogLevel::Info) << "BuildOrthomosaic: processing in " << plan.columns << "x"
+                            << plan.rows << " blocks of " << plan.block_cells << " (+"
+                            << plan.margin_cells << " margin, mosaic levels " << plan.levels
+                            << "), predicted peak ~"
+                            << platform::format_gb(plan.estimated_peak_bytes)
+                            << " (predicted_peak_bytes="
+                            << static_cast<std::uint64_t>(plan.estimated_peak_bytes) << "); "
+                            << core::describe_memory_limit();
     }
 
     // Opt-in multiband: the assembled 16-bit band planes, one per band, on the
