@@ -15,7 +15,7 @@ Changed
   within the resection pixel bound; when the keypoints were spread over the
   frame by the grid cap below, at least half of its triangulated observations
   must also be inliers. On the 524-photograph block this takes registration
-  from 492 to 505 cameras.
+  from 492 to over 500 cameras.
 - **`bridge_registration` for AlignCameras (opt-in, off by default).** When no
   camera can be resected (each camera is verified against its neighbours but no
   point is seen by three views, as on a block with little overlap) the solver
