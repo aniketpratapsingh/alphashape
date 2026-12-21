@@ -123,7 +123,7 @@ public:
     Checkpoint& operator=(const Checkpoint&) = delete;
 
     /// True when a valid progress file for these parameters and inputs was loaded.
-    bool resumed() const { return resumed_; }
+    bool resumed() const;
     /// Why a present file was rejected ("" when it was loaded or absent).
     const std::string& rejection() const { return rejection_; }
     const std::filesystem::path& directory() const { return directory_; }
@@ -142,9 +142,16 @@ public:
     void mark(const std::string& key, const std::string& text = {});
     /// Drop `key` (a no-op when absent). Takes effect on the next flush.
     void forget(const std::string& key);
-    std::size_t unit_count() const { return units_.size(); }
+    std::size_t unit_count() const;
     /// How many times progress.json was written (tests).
     std::size_t flush_count() const { return flush_count_; }
+    /// Total bytes written to progress.json so far (tests).
+    std::uint64_t bytes_written() const { return bytes_written_; }
+    /// Steady-clock seconds spent in Checkpoint's own work so far: construction
+    /// and load, marks, flushes, resets, finishes and key hashing/lookups. Every
+    /// entry point charges only its outermost call, so a mark that flushes is
+    /// counted once (tests).
+    double work_seconds() const { return work_seconds_; }
 
     /// Write progress.json now (write-then-rename). Throws Error when the file cannot
     /// be written.
@@ -170,6 +177,10 @@ private:
     std::unordered_map<std::string, std::size_t> index_;
     std::size_t unflushed_ = 0;
     std::size_t flush_count_ = 0;
+    std::uint64_t bytes_written_ = 0;
+    mutable double work_seconds_ = 0.0;
+    /// Nesting depth of timed entry points; only the outermost reads the clock.
+    mutable int work_depth_ = 0;
     bool resumed_ = false;
     bool finished_ = false;
     std::string rejection_;
