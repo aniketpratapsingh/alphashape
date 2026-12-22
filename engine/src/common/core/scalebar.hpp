@@ -1,6 +1,6 @@
 #pragma once
 
-// Scale bars (WP-11.1, M11 §4.2). A scale bar constrains the distance between
+// Scale bars. A scale bar constrains the distance between
 // two objects — markers or cameras — to a measured length, which fixes the
 // overall scale of an otherwise free-network adjustment.
 

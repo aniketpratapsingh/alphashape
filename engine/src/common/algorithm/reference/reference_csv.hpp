@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file reference_csv.hpp
-/// @brief Delimited-text machinery for reference import/export (WP-13.2).
+/// @brief Delimited-text machinery for reference import/export.
 ///
 /// This is deliberately a small, dependency-free layer: RFC 4180 parsing for
 /// CSV (quoted fields, doubled quotes, embedded newlines), a whitespace-run

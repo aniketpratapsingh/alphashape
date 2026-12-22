@@ -102,7 +102,7 @@ std::int32_t append_assets(std::vector<Slot>& slots, const std::vector<Slot>& so
 
 /// Sensor identity for dedup: exact type, geometry, EXIF identity and
 /// calibration. Label and fixed-parameter lists are presentation, not
-/// identity, and are deliberately excluded (WP-11.6 risks: never merge two
+/// identity, and are deliberately excluded (risks: never merge two
 /// distinct sensors).
 bool same_sensor_identity(const Sensor& a, const Sensor& b) {
     return a.type == b.type && a.width == b.width && a.height == b.height &&
@@ -477,7 +477,7 @@ void append_chunk(Chunk& target, const Chunk& source, const ChunkCopyOptions& op
 }
 
 bool crs_compatible(const Chunk& a, const Chunk& b) {
-    // "Shares a CRS, or one of them is local" (plan §4.8).
+    // "Shares a CRS, or one of them is local".
     if (!a.crs().is_set() || !b.crs().is_set()) {
         return true;
     }

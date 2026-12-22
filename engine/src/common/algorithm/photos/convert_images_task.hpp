@@ -2,7 +2,7 @@
 
 /// @file convert_images_task.hpp
 /// @brief ConvertImages: write undistorted and/or colour-corrected copies of
-/// the photos (WP-15.12, PH-14).
+/// the photos.
 ///
 /// For every selected camera the frame is decoded, optionally multiplied by the
 /// sensor's vignetting gain (`calibrate_colors`, through apply_vignetting),
@@ -22,7 +22,7 @@
 /// `resolution` (output scale relative to the source, 0 = source size).
 ///
 /// `calibrate_colors` also applies the camera's per-channel reflectance gain
-/// (`calibrate/reflectance_gain`, written by CalibrateReflectance, WP-15.13)
+/// (`calibrate/reflectance_gain`, written by CalibrateReflectance)
 /// after the vignetting step; the result encodes 255 * reflectance.
 /// The task never changes the document.
 

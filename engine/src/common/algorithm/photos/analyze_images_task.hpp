@@ -1,6 +1,6 @@
 #pragma once
 
-// AnalyzeImages (WP-15.10): per-photo image quality estimation.
+// AnalyzeImages: per-photo image quality estimation.
 //
 // For every selected camera the task decodes the photo, measures its sharpness
 // (see image_quality.hpp), then ranks the measured set. Results go to the

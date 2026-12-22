@@ -1,4 +1,4 @@
-// BuildModel: turn the chunk's reconstruction into a triangle mesh (milestone 7).
+// BuildModel: turn the chunk's reconstruction into a triangle mesh.
 //
 // The adapter between the chunk's data model and the meshing stages. Depending
 // on `source_data` it builds a scalar volume either by TV-L1 range-image fusion
@@ -515,7 +515,7 @@ meshing::VolumeResult build_volume_from_depth_maps(const Chunk& chunk,
     (void)resident;  // owns the maps (and the reservation) the views now point into
     meshing::TvFusionOptions options;
     options.max_resolution = static_cast<int>(resolution);
-    // Device path with an automatic per-build CPU fallback (M10). The GPU run
+    // Device path with an automatic per-build CPU fallback. The GPU run
     // differs from the CPU only in arithmetic precision (float32 vs double) and
     // in stopping at a settle threshold; see LIMITATIONS.md. The alternative
     // functionals (ooc_functional other than "tv") run on the CPU.

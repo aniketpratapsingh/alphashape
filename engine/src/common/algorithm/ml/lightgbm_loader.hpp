@@ -1,10 +1,10 @@
 #pragma once
 
-// LightGBM text-model reader, writer and evaluator (WP-15.14).
+// LightGBM text-model reader, writer and evaluator.
 //
 // The point classifier is a gradient-boosted tree ensemble stored in LightGBM's
 // documented text format ("tree" / "version=v4" header, one "Tree=N" block per tree,
-// "end of trees"). Unlike the ONNX Runtime wrapper (WP-15.6) this needs no shared
+// "end of trees"). Unlike the ONNX Runtime wrapper this needs no shared
 // library: the format is simple, so the engine parses it itself and evaluates the
 // trees directly. A model file written here also loads in the LightGBM library, and a
 // file written by LightGBM loads here, so models can be trained elsewhere.

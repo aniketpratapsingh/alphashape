@@ -1,6 +1,6 @@
 #pragma once
 
-// GPU PatchMatch depth estimation (M10).
+// GPU PatchMatch depth estimation.
 //
 // Same inputs, outputs and options as stereo::run_patch_match, executed on the
 // accepted gpu:: layer when a device is available and enabled, with an
@@ -41,7 +41,7 @@ int patch_match_gpu_max_samples();
 int patch_match_gpu_max_neighbours();
 
 /// True when PatchMatch's working buffers stay on host-visible memory. The
-/// pre-decided fallback from the M10 plan: every pixel is seeded from the host
+/// pre-decided fallback: every pixel is seeded from the host
 /// and the whole depth/normal/cost grid is read back each call, so the staging
 /// round trips of DeviceLocal storage would add cost without changing the
 /// kernel. Poisson's large vectors do use DeviceLocal. Exposed so the choice is

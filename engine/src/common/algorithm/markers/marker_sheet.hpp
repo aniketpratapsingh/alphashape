@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file marker_sheet.hpp
-/// @brief Printable sheets of coded markers and calibration boards (WP-13.17).
+/// @brief Printable sheets of coded markers and calibration boards.
 ///
 /// The sheets reproduce, at an exact physical size, the same target geometry
 /// our decoders read (target_patterns.hpp, tag_families.hpp, cross_decoder.hpp,

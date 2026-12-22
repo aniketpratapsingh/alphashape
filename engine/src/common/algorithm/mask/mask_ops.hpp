@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file mask_ops.hpp
-/// @brief Mask algebra and morphology (WP-15.1, M15 §4.2).
+/// @brief Mask algebra and morphology.
 ///
 /// Every operation reads a byte >= 128 as "set" and works on the raw bytes; the
 /// `Mask::invert` polarity flag is not interpreted (except by `combine`, which

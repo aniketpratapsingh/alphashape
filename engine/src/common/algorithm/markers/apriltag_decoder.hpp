@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file apriltag_decoder.hpp
-/// @brief Decoding of the published AprilTag families (WP-13.7).
+/// @brief Decoding of the published AprilTag families.
 ///
 /// Follows Olson 2011, "AprilTag: A robust and flexible visual fiducial
 /// system", and Wang & Olson 2016, "AprilTag 2: Efficient and robust fiducial

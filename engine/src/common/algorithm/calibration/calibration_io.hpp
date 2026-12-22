@@ -1,6 +1,6 @@
 #pragma once
 
-// Calibration file I/O (WP-13.16): save and load one sensor calibration in a
+// Calibration file I/O: save and load one sensor calibration in a
 // small set of interchange formats.
 //
 // Formats:

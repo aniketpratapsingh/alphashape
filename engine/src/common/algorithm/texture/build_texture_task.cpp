@@ -1,4 +1,4 @@
-// BuildTexture: bake the model's photographs into a texture page (milestone 8).
+// BuildTexture: bake the model's photographs into a texture page.
 //
 //   * views    one TexView per ENABLED camera: the full-resolution photograph
 //              (decoded once, here), the full-resolution sensor calibration and

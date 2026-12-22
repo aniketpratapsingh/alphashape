@@ -1,6 +1,6 @@
 #pragma once
 
-// TransformDialog: numeric object move/scale/rotate (WP-14.15, GUI-20).
+// TransformDialog: numeric object move/scale/rotate.
 //
 // Six values in the chunk's local frame: centre X/Y/Z, uniform scale, and yaw/pitch/roll in
 // degrees (R = Rz(yaw) * Ry(pitch) * Rx(roll), applied before the translation). The fields use

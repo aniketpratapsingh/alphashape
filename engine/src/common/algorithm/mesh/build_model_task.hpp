@@ -1,6 +1,6 @@
 #pragma once
 
-// BuildModel: turn the chunk's reconstruction into a triangle mesh (milestone 7).
+// BuildModel: turn the chunk's reconstruction into a triangle mesh.
 //
 // The adapter between the chunk's data model and the meshing stages. Depending
 // on `source_data` it builds a scalar volume either by TV-L1 range-image fusion

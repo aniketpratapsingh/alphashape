@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file detect_fiducials_task.hpp
-/// @brief DetectFiducials: per-scan fiducial marks and film transform
-/// (WP-13.18a).
+/// @brief DetectFiducials: per-scan fiducial marks and film transform.
+///
 ///
 /// For every camera whose sensor has `film.enabled`, the frame is decoded,
 /// the exposed-frame quad is found, the requested marks are detected, ordered

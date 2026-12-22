@@ -8,7 +8,7 @@
 // back onto the mesh.
 //
 // This header declares the interface only. pack_atlas() is a stub until the
-// texturing milestone lands its implementation.
+// pack_atlas() is a stub until the texturing implementation lands.
 
 #include <vector>
 

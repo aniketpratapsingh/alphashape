@@ -2,7 +2,7 @@
 
 /// @file render_depth.hpp
 /// @brief A perspective z-buffer: depth image and silhouette of a triangle mesh
-/// seen from a calibrated camera (WP-15.4; the renderer later milestones reuse).
+/// seen from a calibrated camera (reused by the renderer).
 ///
 /// Conventions
 ///   * `R`, `t` are the camera's extrinsics, world -> camera (p_cam = R p + t),

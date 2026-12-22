@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file reflectance_panel.hpp
-/// @brief Calibrated reflectance panel data and its CSV file (WP-15.13, CAL-06).
+/// @brief Calibrated reflectance panel data and its CSV file.
 ///
 /// A panel is a printed grey reference whose reflectance was measured at a
 /// handful of wavelengths. The CSV has one `wavelength_nm,reflectance` pair per

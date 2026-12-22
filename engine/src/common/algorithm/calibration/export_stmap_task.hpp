@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file export_stmap_task.hpp
-/// @brief ExportSTMap: write a sensor's backward STMap as TIFF (WP-13.15b).
+/// @brief ExportSTMap: write a sensor's backward STMap as TIFF.
 ///
 /// The map is generated from the active chunk's sensor calibration; the task
 /// reads the document and writes one file, never mutating the chunk.

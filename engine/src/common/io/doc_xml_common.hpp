@@ -3,11 +3,11 @@
 // Shared machinery for the doc.xml readers and writers.
 //
 // The archive format has two document versions:
-//   * v1 -- the layout produced before M11 (a single active asset per kind,
+//   * v1 -- the original layout (a single active asset per kind,
 //           no marker/scalebar/group/shape/trajectory persistence). It is read
 //           by doc_xml_v1.cpp and stays byte-compatible with what shipped, so
 //           existing projects keep loading exactly as they did.
-//   * v2 -- the M11 layout (M11.md §4.4): <document version="2"> carrying
+//   * v2 -- the multi-instance layout: <document version="2"> carrying
 //           every container, all assets of every kind, and per-chunk archives
 //           under chunks/<chunk_id>/.
 // doc_xml.cpp is only the dispatcher; it picks a reader from the root element's

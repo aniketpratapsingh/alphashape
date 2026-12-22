@@ -1,4 +1,4 @@
-// Model commands (M11 §4.7, WP-11.5b): chunk, workspace, marker, scale-bar,
+// Model commands: chunk, workspace, marker, scale-bar,
 // group and camera edits. Every command derives from StagedMutation, so a
 // failing apply leaves the document untouched, and apply -> revert -> apply
 // reproduces exactly the state of the first apply.
@@ -236,7 +236,7 @@ struct ChunkSnapshot {
     std::int32_t next_id = 0;
 };
 
-/// Base for commands that edit one chunk's M11 containers.
+/// Base for commands that edit one chunk's containers.
 class ChunkContainersCommand : public StagedMutation {
 public:
     explicit ChunkContainersCommand(std::int32_t chunk_id) : chunk_id_(chunk_id) {}
@@ -438,7 +438,7 @@ private:
 /// payloads) with a freshly allocated chunk id and every chunk-local id
 /// remapped by core's `duplicate_chunk`, so the copy's keypoints, matches,
 /// tracks and asset links point at its own cameras and assets rather than the
-/// source's (WP-11.6 extended this from a verbatim copy).
+/// source's (it used to be a verbatim copy).
 class DuplicateChunkCommand : public StagedMutation {
 public:
     DuplicateChunkCommand(std::int32_t chunk_id, std::string new_label)
@@ -940,7 +940,7 @@ private:
     std::vector<std::pair<std::string, std::string>> previous_items_;
 };
 
-// --- Sensor commands (WP-13.16) --------------------------------------------
+// --- Sensor commands --------------------------------------------
 
 /// Resolve a sensor index, throwing ValueError when it is out of range.
 Sensor& require_sensor(Document& document, std::int32_t chunk_id,
@@ -1087,7 +1087,7 @@ void check_film_settings(const FilmSettings& film) {
         }
         labels.push_back(fiducial.label);
     }
-    // The normalised-image geometry (WP-13.18b) is either unset or usable.
+    // The normalised-image geometry is either unset or usable.
     if (!std::isfinite(film.resolution_mm_per_px) ||
         film.resolution_mm_per_px < 0.0) {
         throw ValueError(
@@ -1130,7 +1130,7 @@ protected:
         // vice versa) just because the caller built a fresh FilmSettings.
         film_.calibration_normalised = previous_.film.calibration_normalised;
         sensor.film = film_;
-        // Establish the film-normalised sensor invariant (WP-13.18b).
+        // Establish the film-normalised sensor invariant.
         (void)normalise_sensor_film(sensor, require_chunk(document, chunk_id_).cameras(),
                                     sensor_index_);
     }
@@ -1776,7 +1776,7 @@ private:
     std::int32_t camera_id_;
 };
 
-// --- Marker placement commands (WP-13.4) -----------------------------------
+// --- Marker placement commands -----------------------------------
 //
 // Manual placement is label-oriented: the Python and GUI front ends name a
 // marker by its user-visible label, while the model commands key by id. The
@@ -2789,7 +2789,7 @@ private:
     std::int32_t previous_active_id_ = -1;
 };
 
-// --- Asset commands (WP-11.5c) ---------------------------------------------
+// --- Asset commands ---------------------------------------------
 //
 // A spill file name is pid + a process-wide counter: two captures in the same
 // instant must not collide, so a clock is deliberately never used.
@@ -2815,7 +2815,7 @@ std::string make_spill_path(const std::string& cache_dir) {
 // Asset payloads are shared_ptrs, so a snapshot keeps the very same slot object
 // instead of copying it. Only a *displaced* slot has to be retained between
 // apply and revert; that is what SlotHolder does, spilling above
-// kUndoAssetSpillBytes to the cache directory (§4.7, WP-11.5a policy).
+// kUndoAssetSpillBytes to the cache directory (§4.7 policy).
 
 /// "<Kind> <n>" with the smallest unused n. Mirrors chunk.cpp's helper, which
 /// is internal to that translation unit.

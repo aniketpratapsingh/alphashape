@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file euler.hpp
-/// @brief Tait-Bryan rotation angles and their matrix form (M12 §4.11, CRS-10).
+/// @brief Tait-Bryan rotation angles and their matrix form.
 ///
 /// Three angles describe a rotation in a fixed sequence of axes. The engine
 /// implements the six **Tait-Bryan** sequences -- three rotations about three
@@ -45,7 +45,7 @@
 ///
 /// `to_matrix`/`from_matrix` use only Eigen's rotation primitives, so they are
 /// independent of PROJ; they live in `alphashape_crs` because the only consumer
-/// (reference conversion, M13 import/export) is part of that layer.
+/// (reference conversion and import/export) is part of that layer.
 
 #include <string>
 

@@ -1,6 +1,6 @@
 #pragma once
 
-// Alpha-preserving image decode (WP-15.4).
+// Alpha-preserving image decode.
 //
 // read_image() drops alpha by contract. read_image_rgba() is the companion for
 // the callers that need it (mask generation from a cut-out photo): it always

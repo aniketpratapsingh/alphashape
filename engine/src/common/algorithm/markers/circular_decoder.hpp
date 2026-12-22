@@ -1,10 +1,10 @@
 #pragma once
 
 /// @file circular_decoder.hpp
-/// @brief Decoding of circular coded targets (WP-13.6).
+/// @brief Decoding of circular coded targets.
 ///
 /// The pattern is documented in target_patterns.hpp. `decode_circular` takes a
-/// MarkerCandidate from the WP-13.5 detector and resolves the outer-border
+/// MarkerCandidate from the detector and resolves the outer-border
 /// ellipse, samples the N coding sectors, and looks the ring word up in the
 /// table for `bits`.
 ///
@@ -48,7 +48,7 @@
 /// reference and the dark outer border as the dark reference. The design's
 /// outer white gap is only 0.05 R wide, which any realistic blur fills in, so
 /// it is not used as an accept/reject reference; this keeps decoding working
-/// under the blur and tilt required by the WP-13.6 tests.
+/// under the blur and tilt required by the tests.
 
 #include <array>
 #include <cstdint>

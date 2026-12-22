@@ -1,4 +1,4 @@
-// doc.xml format v2: the M11 layout (see docs/plan/M11.md §4.4-4.6 and §4.5).
+// doc.xml format v2: the multi-instance layout.
 //
 // Writer: every container of every chunk is emitted, all assets of every kind
 // (not just the active one), and bulk data lives in per-chunk archive entries
@@ -345,7 +345,7 @@ void read_slot_identity(const XmlNode& e, Slot& slot) {
 // -- writer: the chunk ------------------------------------------------------
 
 /// Film settings, written only when enabled so a project without fiducial
-/// data serialises byte-identically to an older build (WP-13.18a).
+/// data serialises byte-identically to an older build.
 void write_film(const FilmSettings& film, XmlNode& sensor) {
     if (!film.enabled) {
         return;
@@ -355,7 +355,7 @@ void write_film(const FilmSettings& film, XmlNode& sensor) {
     set_attr(e, "detector", fiducial_detector_name(film.detector));
     set_attr(e, "corners", film.search_corners ? "1" : "0");
     set_attr(e, "sides", film.search_sides ? "1" : "0");
-    // The normalised-image geometry (WP-13.18b) stays out of the file until it
+    // The normalised-image geometry stays out of the file until it
     // is known, so a detector-only project serialises byte-identically.
     if (film.resolution_mm_per_px > 0.0) {
         set_attr(e, "resolution", fmt(film.resolution_mm_per_px));
@@ -408,12 +408,12 @@ void write_sensors(const Chunk& chunk, XmlNode& node) {
         write_calibration(s.calibration, e);
         set_attr(e, "fixed_params", join_strings(s.fixed_params));
         // Written only when the sensor is a slave, so a project without master
-        // links serialises byte-identically to an older build (WP-13.16).
+        // links serialises byte-identically to an older build.
         if (s.master_sensor_id >= 0) {
             set_attr(e, "master", std::to_string(s.master_sensor_id));
         }
         write_film(s.film, e);
-        // Optional antenna mount (WP-13.19). Written only when one is recorded,
+        // Optional antenna mount. Written only when one is recorded,
         // so a project without antenna data serialises byte-identically.
         if (s.antenna.is_set() || s.antenna.boresight_deg.has_value()) {
             XmlNode& antenna = add_child(e, "antenna");
@@ -430,7 +430,7 @@ void write_sensors(const Chunk& chunk, XmlNode& node) {
             set_attr(rs, "line_delay", fmt(s.rolling_shutter.line_delay_s));
             set_attr(rs, "direction", std::to_string(s.rolling_shutter.direction));
         }
-        // Optional lens falloff model (WP-15.11); absent when none exists.
+        // Optional lens falloff model; absent when none exists.
         if (!s.vignetting.empty()) {
             XmlNode& vig = add_child(e, "vignetting");
             set_attr(vig, "model",
@@ -458,7 +458,7 @@ void write_cameras(const Chunk& chunk, XmlNode& node) {
         }
         set_attr(e, "orientation", std::to_string(c.orientation));
         set_attr(e, "transform", matrix4(c.pose));
-        // Posterior covariances (WP-13.13b). Written only when non-zero, so a
+        // Posterior covariances. Written only when non-zero, so a
         // project without covariance is byte-identical to an older build's. A
         // non-finite matrix is refused here rather than written and then
         // rejected by our own reader.
@@ -494,7 +494,7 @@ void write_cameras(const Chunk& chunk, XmlNode& node) {
             set_attr(ref, "y", fmt((*c.reference.location).y()));
             set_attr(ref, "z", fmt((*c.reference.location).z()));
             set_attr(ref, "accuracy", vec3(acc));
-            // Optional measured orientation (WP-13.2). Written only when set so
+            // Optional measured orientation. Written only when set so
             // a project without orientation references is byte-identical to an
             // older build's output. The triple is in the chunk rotation order.
             if (c.reference.orientation_deg.has_value()) {
@@ -503,7 +503,7 @@ void write_cameras(const Chunk& chunk, XmlNode& node) {
                 set_attr(ref, "pitch", fmt(angles.y()));
                 set_attr(ref, "roll", fmt(angles.z()));
             }
-            // Optional per-axis attitude accuracy (WP-13.21). Omitted when
+            // Optional per-axis attitude accuracy. Omitted when
             // unset so an older project round-trips byte-identically, like the
             // orientation triple above.
             if (c.reference.rotation_accuracy_deg.has_value()) {
@@ -524,7 +524,7 @@ void write_cameras(const Chunk& chunk, XmlNode& node) {
             }
             set_attr(ref, "enabled", c.reference.enabled ? "1" : "0");
         }
-        // Per-scan film geometry (WP-13.18a). Both children are optional, so a
+        // Per-scan film geometry. Both children are optional, so a
         // camera without fiducial data keeps the exact older byte layout.
         if (c.film_transform.has_value()) {
             if (!c.film_transform->allFinite()) {
@@ -549,7 +549,7 @@ void write_cameras(const Chunk& chunk, XmlNode& node) {
             set_attr(mark, "u", fmt(pixel.x()));
             set_attr(mark, "v", fmt(pixel.y()));
         }
-        // Per-camera metadata (WP-15.10): only when present, so a project
+        // Per-camera metadata: only when present, so a project
         // without analysis results keeps the older byte layout.
         if (!c.meta.items.empty()) {
             write_meta(c.meta, e);
@@ -602,7 +602,7 @@ void write_frames(const Chunk& chunk, XmlNode& node, ZipSink& sink,
         return;
     }
     // The element text and frames.bin must agree, so both take the stored form:
-    // relative to the project when that is possible (WP-11.9).
+    // relative to the project when that is possible.
     std::vector<std::shared_ptr<Frame>> stored;
     stored.reserve(chunk.frames().size());
     for (const auto& f : chunk.frames()) {
@@ -952,9 +952,9 @@ void write_elevations(const Chunk& chunk, XmlNode& node, ZipSink& sink,
         set_attr(e, "pixel_size", vec2(g.pixel_size_x, g.pixel_size_y));
         set_attr(e, "epsg", std::to_string(elevation.epsg()));
         // The canonical WKT is written only when the CRS carries one, so a grid
-        // in a plain EPSG code keeps producing the pre-M12 bytes. Reading
+        // in a plain EPSG code keeps producing the earlier bytes. Reading
         // prefers the code (types.cpp), so an EPSG-only element left by a
-        // pre-M12 build loads to exactly the same CRS.
+        // earlier build loads to exactly the same CRS.
         if (!elevation.crs.wkt.empty()) {
             set_attr(e, "crs_wkt", elevation.crs.wkt);
         }
@@ -1159,9 +1159,9 @@ void write_tiled_models(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
     }
 }
 
-/// The per-object CRS slots (M12 §4.4, CRS-04), written only when a slot was
+/// The per-object CRS slots, written only when a slot was
 /// set explicitly. A chunk that follows its own CRS throughout -- every project
-/// written before WP-12.6 -- carries no element at all, so its bytes are
+/// written before the slots existed -- carries no element at all, so its bytes are
 /// unchanged. Each slot is its own element rather than an attribute or a child
 /// of <crs>, both to keep the persistence of the chunk CRS untouched and so a
 /// slot can grow a vertical component later without disturbing its siblings.
@@ -1201,7 +1201,7 @@ void read_crs_slots(const XmlNode& parent, Chunk& chunk, ReadReport* report) {
     }
 }
 
-/// Chunk-level reference accuracies (WP-13.1). Written only when a value
+/// Chunk-level reference accuracies. Written only when a value
 /// differs from the default, so an untouched project carries no <reference>
 /// element and re-saves byte-identically. Attribute names are the public Python
 /// API spellings, which is what scripts already use.
@@ -1558,7 +1558,7 @@ void read_cameras(const XmlNode& node, Chunk& chunk, ReadReport* report) {
         c.sensor_id = parse_i32(require_attr(e, "sensor_id"));
         c.label = require_attr(e, "label");
         c.enabled = parse_bool(require_attr(e, "enabled"));
-        // Absent in files written before WP-11.8: those cameras were unselected.
+        // Absent in older files: those cameras were unselected.
         c.selected = parse_bool(attr_or(e, "selected", "false"));
         c.orientation = parse_int(require_attr(e, "orientation"));
         c.pose = parse_matrix4(require_attr(e, "transform"));
@@ -1887,7 +1887,7 @@ void read_masks(const XmlNode& node, Chunk& chunk, const ZipSource& source,
         if (attr_or(e, "invert", "false") == "true") {
             mask.invert = true;
         }
-        // Absent attributes (projects written before M15) take the defaults;
+        // Absent attributes (older projects) take the defaults;
         // the cached coverage is recomputed so it is never stale.
         if (const std::string kind = attr_or(e, "kind", "generated");
             !parse_mask_kind(kind, mask.kind)) {
@@ -2173,7 +2173,7 @@ void read_elevations(const XmlNode& node, Chunk& chunk, const ZipSource& source,
                 throw ProjectIOError(
                     "doc.xml: <elevation> epsg does not match the GeoTIFF");
             }
-            // The WKT is optional: an EPSG-only element (any pre-M12 project)
+            // The WKT is optional: an EPSG-only element (any older project)
             // leaves `dem.crs` as the decoded code, which is the same CRS.
             dem.crs.wkt = attr_or(e, "crs_wkt", std::string());
             dem.nodata =
@@ -2450,7 +2450,7 @@ void read_chunk(const XmlNode& node, Workspace& workspace, const ZipSource& sour
                                            require_attr(node, "label"));
     docxml_detail::read_sensors(node, chunk, report);
     docxml_detail::read_cameras(node, chunk, report);
-    // Older film projects (and any written before the WP-13.18b invariant)
+    // Older film projects (and any written before the invariant)
     // carry raw scan sizes next to a normalised-frame film layout. Normalise on
     // load rather than leaving a chunk that mixes pixel spaces, and report it.
     for (std::size_t s = 0; s < chunk.sensors().size(); ++s) {

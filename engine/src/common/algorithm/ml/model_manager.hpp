@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file model_manager.hpp
-/// @brief Model index, download, verification and licence gate (WP-15.7).
+/// @brief Model index, download, verification and licence gate.
 ///
 /// Machine-learning models are not shipped with the engine. A bundled JSON
 /// index (model_index.json) names each model, its pinned size and SHA-256, the

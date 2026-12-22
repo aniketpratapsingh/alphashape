@@ -1,7 +1,7 @@
 #pragma once
 
 // True orthorectification of one photograph onto an output raster grid
-// (milestone 9, the orthomosaic core).
+// (the orthomosaic core).
 //
 // Everything in this package lives in ONE "plane frame": x east, y north, z up,
 // the same metric units as the DEM. Callers convert from the chunk frame; the

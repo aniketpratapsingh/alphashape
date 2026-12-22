@@ -1,6 +1,6 @@
 #pragma once
 
-// Crash handling (GUI-45). Nothing here talks to the network: a crash report is a text file in
+// Crash handling. Nothing here talks to the network: a crash report is a text file in
 // the user's own log directory, and the user decides what to do with it.
 //
 // CrashLog keeps the last messages Qt and the engine printed in a ring buffer (it installs a

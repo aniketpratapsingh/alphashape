@@ -88,7 +88,7 @@ layout(push_constant) uniform PmParams {
     uint row_offset;    // first output row of this dispatch's row band
     uint seed_mode;     // 0 = random initial planes, 1 = seed from the state buffers
     float cost_margin;  // Q2 adaptive min+margin width on the cost's interval; 0 = off
-    uint mask_flags;    // bit 0: the reference carries a mask (WP-15.3); 0 = unmasked run
+    uint mask_flags;    // bit 0: the reference carries a mask; 0 = unmasked run
 } pc;
 
 layout(binding = 0) buffer RefImage { float ref_img[]; };
@@ -104,7 +104,7 @@ layout(binding = 10) buffer Bearings { float bearings[]; };
 layout(binding = 11) buffer OutDepth { float out_depth[]; };
 layout(binding = 12) buffer OutNormals { float out_normals[]; };
 layout(binding = 13) buffer OutCost { float out_cost[]; };
-// Exclusion flags (WP-15.3): one byte per pixel (0 = used, non-zero = masked),
+// Exclusion flags: one byte per pixel (0 = used, non-zero = masked),
 // packed four to a word, little-endian. The reference's bytes start at byte 0
 // when mask_flags bit 0 is set; each neighbour that carries a mask has its own
 // byte base in its view record (PM_VIEW_MASK_BASE, 0xFFFFFFFF = none). A run

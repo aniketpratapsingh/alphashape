@@ -1,6 +1,6 @@
 #pragma once
 
-// BuildOrthomosaic: build the chunk's true orthophoto (milestone 9).
+// BuildOrthomosaic: build the chunk's true orthophoto.
 //
 // The task adapter over the ortho core (orthorectify.hpp, seamlines.hpp,
 // blend.hpp). Every enabled camera is rectified onto one north-up grid in the

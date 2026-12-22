@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file marker_detector.hpp
-/// @brief Automatic marker detection (WP-13.5).
+/// @brief Automatic marker detection.
 ///
 /// Finds printed circular and square targets in a grayscale image and returns
 /// subpixel image measurements. Only image measurements are produced here;

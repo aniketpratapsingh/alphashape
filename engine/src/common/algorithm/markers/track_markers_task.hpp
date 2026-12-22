@@ -2,7 +2,7 @@
 
 /// @file track_markers_task.hpp
 /// @brief TrackMarkers: pyramidal Lucas-Kanade projection tracking with a
-/// forward-backward consistency check (WP-13.10).
+/// forward-backward consistency check.
 ///
 /// Every marker is followed through the ordered camera sequence starting at
 /// the last camera (in sequence order) that already carries a projection.

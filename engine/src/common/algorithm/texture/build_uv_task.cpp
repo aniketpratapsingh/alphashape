@@ -1,4 +1,4 @@
-// BuildUV: lay the reconstructed mesh out on a texture atlas (milestone 8).
+// BuildUV: lay the reconstructed mesh out on a texture atlas.
 //
 // Two stages, both pure geometry on the chunk model:
 //

@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file transform.hpp
-/// @brief Coordinate transform between two `CoordinateSystem`s (M12 §4.3).
+/// @brief Coordinate transform between two `CoordinateSystem`s.
 ///
 /// A `CrsTransform` owns no PROJ object: it records the two CRSs and the
 /// options, plus the operation's description and accuracy captured at creation.
@@ -25,10 +25,10 @@
 /// With no `preferred_operation` the pipeline is PROJ's own: PROJ keeps every
 /// candidate operation and picks per point, so an area-limited national
 /// operation is applied inside its area of use and skipped outside it. Pinning
-/// an operation forces that one everywhere (see WP-12.4 / `datum.hpp`).
+/// an operation forces that one everywhere (see `datum.hpp`).
 ///
-/// Out of scope here: datum-transformation selection and grid installation
-/// (WP-12.4) and geoid evaluation (WP-12.5). `preferred_operation` pins an
+/// Out of scope here: datum-transformation selection, grid installation,
+/// and geoid evaluation. `preferred_operation` pins an
 /// operation PROJ already knows; vertical components are rejected until the
 /// geoid engine can apply them (see `TransformOptions`).
 
@@ -54,7 +54,7 @@ inline bool operator==(const CrsPoint& a, const CrsPoint& b) {
 }
 
 struct TransformOptions {
-    /// PROJ operation authority, e.g. "EPSG:1613" (M12 §4.3). Empty lets PROJ
+    /// PROJ operation authority, e.g. "EPSG:1613". Empty lets PROJ
     /// choose per point: an area-limited national operation applies inside its
     /// area of use and another (less accurate, or the ballpark) takes over
     /// outside it — a bare PROJ transform. Setting it pins that one operation
@@ -71,7 +71,7 @@ struct TransformOptions {
     bool allow_ballpark = false;
 
     /// Vertical datums. Only the ellipsoidal kind is accepted: applying a geoid
-    /// needs WP-12.5, so a set vertical component is rejected rather than
+    /// needs the geoid store, so a set vertical component is rejected rather than
     /// silently ignored (heights would otherwise be tens of metres wrong).
     std::optional<VerticalCrs> src_vertical;
     std::optional<VerticalCrs> dst_vertical;
@@ -97,7 +97,7 @@ public:
 
     /// Resolve the operation between `src` and `dst`.
     /// @throws ValueError when a CRS is the local engineering frame (it needs a
-    ///         LocalFrame, CRS-05, not a plain transform), when `src`/`dst`
+    ///         LocalFrame, not a plain transform), when `src`/`dst`
     ///         is unset, or when a vertical component was supplied.
     /// @throws Error when PROJ has no operation for the pair, when no real
     ///         (non-ballpark) operation exists for it and `allow_ballpark` is

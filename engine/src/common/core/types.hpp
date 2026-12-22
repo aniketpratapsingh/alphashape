@@ -64,10 +64,10 @@ struct Meta {
 /// Coordinate reference system descriptor.
 ///
 /// Kept as the project-format DTO (`<crs epsg=... wkt=.../>` in doc.xml) and as
-/// the bridge to the engine's CRS type. M12 replaced the opaque pair with
+/// the bridge to the engine's CRS type. The engine replaced the opaque pair with
 /// `crs::CoordinateSystem` (PROJ-backed); `CRS` stays as a deprecated DTO with
 /// implicit conversion both ways so existing readers, writers and tests keep
-/// compiling until M13 removes it (M12 §4.2, WP-12.2).
+/// compiling for now.
 ///
 /// A `CRS` with an EPSG code converts to that authority-coded system; a bare
 /// WKT is parsed; an empty DTO is the local frame.
@@ -76,7 +76,7 @@ struct CRS {
     std::string wkt;                        ///< WKT2 definition, empty if unset
     int epsg = 0;                           ///< EPSG code, 0 if unknown
     /// Vertical datum (`<vertical kind= name= grid= offset=/>` in doc.xml).
-    /// nullopt means ellipsoidal heights; the M12 §4.8 element is written
+    /// nullopt means ellipsoidal heights; the vertical-datum element is written
     /// only when a datum is set, so an older project's XML is unchanged.
     std::optional<crs::VerticalCrs> vertical;
 
@@ -107,7 +107,7 @@ struct CRS {
 /// Camera sensor: the physical imaging device. Several cameras may share one
 /// sensor (same body, different shots). Carries the calibration.
 ///
-/// Film invariant (WP-13.18b): when `film_geometry_complete(film)` holds, the
+/// Film invariant: when `film_geometry_complete(film)` holds, the
 /// pipeline works in film-NORMALISED pixels, so `width`, `height`,
 /// `calibration.width` and `calibration.height` all equal the normalised size
 /// and the pixel-unit coefficients (f, cx, cy, b1, b2) are in those pixels.
@@ -128,21 +128,21 @@ struct Sensor {
     /// {"f","cx","cy","b1","b2","k1","k2","k3","k4","p1","p2","p3","p4"}.
     std::vector<std::string> fixed_params;
 
-    /// Index of the master sensor this one shares a calibration with (WP-13.16),
+    /// Index of the master sensor this one shares a calibration with,
     /// or -1 when independent. A slave has the same width, height and type as
     /// its master, does not itself name a master, and takes its BA calibration
     /// slot from the master. Persisted as the optional `master` attribute.
     std::int32_t master_sensor_id = -1;
 
-    /// Fiducial-mark layout of a scanned analogue film camera (WP-13.18a).
+    /// Fiducial-mark layout of a scanned analogue film camera.
     /// Persisted as an optional `<film>` child, written only when enabled.
     FilmSettings film;
 
-    /// GNSS antenna mounting (WP-13.19). Its offset moves a measured
+    /// GNSS antenna mounting. Its offset moves a measured
     /// reference from the antenna phase centre to the projection centre.
     Antenna antenna;
 
-    /// Lens falloff model (WP-15.11), empty when none was estimated. Not part
+    /// Lens falloff model, empty when none was estimated. Not part
     /// of `calibration`: it does not affect geometry, so calibration identity
     /// (`Calibration::same_model`, bundle-adjustment change detection) ignores
     /// it. Persisted as the optional `<vignetting>` child of `<sensor>`.
@@ -156,7 +156,7 @@ struct Sensor {
     bool operator==(const Sensor& other) const;
 };
 
-/// Validate every sensor's master link (WP-13.16): the index is in range and
+/// Validate every sensor's master link: the index is in range and
 /// is not itself, the master does not itself have a master, and the two share
 /// the same image width and height. Independent sensors (master = -1) are not
 /// inspected. Throws ValueError naming the offending sensor.
@@ -232,8 +232,8 @@ struct Camera {
     /// True once SfM/alignment has produced a pose for this camera.
     bool enabled = false;
 
-    /// UI selection state (§4.10). The command layer edits it (WP-11.5b) and
-    /// doc.xml persists it as the optional `selected` attribute (WP-11.8);
+    /// UI selection state (§4.10). The command layer edits it and
+    /// doc.xml persists it as the optional `selected` attribute;
     /// files written before that attribute existed load every camera as
     /// unselected.
     bool selected = false;
@@ -247,7 +247,7 @@ struct Camera {
 
     /// Posterior covariance of the camera centre, in the same chunk-local frame
     /// as `pose` (not converted to world). Zero when unknown. Persisted as the
-    /// optional `location_covariance` attribute (WP-13.13b) and compared by
+    /// optional `location_covariance` attribute and compared by
     /// operator==.
     Eigen::Matrix3d location_covariance = Eigen::Matrix3d::Zero();
     /// Posterior covariance of the rotation, parametrised as a rotation vector
@@ -257,7 +257,7 @@ struct Camera {
 
     /// Measured fiducial-mark pixels, parallel to the sensor's
     /// `film.fiducials`; nullopt means "not found on this scan". Persisted as
-    /// `<fiducial index=... u=... v=.../>` children (WP-13.18a).
+    /// `<fiducial index=... u=... v=.../>` children.
     std::vector<std::optional<Eigen::Vector2d>> fiducial_pixels;
 
     /// Film millimetres -> scan pixels, homogeneous, when the sensor has
@@ -356,7 +356,7 @@ struct Track {
 
     /// Posterior covariance of `point`, when computed by a solve that asked for
     /// tie-point covariance. float to keep the track compact. Persisted in the
-    /// optional "ATC1" companion sidecar (WP-13.13b) and compared by
+    /// optional "ATC1" companion sidecar and compared by
     /// operator==.
     std::optional<Eigen::Matrix3f> covariance;
 

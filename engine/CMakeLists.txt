@@ -43,12 +43,12 @@ endif()
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 option(ALPHASHAPE_BUILD_TESTS   "Build the test suite"        ON)
-# M12: PROJ is the CRS engine. Turning it OFF compiles the legacy three-CRS
+# PROJ is the CRS engine. Turning it OFF compiles the legacy three-CRS
 # stub (projection/transverse_mercator) and skips the Crs.* suites.
 option(ALPHASHAPE_USE_PROJ      "Use PROJ for coordinate systems (M12)" ON)
 option(ALPHASHAPE_BUILD_PYTHON  "Build the Python bindings"   ON)
 option(ALPHASHAPE_BUILD_CLI     "Build the CLI application"   ON)
-# WP-15.6: the ONNX Runtime loader and session wrapper (AI features). ONNX Runtime is
+# The ONNX Runtime loader and session wrapper (AI features). ONNX Runtime is
 # never linked: it is opened at run time, so this option adds no dependency and the
 # release packages neither bundle nor require it.
 # HTTPS downloads (the model manager) go through libcurl. ON looks for it and builds without
@@ -72,7 +72,7 @@ set(ALPHASHAPE_SANITIZE_ASAN_OPTIONS "detect_leaks=0" CACHE STRING
 option(ALPHASHAPE_EIGEN_NAN_INIT "Define EIGEN_INITIALIZE_MATRICES_BY_NAN in our translation units" OFF)
 
 # ---------------------------------------------------------------------------
-# Portable compiler and platform layer (M29 WP-29.1)
+# Portable compiler and platform layer
 # ---------------------------------------------------------------------------
 # Every policy flag -- the warning set, warnings-as-errors, FP contraction and
 # the Windows CRT/header defines -- lives in one interface target and is
@@ -143,7 +143,7 @@ if(ALPHASHAPE_WITH_CURL)
 endif()
 
 # ---------------------------------------------------------------------------
-# PROJ (M12) — coordinate system engine, proj.db and the grid data directory.
+# PROJ — coordinate system engine, proj.db and the grid data directory.
 # Two discovery paths, because Homebrew ships a CMake config package while the
 # Debian/Ubuntu packages ship only proj.pc:
 #   1. find_package(PROJ 9.3 CONFIG) -> PROJ::proj
@@ -295,7 +295,7 @@ endif()
 find_package(JPEG REQUIRED)
 find_package(PNG REQUIRED)
 find_package(TIFF REQUIRED)
-# WP-11.10: the job database prefers SQLite and falls back to a JSON-lines log.
+# The job database prefers SQLite and falls back to a JSON-lines log.
 # Optional on purpose: every lane compiles and tests the fallback regardless.
 find_package(SQLite3 QUIET)
 
@@ -363,7 +363,7 @@ endif()
 # Install layout and packages
 #   Linux: .deb via CPack, AppImage from the same install tree
 #   macOS: app bundle inputs for packaging/macos/build-app.sh
-#   Windows: NSIS installer via CPack (M29 WP-29.7)
+#   Windows: NSIS installer via CPack
 # ---------------------------------------------------------------------------
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(${CMAKE_SOURCE_DIR}/cmake/alphashape_install.cmake)

@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file import_reference_task.hpp
-/// @brief ImportReference: load surveyed camera/marker references (WP-13.2).
+/// @brief ImportReference: load surveyed camera/marker references.
 ///
 /// Reads a CSV, whitespace-delimited TXT or the common photogrammetry
 /// reference XML and writes the positions into the chunk's camera and marker

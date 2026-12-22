@@ -1,6 +1,6 @@
 #pragma once
 
-// Dense point cloud — the fused output of the depth maps (milestone 6).
+// Dense point cloud — the fused output of the depth maps.
 //
 // Library layering: like Mesh, this lives in `alphashape_model` so the PLY
 // export writer (and any other geometry tool in model/) can consume a cloud

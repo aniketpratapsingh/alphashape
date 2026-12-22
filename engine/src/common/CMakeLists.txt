@@ -53,7 +53,7 @@ add_library(alphashape_core STATIC
 target_include_directories(alphashape_core PUBLIC ${ALPHASHAPE_INCLUDE_DIR})
 target_link_libraries(alphashape_core PUBLIC alphashape_base alphashape_model alphashape_image)
 
-# WP-11.10: SQLite when the configure found it, the JSON-lines fallback
+# SQLite when the configure found it, the JSON-lines fallback
 # otherwise. The fallback class is compiled either way so its tests never skip.
 if(SQLite3_FOUND)
     # Newer CMake names the target SQLite3::SQLite3 and deprecates the old
@@ -82,7 +82,7 @@ endif()
 add_subdirectory(algorithm)
 
 # ---------------------------------------------------------------------------
-# Update checks (GUI-30): semantic versions, GitHub Releases JSON, asset choice
+# Update checks: semantic versions, GitHub Releases JSON, asset choice
 # and SHA-256 verification. Qt-free on purpose so the whole policy is unit
 # tested without a QApplication or a network. The GUI adds the Qt networking
 # and dialogs on top.

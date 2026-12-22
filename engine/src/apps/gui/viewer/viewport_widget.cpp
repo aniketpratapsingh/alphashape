@@ -319,7 +319,7 @@ void ViewportWidget::rebuild_scene() {
     const SceneStyle style = scene_style_for(mode_);
     // build_scene() copies the raw arrays while the shared lock is held; everything after this
     // call (uploads, the renderer's own state) runs unlocked. Building off the GUI thread is the
-    // Phase 2 follow-up: it needs the build to run on the worker against the same locked
+    // Follow-up: it needs the build to run on the worker against the same locked
     // snapshot, which the job manager does not provide yet.
     TextureFacts facts;
     std::shared_ptr<const UvLayout> layout;

@@ -1,6 +1,6 @@
 #pragma once
 
-// Coarse-to-fine (pyramid) support for the PatchMatch depth search (WP-17.14).
+// Coarse-to-fine (pyramid) support for the PatchMatch depth search.
 //
 // A depth search at the working resolution starts from a random plane, so much
 // of its budget is spent walking away from nonsense. Running the same search
@@ -34,7 +34,7 @@ namespace alphashape::stereo {
 
 /// Number of levels a search over a `width` x `height` reference may run at.
 ///
-/// `levels` is the caller's request: 1 means a single level (the pre-WP-17.14
+/// `levels` is the caller's request: 1 means a single level (the previous
 /// behaviour, the reference resolution only), N > 1 asks for exactly N, and 0
 /// means automatic -- as many halvings as keep the shorter side at or above
 /// `min_size`. Two caps always apply, in both cases:
@@ -82,7 +82,7 @@ std::uint64_t pyramid_level_seed(std::uint64_t seed, int level_from_finest);
 /// a further reduction of the original.
 FloatImage pyramid_downsample(const FloatImage& src);
 
-/// The exclusion flags of a view after `halvings` pyramid halvings (WP-15.3).
+/// The exclusion flags of a view after `halvings` pyramid halvings.
 /// `flags` is width * height bytes (non-zero = masked); the result is sized like
 /// the image `pyramid_downsample` produces after the same number of halvings
 /// (each side floored per halving), and a reduced pixel is masked when ANY of

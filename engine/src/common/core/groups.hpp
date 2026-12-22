@@ -1,6 +1,6 @@
 #pragma once
 
-// Grouping containers (WP-11.1, M11 §4.3). Markers, point clouds and models are
+// Grouping containers. Markers, point clouds and models are
 // grouped by a plain labelled group; cameras use a richer group that records
 // how Metashape would have created it (folder import, station, fixed rig).
 

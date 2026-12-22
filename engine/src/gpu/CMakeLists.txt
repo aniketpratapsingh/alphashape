@@ -1,4 +1,4 @@
-# alphashape_gpu — the backend-neutral GPU compute layer (M10).
+# alphashape_gpu — the backend-neutral GPU compute layer.
 #
 # The public header (gpu.hpp) has no Vulkan types. The backend dlopens the
 # loader at runtime; nothing here links libvulkan or MoltenVK.

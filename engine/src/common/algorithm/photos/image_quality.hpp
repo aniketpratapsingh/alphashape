@@ -1,6 +1,6 @@
 #pragma once
 
-// Per-photo image quality (WP-15.10).
+// Per-photo image quality.
 //
 // The measure is the variance of the Laplacian of the luminance, the
 // focus measure of Pech-Pacheco et al. (2000), divided by the variance of

@@ -588,7 +588,7 @@ void validate_accuracy(const RowAccuracy& accuracy, const std::string& where,
 }
 
 /// The role the `marker_type` parameter names, or nullopt for "leave the role
-/// unstated" (a plain marker, which WP-13.1 reads as gcp once referenced).
+/// unstated" (a plain marker, which reads as gcp once referenced).
 std::optional<reference::MarkerReferenceRole> role_from_marker_type(
     const std::string& marker_type) {
     const std::string type = lower(trim(marker_type));
@@ -608,7 +608,7 @@ void apply_marker_type(Marker& marker, const std::string& marker_type) {
     } else if (type == "gcp" || type == "control") {
         reference::set_marker_role(marker, reference::MarkerReferenceRole::Gcp);
     } else if (type == "marker") {
-        // A plain marker: leave the role unstated, which WP-13.1 reads as gcp
+        // A plain marker: leave the role unstated, which reads as gcp
         // once a reference exists.
     } else {
         throw ValueError("ImportReference: marker_type must be gcp, check_point or marker, got '" +

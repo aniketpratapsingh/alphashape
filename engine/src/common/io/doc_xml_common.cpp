@@ -591,7 +591,7 @@ const char* vertical_kind_name(crs::VerticalCrs::Kind kind) {
 
 /// The inverse of vertical_kind_name(); an unknown spelling is a load error,
 /// because guessing the datum is how heights end up tens of metres wrong.
-/// A missing `kind` means geoid: the pre-M12 element never existed, so an
+/// A missing `kind` means geoid: the earlier element never existed, so an
 /// element that is there at all was written by a build that had this code.
 crs::VerticalCrs::Kind parse_vertical_kind(const std::string& text) {
     if (text.empty() || text == "geoid") {
@@ -612,8 +612,8 @@ void write_crs(const char* name, const CRS& crs, XmlNode& parent) {
     XmlNode& node = add_child(parent, name);
     set_attr(node, "epsg", std::to_string(crs.epsg));
     set_attr(node, "wkt", crs.wkt);
-    // M12 §4.8: the vertical datum is a child element, written only when one is
-    // set, so a project with ellipsoidal heights keeps producing the pre-M12
+    // The vertical datum is a child element, written only when one is
+    // set, so a project with ellipsoidal heights keeps producing the earlier
     // bytes.
     if (crs.vertical && crs.vertical->is_set()) {
         XmlNode& vertical = add_child(node, "vertical");
@@ -662,7 +662,7 @@ constexpr CalibrationField kCalibrationFields[] = {
     {"b1", &Calibration::b1}, {"b2", &Calibration::b2}, {"k1", &Calibration::k1},
     {"k2", &Calibration::k2}, {"k3", &Calibration::k3}, {"k4", &Calibration::k4},
     {"p1", &Calibration::p1}, {"p2", &Calibration::p2},
-    // Appended in WP-13.0. Omitted while zero so every pre-13 project stays
+    // Appended later. Omitted while zero so every older project stays
     // byte-identical; absent on read means zero.
     {"p3", &Calibration::p3, true}, {"p4", &Calibration::p4, true},
 };
@@ -707,7 +707,7 @@ void write_calibration(const Calibration& c, XmlNode& parent) {
         }
         set_attr(node, field.name, fmt(c.*(field.member)));
     }
-    // Posterior covariance (WP-13.13b). Written only when known, so a sensor
+    // Posterior covariance. Written only when known, so a sensor
     // without covariance stays byte-identical to an older build's output.
     if (c.covariance.size() == 0 && c.covariance_params.empty()) {
         return;

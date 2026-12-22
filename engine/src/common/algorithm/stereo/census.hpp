@@ -1,6 +1,6 @@
 #pragma once
 
-// Census transform (DP-03).
+// Census transform.
 //
 // The census transform of Zabih & Woodfill (1994), "Non-parametric local
 // transforms for computing visual correspondence": for every pixel, record the
@@ -34,7 +34,7 @@
 // Hamming distance of two masks (the distance the cited papers evaluate, and the
 // cheapest). The search itself uses `census_values`: it reads the mask as a
 // sample in [0, 1] and lets the existing ZNCC aggregate over the window, which
-// is the census-and-ZNCC cost of the plan's algorithm section (the resulting
+// is the census-and-ZNCC cost (the resulting
 // cost is (1 - ZNCC) / 2, on the census cost's own [0, 1] interval). The
 // distinction that mattered when choosing: Hamming treats each comparison
 // equally (right for
@@ -122,8 +122,8 @@ inline double census_distance(std::uint16_t a, std::uint16_t b) {
 /// i.e. sub-pixel accuracy) work on census data unchanged. The rank bits, not
 /// the mask's numeric magnitude, are what survive an intensity change, so the
 /// quotient preserves the invariance (a monotone map leaves every bit fixed,
-/// hence every value fixed). This is the census-and-ZNCC cost the plan's
-/// algorithm section describes. Normalising to [0, 1] keeps it on the same
+/// hence every value fixed). This is the census-and-ZNCC cost. Normalising
+/// to [0, 1] keeps it on the same
 /// scale as the intensity cost.
 std::vector<float> census_values(const CensusImage& census);
 

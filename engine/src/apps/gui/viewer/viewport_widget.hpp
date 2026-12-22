@@ -110,7 +110,7 @@ public:
     /// Request one frame: the canvas renders on its next paint, the placeholder repaints now.
     void request_frame();
 
-    // --- Region gizmo (WP-14.15) -----------------------------------------------------------
+    // --- Region gizmo -----------------------------------------------------------
 
     /// Select Move / Resize / Rotate, or None to return to camera-only input. Switching modes
     /// cancels an in-progress drag without pushing a command.
@@ -129,7 +129,7 @@ public:
     /// Escape: drop the in-progress edit and restore the original box; no command.
     void cancel_region_drag();
 
-    // --- Texture view (WP texture tools) --------------------------------------------------
+    // --- Texture view --------------------------------------------------
 
     /// Which texture layer a textured model shows (Diffuse by default). A layer the model has no
     /// page for is refused (returns false) and the mode stays. Rebuilds the scene.

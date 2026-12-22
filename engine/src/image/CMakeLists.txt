@@ -1,6 +1,6 @@
 # alphashape_image — image container, pixel operations and file codecs.
-# v0 shipped a minimal in-memory image and PGM/PPM IO; milestone 2 adds the
-# real codecs (JPEG/PNG/TIFF) and our own EXIF reader.
+# v0 shipped a minimal in-memory image and PGM/PPM IO; the
+# real codecs (JPEG/PNG/TIFF) and our own EXIF reader are in this layer.
 
 add_library(alphashape_image STATIC
     image.cpp

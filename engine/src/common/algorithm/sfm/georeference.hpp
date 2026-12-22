@@ -9,7 +9,7 @@
 //   * chunk.transform() is then enu_to_ecef(origin): a rigid 4x4 mapping that
 //     local (ENU) coordinates to geocentric ECEF (see model/geo/geodesy.hpp).
 //   * chunk.crs().epsg is set to 4326 (WGS84 geographic, the CRS the outputs
-//     are advertised in). The WKT string is left for the raster milestone.
+//     are advertised in). The WKT string is left to the raster layer.
 //   * Before georeferencing, chunk.transform() is the identity and the local
 //     frame is the arbitrary similarity frame produced by SfM.
 //
@@ -51,7 +51,7 @@ struct GeoreferenceReport {
     double rms_error_m = 0.0;          ///< residual of the camera-centre fit, inliers only
     std::string reason;                ///< why not applied, if not
 
-    // -- update_transform (WP-13.12) ----------------------------------------
+    // -- update_transform ----------------------------------------
     std::size_t control_points_used = 0;  ///< inlier control markers in the fit
     std::size_t cameras_used = 0;         ///< inlier camera references in the fit
     std::size_t check_points_used = 0;    ///< check points measured after the fit
@@ -90,7 +90,7 @@ struct GeoreferenceReport {
 GeoreferenceReport georeference_chunk(Chunk& chunk);
 
 /// Fits ONE 7-parameter similarity from the chunk's current local frame to the
-/// reference frame and applies it uniformly (WP-13.12). Unlike
+/// reference frame and applies it uniformly. Unlike
 /// georeference_chunk this uses control markers as well as camera references,
 /// and unlike OptimizeCameras it never changes the internal shape of the block.
 ///

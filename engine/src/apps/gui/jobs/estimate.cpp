@@ -157,7 +157,7 @@ std::string history_path_for_project(const std::string& project_path) {
     if (project_path.empty()) {
         return {};
     }
-    // TODO(WP-11.9): use the shared .files helper once it lands (PR #101).
+    // TODO: use the shared .files helper once it lands (PR #101).
     // A .psz project keeps its directory layout to itself, so its history sits
     // beside the manifest as dir/name.psz.history.tsv rather than creating a
     // dir/name.files/ folder the format does not have.

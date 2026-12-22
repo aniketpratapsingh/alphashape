@@ -1,7 +1,7 @@
 #pragma once
 
 // AlignChunks: marker-based alignment of the active chunk onto a reference
-// chunk (M11 §4.8, WP-11.7, AL-16; point-cloud alignment is M17).
+// chunk.
 //
 // Markers are matched by exact label (Metashape's semantics). From
 // the matched marker positions -- in the active chunk's and in the reference
@@ -32,7 +32,7 @@ namespace alphashape {
 /// chunk transform (T' = T . S).
 ///
 /// Public because the undo command `make_align_chunks_command` takes the
-/// post-state and front ends may build it themselves; M17's point-cloud
+/// post-state and front ends may build it themselves; point-cloud
 /// alignment installs the same kind of state. Camera poses are world->camera
 /// and the world side is what moves, so each pose is post-multiplied by the
 /// inverse similarity: pose' = pose . S^-1.
