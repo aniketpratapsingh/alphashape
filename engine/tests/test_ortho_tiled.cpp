@@ -297,6 +297,64 @@ bool parse_plan_layout(const std::vector<std::string>& lines, int& columns, int&
 
 }  // namespace
 
+TEST(OrthoTiled, LabelFirstFallbackCoversAMissedSliver) {
+    // A single camera 1.5 m above a flat 17 x 17 m DEM at 1 m cells: its
+    // 480x360 photograph at f=500 covers only a 1.44 x 1.08 m patch around the
+    // grid centre. On the stride-4 label-first grid the nearest coarse sample
+    // is 1.5 m away in each axis, so the coarse pass labels nothing at all.
+    // The fine fallback must still rectify the sliver and reproduce the
+    // exhaustive (label_first = off) product byte for byte. Without the
+    // fallback the coarse pass would leave the window empty (zero coverage).
+    SceneSpec spec;
+    spec.cols = 1;
+    spec.rows = 1;
+    spec.image_width = 480;
+    spec.image_height = 360;
+    spec.focal = 500.0;
+    spec.height = 1.5;
+    spec.spacing_x = 0.0;
+    spec.spacing_y = 0.0;
+    spec.dem_extent_x = 17.0;
+    spec.dem_extent_y = 17.0;
+    spec.dem_cell = 1.0;
+    Scene scene{spec};
+
+    const auto params_for = [](bool label_first) {
+        Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+        params.set("resolution", ParamValue{1.0});
+        params.set("out_of_core", ParamValue{std::string("off")});
+        params.set("color_correction", ParamValue{std::string("none")});
+        params.set("label_first", ParamValue{label_first});
+        return params;
+    };
+    const auto valid_cells = [](const Orthomosaic& ortho) {
+        std::size_t valid = 0;
+        for (std::size_t i = 0; i + 3 < ortho.raster.data.size(); i += 4) {
+            valid += ortho.raster.data[i + 3] != 0 ? 1U : 0U;
+        }
+        return valid;
+    };
+
+    Params fallback_params = params_for(true);
+    scene.build(fallback_params);
+    const Orthomosaic fallback = *newest_asset(scene).data;
+    const std::size_t fallback_valid = valid_cells(fallback);
+
+    Params exhaustive_params = params_for(false);
+    scene.build(exhaustive_params);
+    const Orthomosaic exhaustive = *newest_asset(scene).data;
+    const std::size_t exhaustive_valid = valid_cells(exhaustive);
+
+    std::cout << "[ortho-tiled] LabelFirstFallback: valid fallback=" << fallback_valid
+              << " exhaustive=" << exhaustive_valid << "\n";
+    EXPECT_GT(fallback_valid, 0U)
+        << "the coarse pass labels nothing; the fine fallback must colour the sliver";
+    EXPECT_EQ(fallback_valid, exhaustive_valid);
+    EXPECT_EQ(fallback.raster.grid, exhaustive.raster.grid);
+    EXPECT_EQ(fallback.raster.data, exhaustive.raster.data)
+        << "the fallback must be byte-identical to the exhaustive path";
+}
+
 TEST(OrthoTiled, AutoKeepsSmallInMemory) {
     // The default (out_of_core = auto) on a small grid must take the in-memory
     // path, and its bytes must equal an explicit out_of_core = off run.

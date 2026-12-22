@@ -5495,6 +5495,17 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             // the whole window: that path is the reference the coarse one exists
             // to approximate, and an all-empty coarse answer has nothing to
             // approximate.
+            //
+            // The fallback is per BLOCK: label_first_used is re-initialised for
+            // every block, so only the block(s) whose coarse pass labels nothing
+            // take the whole-window fine path; blocks whose coarse pass carried
+            // coverage keep their label-first regions. Memory: this path is the
+            // exhaustive path the block plan already charges -- every fine tile
+            // is cropped to its camera footprint within the window, and the
+            // plan's window model (max_window_footprint_cells / estimate_peak_bytes)
+            // counts the summed camera footprints clipped to the busiest window,
+            // exactly this allocation (plus the coarse fraction and the store
+            // reserve), so the fallback stays within the plan's estimated peak.
             bool coarse_covered = false;
             for (const std::int32_t label : coarse_labels) {
                 if (label >= 0) {
