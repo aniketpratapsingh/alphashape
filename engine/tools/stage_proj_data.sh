@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Stage a self-contained PROJ data directory (M12 §4.1).
+# Stage a self-contained PROJ data directory.
 #
 # Copies proj.db, proj.ini, the EGM geoid grids and the NTv2 grids out of the
 # installed PROJ data package into tools/proj-data/ as real files — not
@@ -79,7 +79,7 @@ for name in us_nga_egm96_15.tif us_nga_egm08_25.tif egm96_15.gtx \
 done
 
 # NTv2 / datum-shift grids, plus the PROJ READMEs that accompany them. These
-# are the grids the M12 datum-transformation tests reference.
+# are the grids the datum-transformation tests reference.
 for name in ca_nrc_ntv2_0.tif us_noaa_conus.tif \
             ca_nrc_ntv2_0.tif.README.txt us_noaa_conus.tif.README.txt; do
     copy "${name}"

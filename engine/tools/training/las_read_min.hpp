@@ -1,8 +1,8 @@
 #pragma once
 
-// A minimal LAS reader for classifier training only (WP-15.14). Reads positions and
+// A minimal LAS reader for classifier training only. Reads positions and
 // the classification byte of LAS 1.2-1.4 files, point formats 0-10, uncompressed. It
-// ignores everything else (colour, intensity, VLRs, waveforms). M18's full reader
+// ignores everything else (colour, intensity, VLRs, waveforms). The full reader
 // replaces it for the application; this one is deliberately not shipped.
 
 #include <cstdint>

@@ -1,5 +1,5 @@
-// train_classifier -- trains the point-cloud classifier from classified LAS files
-// (WP-15.14). Not shipped; the released model is produced offline with it.
+// train_classifier -- trains the point-cloud classifier from classified LAS files.
+// Not shipped; the released model is produced offline with it.
 //
 //   train_classifier --out model.txt --las tile1.las [--las tile2.las ...]
 //                    [--rounds 500] [--learning-rate 0.05] [--leaves 63]

@@ -1,4 +1,4 @@
-; alphashape's Windows installer script (M29 WP-29.7).
+; alphashape's Windows installer script.
 ;
 ; CPack configures this file (it replaces the at-sign placeholders with
 ; CPack variables) and runs makensis. It is found through CPACK_MODULE_PATH,
