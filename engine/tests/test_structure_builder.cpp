@@ -890,12 +890,14 @@ TEST(StructureBuilder, ResectionWithTwoGrossOutliersIsRejected) {
            "inliers and must not register the camera";
 }
 
-// The same estimated-lens sensor with exactly 6 CLEAN triangulated tracks is
-// accepted: the estimated-lens minimum is 6, RANSAC keeps all 6, every inlier
-// has positive depth, projects within the bound and the RMS stays under the
-// cap. On the calibrated 12-point rule this camera would never be attempted.
-// `extra` receives the index of the added estimated-lens camera.
-GtScene make_estimated_six_point_scene(std::uint32_t seed, std::size_t& extra) {
+// The same estimated-lens sensor with exactly `n_points` (default 6) CLEAN
+// triangulated tracks is accepted: the estimated-lens minimum is 6, RANSAC
+// keeps all 6, every inlier has positive depth, projects within the bound and
+// the RMS stays under the cap. On the calibrated 12-point rule this camera
+// would never be attempted. `extra` receives the index of the added
+// estimated-lens camera.
+GtScene make_estimated_six_point_scene(std::uint32_t seed, std::size_t& extra,
+                                       std::size_t n_points = 6) {
     GtScene scene = make_arc_scene(seed, 0.5, /*n_cameras=*/4, /*arc_deg=*/60.0,
                                    /*n_points=*/300);
     scene.input.sensors.push_back(BuilderSensor{0, {}, true});
@@ -927,7 +929,7 @@ GtScene make_estimated_six_point_scene(std::uint32_t seed, std::size_t& extra) {
     const auto dz = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalfZ, kBoxHalfZ); };
     const auto noise = [](std::mt19937& g) { return rng::normal(g, 0.0, 0.5); };
     std::size_t placed = 0;
-    for (int attempt = 0; attempt < 20000 && placed < 6; ++attempt) {
+    for (int attempt = 0; attempt < 20000 && placed < n_points; ++attempt) {
         const Eigen::Vector3d point = draw3(rng, dx, dx, dz);
         Eigen::Vector2d px[3];
         bool visible = true;
@@ -963,7 +965,7 @@ GtScene make_estimated_six_point_scene(std::uint32_t seed, std::size_t& extra) {
         scene.track_to_point.push_back(scene.true_points.size() - 1);
         ++placed;
     }
-    EXPECT_EQ(placed, 6u);
+    EXPECT_EQ(placed, n_points);
     scene.input.cameras.push_back(extra_camera);
     return scene;
 }
@@ -986,10 +988,11 @@ TEST(StructureBuilder, EstimatedLensResectsFromSixCleanPoints) {
     EXPECT_LT(report.worst_centre, 0.03 * kArcRadius);
 }
 
-// An explicit caller minimum binds an estimated-lens sensor too: with the
-// calibrated minimum left at its default the camera resects from 6 points, but
-// a caller asking for 20 (or 8) keeps the camera out. A caller value below the
-// estimated floor still leaves the 6-point estimated minimum in force.
+// An explicit caller minimum wins for an estimated-lens sensor too: with the
+// calibrated minimum left at its default (12) the sensor uses the 6-point
+// estimated default, but a caller asking for 20 (or 8) keeps a 6-point camera
+// out; a 5-point camera is rejected by the default 6 and registers when the
+// caller explicitly asks for 5.
 TEST(StructureBuilder, EstimatedLensHonoursTheCallersMinimum) {
     std::size_t extra = 0;
     const GtScene scene = make_estimated_six_point_scene(43, extra);
@@ -1004,10 +1007,15 @@ TEST(StructureBuilder, EstimatedLensHonoursTheCallersMinimum) {
     EXPECT_FALSE(build_incremental(scene.input, middle).poses[extra].has_value())
         << "an explicit caller minimum between the estimated default and 12 binds";
 
-    BuilderOptions roomy;
-    roomy.min_resection_points = 4;
-    EXPECT_TRUE(build_incremental(scene.input, roomy).poses[extra].has_value())
-        << "the estimated-lens 6-point minimum still applies when the caller asks for 4";
+    std::size_t extra_five = 0;
+    const GtScene five_scene = make_estimated_six_point_scene(44, extra_five, 5);
+    EXPECT_FALSE(build_incremental(five_scene.input, BuilderOptions{}).poses[extra_five].has_value())
+        << "the estimated-lens default is 6, so 5 clean points are not enough";
+
+    BuilderOptions explicit_five;
+    explicit_five.min_resection_points = 5;
+    EXPECT_TRUE(build_incremental(five_scene.input, explicit_five).poses[extra_five].has_value())
+        << "an explicit caller minimum of 5 wins over the estimated-lens default of 6";
 }
 
 TEST(StructureBuilder, ContinuesFromInitialPoses) {

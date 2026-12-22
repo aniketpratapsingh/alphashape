@@ -1219,14 +1219,13 @@ std::size_t min_resection_points_for(const Scene& s, std::size_t cam) {
         return opt.min_resection_points;
     }
     // An estimated lens gets the lower 6-point default only when the caller
-    // left the calibrated minimum at its built-in value. A caller's explicit
-    // minimum (e.g. a stricter 20) is a deliberate floor and binds every
-    // camera; the estimated-lens value is itself never lowered below its own
-    // configured minimum.
+    // left the calibrated minimum at its built-in value. An explicit caller
+    // minimum (stricter or looser) is a deliberate choice and applies to every
+    // camera, estimated lenses included.
     if (opt.min_resection_points == kDefaultMinResectionPoints) {
         return opt.min_resection_points_estimated;
     }
-    return std::max(opt.min_resection_points, opt.min_resection_points_estimated);
+    return opt.min_resection_points;
 }
 
 /// Resect camera `cam` against the triangulated tracks it observes. Returns true

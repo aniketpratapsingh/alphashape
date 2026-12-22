@@ -10,6 +10,7 @@
 // as detect_keypoints_for_frame() so MatchPhotos runs the identical detection
 // when a camera has no keypoints yet (MatchPhotos' detect stage is this task). Both tasks share one implementation, so the two cannot diverge.
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 

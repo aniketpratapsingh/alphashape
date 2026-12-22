@@ -98,8 +98,7 @@ struct BuilderOptions {
     /// neighbouring views share few triangulated points; such a resection must
     /// also leave this many validated inliers after the solve. Only used when
     /// the caller left min_resection_points at its default; an explicit
-    /// min_resection_points is a floor that the estimated-lens minimum never
-    /// goes below.
+    /// min_resection_points wins for every camera, including an estimated lens.
     std::size_t min_resection_points_estimated = 6;
     double resection_threshold_px = 4.0;
     double triangulation_min_parallax_deg = 1.5;
