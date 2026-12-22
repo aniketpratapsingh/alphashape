@@ -87,14 +87,14 @@ KeypointGrid keypoint_grid(int width, int height) {
     return grid;
 }
 
-std::size_t keypoint_grid_cell(const Detection& detection, int width, int height,
+std::size_t keypoint_grid_cell(float x, float y, int width, int height,
                                const KeypointGrid& grid) {
     const int cx = std::clamp(
-        static_cast<int>(static_cast<double>(detection.keypoint.x) * grid.cells_x /
+        static_cast<int>(static_cast<double>(x) * grid.cells_x /
                          static_cast<double>(width)),
         0, grid.cells_x - 1);
     const int cy = std::clamp(
-        static_cast<int>(static_cast<double>(detection.keypoint.y) * grid.cells_y /
+        static_cast<int>(static_cast<double>(y) * grid.cells_y /
                          static_cast<double>(height)),
         0, grid.cells_y - 1);
     return static_cast<std::size_t>(cy) * static_cast<std::size_t>(grid.cells_x) +
@@ -102,27 +102,29 @@ std::size_t keypoint_grid_cell(const Detection& detection, int width, int height
 }
 
 /// Selection coverage of the global strongest-first cap of `cap` keypoints over
-/// the frame. `detections` is already sorted strongest-first. The score is the
-/// kept fraction (selected / detected) minus the mean of the two normalised
-/// coverage measures of the selected keypoints on the shared grid: the entropy
-/// of their per-cell counts and the fraction of cells holding at least one of
-/// them. Both run 0..1; the mean is 0 for a selection packed into a single cell
-/// and 1 for a uniform selection over the whole grid. A low score therefore
-/// means the cap keeps only a small share of the detections and spreads them
-/// thinly over the frame; a high score means the cap keeps most of them or they
-/// stay concentrated where the image has structure.
-KeypointSelectionCoverage selection_coverage(const std::vector<Detection>& detections,
-                                             std::size_t cap, int width, int height,
-                                             const KeypointGrid& grid) {
+/// the frame. `get_xy(i)` returns the i-th strongest keypoint's (x, y). The
+/// score is the kept fraction (selected / detected) minus the mean of the two
+/// normalised coverage measures of the selected keypoints on the shared grid:
+/// the entropy of their per-cell counts and the fraction of cells holding at
+/// least one of them. Both run 0..1; the mean is 0 for a selection packed into a
+/// single cell and 1 for a uniform selection over the whole grid. A low score
+/// therefore means the cap keeps only a small share of the detections and
+/// spreads them thinly over the frame; a high score means the cap keeps most of
+/// them or they stay concentrated where the image has structure.
+template <typename GetXY>
+KeypointSelectionCoverage selection_coverage_impl(std::size_t detected, std::size_t cap,
+                                                  int width, int height,
+                                                  const KeypointGrid& grid, GetXY&& get_xy) {
     KeypointSelectionCoverage result;
-    const std::size_t selected = std::min(cap, detections.size());
-    if (selected == 0 || detections.empty()) return result;
+    const std::size_t selected = std::min(cap, detected);
+    if (selected == 0 || detected == 0) return result;
     result.measured = true;
     std::vector<std::size_t> counts(static_cast<std::size_t>(grid.cells_x) *
                                         static_cast<std::size_t>(grid.cells_y),
                                     0);
     for (std::size_t i = 0; i < selected; ++i) {
-        ++counts[keypoint_grid_cell(detections[i], width, height, grid)];
+        const Eigen::Vector2f xy = get_xy(i);
+        ++counts[keypoint_grid_cell(xy.x(), xy.y(), width, height, grid)];
     }
     double entropy = 0.0;
     std::size_t occupied = 0;
@@ -137,10 +139,19 @@ KeypointSelectionCoverage selection_coverage(const std::vector<Detection>& detec
     const double normalised_entropy = counts.size() > 1 ? entropy / std::log(cells) : 0.0;
     const double occupied_fraction = static_cast<double>(occupied) / cells;
     const double kept_fraction =
-        static_cast<double>(selected) / static_cast<double>(detections.size());
+        static_cast<double>(selected) / static_cast<double>(detected);
     result.coverage =
         kept_fraction - 0.5 * (normalised_entropy + occupied_fraction);
     return result;
+}
+
+KeypointSelectionCoverage selection_coverage(const std::vector<Detection>& detections,
+                                             std::size_t cap, int width, int height,
+                                             const KeypointGrid& grid) {
+    return selection_coverage_impl(
+        detections.size(), cap, width, height, grid, [&detections](std::size_t i) {
+            return Eigen::Vector2f(detections[i].keypoint.x, detections[i].keypoint.y);
+        });
 }
 
 /// Below this selection coverage the cap is treated as the binding constraint
@@ -168,8 +179,6 @@ KeypointSelectionCoverage selection_coverage(const std::vector<Detection>& detec
 /// ones without gaining coverage. gcp-rtk's 500 kp/mpx cap is 9980 keypoints
 /// over about 187 cells (53 per cell) and keeps the global selection; the
 /// 250 kp/mpx blocks are 4494-4990 keypoints (23-27 per cell).
-constexpr double kSelectionCoverageThreshold = -0.18;
-constexpr std::size_t kMinSparseKeypointsPerGridCell = 32;
 
 }  // namespace
 
@@ -190,6 +199,15 @@ void log_keypoint_selection_coverage(const char* task,
                         << values.front() << "/" << values[values.size() / 2] << "/"
                         << values.back() << "; grid cull below " << kSelectionCoverageThreshold
                         << " applied to " << culled << " of " << values.size() << " image(s)";
+}
+
+KeypointSelectionCoverage measure_keypoint_selection_coverage(
+    const std::vector<Keypoint>& keypoints, std::size_t cap, int width, int height) {
+    const KeypointGrid grid = keypoint_grid(width, height);
+    return selection_coverage_impl(
+        keypoints.size(), cap, width, height, grid, [&keypoints](std::size_t i) {
+            return Eigen::Vector2f(keypoints[i].x, keypoints[i].y);
+        });
 }
 
 int detection_concurrency(int threads, double image_pixels, std::uint64_t budget_bytes) {
@@ -353,7 +371,8 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
             std::vector<std::vector<Detection>> cells(static_cast<std::size_t>(grid.cells_x) *
                                                       static_cast<std::size_t>(grid.cells_y));
             for (const Detection& d : detections) {
-                cells[keypoint_grid_cell(d, width, height, grid)].push_back(d);
+                cells[keypoint_grid_cell(d.keypoint.x, d.keypoint.y, width, height, grid)]
+                    .push_back(d);
             }
             std::vector<std::size_t> cursor(cells.size(), 0);
             std::vector<Detection> kept;

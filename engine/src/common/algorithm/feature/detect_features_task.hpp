@@ -63,6 +63,21 @@ struct KeypointSelectionCoverage {
     double coverage = 1.0;   // r - (H + C)/2; higher means leave the cap alone
 };
 
+/// Below this selection coverage a sparse keypoint cap is replaced by the
+/// spatial grid cull; at or above it the global strongest-first selection is
+/// unchanged.
+inline constexpr double kSelectionCoverageThreshold = -0.18;
+/// A cap is sparse (eligible for the spatial cull) when it holds fewer than
+/// this many keypoints per grid cell.
+inline constexpr std::size_t kMinSparseKeypointsPerGridCell = 32;
+
+/// Selection coverage of the strongest-first keypoint list `keypoints` under a
+/// cap of `cap` keypoints on a frame of `width` x `height`: the score defined
+/// on KeypointSelectionCoverage, computed from the first min(cap, size) entries
+/// without re-running the detector. Exposed for tests and diagnostics.
+KeypointSelectionCoverage measure_keypoint_selection_coverage(
+    const std::vector<Keypoint>& keypoints, std::size_t cap, int width, int height);
+
 /// Log a per-run summary (min/median/max over images) of the selection
 /// coverage at Info level, under the task name given.
 void log_keypoint_selection_coverage(const char* task,

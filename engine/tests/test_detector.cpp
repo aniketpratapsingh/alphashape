@@ -331,6 +331,18 @@ TEST_F(DetectorTaskFixture, CullSpreadsKeypointsAcrossTheFrame) {
     document.set_path(path("spread.psx"));
 
     Params params = make_params(builtin_registry().require("DetectFeatures"));
+    params.set("keypoint_limit", std::int64_t{0});
+    params.set("keypoint_limit_per_mpx", std::int64_t{0});
+    run_task(builtin_registry(), document, "DetectFeatures", params);
+    ASSERT_EQ(chunk.tie_points().keypoint_sets.size(), 1U);
+    const KeypointSet full = chunk.tie_points().keypoint_sets.front();
+    ASSERT_GT(full.keypoints.size(), 12U) << "fixture needs detections beyond the cap";
+    const KeypointSelectionCoverage coverage =
+        measure_keypoint_selection_coverage(full.keypoints, 12, kW, kW);
+    ASSERT_TRUE(coverage.measured);
+    ASSERT_LT(coverage.coverage, kSelectionCoverageThreshold)
+        << "the concentrated cluster's top-12 selection must score below the threshold";
+
     params.set("keypoint_limit", std::int64_t{12});
     run_task(builtin_registry(), document, "DetectFeatures", params);
     ASSERT_EQ(chunk.tie_points().keypoint_sets.size(), 1U);
@@ -342,11 +354,16 @@ TEST_F(DetectorTaskFixture, CullSpreadsKeypointsAcrossTheFrame) {
         if (kp.x > 120.0F || kp.y > 120.0F) ++outside_cluster;
     }
     EXPECT_GE(outside_cluster, 4U) << "the cap spent all keypoints in the strong corner";
+    const std::string* active = chunk.meta().find("DetectFeatures/spatial_cull/active");
+    ASSERT_NE(active, nullptr);
+    EXPECT_EQ(*active, "1") << "the concentrated case must record that the grid cull fired";
 }
 
-/// Features spread evenly over the whole frame: the global strongest-first cap
-/// already expresses the detector's output, so the adaptive grid cull does not
-/// fire and the keypoints and descriptors are byte-identical to the plain cap.
+/// Features spread evenly over the frame: the global strongest-first cap
+/// already expresses the detector's output, so at a binding cap (half the
+/// detections) the selection statistic stays above the threshold, the adaptive
+/// grid cull does not fire, and the keypoints and descriptors are byte-identical
+/// to the plain strongest-first cap.
 TEST_F(DetectorTaskFixture, EvenlySpreadFeaturesKeepTheGlobalSelection) {
     constexpr int kW = 256;
     Image image(kW, kW, 1);
@@ -364,9 +381,18 @@ TEST_F(DetectorTaskFixture, EvenlySpreadFeaturesKeepTheGlobalSelection) {
             }
         }
     };
-    for (int gy = 0; gy < 14; ++gy) {
-        for (int gx = 0; gx < 14; ++gx) {
-            disc(8 + gx * 18, 8 + gy * 18, 4, 240);
+    // The coverage grid for a 256 x 256 frame is 14 x 14 cells. Put one disc at
+    // the centre of every second cell of a 7 x 7 sub-grid (49 cells across the
+    // frame), so the strongest-first selection at half the detections spans
+    // those 49 cells uniformly: C = 49/196 and H = log(49)/log(196).
+    constexpr int kGridCells = 14;
+    for (int gy = 0; gy < 7; ++gy) {
+        for (int gx = 0; gx < 7; ++gx) {
+            const int cx = static_cast<int>(
+                ((2 * gx + 0.5) * kW) / kGridCells);
+            const int cy = static_cast<int>(
+                ((2 * gy + 0.5) * kW) / kGridCells);
+            disc(cx, cy, 4, 240);
         }
     }
     const fs::path even_path = dir_ / "even.pgm";
@@ -389,8 +415,16 @@ TEST_F(DetectorTaskFixture, EvenlySpreadFeaturesKeepTheGlobalSelection) {
     run_task(builtin_registry(), document, "DetectFeatures", params);
     ASSERT_EQ(chunk.tie_points().keypoint_sets.size(), 1U);
     const KeypointSet full = chunk.tie_points().keypoint_sets.front();
-    ASSERT_GT(full.keypoints.size(), 100U) << "fixture needs enough detections to cap";
-    const std::size_t cap = full.keypoints.size() - 1;
+    ASSERT_GT(full.keypoints.size(), 40U) << "fixture needs enough detections to cap";
+    const std::size_t cap = full.keypoints.size() / 2;
+    ASSERT_LT(cap, full.keypoints.size() * 3 / 4) << "the cap must be binding";
+    const KeypointSelectionCoverage coverage =
+        measure_keypoint_selection_coverage(full.keypoints, cap, kW, kW);
+    std::printf("[Detector.EvenlySpread] detections=%zu cap=%zu coverage=%.4f\n",
+                full.keypoints.size(), cap, coverage.coverage);
+    ASSERT_TRUE(coverage.measured);
+    ASSERT_GT(coverage.coverage, kSelectionCoverageThreshold)
+        << "evenly spread detections must score above the cull threshold";
     params.set("keypoint_limit", static_cast<std::int64_t>(cap));
     run_task(builtin_registry(), document, "DetectFeatures", params);
 
@@ -401,6 +435,9 @@ TEST_F(DetectorTaskFixture, EvenlySpreadFeaturesKeepTheGlobalSelection) {
         ASSERT_EQ(capped.keypoints[i], full.keypoints[i]) << "at index " << i;
         ASSERT_EQ(capped.descriptors[i], full.descriptors[i]) << "at index " << i;
     }
+    const std::string* active = chunk.meta().find("DetectFeatures/spatial_cull/active");
+    ASSERT_NE(active, nullptr);
+    EXPECT_EQ(*active, "0") << "the evenly spread case must keep the global selection";
 }
 
 TEST_F(DetectorTaskFixture, UnlinkedFrameThrowsAndLeavesTiePointsUnchanged) {
