@@ -45,7 +45,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 option(ALPHASHAPE_BUILD_TESTS   "Build the test suite"        ON)
 # PROJ is the CRS engine. Turning it OFF compiles the legacy three-CRS
 # stub (projection/transverse_mercator) and skips the Crs.* suites.
-option(ALPHASHAPE_USE_PROJ      "Use PROJ for coordinate systems (M12)" ON)
+option(ALPHASHAPE_USE_PROJ      "Use PROJ for coordinate systems" ON)
 option(ALPHASHAPE_BUILD_PYTHON  "Build the Python bindings"   ON)
 option(ALPHASHAPE_BUILD_CLI     "Build the CLI application"   ON)
 # The ONNX Runtime loader and session wrapper (AI features). ONNX Runtime is

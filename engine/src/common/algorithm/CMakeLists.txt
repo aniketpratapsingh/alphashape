@@ -1,7 +1,7 @@
 # alphashape_algorithms — the pipeline stages, plus the built-in task
 # registration block (builtin_tasks.cpp). Front ends link this target.
-# v0 implements feature detection only; later milestones add match/, sfm/,
-# stereo/, depth/, elevation/ (see the plan's build order).
+# v0 implements feature detection only; later stages add match/, sfm/,
+# stereo/, depth/, elevation/.
 
 add_library(alphashape_algorithms STATIC
     builtin_tasks.cpp
@@ -244,17 +244,17 @@ target_link_libraries(alphashape_algorithms PUBLIC
     alphashape_gpu)
 target_link_libraries(alphashape_algorithms PRIVATE Ceres::ceres TIFF::TIFF)
 
-# WP-11.10: where python/CMakeLists.txt puts the built module. RunScript
+# Where python/CMakeLists.txt puts the built module. RunScript
 # prepends this to the child's PYTHONPATH; the CLI's --python-path overrides it
 # at runtime through ALPHASHAPE_PYTHON_MODULE_DIR.
 target_compile_definitions(alphashape_algorithms PRIVATE
     "ALPHASHAPE_PYTHON_MODULE_DIR=\"${CMAKE_BINARY_DIR}/python\"")
 
-# M12 §4.1: the algorithms layer links the CRS engine explicitly (it already
-# reaches it through alphashape_model, but WP-12.8 makes DEM/ortho tasks call
-# crs:: directly). PRIVATE: no algorithm header exposes PROJ or crs headers.
+# The algorithms layer links the CRS engine explicitly (it already reaches
+# it through alphashape_model, but DEM/ortho tasks call crs:: directly).
+# PRIVATE: no algorithm header exposes PROJ or crs headers.
 #
-# WP-12.7's reference conversion is built only with the engine: with
+# The reference conversion is built only with the engine: with
 # -DALPHASHAPE_USE_PROJ=OFF there is no CRS to convert into, and the header
 # names crs:: types its caller cannot have. The PUBLIC link is what makes a
 # consumer of `convert_reference` (the test binary, the Python module) link the
@@ -289,7 +289,7 @@ if(TARGET alphashape_crs)
     endif()
 endif()
 
-# WP-13.4: marker codecs and tasks need no CRS at all. They share only the
+# Marker codecs and tasks need no CRS at all. They share only the
 # locale-independent CSV helpers, which pull in no crs header, so they compile
 # in a build without PROJ and ImportMarkers/ExportMarkers stay available there.
 target_sources(alphashape_algorithms PRIVATE
@@ -298,7 +298,7 @@ target_sources(alphashape_algorithms PRIVATE
     reference/import_markers_task.cpp
     reference/export_markers_task.cpp)
 
-# WP-15.6: ONNX Runtime is loaded at run time (dlopen / LoadLibrary), never linked,
+# ONNX Runtime is loaded at run time (dlopen / LoadLibrary), never linked,
 # so this adds no dependency: a machine without the library simply reports the AI
 # features as unavailable. The tools/onnxruntime tree is one of the places the
 # loader looks for a private copy.
@@ -307,14 +307,14 @@ if(ALPHASHAPE_BUILD_ML)
         ml/onnx_loader.cpp
         ml/onnx_session.cpp
         ml/u2net.cpp)
-    # WP-15.9: GenerateMasks' ai mode is compiled only where the session exists;
+    # GenerateMasks' ai mode is compiled only where the session exists;
     # without it the mode is still accepted and fails with a clear message.
     target_compile_definitions(alphashape_algorithms PRIVATE
         ALPHASHAPE_HAVE_ML=1
         "ALPHASHAPE_ML_TOOLS_DIR=\"${PROJECT_SOURCE_DIR}/../tools/onnxruntime\"")
 endif()
 
-# WP-15.7: the model manager (index, download, SHA-256 verification, licence gate) has no
+# The model manager (index, download, SHA-256 verification, licence gate) has no
 # ONNX Runtime dependency, so it is always built; DownloadModels is registered
 # unconditionally. The bundled index is compiled in from ml/model_index.json.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/ml/model_index.json" ALPHASHAPE_MODEL_INDEX_JSON)

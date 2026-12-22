@@ -575,7 +575,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
             camera.enabled = false;
         }
         // Alignment rewrites every input pose; any posterior covariance from an
-        // earlier solve describes the old pose and is dropped (WP-13.13b).
+        // earlier solve describes the old pose and is dropped.
         camera.location_covariance.setZero();
         camera.rotation_covariance.setZero();
     }

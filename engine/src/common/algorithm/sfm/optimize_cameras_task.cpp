@@ -208,7 +208,7 @@ void OptimizeCamerasTask::declare_params(Params& params) const {
                     "Select the distortion terms automatically (ordered forward selection)."});
     // The case the benchmark measured: a block with surveyed control points
     // needs the richer model, while a block whose only georeferencing is camera
-    // positions does not (docs/m13-validation.md). On by default, so a chunk
+    // positions does not (docs/gcp-validation.md). On by default, so a chunk
     // without control points, or a call that holds every base coefficient,
     // solves exactly as before. When it engages and the caller enabled none of
     // the higher-order terms (k4, b1, b2, p3, p4), those become candidates for
@@ -818,7 +818,7 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
     // The automatic trigger is deliberately narrow. Control points carry
     // surveyed references at a few centimetres, and on such a block the richer
     // model is the difference between a 7.9 cm and a 6.5 cm horizontal check
-    // (see docs/m13-validation.md). Camera references alone do not justify it:
+    // (see docs/gcp-validation.md). Camera references alone do not justify it:
     // a consumer drone block regressed on every DEM and ortho metric when the
     // model was widened. So the condition is control markers, not merely a
     // georeferenced chunk.

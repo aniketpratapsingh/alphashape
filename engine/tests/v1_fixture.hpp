@@ -53,7 +53,7 @@ inline Document make_v1_fixture_document() {
     constexpr int kKeypoints = 150;
 
     Document document;
-    Chunk& chunk = document.workspace().add_chunk("M9 aerial block");
+    Chunk& chunk = document.workspace().add_chunk("Aerial block");
     document.set_active_chunk_id(chunk.id());
     document.global_crs().epsg = 4326;
     document.global_crs().wkt = "GEOGCS[\"WGS 84\",DATUM[\"WGS_1984\"]]";
@@ -190,7 +190,6 @@ inline Document make_v1_fixture_document() {
     chunk.crs().epsg = 32633;
     chunk.crs().wkt = "PROJCS[\"WGS 84 / UTM zone 33N\"]";
     chunk.meta().set("Author", "alphashape fixture");
-    chunk.meta().set("Milestone", "M9");
     return document;
 }
 

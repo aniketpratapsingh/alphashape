@@ -41,7 +41,7 @@ public:
 /// keypoint_limit and keypoint_limit_per_mpx carry the DetectFeatures semantics:
 /// a value <= 0 means "no limit". The caller resolves them from its own params.
 ///
-/// A film camera is detected on its film-normalised image (WP-13.18b). When
+/// A film camera is detected on its film-normalised image. When
 /// `fiducial_exclusion_mm` is positive, keypoints within that distance of a
 /// layout fiducial or of the normalised image border are dropped: fiducial
 /// marks sit at identical positions in every frame and would otherwise match
@@ -85,7 +85,7 @@ void log_keypoint_selection_coverage(const char* task,
                                      const std::vector<KeypointSelectionCoverage>& coverage);
 
 /// `mask`, when non-null, drops every keypoint on a masked-out pixel before the
-/// cap and before descriptors are computed (WP-15.2): the image is decoded once
+/// cap and before descriptors are computed: the image is decoded once
 /// and masked descriptors are never built. The caller resolves whether masks
 /// apply (see mask::matching_mask).
 KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& chunk,

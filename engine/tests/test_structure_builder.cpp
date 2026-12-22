@@ -1,4 +1,4 @@
-// Milestone 4: incremental structure-from-motion tests (suite StructureBuilder).
+// Incremental structure-from-motion tests (suite StructureBuilder).
 
 #include <algorithm>
 #include <chrono>

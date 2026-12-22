@@ -34,7 +34,7 @@
 //      routes 1 and 2 are dictated by what the tags mean.
 //
 // The result seeds Calibration::f. Distortion terms stay zero: a bundle
-// adjustment milestone refines all of it later.
+// adjustment stage refines all of it later.
 //
 // ---------------------------------------------------------------------------
 // XMP lens calibration

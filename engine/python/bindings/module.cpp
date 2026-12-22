@@ -5805,7 +5805,7 @@ void alphashape_python_bind_module(py::module_& m) {
             },
             py::arg("points") = py::none(),
             "Set the selected points (default all) back to Created (class 0, never "
-            "classified), as M18's reset (AssignClass class_value=0) does.")
+            "classified), as the AssignClass task with class_value=0 does.")
         // ClassifyPoints. Keyword form: source, target, confidence,
         // path_to_model (the ClassifyPoints task, an undoable edit). The older
         // direct form classifyPoints(model_path, min_confidence) -- positional or by

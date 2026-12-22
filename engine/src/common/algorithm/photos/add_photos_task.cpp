@@ -67,7 +67,7 @@ SensorKey key_of(const Sensor& sensor) {
 }
 
 /// True when a photo belongs to `sensor`. A film sensor's stored width/height
-/// are the NORMALISED frame (WP-13.18b), not any scan's size, so matching it on
+/// are the NORMALISED frame, not any scan's size, so matching it on
 /// dimensions would split every newly imported scan into a new sensor. The
 /// physical identity (make/model/focal) is what groups a film camera's scans.
 bool matches_sensor(const Sensor& sensor, const SensorKey& key) {

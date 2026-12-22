@@ -1450,7 +1450,7 @@ GPS_UTC_LEAP_SECONDS = 18.0
 # angles, and the RINEX marker file records the same antenna positions, but
 # nothing states where the phase centre sits relative to the lens. The fixed
 # value below is the measured seed from the GCP-only adjustment, which put the
-# camera centres about 0.23 m below the recorded RTK positions (m13-validation).
+# camera centres about 0.23 m below the recorded RTK positions (gcp-validation).
 # In the camera frame +z is forward (down) for a nadir mount, so an antenna
 # above the lens is a NEGATIVE z lever arm.
 ANTENNA_FIXED_OFFSET_M = (0.0, 0.0, -0.23)

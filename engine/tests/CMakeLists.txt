@@ -217,14 +217,14 @@ add_executable(alphashape_tests
     scale/test_scale.cpp
 )
 
-# WP-15.6: the ONNX Runtime wrapper tests (the library itself is dlopen'd, so they
+# The ONNX Runtime wrapper tests (the library itself is dlopen'd, so they
 # build everywhere and skip the model test when it is absent).
 if(ALPHASHAPE_BUILD_ML)
     target_sources(alphashape_tests PRIVATE test_onnx_session.cpp test_u2net.cpp
                    test_generate_masks_ai.cpp)
 endif()
 
-# M12: the PROJ-backed CRS suites only exist when PROJ is enabled (the CMake
+# The PROJ-backed CRS suites only exist when PROJ is enabled (the CMake
 # option gates the library, so the tests would have nothing to link).
 if(ALPHASHAPE_USE_PROJ)
     target_sources(alphashape_tests PRIVATE
@@ -308,7 +308,7 @@ endif()
 add_executable(make_v1_fixture EXCLUDE_FROM_ALL make_v1_fixture.cpp)
 target_link_libraries(make_v1_fixture PRIVATE alphashape_algorithms)
 
-# tests/fixtures/crs -- regenerating the checked-in M12 fixtures (WP-12.12).
+# tests/fixtures/crs -- regenerating the checked-in CRS fixtures.
 # Opt-in only: the helper is EXCLUDE_FROM_ALL and the custom target is not ALL,
 # so this is never built by `all` and never registered as a ctest. Defined only
 # for a PROJ build; the Python steps need an interpreter but the target still
@@ -377,7 +377,7 @@ endif()
 
 include(GoogleTest)
 
-# The GPU TV-L1 fusion port landed (M10): its suite is registered like the GPU
+# The GPU TV-L1 fusion port's suite is registered like the GPU
 # Poisson port's. Every TvFusionGpu test either runs the device path or skips
 # with a reason (no device), and on a software device the CPU fallback path is
 # asserted. The variable stays until the remaining ports are registered.
@@ -407,8 +407,8 @@ file(WRITE "${_alphashape_serial_tests}"
     "set_tests_properties(Scale.StagesWithinBudget Scale.NoScratchLeak Scale.DeterministicAcrossRuns PROPERTIES LABELS scale)\n")
 set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${_alphashape_serial_tests}")
 
-# M12 WP-12.8: geo::Projection (the hand-written Transverse Mercator selector)
-# was deleted in favour of the PROJ-backed CRS engine. A stale copy of the
+# geo::Projection (the hand-written Transverse Mercator selector) was deleted
+# in favour of the PROJ-backed CRS engine. A stale copy of the
 # header would silently let a caller keep using the parallel implementation, so
 # this guard fails the configure/build step instead. It is slow-free (a
 # configure-time test) and names the offending files.
@@ -417,7 +417,7 @@ file(GLOB_RECURSE _alphashape_removed_geo_headers
     "${PROJECT_SOURCE_DIR}/src/model/geo/transverse_mercator.hpp")
 if(_alphashape_removed_geo_headers)
     message(FATAL_ERROR
-        "WP-12.8 removed geo::Projection and TransverseMercator "
+        "Removed geo::Projection and TransverseMercator "
         "(src/model/geo/projection.hpp, transverse_mercator.hpp); these files "
         "still exist: ${_alphashape_removed_geo_headers}. Use crs::CoordinateSystem "
         "and crs::CrsTransform instead.")
