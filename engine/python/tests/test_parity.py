@@ -228,7 +228,7 @@ def _prepared_document(task):
     and the dense tasks (BuildDepthMaps, BuildPointCloud, BuildModel) need tie
     points, which those fixtures do not produce, so they run on the matched
     three-view scene instead. BuildPointCloud additionally needs depth maps,
-and the DEM/ortho tasks need a DEM (and, for the ortho tasks, an
+    and the DEM/ortho tasks need a DEM (and, for the ortho tasks, an
     orthomosaic) on top of the dense products,
     and BuildModel needs either depth maps or a point cloud, so BuildDepthMaps
     (and for BuildModel a point cloud too) is run first. The export tasks need
