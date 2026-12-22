@@ -228,13 +228,13 @@ def _prepared_document(task):
     and the dense tasks (BuildDepthMaps, BuildPointCloud, BuildModel) need tie
     points, which those fixtures do not produce, so they run on the matched
     three-view scene instead. BuildPointCloud additionally needs depth maps,
-    and the milestone-9 tasks need a DEM (and, for the ortho tasks, an
+and the DEM/ortho tasks need a DEM (and, for the ortho tasks, an
     orthomosaic) on top of the dense products,
     and BuildModel needs either depth maps or a point cloud, so BuildDepthMaps
     (and for BuildModel a point cloud too) is run first. The export tasks need
     the geometry they write plus a destination path.
 
-    The chunk-planning tasks (WP-11.6) are the exception: DuplicateChunk and
+    The chunk-planning tasks are the exception: DuplicateChunk and
     MergeChunks only restructure chunks, AppendProject needs a second project
     on disk, and SaveChunksSubset is a Document method, not a task.
     """
@@ -295,7 +295,7 @@ def _prepared_document(task):
         _PREPARED_CACHE[task] = (doc, chunk)
         return doc, chunk
     if task == "AlignChunks":
-        # Marker-based alignment (WP-11.7): two chunks of the same frames,
+        # Marker-based alignment: two chunks of the same frames,
         # marker labels matching, both with estimated positions. The
         # parameters are recorded into the ACTIVE chunk, which must stay
         # active for the drift checks below.
@@ -523,7 +523,7 @@ def _prepared_document(task):
                     doc.run_task("ExportTexture", path=tex)
                     if task == "ImportTexture":
                         doc.run_task(task, path=tex)
-            # Milestone 9: all four product tasks need a DEM (the ortho
+            # all four product tasks need a DEM (the ortho
             # tasks use it as their surface too).
             if task in ("BuildDem", "BuildOrthomosaic", "ExportDem",
                         "ExportOrthomosaic", "ExportOrthophotos", "ExportRaster",

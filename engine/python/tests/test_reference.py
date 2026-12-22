@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference import/export through the Python front end (WP-13.2, WP-13.20).
+"""Reference import/export through the Python front end.
 
 What this file pins:
 

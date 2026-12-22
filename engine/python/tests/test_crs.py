@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WP-12.11: the Python CoordinateSystem surface and Chunk.crs.
+"""The Python CoordinateSystem surface and Chunk.crs.
 
 What this file pins:
 
@@ -8,7 +8,7 @@ What this file pins:
   * `__eq__` is PROJ equivalence, so a WKT round trip compares equal, and the
     type is unhashable (hash / eq contract);
   * `Chunk.crs` merely relabels the chunk (the assignment is one entry on the
-    document's undo stack since WP-11.11), and assigning it does NOT transform
+    document's undo stack), and assigning it does NOT transform
     camera references; `CoordinateSystem()` resets to LOCAL;
   * the geoid registry lists ids and refuses a missing or non-grid file;
   * BuildDem accepts its `projection` EPSG parameter (and refuses a `crs`
@@ -157,7 +157,7 @@ class CoordinateSystemTest(unittest.TestCase):
         self.assertIn("UTM zone 33N", chunk.crs.name)
         # Setting the CRS relabels the chunk; no reference is transformed.
         self.assertEqual(_reference_repr(chunk), before)
-        # WP-11.11: every mutating binding is an entry on the document's
+        # Every mutating binding is an entry on the document's
         # undo stack. The CRS assignment above is one, and undo restores the
         # previous descriptor exactly.
         self.assertTrue(hasattr(doc, "undo"))

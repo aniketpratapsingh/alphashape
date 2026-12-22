@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reference data conversion through the Python front end (WP-12.7).
+"""Reference data conversion through the Python front end.
 
 What this file pins:
 

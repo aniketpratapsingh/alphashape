@@ -19,7 +19,7 @@ What this file pins:
 
 The pipeline uses the synthetic 4x3 nadir block (data/aerial_r*c*.jpg) whose
 EXIF carries exact GPS, so AlignCameras georeferences the chunk itself; the
-DEM then lands in UTM zone 32N, exactly like the C++ milestone-9 tests. Depth
+DEM then lands in UTM zone 32N, exactly like the C++ tests. Depth
 maps run at downscale 8 (60x45) to keep the whole file a few seconds.
 
 Run with plain unittest, no pytest.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The machine-learning surface through the Python front end (WP-15.16).
+"""The machine-learning surface through the Python front end.
 
   * ModelManager / Application.models: index listing, status, the licence gate,
     download from a local file:// url_base (no network), integrity checks and

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WP-13.17: printable marker and chessboard sheets through Python.
+"""Printable marker and chessboard sheets through Python.
 
 Pins the two module-level helpers: a PDF starts with the PDF header, a PNG is
 written by extension, and invalid code ranges or over-large boards raise
