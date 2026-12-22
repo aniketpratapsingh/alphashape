@@ -5486,28 +5486,65 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 coarse.width, coarse.height, coarse_tiles, coarse_options,
                 coarse_frozen.empty() ? nullptr : &coarse_seed,
                 coarse_frozen.empty() ? nullptr : &coarse_frozen);
-            coarse_labels_fine = upsample_labels(coarse_labels, coarse.width, coarse.height,
-                                                 window.width, window.height, label_first_stride);
-            // The fine region of each camera: its coarse label region (upsampled)
-            // union its frozen cells, dilated by the blend's reach.
+            // A coarse cell only samples one fine cell of its SxS group, so a
+            // camera that sees a thin sliver of the window at fine resolution can
+            // leave the coarse tiles entirely empty. The coarse pass then names
+            // no camera anywhere and would rectify nothing at fine, dropping the
+            // coverage the exhaustive path would have coloured. When it finds no
+            // coverage at all, fall back to rectifying every reaching camera over
+            // the whole window: that path is the reference the coarse one exists
+            // to approximate, and an all-empty coarse answer has nothing to
+            // approximate.
             //
-            // The reach is the depth blend() will actually apply, which is
-            // plan.levels when the plan pins one (every blocked run) and the
-            // window's own level_count() otherwise (the single-piece run, where
-            // plan.levels is -1). Using plan.levels directly would give the
-            // single-piece run a reach of 0 and a smaller region than the same
-            // grid run as one forced block, so the two would not agree.
-            const int blend_levels = plan.levels >= 0
-                                         ? plan.levels
-                                         : ortho::pyramid_level_count(window.width, window.height);
-            const int dilation = 2 * ortho::pyramid_support_cells(blend_levels) + 16 +
-                                 2 * label_first_stride;
-            for (std::size_t k = 0; k < block_cameras.size(); ++k) {
-                fine_regions[k] = fine_region_for(
-                    static_cast<int>(k), cameras[block_cameras[k]].camera_id, coarse_labels_fine,
-                    seed, frozen, window.width, window.height, dilation);
+            // The fallback is per BLOCK: label_first_used is re-initialised for
+            // every block, so only the block(s) whose coarse pass labels nothing
+            // take the whole-window fine path; blocks whose coarse pass carried
+            // coverage keep their label-first regions. Memory: this path is the
+            // exhaustive path the block plan already charges -- every fine tile
+            // is cropped to its camera footprint within the window, and the
+            // plan's window model (max_window_footprint_cells / estimate_peak_bytes)
+            // counts the summed camera footprints clipped to the busiest window,
+            // exactly this allocation (plus the coarse fraction and the store
+            // reserve), so the fallback stays within the plan's estimated peak.
+            bool coarse_covered = false;
+            for (const std::int32_t label : coarse_labels) {
+                if (label >= 0) {
+                    coarse_covered = true;
+                    break;
+                }
             }
-            label_first_used = true;
+            if (!coarse_covered) {
+                if (Log::enabled(LogLevel::Info)) {
+                    log(LogLevel::Info)
+                        << "BuildOrthomosaic: block " << block_index
+                        << " coarse seam pass covered no cell; rectifying all "
+                        << block_cameras.size() << " reaching camera(s) at fine";
+                }
+            } else {
+                coarse_labels_fine = upsample_labels(coarse_labels, coarse.width, coarse.height,
+                                                     window.width, window.height,
+                                                     label_first_stride);
+                // The fine region of each camera: its coarse label region (upsampled)
+                // union its frozen cells, dilated by the blend's reach.
+                //
+                // The reach is the depth blend() will actually apply, which is
+                // plan.levels when the plan pins one (every blocked run) and the
+                // window's own level_count() otherwise (the single-piece run, where
+                // plan.levels is -1). Using plan.levels directly would give the
+                // single-piece run a reach of 0 and a smaller region than the same
+                // grid run as one forced block, so the two would not agree.
+                const int blend_levels =
+                    plan.levels >= 0 ? plan.levels
+                                     : ortho::pyramid_level_count(window.width, window.height);
+                const int dilation = 2 * ortho::pyramid_support_cells(blend_levels) + 16 +
+                                     2 * label_first_stride;
+                for (std::size_t k = 0; k < block_cameras.size(); ++k) {
+                    fine_regions[k] = fine_region_for(
+                        static_cast<int>(k), cameras[block_cameras[k]].camera_id,
+                        coarse_labels_fine, seed, frozen, window.width, window.height, dilation);
+                }
+                label_first_used = true;
+            }
         }
 
         std::vector<ortho::OrthoTile> tiles(block_cameras.size());

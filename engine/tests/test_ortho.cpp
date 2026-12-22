@@ -798,6 +798,169 @@ TEST(Ortho, SteepSurfaceIsNotColouredFromAStretchedView) {
     EXPECT_NE(tile.valid[flat_cell], 0) << "a flat cell at a good incidence must be coloured";
 }
 
+TEST(Ortho, SteepSurfaceSeenObliquelyAtGoodIncidenceIsColoured) {
+    // The view-vs-vertical floor rejected a steep surface seen from an oblique
+    // camera even when the surface faced that camera squarely (incidence near
+    // 1, footprint unstretched). This cell is on the same ~84-degree ramp, but
+    // a low camera to its west looks nearly along the slope normal: the view
+    // ray is ~6 degrees above the horizontal (cos_view ~ 0.1, below the old
+    // 0.17 floor) while the incidence against the ramp normal is ~0.99. Both
+    // the rectifier and the colour-model projection must accept it.
+    constexpr int kSize = 64;
+    constexpr double kCell = 0.5;
+    RasterGrid grid;
+    grid.origin_x = -static_cast<double>(kSize) * kCell * 0.5;
+    grid.origin_y = static_cast<double>(kSize) * kCell * 0.5;
+    grid.pixel_size_x = kCell;
+    grid.pixel_size_y = kCell;
+    grid.width = kSize;
+    grid.height = kSize;
+    GeoRaster<float> dem;
+    dem.grid = grid;
+    dem.channels = 1;
+    dem.data.assign(static_cast<std::size_t>(kSize) * kSize, 0.0F);
+    for (int row = 0; row < kSize; ++row) {
+        for (int col = 0; col < kSize; ++col) {
+            const Eigen::Vector2d c = grid.pixel_center(col, row);
+            if (c.x() >= 8.0) {
+                dem.at(col, row) = static_cast<float>(10.0 * (c.x() - 8.0));
+            }
+        }
+    }
+    const float nodata = -9999.0F;
+    Image image(480, 360, 3);
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            for (int c = 0; c < 3; ++c) image.at(x, y, c) = 200;
+        }
+    }
+    OrthoCamera camera;
+    camera.calibration =
+        Calibration::initial(CameraType::Frame, image.width(), image.height(), 500.0);
+    camera.image = &image;
+    const Eigen::Vector3d centre(-8.0, 0.0, 42.0);
+    const Eigen::Vector3d look = Eigen::Vector3d(20.0, 0.0, -2.0).normalized();
+    const Eigen::Vector3d x_cam =
+        Eigen::Vector3d(-look.z(), 0.0, look.x()).normalized();
+    const Eigen::Vector3d y_cam(0.0, -1.0, 0.0);
+    Eigen::Matrix3d R;
+    R.row(0) = x_cam;
+    R.row(1) = y_cam;
+    R.row(2) = look;
+    camera.R = R;
+    camera.t = -R * centre;
+
+    const OrthoTile tile = orthorectify(dem, nodata, grid, camera, 0, 0.1, /*crop=*/false);
+    const int ramp_col = static_cast<int>(std::floor((12.25 - grid.origin_x) / kCell));
+    const int mid_row = kSize / 2;
+    const std::size_t ramp_cell =
+        static_cast<std::size_t>(mid_row) * static_cast<std::size_t>(kSize) +
+        static_cast<std::size_t>(ramp_col);
+
+    const Eigen::Vector2d xy = grid.pixel_center(ramp_col, mid_row);
+    const double z = static_cast<double>(dem.at(ramp_col, mid_row));
+    const Eigen::Vector3d dir =
+        (centre - Eigen::Vector3d(xy.x(), xy.y(), z)).normalized();
+    const Eigen::Vector3d normal = Eigen::Vector3d(-10.0, 0.0, 1.0).normalized();
+    const double cos_view = std::clamp(dir.z(), 0.0, 1.0);
+    const double cos_incidence = dir.dot(normal);
+    std::printf("[Ortho.SteepSurfaceOblique] ramp_valid=%d cos_view=%.3f incidence=%.3f\n",
+                tile.valid[ramp_cell] != 0 ? 1 : 0, cos_view, cos_incidence);
+    ASSERT_LT(cos_view, 0.17) << "fixture must be below the old view-vs-vertical floor";
+    ASSERT_GE(cos_incidence, 0.25) << "fixture must face the camera at a good incidence";
+    EXPECT_NE(tile.valid[ramp_cell], 0)
+        << "a steep surface seen squarely by an oblique camera must be coloured";
+
+    ortho::SurfaceSample sample;
+    ortho::OrthoSurfaceRange range;
+    range.lowest = 0.0;
+    range.highest = 80.0;
+    const bool seen = ortho::project_surface_point(
+        dem, nodata, camera, 0.1, Eigen::Vector3d(xy.x(), xy.y(), z), range, sample);
+    EXPECT_TRUE(seen)
+        << "the colour-model projection must admit the same steep, well-faced cell";
+}
+
+TEST(Ortho, FlatSurfaceAcceptsExactlyTheOldTwoRuleMask) {
+    // On a flat DEM the normal is vertical, so the surface-incidence test is
+    // cos_view >= 0.25, and the old code additionally required cos_view >= 0.17:
+    // the conjunction is cos_view >= 0.25, the new rule is exactly the same set.
+    // This masks the fixture's cells against that rule, including cells inside
+    // the image with cos_view below 0.17 and in [0.17, 0.25), and checks the
+    // coloured mask and score byte-for-byte against it.
+    constexpr int kSize = 64;
+    constexpr double kCell = 4.0;
+    RasterGrid grid;
+    grid.origin_x = -static_cast<double>(kSize) * kCell * 0.5;
+    grid.origin_y = static_cast<double>(kSize) * kCell * 0.5;
+    grid.pixel_size_x = kCell;
+    grid.pixel_size_y = kCell;
+    grid.width = kSize;
+    grid.height = kSize;
+    GeoRaster<float> dem;
+    dem.grid = grid;
+    dem.channels = 1;
+    dem.data.assign(static_cast<std::size_t>(kSize) * kSize, 0.0F);
+    const float nodata = -9999.0F;
+    Image image(480, 360, 3);
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            for (int c = 0; c < 3; ++c) image.at(x, y, c) = 200;
+        }
+    }
+    OrthoCamera camera;
+    camera.calibration =
+        Calibration::initial(CameraType::Frame, image.width(), image.height(), 50.0);
+    camera.image = &image;
+    const Eigen::Vector3d centre(0.0, 0.0, 20.0);
+    Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
+    R(1, 1) = -1.0;
+    R(2, 2) = -1.0;
+    camera.R = R;
+    camera.t = -R * centre;
+
+    const OrthoTile tile = orthorectify(dem, nodata, grid, camera, 0, 0.1, /*crop=*/false);
+    std::size_t below_floor = 0;
+    std::size_t between = 0;
+    std::size_t mismatched = 0;
+    for (int row = 0; row < kSize; ++row) {
+        for (int col = 0; col < kSize; ++col) {
+            const Eigen::Vector2d c = grid.pixel_center(col, row);
+            const Eigen::Vector3d p(c.x(), c.y(), 0.0);
+            const Eigen::Vector3d p_cam = camera.R * p + camera.t;
+            Eigen::Vector2d px;
+            const bool projected = camera.calibration.try_project(p_cam, &px);
+            const bool inside = projected && px.x() >= 0.0 && px.x() <= image.width() &&
+                                px.y() >= 0.0 && px.y() <= image.height();
+            const Eigen::Vector3d dir = (centre - p).normalized();
+            const double cos_view = std::clamp(dir.z(), 0.0, 1.0);
+            if (inside && cos_view < 0.17) ++below_floor;
+            if (inside && cos_view >= 0.17 && cos_view < 0.25) ++between;
+            // Old acceptance: inside the image, view-vs-vertical floor AND
+            // incidence against the (vertical) normal.
+            const bool old_valid = inside && cos_view >= 0.17 && cos_view >= 0.25;
+            const bool got = tile_valid_at(tile, col, row);
+            if (got != old_valid) ++mismatched;
+            if (got) {
+                const double taper_span = 0.1 * std::min(image.width(), image.height());
+                const double edge = std::min(std::min(px.x(), image.width() - px.x()),
+                                             std::min(px.y(), image.height() - px.y()));
+                const double taper = std::clamp(edge / taper_span, 0.0, 1.0);
+                const float expected =
+                    static_cast<float>(std::max(1e-6, cos_view * taper));
+                const std::size_t at = tile.index(col, row);
+                if (tile.score[at] != expected) ++mismatched;
+            }
+        }
+    }
+    std::printf("[Ortho.FlatMask] cells below old floor inside image=%zu, [0.17,0.25)=%zu, "
+                "mismatched=%zu\n",
+                below_floor, between, mismatched);
+    ASSERT_GT(below_floor, 0u) << "fixture must contain cells the removed floor rejected";
+    ASSERT_GT(between, 0u) << "fixture must contain cells the incidence rule rejects";
+    EXPECT_EQ(mismatched, 0u) << "a flat surface must keep the old accepted cells and scores";
+}
+
 // -- 2d. the ortho is not produced over interpolated/extrapolated DEM ---------
 
 TEST(Ortho, ExtrapolatedMarginIsNodata) {

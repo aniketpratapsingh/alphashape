@@ -32,6 +32,19 @@ on:
         description: "MatchPhotos keypoint_limit_per_mpx"
         type: string
         default: "250"
+      match_settings:
+        description: "Extra MatchPhotos settings, space-separated key=value (e.g. reference_preselection_mode=sequential)"
+        type: string
+        default: ""
+      align_settings:
+        description: "Extra AlignCameras settings, space-separated key=value (e.g. bridge_registration=on)"
+        type: string
+        default: ""
+      stages:
+        description: "all = every stage; align = the alignment stage only (no results judgement)"
+        type: choice
+        options: [all, align]
+        default: all
 
 permissions:
   contents: read
@@ -50,7 +63,13 @@ jobs:
         env:
           MAX_IMAGES: ${{ inputs.max_images }}
           KEYPOINTS: ${{ inputs.keypoints }}
+          MATCH_SETTINGS: ${{ inputs.match_settings }}
+          ALIGN_SETTINGS: ${{ inputs.align_settings }}
         run: |
+          [ -z "$MATCH_SETTINGS" ] || printf '%s\n' "$MATCH_SETTINGS" | grep -Eq '^[a-z0-9_= ]+$' || {
+            echo "::error::match_settings may hold only lowercase letters, digits, _ = and spaces"; exit 1; }
+          [ -z "$ALIGN_SETTINGS" ] || printf '%s\n' "$ALIGN_SETTINGS" | grep -Eq '^[a-z0-9_= ]+$' || {
+            echo "::error::align_settings may hold only lowercase letters, digits, _ = and spaces"; exit 1; }
           # Dispatch inputs are untrusted text; only plain integers reach the scripts.
           for value in "$MAX_IMAGES" "$KEYPOINTS"; do
             printf '%s' "$value" | grep -Eq '^[0-9]{1,6}$' || {
@@ -122,10 +141,13 @@ jobs:
           stage: align
           max-images: ${{ inputs.max_images }}
           keypoints: ${{ inputs.keypoints }}
+          match-settings: ${{ inputs.match_settings }}
+          align-settings: ${{ inputs.align_settings }}
 
   depth:
     name: Stage depth maps
     needs: align
+    if: ${{ inputs.stages == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -139,6 +161,7 @@ jobs:
   cloud:
     name: Stage point cloud
     needs: depth
+    if: ${{ inputs.stages == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -152,6 +175,7 @@ jobs:
   mesh:
     name: Stage mesh
     needs: cloud
+    if: ${{ inputs.stages == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -165,6 +189,7 @@ jobs:
   dem:
     name: Stage DEM
     needs: mesh
+    if: ${{ inputs.stages == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -178,6 +203,7 @@ jobs:
   ortho:
     name: Stage orthomosaic
     needs: dem
+    if: ${{ inputs.stages == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -191,7 +217,7 @@ jobs:
   results:
     name: Results
     needs: [build, align, depth, cloud, mesh, dem, ortho]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && inputs.stages == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

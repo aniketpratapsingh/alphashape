@@ -61,6 +61,11 @@ struct BuilderSensor {
     /// named as in kCalibrationParamNames. A coefficient named here is never
     /// freed, whatever the refinement schedule would otherwise allow.
     std::vector<std::string> fixed_params;
+    /// True when the seed calibration came from a guessed focal length (the
+    /// AddPhotos fallback used when EXIF carries no metric focal). Such a lens
+    /// is refined even when BuilderOptions::fit_intrinsics is off: a guess is
+    /// not a measured lens, and holding it fixed bends the block.
+    bool estimated_focal = false;
 };
 
 struct BuilderInput {
@@ -73,12 +78,28 @@ struct BuilderInput {
                                        ///< .point = initial point if continuing
 };
 
+/// The built-in calibrated-camera minimum. `BuilderOptions::min_resection_points`
+/// defaulting to exactly this value is how the builder recognises that the
+/// caller left the default: an estimated-focal sensor then uses
+/// `min_resection_points_estimated`. Any other value is an explicit caller
+/// minimum and applies to every camera, estimated lenses included.
+inline constexpr std::size_t kDefaultMinResectionPoints = 12;
+
 /// Every tunable in this builder (all ours; see structure_builder.cpp).
 struct BuilderOptions {
     std::size_t min_pair_inliers = 30;     ///< initial-pair candidates
     double min_init_parallax_deg = 3.0;    ///< initial pair: median triangulation angle
     std::size_t init_pair_candidates = 30; ///< evaluate the top-N pairs by match count
-    std::size_t min_resection_points = 12;
+    /// Minimum triangulated observations a calibrated camera needs before a
+    /// resection is attempted (the historical 12).
+    std::size_t min_resection_points = kDefaultMinResectionPoints;
+    /// For a sensor whose focal is only a guess, P3P needs 3 and 6 leaves the
+    /// RANSAC room to reject an outlier while staying usable on blocks where
+    /// neighbouring views share few triangulated points; such a resection must
+    /// also leave this many validated inliers after the solve. Only used when
+    /// the caller left min_resection_points at its default; an explicit
+    /// min_resection_points wins for every camera, including an estimated lens.
+    std::size_t min_resection_points_estimated = 6;
     double resection_threshold_px = 4.0;
     double triangulation_min_parallax_deg = 1.5;
     double max_reprojection_px = 4.0;  ///< filter threshold after BA
@@ -109,10 +130,20 @@ struct BuilderOptions {
     std::size_t full_intrinsics_cameras = 15;
     /// Divergence guards. A refined calibration is rejected (reverted to the
     /// previous value for that sensor) when the focal length moves by more than
-    /// this fraction of its initial value, when |k1| exceeds the bound, when any
-    /// coefficient is non-finite, or when the global BA RMS got worse.
+    /// its focal-change limit of its initial value, when |k1| exceeds the bound,
+    /// or when any coefficient is non-finite. The wider estimated-focal limits
+    /// apply only to a sensor whose seed focal was a guess: a guess can be far
+    /// from the true lens, and the robust loss can trade residuals for a sound
+    /// correction that raises the plain RMS. Calibrated sensors keep the
+    /// original tighter limits: 30% focal change and a 5% RMS rise.
     double max_focal_change_fraction = 0.30;
+    double max_focal_change_fraction_estimated = 0.50;
     double max_abs_k1 = 2.0;
+    /// Post-self-calibration global RMS tolerance (after / before). The
+    /// estimated-focal value is wider for the reason above; calibrated sensors
+    /// keep the original 5%.
+    double max_rms_rise_factor = 1.05;
+    double max_rms_rise_factor_estimated = 1.25;
 
     /// Local bundle adjustment. Off by default so every existing alignment keeps
     /// today's schedule. When on, a model with at least `global_ba_small_model`
@@ -130,6 +161,26 @@ struct BuilderOptions {
     /// With local_ba on, a model holding more triangulated points than this runs
     /// local BA only (the Schur complement of a global solve gets too large).
     std::size_t max_global_ba_points = 60000;
+
+    /// Opt-in (off by default: it changes which cameras register).
+    /// Register a camera that cannot be resected. In a block with little overlap a
+    /// camera's neighbours share too few tracks with the registered cameras for a
+    /// resection (no triangulated point is seen by three views), yet each pair
+    /// is verified. When no camera can be resected, a camera verified against at
+    /// least two registered cameras is placed from those pair geometries: its
+    /// orientation must agree across all those pairs, and its centre is where the
+    /// baseline directions to the registered cameras meet. Before it is accepted,
+    /// matches with at least two of those neighbours must reproduce under the
+    /// candidate pose (triangulated, positive depth, within the resection pixel
+    /// bound). Bundle adjustment then refines it like any other registration. A
+    /// pair needs `bridge_min_matches` consistent matches, the two baseline
+    /// directions must differ by at least `bridge_min_angle_deg` (collinear
+    /// cameras fix no position), and the pair rotations must agree within
+    /// `bridge_max_rotation_deg`.
+    bool bridge_registration = false;
+    std::size_t bridge_min_matches = 15;
+    double bridge_min_angle_deg = 10.0;
+    double bridge_max_rotation_deg = 10.0;
 
     /// Post-BA observation and track filtering. Off by default: it changes
     /// results. After every BA, observations of a point that reproject worse

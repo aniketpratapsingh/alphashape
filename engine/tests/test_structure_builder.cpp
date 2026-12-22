@@ -595,6 +595,429 @@ TEST(StructureBuilder, DisconnectedCameraIsLeftUnregistered) {
     EXPECT_EQ(result.registered, extra_a);
 }
 
+// Two unrelated blocks in one input: a small one whose pairs match far more strongly and a
+// larger one. Registration grows from the initial pair, so it must start in the larger
+// block; starting from the strongest pair would register only the small block.
+TEST(StructureBuilder, StartsFromTheLargestConnectedBlock) {
+    const GtScene large = make_arc_scene(21, 0.5, 12, 60.0, 150);
+    const GtScene small = make_arc_scene(22, 0.5, 3, 60.0, 600);
+    constexpr std::int32_t kOffset = 100;
+
+    BuilderInput input = large.input;
+    for (const BuilderCamera& camera : small.input.cameras) {
+        BuilderCamera shifted = camera;
+        shifted.id += kOffset;
+        input.cameras.push_back(shifted);
+    }
+    for (const Track& track : small.input.tracks) {
+        Track shifted = track;
+        for (Observation& observation : shifted.observations) {
+            observation.camera_id += kOffset;
+        }
+        input.tracks.push_back(shifted);
+    }
+    for (const PairMatches& pair : small.input.matches) {
+        PairMatches shifted = pair;
+        shifted.camera_a += kOffset;
+        shifted.camera_b += kOffset;
+        input.matches.push_back(shifted);
+    }
+    std::size_t strongest_large = 0, strongest_small = 0;
+    for (const PairMatches& pair : large.input.matches) {
+        strongest_large = std::max(strongest_large, pair.matches.size());
+    }
+    for (const PairMatches& pair : small.input.matches) {
+        strongest_small = std::max(strongest_small, pair.matches.size());
+    }
+    ASSERT_GT(strongest_small, strongest_large) << "the small block must hold the strongest pair";
+
+    const BuilderResult result = build_incremental(input, BuilderOptions{});
+    EXPECT_EQ(result.registered, large.input.cameras.size());
+    for (std::size_t c = 0; c < large.input.cameras.size(); ++c) {
+        EXPECT_TRUE(result.poses[c].has_value()) << "large-block camera " << c;
+    }
+    for (std::size_t c = large.input.cameras.size(); c < input.cameras.size(); ++c) {
+        EXPECT_FALSE(result.poses[c].has_value()) << "small-block camera " << c;
+    }
+}
+
+// A lattice of cameras where every verified pair has its own points: no point is seen by
+// three cameras, so no camera can be resected, yet each neighbouring pair is verified.
+GtScene make_pairwise_lattice(std::uint32_t seed, double sigma_px,
+                              const Calibration& lens = frame_calibration()) {
+    GtScene scene;
+    scene.cal = lens;
+    std::mt19937 rng(seed);
+    const double pi = 3.14159265358979323846;
+    const double azimuth[] = {-24.0, 0.0, 24.0};
+    const double elevation[] = {-12.0, 0.0, 12.0};
+    for (const double el : elevation) {
+        for (const double az : azimuth) {
+            const double a = az * pi / 180.0, e = el * pi / 180.0;
+            const Eigen::Vector3d centre =
+                kArcRadius * Eigen::Vector3d(std::sin(a) * std::cos(e), std::sin(e), std::cos(a) * std::cos(e));
+            scene.true_centres.push_back(centre);
+            const Eigen::Vector3d forward = (-centre).normalized();
+            const Eigen::Vector3d right = forward.cross(Eigen::Vector3d::UnitY()).normalized();
+            const Eigen::Vector3d up = right.cross(forward);
+            Eigen::Matrix3d R_wc;
+            R_wc.col(0) = right;
+            R_wc.col(1) = -up;
+            R_wc.col(2) = forward;
+            AbsolutePose pose;
+            pose.R = R_wc.transpose();
+            pose.t = -pose.R * centre;
+            scene.true_poses.push_back(pose);
+            BuilderCamera camera;
+            camera.id = static_cast<std::int32_t>(scene.input.cameras.size());
+            camera.calibration = scene.cal;
+            scene.input.cameras.push_back(camera);
+        }
+    }
+    const auto dx = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalf, kBoxHalf); };
+    const auto dz = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalfZ, kBoxHalfZ); };
+    const auto noise = [sigma_px](std::mt19937& g) { return rng::normal(g, 0.0, sigma_px); };
+    const std::size_t n = scene.input.cameras.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = i + 1; j < n; ++j) {
+            const bool near_az = std::abs(static_cast<int>(i % 3) - static_cast<int>(j % 3)) <= 1;
+            const bool near_el = std::abs(static_cast<int>(i / 3) - static_cast<int>(j / 3)) <= 1;
+            if (!near_az || !near_el) {
+                continue;
+            }
+            PairMatches pair;
+            pair.camera_a = static_cast<std::int32_t>(i);
+            pair.camera_b = static_cast<std::int32_t>(j);
+            for (int k = 0; k < 70; ++k) {
+                const Eigen::Vector3d point = draw3(rng, dx, dx, dz);
+                Eigen::Vector2d px[2];
+                bool visible = true;
+                const std::size_t cams[2] = {i, j};
+                for (int v = 0; v < 2; ++v) {
+                    const Eigen::Vector3d p_cam =
+                        scene.true_poses[cams[v]].R * point + scene.true_poses[cams[v]].t;
+                    if (!(p_cam.z() > 0.0)) {
+                        visible = false;
+                        break;
+                    }
+                    px[v] = scene.cal.project(p_cam);
+                    visible = visible && px[v].x() > 0.0 && px[v].x() < kWidth && px[v].y() > 0.0 &&
+                              px[v].y() < kHeight;
+                    px[v] += draw2(rng, noise, noise);
+                }
+                if (!visible) {
+                    continue;
+                }
+                const std::uint32_t ka = static_cast<std::uint32_t>(scene.input.cameras[i].pixels.size());
+                const std::uint32_t kb = static_cast<std::uint32_t>(scene.input.cameras[j].pixels.size());
+                scene.input.cameras[i].pixels.push_back(px[0]);
+                scene.input.cameras[j].pixels.push_back(px[1]);
+                pair.matches.push_back(KeypointMatch{ka, kb});
+                Track track;
+                track.observations.push_back(Observation{pair.camera_a, ka});
+                track.observations.push_back(Observation{pair.camera_b, kb});
+                scene.input.tracks.push_back(track);
+                scene.track_to_point.push_back(scene.true_points.size());
+                scene.true_points.push_back(point);
+            }
+            scene.input.matches.push_back(pair);
+        }
+    }
+    return scene;
+}
+
+// Without any point seen by three cameras nothing can be resected: the builder used to stop
+// at the initial pair. Placing a camera from its pair geometries registers the whole lattice.
+TEST(StructureBuilder, BridgesCamerasThatShareNoTracks) {
+    const GtScene scene = make_pairwise_lattice(31, 0.5);
+
+    EXPECT_EQ(build_incremental(scene.input, BuilderOptions{}).registered, 2u)
+        << "off by default";
+
+    BuilderOptions on;
+    on.bridge_registration = true;
+    const BuilderResult result = build_incremental(scene.input, on);
+    EXPECT_EQ(result.registered, scene.input.cameras.size());
+    const AlignmentReport report = evaluate(scene, result);
+    std::printf("[structure_builder] lattice worst rot = %.4f deg, worst centre = %.4f, rms = %.4f\n",
+                report.worst_rotation_deg, report.worst_centre, result.final_rms_px);
+    EXPECT_LT(report.worst_rotation_deg, 1.0);
+    EXPECT_LT(report.worst_centre, 0.03 * kArcRadius);
+}
+
+// An estimated lens carrying radial distortion (k1 = -0.3) on the same sparse
+// two-view lattice. The estimated-lens pair check must fit the fundamental
+// matrix on the normalized coordinates the working calibration unprojects the
+// pixels to (distortion removed); fitting raw distorted pixels and converting
+// with a pinhole K would bias the decomposed pair pose by the distortion and
+// misplace or reject the bridged cameras.
+TEST(StructureBuilder, BridgeUnprojectsDistortionForAnEstimatedLens) {
+    Calibration distorted = frame_calibration();
+    distorted.k1 = -0.3;
+    const GtScene scene = make_pairwise_lattice(37, 0.5, distorted);
+    BuilderInput input = scene.input;
+    for (BuilderCamera& camera : input.cameras) camera.sensor_id = 0;
+    input.sensors.push_back(BuilderSensor{0, {}, true});
+
+    BuilderOptions on;
+    on.bridge_registration = true;
+    const BuilderResult result = build_incremental(input, on);
+    ASSERT_EQ(result.registered, input.cameras.size());
+    const AlignmentReport report = evaluate(scene, result);
+    std::printf("[structure_builder] distorted estimated-lens lattice worst rot = %.4f deg, "
+                "worst centre = %.4f, rms = %.4f\n",
+                report.worst_rotation_deg, report.worst_centre, result.final_rms_px);
+    EXPECT_LT(report.worst_rotation_deg, 1.0);
+    EXPECT_LT(report.worst_centre, 0.03 * kArcRadius);
+}
+
+// A camera of an estimated-lens sensor with exactly 6 triangulated
+// correspondences, 4 of them consistent with a wrong pose and 2 gross outliers.
+// The estimated-lens minimum is 6, so the resection is attempted: RANSAC finds
+// the 4-inlier wrong pose, which fails the 6-inlier minimum (and would fail the
+// reprojection validation even if it counted). The camera must stay
+// unregistered. If the estimated-lens validation were dropped -- accepting any
+// successful RANSAC like the calibrated path -- the 4-inlier wrong pose would
+// register it and the assertion below would fail.
+TEST(StructureBuilder, ResectionWithTwoGrossOutliersIsRejected) {
+    GtScene scene = make_arc_scene(41, 0.5, /*n_cameras=*/4, /*arc_deg=*/60.0,
+                                   /*n_points=*/300);
+    scene.input.sensors.push_back(BuilderSensor{0, {}, true});
+    const std::size_t extra = scene.input.cameras.size();
+    const double pi = 3.14159265358979323846;
+    const double angle = 45.0 * pi / 180.0;
+    const Eigen::Vector3d centre =
+        kArcRadius * Eigen::Vector3d(std::sin(angle), 0.0, std::cos(angle));
+    const Eigen::Vector3d forward = (-centre).normalized();
+    const Eigen::Vector3d right = forward.cross(Eigen::Vector3d::UnitY()).normalized();
+    const Eigen::Vector3d up = right.cross(forward);
+    Eigen::Matrix3d R_wc;
+    R_wc.col(0) = right;
+    R_wc.col(1) = -up;
+    R_wc.col(2) = forward;
+    AbsolutePose true_pose;
+    true_pose.R = R_wc.transpose();
+    true_pose.t = -true_pose.R * centre;
+    scene.true_centres.push_back(centre);
+    scene.true_poses.push_back(true_pose);
+
+    // A wrong pose for the same centre, rotated 5 degrees about its optical
+    // axis. Four correspondences are generated from it, so they are perfectly
+    // consistent with the wrong pose and far outside the 4 px bound of the
+    // true one.
+    AbsolutePose wrong_pose;
+    wrong_pose.R =
+        Eigen::AngleAxisd(5.0 * pi / 180.0, Eigen::Vector3d::UnitZ()).toRotationMatrix() *
+        true_pose.R;
+    wrong_pose.t = -wrong_pose.R * centre;
+
+    BuilderCamera extra_camera;
+    extra_camera.id = static_cast<std::int32_t>(extra);
+    extra_camera.sensor_id = 0;  // the estimated-lens sensor
+    extra_camera.calibration = scene.cal;
+
+    std::mt19937 rng(77);
+    const auto dx = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalf, kBoxHalf); };
+    const auto dz = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalfZ, kBoxHalfZ); };
+    std::size_t placed = 0;
+    for (int attempt = 0; attempt < 20000 && placed < 6; ++attempt) {
+        const Eigen::Vector3d point = draw3(rng, dx, dx, dz);
+        bool visible = true;
+        Eigen::Vector2d px[2];
+        for (int cam = 0; cam < 2; ++cam) {
+            const AbsolutePose& pose = scene.true_poses[static_cast<std::size_t>(cam)];
+            const Eigen::Vector3d p_cam = pose.R * point + pose.t;
+            if (!(p_cam.z() > 0.0)) {
+                visible = false;
+                break;
+            }
+            px[cam] = scene.cal.project(p_cam);
+            visible = visible && px[cam].x() > 20.0 && px[cam].x() < kWidth - 20.0 &&
+                      px[cam].y() > 20.0 && px[cam].y() < kHeight - 20.0;
+        }
+        if (!visible) continue;
+        const Eigen::Vector3d extra_cam = true_pose.R * point + true_pose.t;
+        if (!(extra_cam.z() > 0.0)) continue;
+        const Eigen::Vector2d true_px_extra = scene.cal.project(extra_cam);
+        if (true_px_extra.x() <= 20.0 || true_px_extra.x() >= kWidth - 20.0 ||
+            true_px_extra.y() <= 20.0 || true_px_extra.y() >= kHeight - 20.0) {
+            continue;
+        }
+        Eigen::Vector2d px_extra = true_px_extra;
+        if (placed < 4) {
+            const Eigen::Vector3d wrong_cam = wrong_pose.R * point + wrong_pose.t;
+            if (!(wrong_cam.z() > 0.0)) continue;
+            px_extra = scene.cal.project(wrong_cam);
+            if (px_extra.x() <= 10.0 || px_extra.x() >= kWidth - 10.0 ||
+                px_extra.y() <= 10.0 || px_extra.y() >= kHeight - 10.0) {
+                continue;
+            }
+            if ((px_extra - true_px_extra).norm() < 10.0) {
+                continue;
+            }
+        } else {
+            px_extra = placed == 4 ? Eigen::Vector2d(25.0, 25.0)
+                                   : Eigen::Vector2d(kWidth - 25.0, kHeight - 25.0);
+        }
+        const std::uint32_t kp_extra =
+            static_cast<std::uint32_t>(extra_camera.pixels.size());
+        extra_camera.pixels.push_back(px_extra);
+        const std::uint32_t kp0 =
+            static_cast<std::uint32_t>(scene.input.cameras[0].pixels.size());
+        scene.input.cameras[0].pixels.push_back(px[0]);
+        const std::uint32_t kp1 =
+            static_cast<std::uint32_t>(scene.input.cameras[1].pixels.size());
+        scene.input.cameras[1].pixels.push_back(px[1]);
+        Track track;
+        track.observations.push_back(Observation{0, kp0});
+        track.observations.push_back(Observation{1, kp1});
+        track.observations.push_back(
+            Observation{static_cast<std::int32_t>(extra), kp_extra});
+        scene.input.tracks.push_back(track);
+        scene.true_points.push_back(point);
+        scene.track_to_point.push_back(scene.true_points.size() - 1);
+        ++placed;
+    }
+    ASSERT_EQ(placed, 6u);
+    scene.input.cameras.push_back(extra_camera);
+
+    const BuilderResult result = build_incremental(scene.input, BuilderOptions{});
+    for (std::size_t c = 0; c < extra; ++c) {
+        EXPECT_TRUE(result.poses[c].has_value()) << "arc camera " << c;
+    }
+    EXPECT_FALSE(result.poses[extra].has_value())
+        << "a 6-point resection with 2 gross outliers left only 4 consistent "
+           "inliers and must not register the camera";
+}
+
+// The same estimated-lens sensor with exactly `n_points` (default 6) CLEAN
+// triangulated tracks is accepted: the estimated-lens minimum is 6, RANSAC
+// keeps all 6, every inlier has positive depth, projects within the bound and
+// the RMS stays under the cap. On the calibrated 12-point rule this camera
+// would never be attempted. `extra` receives the index of the added
+// estimated-lens camera.
+GtScene make_estimated_six_point_scene(std::uint32_t seed, std::size_t& extra,
+                                       std::size_t n_points = 6) {
+    GtScene scene = make_arc_scene(seed, 0.5, /*n_cameras=*/4, /*arc_deg=*/60.0,
+                                   /*n_points=*/300);
+    scene.input.sensors.push_back(BuilderSensor{0, {}, true});
+    extra = scene.input.cameras.size();
+    const double pi = 3.14159265358979323846;
+    const double angle = 45.0 * pi / 180.0;
+    const Eigen::Vector3d centre =
+        kArcRadius * Eigen::Vector3d(std::sin(angle), 0.0, std::cos(angle));
+    const Eigen::Vector3d forward = (-centre).normalized();
+    const Eigen::Vector3d right = forward.cross(Eigen::Vector3d::UnitY()).normalized();
+    const Eigen::Vector3d up = right.cross(forward);
+    Eigen::Matrix3d R_wc;
+    R_wc.col(0) = right;
+    R_wc.col(1) = -up;
+    R_wc.col(2) = forward;
+    AbsolutePose true_pose;
+    true_pose.R = R_wc.transpose();
+    true_pose.t = -true_pose.R * centre;
+    scene.true_centres.push_back(centre);
+    scene.true_poses.push_back(true_pose);
+
+    BuilderCamera extra_camera;
+    extra_camera.id = static_cast<std::int32_t>(extra);
+    extra_camera.sensor_id = 0;  // the estimated-lens sensor
+    extra_camera.calibration = scene.cal;
+
+    std::mt19937 rng(seed + 37);
+    const auto dx = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalf, kBoxHalf); };
+    const auto dz = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalfZ, kBoxHalfZ); };
+    const auto noise = [](std::mt19937& g) { return rng::normal(g, 0.0, 0.5); };
+    std::size_t placed = 0;
+    for (int attempt = 0; attempt < 20000 && placed < n_points; ++attempt) {
+        const Eigen::Vector3d point = draw3(rng, dx, dx, dz);
+        Eigen::Vector2d px[3];
+        bool visible = true;
+        const AbsolutePose* poses[3] = {&scene.true_poses[0], &scene.true_poses[1],
+                                        &true_pose};
+        for (int v = 0; v < 3; ++v) {
+            const Eigen::Vector3d p_cam = poses[v]->R * point + poses[v]->t;
+            if (!(p_cam.z() > 0.0)) {
+                visible = false;
+                break;
+            }
+            px[v] = scene.cal.project(p_cam) + draw2(rng, noise, noise);
+            visible = visible && px[v].x() > 10.0 && px[v].x() < kWidth - 10.0 &&
+                      px[v].y() > 10.0 && px[v].y() < kHeight - 10.0;
+        }
+        if (!visible) continue;
+        const std::uint32_t kp_extra =
+            static_cast<std::uint32_t>(extra_camera.pixels.size());
+        extra_camera.pixels.push_back(px[2]);
+        const std::uint32_t kp0 =
+            static_cast<std::uint32_t>(scene.input.cameras[0].pixels.size());
+        scene.input.cameras[0].pixels.push_back(px[0]);
+        const std::uint32_t kp1 =
+            static_cast<std::uint32_t>(scene.input.cameras[1].pixels.size());
+        scene.input.cameras[1].pixels.push_back(px[1]);
+        Track track;
+        track.observations.push_back(Observation{0, kp0});
+        track.observations.push_back(Observation{1, kp1});
+        track.observations.push_back(
+            Observation{static_cast<std::int32_t>(extra), kp_extra});
+        scene.input.tracks.push_back(track);
+        scene.true_points.push_back(point);
+        scene.track_to_point.push_back(scene.true_points.size() - 1);
+        ++placed;
+    }
+    EXPECT_EQ(placed, n_points);
+    scene.input.cameras.push_back(extra_camera);
+    return scene;
+}
+
+TEST(StructureBuilder, EstimatedLensResectsFromSixCleanPoints) {
+    std::size_t extra = 0;
+    const GtScene scene = make_estimated_six_point_scene(42, extra);
+
+    const BuilderResult result = build_incremental(scene.input, BuilderOptions{});
+    for (std::size_t c = 0; c < extra; ++c) {
+        EXPECT_TRUE(result.poses[c].has_value()) << "arc camera " << c;
+    }
+    ASSERT_TRUE(result.poses[extra].has_value())
+        << "an estimated-lens camera with 6 clean triangulated points must register";
+    const AlignmentReport report = evaluate(scene, result);
+    std::printf("[structure_builder] 6-clean-point estimated resection: worst rot = %.4f deg, "
+                "worst centre = %.4f\n",
+                report.worst_rotation_deg, report.worst_centre);
+    EXPECT_LT(report.worst_rotation_deg, 1.0);
+    EXPECT_LT(report.worst_centre, 0.03 * kArcRadius);
+}
+
+// An explicit caller minimum wins for an estimated-lens sensor too: with the
+// calibrated minimum left at its default (12) the sensor uses the 6-point
+// estimated default, but a caller asking for 20 (or 8) keeps a 6-point camera
+// out; a 5-point camera is rejected by the default 6 and registers when the
+// caller explicitly asks for 5.
+TEST(StructureBuilder, EstimatedLensHonoursTheCallersMinimum) {
+    std::size_t extra = 0;
+    const GtScene scene = make_estimated_six_point_scene(43, extra);
+
+    BuilderOptions strict;
+    strict.min_resection_points = 20;
+    EXPECT_FALSE(build_incremental(scene.input, strict).poses[extra].has_value())
+        << "a caller minimum of 20 must not be lowered to 6 for an estimated lens";
+
+    BuilderOptions middle;
+    middle.min_resection_points = 8;
+    EXPECT_FALSE(build_incremental(scene.input, middle).poses[extra].has_value())
+        << "an explicit caller minimum between the estimated default and 12 binds";
+
+    std::size_t extra_five = 0;
+    const GtScene five_scene = make_estimated_six_point_scene(44, extra_five, 5);
+    EXPECT_FALSE(build_incremental(five_scene.input, BuilderOptions{}).poses[extra_five].has_value())
+        << "the estimated-lens default is 6, so 5 clean points are not enough";
+
+    BuilderOptions explicit_five;
+    explicit_five.min_resection_points = 5;
+    EXPECT_TRUE(build_incremental(five_scene.input, explicit_five).poses[extra_five].has_value())
+        << "an explicit caller minimum of 5 wins over the estimated-lens default of 6";
+}
+
 TEST(StructureBuilder, ContinuesFromInitialPoses) {
     const GtScene scene = make_arc_scene(4, 0.5);
 
@@ -824,6 +1247,25 @@ TEST(StructureBuilder, FitIntrinsicsFalseKeepsLens) {
     EXPECT_EQ(result.registered, scene.input.cameras.size());
     EXPECT_TRUE(result.refined_calibrations.empty())
         << "no sensor may be refined when fit_intrinsics is false";
+}
+
+TEST(StructureBuilder, EstimatedFocalIsRefinedWithFitIntrinsicsOff) {
+    // A sensor marked as having an estimated focal (the AddPhotos fallback) is
+    // refined even with the user option off: a guess must not be held fixed.
+    const GtScene scene = make_nadir_block(104, 0.2, /*grid=*/5, /*n_points=*/300);
+    BuilderInput input = scene.input;
+    input.sensors.push_back(BuilderSensor{0, {}, true});
+    BuilderOptions options;
+    options.fit_intrinsics = false;
+    options.min_cameras_for_intrinsics = 8;
+    options.full_intrinsics_cameras = 10;
+
+    const BuilderResult result = build_incremental(input, options);
+    EXPECT_EQ(result.registered, input.cameras.size());
+    const std::optional<Calibration> refined = refined_for(result, 0);
+    ASSERT_TRUE(refined.has_value()) << "an estimated seed lens must be self-calibrated";
+    EXPECT_NEAR(refined->f, kNadirTrueF, 0.02 * kNadirTrueF)
+        << "f = " << refined->f << " (truth " << kNadirTrueF << ")";
 }
 
 // ---------------------------------------------------------------------------

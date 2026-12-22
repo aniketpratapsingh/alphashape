@@ -392,8 +392,10 @@ struct SurfaceSample {
 
 /// Project the plane-frame surface point `p` into `camera` and report where it
 /// lands, WITHOUT reading colour. Returns false when the camera cannot see it:
-/// behind the camera, outside the image, or occluded by the DEM by more than
-/// `occlusion_tolerance` metres (the same march orthorectify() runs).
+/// behind the camera, outside the image, occluded by the DEM by more than
+/// `occlusion_tolerance` metres (the same march orthorectify() runs), or seen
+/// below the same surface-incidence stretch limit orthorectify() applies (the
+/// view direction against the local DEM normal, cosine at least 1/4).
 ///
 /// `surface_range` bounds the occlusion march; pass the DEM's own valid range
 /// (the value orthorectify() would take from `surface_range`). `occlusion`, when
