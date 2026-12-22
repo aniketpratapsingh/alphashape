@@ -643,9 +643,10 @@ TEST(StructureBuilder, StartsFromTheLargestConnectedBlock) {
 
 // A lattice of cameras where every verified pair has its own points: no point is seen by
 // three cameras, so no camera can be resected, yet each neighbouring pair is verified.
-GtScene make_pairwise_lattice(std::uint32_t seed, double sigma_px) {
+GtScene make_pairwise_lattice(std::uint32_t seed, double sigma_px,
+                              const Calibration& lens = frame_calibration()) {
     GtScene scene;
-    scene.cal = frame_calibration();
+    scene.cal = lens;
     std::mt19937 rng(seed);
     const double pi = 3.14159265358979323846;
     const double azimuth[] = {-24.0, 0.0, 24.0};
@@ -739,6 +740,32 @@ TEST(StructureBuilder, BridgesCamerasThatShareNoTracks) {
     EXPECT_EQ(result.registered, scene.input.cameras.size());
     const AlignmentReport report = evaluate(scene, result);
     std::printf("[structure_builder] lattice worst rot = %.4f deg, worst centre = %.4f, rms = %.4f\n",
+                report.worst_rotation_deg, report.worst_centre, result.final_rms_px);
+    EXPECT_LT(report.worst_rotation_deg, 1.0);
+    EXPECT_LT(report.worst_centre, 0.03 * kArcRadius);
+}
+
+// An estimated lens carrying radial distortion (k1 = -0.3) on the same sparse
+// two-view lattice. The estimated-lens pair check must fit the fundamental
+// matrix on the normalized coordinates the working calibration unprojects the
+// pixels to (distortion removed); fitting raw distorted pixels and converting
+// with a pinhole K would bias the decomposed pair pose by the distortion and
+// misplace or reject the bridged cameras.
+TEST(StructureBuilder, BridgeUnprojectsDistortionForAnEstimatedLens) {
+    Calibration distorted = frame_calibration();
+    distorted.k1 = -0.3;
+    const GtScene scene = make_pairwise_lattice(37, 0.5, distorted);
+    BuilderInput input = scene.input;
+    for (BuilderCamera& camera : input.cameras) camera.sensor_id = 0;
+    input.sensors.push_back(BuilderSensor{0, {}, true});
+
+    BuilderOptions on;
+    on.bridge_registration = true;
+    const BuilderResult result = build_incremental(input, on);
+    ASSERT_EQ(result.registered, input.cameras.size());
+    const AlignmentReport report = evaluate(scene, result);
+    std::printf("[structure_builder] distorted estimated-lens lattice worst rot = %.4f deg, "
+                "worst centre = %.4f, rms = %.4f\n",
                 report.worst_rotation_deg, report.worst_centre, result.final_rms_px);
     EXPECT_LT(report.worst_rotation_deg, 1.0);
     EXPECT_LT(report.worst_centre, 0.03 * kArcRadius);

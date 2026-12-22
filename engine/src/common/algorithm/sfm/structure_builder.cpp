@@ -1307,9 +1307,13 @@ bool resect_camera(Scene& s, std::size_t cam) {
 /// Relative pose (camera `lo` -> camera `hi`, unit baseline) and consistent-match count
 /// of one verified pair, found on first use. A calibrated sensor uses the
 /// essential-matrix check; a sensor whose focal is a guess uses the same
-/// fundamental-matrix pixel check MatchPhotos uses, then decomposes the
-/// resulting essential matrix for the pose, so a wrong focal seed does not
-/// reject an otherwise valid pair.
+/// fundamental-matrix check MatchPhotos uses, then decomposes the resulting
+/// essential matrix for the pose, so a wrong focal seed does not reject an
+/// otherwise valid pair. That check runs on the normalized coordinates the
+/// working calibration unprojects each pixel to (distortion and principal point
+/// removed), not on raw pixels converted with a pinhole K: an estimated lens is
+/// self-calibrated, so its k1 changes during the build and a pinhole conversion
+/// would bias the pair pose by the unmodelled distortion.
 const std::optional<std::pair<RelativePose, std::size_t>>& pair_geometry(
     Scene& s, std::size_t lo, std::size_t hi, const PairMatches& pair) {
     const auto key = std::make_pair(lo, hi);
@@ -1323,50 +1327,37 @@ const std::optional<std::pair<RelativePose, std::size_t>>& pair_geometry(
     const bool estimated_lens =
         s.sensor_estimated[s.cam_sensor[lo]] != 0 || s.sensor_estimated[s.cam_sensor[hi]] != 0;
     if (estimated_lens) {
-        std::vector<Eigen::Vector2d> px_lo, px_hi;
-        px_lo.reserve(pair.matches.size());
-        px_hi.reserve(pair.matches.size());
+        std::vector<Eigen::Vector2d> n_lo_px, n_hi_px;
+        std::vector<Eigen::Vector3d> b_lo, b_hi;
+        n_lo_px.reserve(pair.matches.size());
+        n_hi_px.reserve(pair.matches.size());
+        b_lo.reserve(pair.matches.size());
+        b_hi.reserve(pair.matches.size());
         for (const KeypointMatch& m : pair.matches) {
-            px_lo.push_back(s.in->cameras[lo].pixels[a_is_lo ? m.index_a : m.index_b]);
-            px_hi.push_back(s.in->cameras[hi].pixels[a_is_lo ? m.index_b : m.index_a]);
+            const Eigen::Vector3d& ray_lo =
+                s.bearings[lo][a_is_lo ? m.index_a : m.index_b];
+            const Eigen::Vector3d& ray_hi =
+                s.bearings[hi][a_is_lo ? m.index_b : m.index_a];
+            // Frame cameras unproject to a ray with positive z; the normalized
+            // plane divides that out into pinhole-normalized coordinates.
+            n_lo_px.emplace_back(ray_lo.x() / ray_lo.z(), ray_lo.y() / ray_lo.z());
+            n_hi_px.emplace_back(ray_hi.x() / ray_hi.z(), ray_hi.y() / ray_hi.z());
+            b_lo.push_back(ray_lo);
+            b_hi.push_back(ray_hi);
         }
         FundamentalOptions foptions;
-        foptions.threshold_px =
-            kFundamentalEpipolarThresholdRad * std::sqrt(camera_f(s, lo) * camera_f(s, hi));
+        // The input is normalized-plane coordinates, where an epipolar
+        // residual is an angle (radians): the same angular bound MatchPhotos
+        // applies to a guessed-lens pair.
+        foptions.threshold_px = kFundamentalEpipolarThresholdRad;
         foptions.seed = mix_seed(s.opt->seed, s.camera_id[lo], s.camera_id[hi]);
         const FundamentalResult fundamental =
-            estimate_fundamental_ransac(px_lo, px_hi, foptions);
+            estimate_fundamental_ransac(n_lo_px, n_hi_px, foptions);
         if (fundamental.success && fundamental.inlier_count >= s.opt->bridge_min_matches) {
-            // F is in absolute pixel coordinates; map it back to normalized
-            // camera coordinates with the working pinhole intrinsics before
-            // decomposing it. A slight calibration error biases only the
-            // decomposition, never the correspondence check that admitted F.
-            const Calibration& cal_lo = camera_calibration(s, lo);
-            const Calibration& cal_hi = camera_calibration(s, hi);
-            Eigen::Matrix3d k_lo = Eigen::Matrix3d::Identity();
-            k_lo(0, 0) = camera_f(s, lo);
-            k_lo(1, 1) = camera_f(s, lo);
-            k_lo(0, 2) = static_cast<double>(cal_lo.width) * 0.5 + cal_lo.cx;
-            k_lo(1, 2) = static_cast<double>(cal_lo.height) * 0.5 + cal_lo.cy;
-            Eigen::Matrix3d k_hi = Eigen::Matrix3d::Identity();
-            k_hi(0, 0) = camera_f(s, hi);
-            k_hi(1, 1) = camera_f(s, hi);
-            k_hi(0, 2) = static_cast<double>(cal_hi.width) * 0.5 + cal_hi.cx;
-            k_hi(1, 2) = static_cast<double>(cal_hi.height) * 0.5 + cal_hi.cy;
-            const Eigen::Matrix3d E = k_hi.transpose() * fundamental.F * k_lo;
-            std::vector<Eigen::Vector3d> n_lo, n_hi;
-            n_lo.reserve(pair.matches.size());
-            n_hi.reserve(pair.matches.size());
-            for (std::size_t i = 0; i < pair.matches.size(); ++i) {
-                const Eigen::Vector2d l((px_lo[i].x() - k_lo(0, 2)) / camera_f(s, lo),
-                                        (px_lo[i].y() - k_lo(1, 2)) / camera_f(s, lo));
-                const Eigen::Vector2d h((px_hi[i].x() - k_hi(0, 2)) / camera_f(s, hi),
-                                        (px_hi[i].y() - k_hi(1, 2)) / camera_f(s, hi));
-                n_lo.push_back(Eigen::Vector3d(l.x(), l.y(), 1.0).normalized());
-                n_hi.push_back(Eigen::Vector3d(h.x(), h.y(), 1.0).normalized());
-            }
+            // In pinhole-normalized coordinates K is the identity, so the
+            // fundamental matrix is the essential matrix directly.
             const std::optional<RelativePose> pose =
-                decompose_essential(E, n_lo, n_hi, &fundamental.inliers);
+                decompose_essential(fundamental.F, b_lo, b_hi, &fundamental.inliers);
             if (pose.has_value()) {
                 result = std::make_pair(*pose, fundamental.inlier_count);
             }
