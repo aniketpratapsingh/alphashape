@@ -1,6 +1,6 @@
 #pragma once
 
-// BuildUV: lay the reconstructed mesh out on a texture atlas (milestone 8).
+// BuildUV: lay the reconstructed mesh out on a texture atlas.
 //
 // The task is the adapter between the chunk's data model and the two geometry
 // stages that produce a UV layout: build_charts() (uv_charts.hpp) partitions the

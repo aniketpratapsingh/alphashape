@@ -5,7 +5,7 @@
 // container.
 //
 // v0 stores the reference and geometry only — no pixel decode. Real image
-// loading arrives with the image IO milestone; keeping Frame free of pixel
+// loading arrives with the image IO layer; keeping Frame free of pixel
 // storage here means the detector can be tested against synthetic images
 // without pulling a codec into the core.
 

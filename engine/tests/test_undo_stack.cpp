@@ -211,7 +211,7 @@ TEST(UndoStack, NullCommandThrows) {
     EXPECT_THROW(stack.execute(nullptr), Error);
 }
 
-// --- WP-11.5a: transactions, macros, depth cap, memory policy ---------------
+// ---: transactions, macros, depth cap, memory policy ---------------
 
 TEST(Undo, TransactionGroupsAsOne) {
     Document document;

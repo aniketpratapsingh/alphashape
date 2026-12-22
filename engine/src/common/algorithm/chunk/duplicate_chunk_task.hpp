@@ -1,9 +1,9 @@
 #pragma once
 
-// DuplicateChunk: a deep, id-remapped copy of one chunk (M11 §4.8, PRJ-07).
+// DuplicateChunk: a deep, id-remapped copy of one chunk.
 //
 // The copy is added to the workspace as a new chunk with a freshly allocated
-// chunk id and made active. Unlike the WP-11.5b Duplicate Chunk command (which
+// chunk id and made active. Unlike the Duplicate Chunk command (which
 // copies ids verbatim so the two chunks stay comparable), this task remaps
 // every chunk-local id: two chunks produced by it can be merged without a
 // collision, and their object ids never overlap.

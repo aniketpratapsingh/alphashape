@@ -92,7 +92,7 @@ struct Calibration {
     /// Posterior covariance of the packed coefficients in kCalibrationParamNames
     /// order (kCalibrationParamCount square), sigma0^2-scaled. Empty when
     /// unknown. Held coefficients have zero rows/columns. Persisted as the
-    /// optional <covariance> child of <calibration> (WP-13.13b) and compared by
+    /// optional <covariance> child of <calibration> and compared by
     /// operator==.
     Eigen::MatrixXd covariance;
     /// Row/column names of `covariance`; the packed order when non-empty.

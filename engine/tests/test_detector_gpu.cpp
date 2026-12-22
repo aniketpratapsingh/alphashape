@@ -1,4 +1,4 @@
-// GPU scale-space tests (M10). The device builds the Gaussian and DoG levels;
+// GPU scale-space tests. The device builds the Gaussian and DoG levels;
 // the extremum search stays on the host, so these compare the host reference
 // build (GPU switched off) with the device build on the same pictures.
 //

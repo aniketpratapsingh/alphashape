@@ -13,7 +13,7 @@
 // .psx is a small text manifest pointing at the .files folder. That keeps the
 // project openable by path, gives a format marker to sniff, and costs nothing.
 //
-// A path ending in .psz is the single-file form (WP-11.9): one zip holding
+// A path ending in .psz is the single-file form: one zip holding
 // exactly the entries project.zip holds, so a .psz and a directory project
 // carry the same document. Nothing is streamed: a .psz is parsed fully into
 // memory on load, which is the same bound the in-memory ZipArchive already

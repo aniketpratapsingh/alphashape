@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file vertical.hpp
-/// @brief Vertical datums: orthometric <-> ellipsoidal heights (M12 §4.5).
+/// @brief Vertical datums: orthometric <-> ellipsoidal heights.
 ///
 /// A height is only meaningful with its datum. This module converts between
 /// the two the engine deals with:

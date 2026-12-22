@@ -1,4 +1,4 @@
-// PhotoView.*: the Photo tab's marker placement (WP-14.25). A real PNG is written into the
+// PhotoView.*: the Photo tab's marker placement. A real PNG is written into the
 // test's scratch directory and linked to a camera, so the view decodes through the engine's
 // image IO exactly as it does in the application. Every edit goes through the command layer,
 // which is what makes the undo assertions meaningful.
@@ -432,7 +432,7 @@ TEST_F(PhotoViewTest, ReferenceOnlyMarkerIsNotPredictedWithoutGeoreferencing) {
 #endif  // ALPHASHAPE_USE_PROJ
 
 
-// RS-06: brightness and contrast change what is shown, by clamp((p - 0.5) * contrast + 0.5 +
+// Brightness and contrast change what is shown, by clamp((p - 0.5) * contrast + 0.5 +
 // brightness / 255), and live in the camera's meta; the frame on disk is never touched.
 TEST_F(PhotoViewTest, BrightnessContrast) {
     build_chunk();

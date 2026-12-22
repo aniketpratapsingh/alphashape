@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""UpdateTransform binding (WP-13.12).
+"""UpdateTransform binding.
 
 `Chunk.updateTransform()` runs the UpdateTransform task through the same
 `run_task` path the other chunk tasks use. These tests pin the binding and the

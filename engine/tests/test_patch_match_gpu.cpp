@@ -1,4 +1,4 @@
-// GPU PatchMatch tests (M10). Every device test skips with a reason when the
+// GPU PatchMatch tests. Every device test skips with a reason when the
 // layer is unavailable, so the suite runs unchanged on a machine without a
 // Vulkan device; ALPHASHAPE_GPU=OFF skips the whole file.
 //
@@ -186,7 +186,7 @@ TEST(PatchMatchGpu, DeviceReported) {
     EXPECT_FALSE(context->info().name.empty());
 }
 
-// The M10 WP-10.3 pre-decided fallback: PatchMatch's working set stays on
+// The pre-decided fallback: PatchMatch's working set stays on
 // host-visible memory, because the whole grid is seeded from the host and read
 // back on every call, so DeviceLocal staging would add two grid-sized round
 // trips per call. Poisson's large vectors do use DeviceLocal. Asserted so a
@@ -391,7 +391,7 @@ TEST(PatchMatchGpu, PlanarSceneMatchesCpu) {
     EXPECT_GT(gpu_accuracy.coverage, 0.85);
     EXPECT_LT(gpu_accuracy.median, 0.005);
     EXPECT_LT(gpu_accuracy.p90, 0.02);
-    // Agreement and validity are within the M10 acceptance window.
+    // Agreement and validity are within the acceptance window.
     EXPECT_GT(agreement.fraction, 0.90);
     EXPECT_GT(gpu_valid, 0);
     EXPECT_NEAR(static_cast<double>(gpu_valid), static_cast<double>(cpu_valid),
@@ -463,7 +463,7 @@ TEST(PatchMatchGpu, DistortedCameraMatchesCpu) {
     EXPECT_GT(agreement.fraction, 0.90);
 }
 
-/// WP-13.0: the shader's forward model now carries p3/p4. The GPU must still
+/// The shader's forward model now carries p3/p4. The GPU must still
 /// agree with the CPU when those higher-order tangential terms are non-zero.
 TEST(PatchMatchGpu, P3P4DistortedCameraMatchesCpu) {
     REQUIRE_GPU_PM();

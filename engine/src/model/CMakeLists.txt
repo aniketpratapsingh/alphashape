@@ -1,6 +1,6 @@
 # alphashape_model — geometry: mesh, camera model, georeferenced raster.
-# The camera model landed at milestone 2; the mesh data model, its operators
-# and the PLY writer arrive at milestone 7; the raster follows at milestone 9.
+# The geometry layer holds the camera model, the mesh data model and its
+# operators, the PLY writer, and the georeferenced raster.
 
 add_library(alphashape_model STATIC
     camera/calibration.cpp
@@ -71,8 +71,8 @@ endif()
 
 add_subdirectory(crs)
 
-# The CRS engine is part of the model layer's public surface (later milestones
-# put CoordinateSystem in Chunk), so model links it PRIVATE for now; a static
+# The CRS engine is part of the model layer's public surface (Chunk exposes
+# CoordinateSystem too), so model links it PRIVATE for now; a static
 # library's private dependency still reaches the final link line.
 if(TARGET alphashape_crs)
     target_link_libraries(alphashape_model PRIVATE alphashape_crs)

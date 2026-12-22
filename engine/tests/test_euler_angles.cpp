@@ -1,4 +1,4 @@
-// WP-12.7: Tait-Bryan rotation orders (CRS-10).
+// Tait-Bryan rotation orders.
 //
 // The convention under test is the one the header states: intrinsic, active,
 // yaw/pitch/roll are the first/second/third axis of the order, and degrees at

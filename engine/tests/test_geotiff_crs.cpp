@@ -1,4 +1,4 @@
-// WP-12.10: GeoTIFF GeoKeys carrying a full CRS.
+// GeoTIFF GeoKeys carrying a full CRS.
 //
 // The writer stores an authority-coded CRS as its EPSG code plus a citation
 // name, and a custom (uncoded) CRS as 32767 plus its full WKT2 definition in

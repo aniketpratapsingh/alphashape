@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# Portable compiler layer (M29 WP-29.1).
+# Portable compiler layer.
 #
 # One interface target carries every flag that expresses *engine policy* rather
 # than a platform default, so a new compiler is added in one place:
@@ -46,7 +46,7 @@ endif()
 # Warning sets
 # ---------------------------------------------------------------------------
 if(MSVC AND NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    # --- Pure MSVC (the WP-29.2 fallback if clang-cl + libomp cannot pass) ---
+    # --- Pure MSVC (the fallback if clang-cl + libomp cannot pass) ---
     # /W4 is MSVC's practical maximum; /Wall is unusable (it flags the CRT).
     # The disabled codes are the ones that fire in correct code:
     #   C4127 conditional expression is constant       (used deliberately)
@@ -77,7 +77,7 @@ else()
     # past that table with the '/clang:' prefix. (-Wshadow etc. have no MSVC
     # counterpart and pass through either way, but keeping the whole set on one
     # spelling is what makes this branch readable.) Verified on the VS 2022
-    # 17.14 toolset (LLVM 19.1.5); see docs/plan/WINDOWS_TOOLCHAIN.md.
+    # 17.14 toolset (LLVM 19.1.5).
     if(MSVC)
         set(_alphashape_warning_flags
             /clang:-Wall /clang:-Wextra /clang:-Wpedantic
@@ -112,8 +112,8 @@ else()
     # option, and clang-cl forwards cc1 options with the /clang: prefix; the
     # -Xclang form does not survive clang-cl's argument parser. Verified against
     # the VS 2022 17.14 LLVM toolset 19.1.5: `clang-cl -### ... /clang:
-    # -ffp-contract=off` shows the flag in the cc1 command line. See
-    # docs/plan/WINDOWS_TOOLCHAIN.md for the probe.
+    # -ffp-contract=off` shows the flag in the cc1 command line.
+    # Verified on that toolset.
     if(MSVC)
         set(ALPHASHAPE_FP_CONTRACT_FLAGS /clang:-ffp-contract=off)
     else()

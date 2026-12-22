@@ -26,7 +26,7 @@
 //     enabled with their pose, unregistered ones are disabled with the identity
 //     pose. A camera that could not be aligned is therefore never left with a
 //     stale pose.
-//   * The chunk transform is left alone: georeferencing it is the next milestone.
+//   * The chunk transform is left alone: georeferencing it is handled separately.
 //
 // Parameters beyond the basic run:
 //   * cameras: an incremental add. The listed cameras are resected against the

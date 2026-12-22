@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file target_patterns.hpp
-/// @brief Circular coded-target pattern and its code tables (WP-13.6).
+/// @brief Circular coded-target pattern and its code tables.
 ///
 /// ## Target design (ours)
 ///

@@ -1,12 +1,12 @@
 #pragma once
 
 // dense_fixture.hpp -- the shared harness for the dense-reconstruction tests
-// (test_build_dense.cpp and test_build_model.cpp, milestone 6/7).
+// (test_build_dense.cpp and test_build_model.cpp).
 //
 // The scene is analytic (data/make_scene_fixtures.py): a ground plane z = 0 for
 // y <= 0 and a wall plane y = 0 for 0 <= z <= 6, |x| <= 10, seen from eight
 // cameras on a 40 degree arc of radius 16 around the corner. Most helpers below
-// come from the milestone-6 dense test; they are factored here so the milestone-7
+// come from the dense test; they are factored here so the mesh test
 // meshing test reuses exactly the same truth-pose setup.
 //
 // The truth file (data/seq_truth.json) carries, per image, the world->camera R

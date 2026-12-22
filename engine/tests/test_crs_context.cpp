@@ -15,8 +15,8 @@
 
 #include "model/crs/proj_context.hpp"
 
-// WP-12.1: the PROJ dependency itself — version, data-directory discovery,
-// offline behaviour. Transforms proper arrive with WP-12.3; the one point
+// The PROJ dependency itself — version, data-directory discovery,
+// offline behaviour. Transforms proper arrive later; the one point
 // transform here only proves the context and proj.db are usable.
 
 namespace alphashape::crs {
@@ -162,7 +162,7 @@ TEST(Crs, DataDirectoryResolves) {
         EXPECT_FALSE(resolve_data_directory(options).found);
     }
     // The real environment: PROJ must be able to find its database, or nothing
-    // in M12 can work. This is the acceptance check for the installed data.
+    // in the CRS layer can work. This is the acceptance check for the installed data.
     const ProjDataInfo info = proj_data_info();
     ASSERT_FALSE(info.database_path.empty())
         << "PROJ cannot find proj.db; install proj-data or set "

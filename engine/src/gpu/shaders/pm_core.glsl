@@ -87,7 +87,7 @@ bool window_is_textured(int pixel) {
 // Plane depth at window sample k for a candidate plane (rho, n), with the
 // CPU's validity rule: a sample is skipped when the plane is edge-on or behind
 // the reference camera.
-// True when reference window sample k of pixel (x, y) is masked (WP-15.3).
+// True when reference window sample k of pixel (x, y) is masked.
 bool ref_sample_masked(int x, int y, int k) {
     if ((pc.mask_flags & 1u) == 0u) {
         return false;
@@ -203,7 +203,7 @@ float neighbour_cost(int x, int y, int n_base, int min_valid, float dq[PM_MAX_SA
             continue;
         }
         if (v.mask_base >= 0) {
-            // A masked neighbour sample leaves the sums (WP-15.3); the nearest
+            // A masked neighbour sample leaves the sums; the nearest
             // pixel is the CPU's rule.
             int mx = clamp(int(floor(sx + 0.5)), 0, v.vw - 1);
             int my = clamp(int(floor(sy + 0.5)), 0, v.vh - 1);

@@ -62,7 +62,7 @@ protected:
 };
 int TempDir::counter_ = 0;
 
-/// Format v2 (M11) stores each chunk's bulk data under "chunks/<chunk_id>/".
+/// Format v2 stores each chunk's bulk data under "chunks/<chunk_id>/".
 /// These helpers name the entries a single-chunk document writes, so the
 /// corruption tests below can reach the right entry without hard-coding an id.
 std::string v2_chunk_prefix(const Document& document) {
@@ -406,7 +406,7 @@ TEST_F(TempDir, MeshStoredAsSidecar) {
 }
 
 /// A chunk with no mesh must not emit the sidecar or the <model> element, so a
-/// pre-milestone-7 project stays byte-identical.
+/// project without a mesh stays byte-identical.
 TEST_F(TempDir, EmptyMeshEmitsNoSidecar) {
     Document document;
     Chunk& chunk = document.workspace().add_chunk("c");
@@ -532,12 +532,12 @@ TEST_F(TempDir, TextureStoredAsPngEntry) {
     EXPECT_NE(archive.get_text("doc.xml").find("pages=\"1\""), std::string::npos);
 }
 
-/// A project written before milestone 8 stores per-vertex uvs under the "AMS1"
+/// A project written with the earlier layout stores per-vertex uvs under the "AMS1"
 /// magic. The reader must still accept it, discard the legacy coordinates and
 /// leave uv_faces empty so the mesh is a valid (if untextured) pooled layout.
 TEST_F(TempDir, LegacyAms1MeshStillLoads) {
     // Hand-build an AMS1 sidecar: 4 vertices, 1 face, uvs present, no colours
-    // or confidence. This is the exact milestone-7 layout the reader supports.
+    // or confidence. This is the exact legacy layout the reader supports.
     std::vector<std::uint8_t> sidecar;
     const auto put_u32 = [&](std::uint32_t v) {
         for (unsigned s = 0; s < 32; s += 8) {
@@ -587,7 +587,7 @@ TEST_F(TempDir, LegacyAms1MeshStillLoads) {
     }
     // Install the AMS1 mesh and a matching <models> element. The project this
     // is installed into is v2 (it was just written by the v2 writer); only the
-    // MESH bytes are the legacy milestone-7 layout, which is the point.
+    // MESH bytes are the legacy layout, which is the point.
     const std::string mesh_path = v2_entry(document, "models/0/mesh.bin");
     archive.add(mesh_path, sidecar);
     std::string doc_xml = archive.get_text("doc.xml");
@@ -876,7 +876,7 @@ TEST_F(TempDir, BadTracksMagicFailsOnLoad) {
 TEST_F(TempDir, OldAtr1TracksMagicFailsOnLoad) {
     const std::string psx = path("x.psx");
     const std::string zip = save_rich_zip(psx);
-    // The pre-milestone-4 magic. There are no shipped files in the old format,
+    // The retired magic. There are no shipped files in the old format,
     // so the reader must reject it like any other bad magic.
     std::vector<std::uint8_t> sidecar = {'A', 'T', 'R', '1'};
     put_u32(sidecar, 1);
@@ -1261,7 +1261,7 @@ TEST(ZipArchive, MalformedBytesThrowProjectIOError) {
 }
 
 // ---------------------------------------------------------------------------
-// Depth maps and the dense point cloud (milestone 6).
+// Depth maps and the dense point cloud.
 // ---------------------------------------------------------------------------
 
 /// A document whose chunk carries two depth maps — one with normals and
@@ -1346,7 +1346,7 @@ TEST_F(TempDir, RoundTripPreservesDepthMapsAndPointCloud) {
 }
 
 /// A chunk with no depth maps or point cloud must not emit the two sidecar
-/// entries at all, so a pre-milestone-6 project stays readable both ways.
+/// entries at all, so an earlier project stays readable both ways.
 TEST_F(TempDir, EmptyDenseProductsEmitNoSidecars) {
     Document document;
     Chunk& chunk = document.workspace().add_chunk("c");
@@ -1436,7 +1436,7 @@ TEST_F(TempDir, TruncatedPointCloudSidecarThrows) {
 }
 
 // ---------------------------------------------------------------------------
-// Mesh sidecar (milestone 7). These follow the byte helpers defined above.
+// Mesh sidecar. These follow the byte helpers defined above.
 // ---------------------------------------------------------------------------
 
 /// Truncating the mesh sidecar must be rejected on load, not silently accepted.
@@ -1495,7 +1495,7 @@ TEST_F(TempDir, OutOfRangeMeshFaceIndexThrows) {
 
 
 // ---------------------------------------------------------------------------
-// DEM and orthomosaic (milestone 9). These follow the byte helpers above.
+// DEM and orthomosaic. These follow the byte helpers above.
 // ---------------------------------------------------------------------------
 
 /// A chunk carrying a DEM whose grid deliberately does not divide evenly into
@@ -1682,7 +1682,7 @@ TEST_F(TempDir, ProductsStoredAsGeoTiffSidecars) {
 }
 
 /// A chunk with neither product must emit no sidecar and no element, so a
-/// pre-milestone-9 project keeps its exact bytes.
+/// project without a DEM or orthomosaic keeps its exact bytes.
 TEST_F(TempDir, EmptyProductsEmitNoSidecars) {
     Document document;
     Chunk& chunk = document.workspace().add_chunk("c");
@@ -1830,7 +1830,7 @@ TEST_F(TempDir, OlderProjectWithoutProductElementsStillLoads) {
     EXPECT_TRUE(got == *document.workspace().chunks().front());
 }
 
-// WP-13.13b: posterior covariance is persisted but never synthesised. These
+// Posterior covariance is persisted but never synthesised. These
 // three tests cover the round trip, the byte-compatibility rule and the strict
 // reader.
 TEST_F(TempDir, CovarianceRoundTrips) {
@@ -1914,7 +1914,7 @@ TEST_F(TempDir, RejectsMalformedCalibrationCovariance) {
     EXPECT_THROW(ProjectIO::load(path("x.psx")), ProjectIOError);
 }
 
-/// WP-13.13b: the track-covariance sidecar is strictly validated. These cases
+/// The track-covariance sidecar is strictly validated. These cases
 /// hand-build the bytes so each check is exercised in isolation.
 TEST(ProjectIO, RejectsMalformedTrackCovariance) {
     const auto header = [](std::uint32_t count) {
@@ -1975,7 +1975,7 @@ TEST_F(TempDir, RefusesToWriteNonFiniteTrackCovariance) {
     EXPECT_THROW(ProjectIO::save(document, path("x.psx")), ProjectIOError);
 }
 
-// WP-13.16: sensor master links. The ProjectIO suite is TEST-based (see
+// Sensor master links. The ProjectIO suite is TEST-based (see
 // RejectsMalformedTrackCovariance), so these two use a scope guard rather than
 // the TempDir fixture.
 class MasterScratch {

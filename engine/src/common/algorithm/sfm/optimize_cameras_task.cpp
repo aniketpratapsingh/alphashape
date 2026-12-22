@@ -287,7 +287,7 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
     sfm::BAProblem problem;
     problem.poses.reserve(camera_index.size());
 
-    // Master links (WP-13.16). A slave resolves to its master, so both share
+    // Master links. A slave resolves to its master, so both share
     // one BA calibration slot and the free mask comes from the master's
     // fixed_params. An invalid link is a hard error before any work is done.
     validate_sensor_masters(chunk->sensors());
@@ -1170,7 +1170,7 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
     const double attitude_rms_deg =
         attitude_n == 0 ? 0.0 : std::sqrt(attitude_sq / static_cast<double>(attitude_n));
     // Written only when there is a rotation prior, so a project without
-    // measured attitudes keeps exactly the metadata it had before WP-13.21.
+    // measured attitudes keeps exactly the metadata it had before.
     if (!problem.rotation_priors.empty()) {
         staged.meta().set("optimize_cameras.attitude_rms_deg", meta_number(attitude_rms_deg));
     }
@@ -1293,7 +1293,7 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
 
     if (Log::enabled(LogLevel::Info)) {
         // The attitude clause appears only when there is a rotation prior, so
-        // orientation-free projects log the same line as before WP-13.21.
+        // orientation-free projects log the same line as before.
         std::ostringstream message;
         message << "OptimizeCameras: RMS " << report.initial_rms_px << " -> "
                 << report.final_rms_px << " px (" << report.observations

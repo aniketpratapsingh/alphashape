@@ -1,4 +1,4 @@
-// Milestone 4: bundle adjustment (see bundle_adjustment.hpp for the contract).
+// Bundle adjustment (see bundle_adjustment.hpp for the contract).
 
 #include "common/algorithm/sfm/bundle_adjustment.hpp"
 

@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file reference_table.hpp
-/// @brief The chunk's reference table (WP-13.1, M13).
+/// @brief The chunk's reference table.
 ///
 /// One row per camera, per marker and per check point, carrying the measured
 /// (source) position, the adjusted (estimated) position, their difference, the

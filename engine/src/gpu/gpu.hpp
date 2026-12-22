@@ -4,7 +4,7 @@
 // no Vulkan (or other backend) types: callers describe work as buffers plus
 // SPIR-V kernels, and everything device-specific stays in src/gpu/vulkan.
 //
-// Later algorithm milestones port individual stages onto this interface; keep
+// Stages port onto this interface one at a time; keep
 // it small. See src/gpu/README.md for the loading order and kernel workflow.
 
 #include <array>

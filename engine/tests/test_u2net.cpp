@@ -1,6 +1,6 @@
-// WP-15.8: U2-Net preprocessing, inference and post-processing. The pure steps are
+// U2-Net preprocessing, inference and post-processing. The pure steps are
 // tested directly. The model tests skip when ONNX Runtime, the model file or the
-// held-out set is absent (the real model is a pinned download; see WP-15.7).
+// held-out set is absent (the real model is a pinned download).
 
 #include <algorithm>
 #include <cmath>

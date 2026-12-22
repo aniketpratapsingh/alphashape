@@ -1,4 +1,4 @@
-// Console.*: the Console dock (WP-14.19). The prompt runs on the embedded interpreter, so the
+// Console.*: the Console dock. The prompt runs on the embedded interpreter, so the
 // tests that need one skip themselves in a build without Python; that build's own contract (a
 // disabled Python tab that says why) is tested in its place.
 

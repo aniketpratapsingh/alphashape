@@ -1,4 +1,4 @@
-// WP-15.13: reflectance panels, panel location and the DN -> reflectance gain.
+// Reflectance panels, panel location and the DN -> reflectance gain.
 
 #include <array>
 #include <cmath>

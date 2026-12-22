@@ -1,7 +1,7 @@
 #pragma once
 
 // UpdateTransform: fit ONE 7-parameter similarity from the chunk's current local
-// frame to the reference frame and apply it uniformly (WP-13.12).
+// frame to the reference frame and apply it uniformly.
 //
 // This differs from OptimizeCameras: no bundle adjustment, no change to the
 // internal shape of the block. It uses the control markers and camera GNSS

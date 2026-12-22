@@ -430,7 +430,7 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
                     "implies reuse_depth). A successful run removes the folder. Off by "
                     "default."});
 
-    // Coarse-to-fine search (WP-17.14). Automatic is the default because it is
+    // Coarse-to-fine search. Automatic is the default because it is
     // what makes the stage faster: the coarse levels decide the basin at a
     // quarter of the pixels each, and the reference-resolution level only has to
     // refine. 1 restores the pre-pyramid search exactly.
@@ -449,7 +449,7 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
     pyramid_min_size.maximum = std::int64_t{8192};
     params.declare(pyramid_min_size);
 
-    // Photometric cost (DP-03). Census is opt-in because it costs one extra
+    // Photometric cost. Census is opt-in because it costs one extra
     // transform per view; it is the more robust of the two on real photo sets
     // (exposure / white-balance differences, low texture), which is where depth
     // map holes come from. "zncc" is the original intensity cost.
@@ -530,7 +530,7 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
     min_texture_stddev.maximum = 1.0;
     params.declare(min_texture_stddev);
 
-    // Masks (DP-13). On by default: a chunk without masks is unaffected, and one
+    // Masks. On by default: a chunk without masks is unaffected, and one
     // with masks should honour them.
     params.declare({"apply_masks", ParamType::Bool, true,
                     "Honour the cameras' masks: a masked pixel gets no depth (depth -1, cost "
@@ -931,7 +931,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             fingerprint = depth_map_fingerprint_fold_string(fingerprint, "repair_holes");
             fingerprint = depth_map_fingerprint_fold_int(fingerprint, repair_max_area);
         }
-        // Masks (DP-13) change the map exactly when they are applied and one of
+        // Masks change the map exactly when they are applied and one of
         // the cameras involved has a mask, so the fold is conditional: an
         // unmasked project, and a run with apply_masks off, keep the historic
         // fingerprint and stay reusable.
@@ -1407,7 +1407,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             log_device_once();
 
             // Rejects a pixel when at least half of the samples that supported
-            // its plane were masked (DP-13). Needs the views' flags, so it is a
+            // its plane were masked. Needs the views' flags, so it is a
             // no-op for a run in which nothing is masked. Applied to a whole
             // result or to one tile's crop alike.
             const auto mask_filter = [&](const stereo::PMView& view,

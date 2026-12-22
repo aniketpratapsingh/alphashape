@@ -1,6 +1,6 @@
 #pragma once
 
-// Debug dump of undo-stack state, for tests and crash reports (WP-11.5a).
+// Debug dump of undo-stack state, for tests and crash reports.
 //
 // Text only: it is read by a human looking at a failing assertion, and by tests
 // that want to assert the stack shape without reaching into private members.

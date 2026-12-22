@@ -1,4 +1,4 @@
-// WP-15.9: defocus detection, the guided filter and mask edge refinement. Every
+// Defocus detection, the guided filter and mask edge refinement. Every
 // scene is synthetic (a textured subject, optionally blurred in a region), so
 // these tests run on every lane.
 

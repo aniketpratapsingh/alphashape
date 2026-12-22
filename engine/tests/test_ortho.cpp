@@ -1,4 +1,4 @@
-// Milestone 9 orthomosaic core: orthorectification, seamlines, blending.
+// Orthomosaic core: orthorectification, seamlines, blending.
 //
 // Everything runs in the aerial fixture's LOCAL ENU frame, which is the plane
 // frame these algorithms are written in: no projection is involved. The DEM,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Aerial (nadir) test fixture for milestone 9 (DEMs + orthomosaics).
+"""Aerial (nadir) test fixture for DEMs and orthomosaics.
 
 World is a local ENU frame in metres, z up. The scene is an analytic height
 field h(x, y) (a gentle slope plus a Gaussian hill), plus an axis-aligned
@@ -21,7 +21,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-# Reuse the milestone-1..8 scene helpers (geodetic/ENU, look_at, noise, EXIF).
+# Reuse the earlier scene helpers (geodetic/ENU, look_at, noise, EXIF).
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)

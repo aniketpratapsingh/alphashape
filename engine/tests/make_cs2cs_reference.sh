@@ -1,6 +1,6 @@
 #!/bin/sh
-# Regenerate tests/fixtures/crs/cs2cs_reference.csv for Crs.MatchesCs2cs
-# (WP-12.3). The checked-in CSV is a fixture, not a build dependency: run this
+# Regenerate tests/fixtures/crs/cs2cs_reference.csv for Crs.MatchesCs2cs.
+# The checked-in CSV is a fixture, not a build dependency: run this
 # only when the reference really needs regenerating, and commit the result.
 #
 # Usage: tests/make_cs2cs_reference.sh [count] [output-csv]

@@ -1,5 +1,5 @@
 # ---------------------------------------------------------------------------
-# OpenMP acquisition (M29 WP-29.1).
+# OpenMP acquisition.
 #
 # find_package(OpenMP) already knows every platform's spelling -- -fopenmp for
 # GCC/Clang, -Xclang -fopenmp for clang-cl, /openmp for MSVC -- so the only

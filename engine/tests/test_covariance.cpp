@@ -1,4 +1,4 @@
-// Posterior covariance tests (WP-13.13a). Suite Covariance.
+// Posterior covariance tests. Suite Covariance.
 //
 // The covariance bundles compute is sigma0^2 * (J^T J)^-1 for selected blocks.
 // The dense-inverse test rebuilds the SAME Jacobian independently by central

@@ -1,11 +1,11 @@
 #pragma once
 
-// Model commands: one factory per document mutation (M11 §4.7).
+// Model commands: one factory per document mutation.
 //
-// WP-11.5a declares the whole surface and implements only the base layer
+// The header declares the whole surface and implements only the base layer
 // (AbstractCommand, StagedMutation, CommandTransaction, UndoStack). The
-// factories below are implemented by WP-11.5b (doc/chunk, markers, references,
-// groups) and WP-11.5c (assets). Each is named "<Verb> <object>" so the
+// factories below cover doc/chunk, markers, references, groups and assets.
+// Each is named "<Verb> <object>" so the
 // user-facing label is "Undo <name>".
 //
 // Every factory follows the same contract:
@@ -48,7 +48,7 @@ enum class AssetKind {
 /// Which grouping container a group command addresses.
 enum class GroupKind { Marker, PointCloud, Model, Camera };
 
-// --- Chunk and workspace (WP-11.5b) ----------------------------------------
+// --- Chunk and workspace ----------------------------------------
 
 std::unique_ptr<AbstractCommand> make_add_chunk_command(
     Workspace& workspace, std::string label, std::int32_t insert_index);
@@ -61,12 +61,12 @@ std::unique_ptr<AbstractCommand> make_set_chunk_transform_command(
     std::int32_t chunk_id, Transform transform, Region region);
 
 /// Set the chunk CRS. §4.7 declares this over `crs::CoordinateSystem`, which
-/// does not exist until M12 WP-12.11; this takes the existing `CRS` descriptor
-/// so the undo wiring ships now and M12 only widens the argument type.
+/// does not exist yet; this takes the existing `CRS` descriptor
+/// so the undo wiring ships now and the argument type can widen later.
 std::unique_ptr<AbstractCommand> make_set_chunk_crs_command(std::int32_t chunk_id,
                                                             CRS crs);
 
-/// Which per-object CRS slot a command addresses (M12 §4.4).
+/// Which per-object CRS slot a command addresses.
 enum class CrsSlot { Camera, Marker, World };
 
 /// Set or clear (nullopt = follow the chunk CRS) one per-object CRS slot.
@@ -74,7 +74,7 @@ enum class CrsSlot { Camera, Marker, World };
 std::unique_ptr<AbstractCommand> make_set_chunk_crs_slot_command(
     std::int32_t chunk_id, CrsSlot slot, std::optional<CRS> value);
 
-/// Replace a chunk's reference settings (WP-13.1). Undoable: revert restores the
+/// Replace a chunk's reference settings. Undoable: revert restores the
 /// previous settings. Every accuracy must be finite and strictly positive;
 /// `use_gcp` is unconstrained. Throws ValueError on a bad accuracy or an
 /// unknown chunk.
@@ -138,7 +138,7 @@ std::unique_ptr<AbstractCommand> make_set_chunk_meta_command(std::int32_t chunk_
                                                              std::string key,
                                                              std::string value);
 
-// --- Markers (WP-11.5b) ----------------------------------------------------
+// --- Markers ----------------------------------------------------
 
 std::unique_ptr<AbstractCommand> make_add_marker_command(
     std::int32_t chunk_id, Marker marker);
@@ -167,7 +167,7 @@ std::unique_ptr<AbstractCommand> make_move_marker_projection_command(
 std::unique_ptr<AbstractCommand> make_remove_marker_projection_command(
     std::int32_t chunk_id, std::int32_t marker_id, std::int32_t camera_id);
 
-// --- Marker placement (WP-13.4) --------------------------------------------
+// --- Marker placement --------------------------------------------
 
 /// Create a marker. A nullopt `label` generates the lowest free "point N"
 /// (N >= 1); an explicit label that another marker already carries is a
@@ -222,7 +222,7 @@ std::unique_ptr<AbstractCommand> make_set_shape_vertices_command(
     std::int32_t chunk_id, std::int32_t shape_id,
     std::vector<Eigen::Vector3d> vertices);
 
-// --- Scale bars (WP-11.5b) -------------------------------------------------
+// --- Scale bars -------------------------------------------------
 
 std::unique_ptr<AbstractCommand> make_add_scalebar_command(
     std::int32_t chunk_id, Scalebar scalebar);
@@ -232,7 +232,7 @@ std::unique_ptr<AbstractCommand> make_set_scalebar_reference_command(
     std::int32_t chunk_id, std::int32_t scalebar_id, double length_m,
     double accuracy_m);
 
-// --- Groups (WP-11.5b) -----------------------------------------------------
+// --- Groups -----------------------------------------------------
 
 std::unique_ptr<AbstractCommand> make_add_group_command(
     GroupKind kind, std::int32_t chunk_id, std::string label);
@@ -247,7 +247,7 @@ std::unique_ptr<AbstractCommand> make_set_camera_group_rig_command(std::int32_t 
                                                                    std::int32_t group_id,
                                                                    bool rig);
 
-// --- Assets (WP-11.5c) -----------------------------------------------------
+// --- Assets -----------------------------------------------------
 
 /// Add an empty slot of `kind` with `label` (empty -> the next default name,
 /// e.g. "Elevation 2"). The slot is made active; the caller fills its payload
@@ -289,7 +289,7 @@ std::unique_ptr<AbstractCommand> make_rename_asset_command(
     AssetKind kind, std::int32_t chunk_id, std::int32_t asset_id,
     std::string new_label);
 
-// --- Cameras (WP-11.5b) ----------------------------------------------------
+// --- Cameras ----------------------------------------------------
 
 std::unique_ptr<AbstractCommand> make_set_camera_enabled_command(
     std::int32_t chunk_id, std::vector<std::int32_t> camera_ids, bool enabled);
@@ -314,7 +314,7 @@ make_set_camera_reference_rotation_accuracy_command(
 std::unique_ptr<AbstractCommand> make_set_camera_selected_command(
     std::int32_t chunk_id, std::vector<std::int32_t> camera_ids, bool selected);
 
-// --- Sensors (WP-13.16) ----------------------------------------------------
+// --- Sensors ----------------------------------------------------
 
 /// Replace one sensor's calibration; undo restores the previous calibration,
 /// including its covariance. The sensor's type, width and height follow the
@@ -331,7 +331,7 @@ std::unique_ptr<AbstractCommand> make_set_sensor_calibration_command(
 std::unique_ptr<AbstractCommand> make_set_sensor_master_command(
     std::int32_t chunk_id, std::int32_t sensor_index, std::int32_t master_index);
 
-/// Replace one sensor's film/fiducial configuration (WP-13.18a). Undo restores
+/// Replace one sensor's film/fiducial configuration. Undo restores
 /// the previous settings verbatim. Throws ValueError for an unknown sensor, an
 /// empty or duplicate fiducial label, or a non-finite film coordinate. Camera
 /// fiducial measurements are not edited; the caller re-detects after a layout
@@ -339,13 +339,13 @@ std::unique_ptr<AbstractCommand> make_set_sensor_master_command(
 std::unique_ptr<AbstractCommand> make_set_sensor_film_command(
     std::int32_t chunk_id, std::int32_t sensor_index, FilmSettings film);
 
-/// Replace one sensor's GNSS antenna mount (WP-13.19). Undo restores the
+/// Replace one sensor's GNSS antenna mount. Undo restores the
 /// previous offset and boresight. Throws ValueError for an unknown sensor or a
 /// non-finite offset; a boresight, when present, must be finite too.
 std::unique_ptr<AbstractCommand> make_set_sensor_antenna_command(
     std::int32_t chunk_id, std::int32_t sensor_index, Antenna antenna);
 
-/// Replace one sensor's vignetting model (WP-15.11); an empty model clears it.
+/// Replace one sensor's vignetting model; an empty model clears it.
 /// Undo restores the previous model. Throws ValueError for an unknown sensor
 /// or a non-empty model that is not valid().
 std::unique_ptr<AbstractCommand> make_set_sensor_vignetting_command(
@@ -374,7 +374,7 @@ std::unique_ptr<AbstractCommand> make_move_shape_vertex_command(std::int32_t chu
                                                                 int vertex_index,
                                                                 Eigen::Vector3d vertex);
 
-// --- Cross-document (WP-11.5b) ---------------------------------------------
+// --- Cross-document ---------------------------------------------
 
 std::unique_ptr<AbstractCommand> make_append_document_command(
     std::shared_ptr<Document> source, std::string source_path);

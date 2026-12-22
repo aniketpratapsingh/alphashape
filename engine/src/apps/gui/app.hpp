@@ -5,7 +5,7 @@
 // The JobManager runs engine tasks on a worker thread; while it is busy, everything that would
 // replace, save or edit the document throws (the window disables those actions up front).
 // The PythonHost (the console's embedded interpreter) is created with the app but starts its
-// interpreter only on first use. (The action host arrives with the WP that needs it.)
+// interpreter only on first use. (The action host arrives with the feature that needs it.)
 //
 // A QApplication must exist before a GuiApp is constructed.
 
@@ -137,7 +137,7 @@ public:
     void remove_recent_file(const QString& path);
     void clear_recent_files();
 
-    // --- Preferences (WP-14.20) ---
+    // --- Preferences ---
 
     /// What the user has chosen, as last loaded or applied.
     const Preferences& preferences() const { return preferences_; }
@@ -176,7 +176,7 @@ private:
     std::unique_ptr<QSettings> settings_;
     std::shared_ptr<Document> document_;
     UndoStack undo_stack_;
-    /// On-disk writer lock for the open project (WP-11.9); released on replace.
+    /// On-disk writer lock for the open project; released on replace.
     ProjectLock project_lock_;
     /// Cache directories pinned by Save As so undo spill files in the previous
     /// project cache stay readable until the history that names them is cleared.

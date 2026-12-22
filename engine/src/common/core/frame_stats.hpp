@@ -1,6 +1,6 @@
 #pragma once
 
-// Frame statistics (WP-11.8): a cheap, read-only summary of a chunk's camera
+// Frame statistics: a cheap, read-only summary of a chunk's camera
 // block for the UI and scripts. "Internal" coordinates are the chunk-local
 // frame the camera poses live in; "world" is that frame after the chunk's
 // local-to-world transform, and is reported only when the chunk is

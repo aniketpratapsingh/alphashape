@@ -1,4 +1,4 @@
-// test_build_model.cpp -- tests for the BuildModel meshing task (milestone 7).
+// test_build_model.cpp -- tests for the BuildModel meshing task.
 //
 // Unit level: parameter validation (source_data / surface_type / interpolation /
 // face_count / face_count_custom / volume_resolution), the validation gates

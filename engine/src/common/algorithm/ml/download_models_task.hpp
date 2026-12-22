@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file download_models_task.hpp
-/// @brief DownloadModels: fetch and verify machine-learning models (WP-15.7).
+/// @brief DownloadModels: fetch and verify machine-learning models.
 ///
 /// Runs ModelManager::ensure() for each listed model, so a model is downloaded
 /// (resuming an interrupted transfer), checked against its pinned size and

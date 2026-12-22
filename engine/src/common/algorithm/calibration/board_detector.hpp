@@ -1,11 +1,11 @@
 #pragma once
 
 /// @file board_detector.hpp
-/// @brief Chessboard calibration-target detection (WP-13.14).
+/// @brief Chessboard calibration-target detection.
 ///
 /// Finds a printed planar chessboard in a photo, verifies its inner X-junctions
 /// and labels them with integer (col, row) lattice coordinates. A later work
-/// package (WP-13.15) turns these labels into a Zhang-style camera calibration.
+/// package turns these labels into a Zhang-style camera calibration.
 ///
 /// Pixel convention: results use the calibration convention, where the centre
 /// of the top-left pixel is (0.5, 0.5) and the image spans [0, W] x [0, H] --
@@ -14,7 +14,7 @@
 ///
 /// Partial views carry a per-view unknown lattice origin: labels are relative
 /// and, once the minimum on each axis is shifted to zero, are only defined up
-/// to a translation (WP-13.15 resolves the per-view offset). The label axes
+/// to a translation (resolves the per-view offset). The label axes
 /// are always right-handed in image coordinates (X right, Y down) and are
 /// never transposed relative to the spec extents, so lattice differences are
 /// comparable across views. A calibration solve that mixes partial views must

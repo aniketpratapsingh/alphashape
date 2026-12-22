@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WP-13.18b: the film-normalised geometry on the Python Sensor view.
+"""The film-normalised geometry on the Python Sensor view.
 
 Pins that set_sensor_film stores the resolution and extent and that the
 Sensor exposes them back. Plain unittest, like the other Python tests.
@@ -39,7 +39,7 @@ class FilmGeometryPropertiesTest(unittest.TestCase):
         self.assertAlmostEqual(sensor.film_resolution_mm_per_px, 0.05)
         self.assertEqual(tuple(sensor.film_size_mm), (0.0, 0.0))
         self.assertEqual(len(sensor.fiducials), 3)
-        # WP-13.18b invariant: once the film geometry is complete, the sensor's
+        # Film-geometry invariant: once the film geometry is complete, the sensor's
         # own pixel frame IS the normalised one (20 mm / 0.05 mm per pixel).
         self.assertEqual(sensor.width, 400)
         self.assertEqual(sensor.height, 400)

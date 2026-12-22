@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file export_markers_task.hpp
-/// @brief ExportMarkers: write every marker projection to CSV or XML (WP-13.4).
+/// @brief ExportMarkers: write every marker projection to CSV or XML.
 ///
 /// The CSV form is one `marker,camera,u,v` row per projection; cameras are
 /// written by their exact label. The XML form matches the importer and also

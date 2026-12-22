@@ -1,6 +1,6 @@
 #pragma once
 
-// Trajectories: a timed sequence of camera poses (WP-11.1, M11 §4.1). Used for
+// Trajectories: a timed sequence of camera poses. Used for
 // animation / video-frame imports and for georeferencing against a GNSS/IMU
 // track. Positions are chunk-local; `timestamp_s` is seconds since the track
 // origin.

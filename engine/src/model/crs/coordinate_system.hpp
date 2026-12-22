@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file coordinate_system.hpp
-/// @brief PROJ-backed coordinate reference system value type (M12 §4.2).
+/// @brief PROJ-backed coordinate reference system value type.
 ///
 /// A `CoordinateSystem` is a cheap-to-copy value: it holds only the strings
 /// that identify the CRS (canonical WKT2:2019, authority name and code, the
@@ -11,7 +11,7 @@
 ///
 /// This header does not include <proj.h>. PROJ is linked PRIVATE into
 /// alphashape_crs, so consumers need neither its include directory nor its
-/// target (WP-12.1 §4.1).
+/// target (§4.1).
 ///
 /// Errors: every factory that cannot build a CRS throws
 /// `alphashape::ValueError` with a message naming the input. `local()` is the
@@ -56,10 +56,10 @@ enum class WktDialect {
 
 const char* wkt_dialect_name(WktDialect dialect);
 
-/// Vertical component of a CRS (M12 §4.2, §4.5). `Ellipsoidal` means "no
+/// Vertical component of a CRS. `Ellipsoidal` means "no
 /// vertical datum": heights are ellipsoidal and no geoid is applied.
 /// The type is defined here because persistence and the DEM/ortho builders
-/// carry it; the geoid evaluation itself is WP-12.5.
+/// carry it; the geoid evaluation itself is done by the geoid store.
 struct VerticalCrs {
     enum class Kind { Ellipsoidal, GeoidModel, GravityRelated };
 
@@ -88,7 +88,7 @@ struct VerticalCrs {
     bool operator!=(const VerticalCrs& other) const { return !(*this == other); }
 };
 
-/// A selectable datum transformation between two CRSs (M12 §4.2, WP-12.4).
+/// A selectable datum transformation between two CRSs.
 ///
 /// Produced by `CoordinateSystem::available_transformations()` and consumed by
 /// `CoordinateSystem::with_transformation()` (datum.hpp). The grid fields are
@@ -208,11 +208,11 @@ public:
     std::optional<VerticalCrs> vertical() const;
 
     /// A copy with the vertical component attached. Attaching a geoid does not
-    /// change the horizontal definition; applying the shift is WP-12.5.
+    /// change the horizontal definition; applying the shift is a separate step.
     CoordinateSystem with_vertical(const VerticalCrs& vertical) const;
 
     /// Every datum transformation PROJ knows from this CRS to `target`
-    /// (WP-12.4, datum.hpp). Ordered by increasing accuracy, unknown accuracy
+    /// (datum.hpp). Ordered by increasing accuracy, unknown accuracy
     /// last; ties keep PROJ's order.
     ///
     /// The entries are candidates, not a ranking PROJ would honour: an
@@ -253,12 +253,12 @@ public:
 private:
     explicit CoordinateSystem(std::shared_ptr<const detail::CoordinateSystemImpl> impl);
 
-    /// Identifying strings only: PROJ objects are never stored (WP-12.1 §4.1,
+    /// Identifying strings only: PROJ objects are never stored (§4.1,
     /// pimpl). Copies share this block, so a Document/Chunk copy is cheap.
     std::shared_ptr<const detail::CoordinateSystemImpl> impl_;
 };
 
-/// One entry of the curated built-in list (§4.6, CRS-07).
+/// One entry of the curated built-in list (§4.6).
 struct BuiltinCrs {
     int epsg = 0;
     std::string name;  ///< from PROJ (proj_get_name), not hard-coded
@@ -268,7 +268,7 @@ struct BuiltinCrs {
     }
 };
 
-/// The 48 curated CRSs scripts iterate over (M12 §4.6). Names come from PROJ,
+/// The 48 curated CRSs scripts iterate over. Names come from PROJ,
 /// resolved on first call. Anything else PROJ knows is reachable through
 /// `from_epsg`, which is not limited to this list.
 const std::vector<BuiltinCrs>& builtin_crs_list();

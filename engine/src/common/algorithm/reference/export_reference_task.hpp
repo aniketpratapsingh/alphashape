@@ -1,9 +1,9 @@
 #pragma once
 
 /// @file export_reference_task.hpp
-/// @brief ExportReference: write the chunk reference table (WP-13.2).
+/// @brief ExportReference: write the chunk reference table.
 ///
-/// Emits the measured, estimated and error positions from the WP-13.1
+/// Emits the measured, estimated and error positions from the
 /// reference table as CSV, whitespace-delimited TXT or the common
 /// photogrammetry reference XML. The CSV/TXT form carries a header line named
 /// by `columns_order`; the XML form carries the format's fixed attributes.

@@ -1,4 +1,4 @@
-// WP-13.9: RefineMarkers, multi-view consensus refinement of marker projections.
+// RefineMarkers, multi-view consensus refinement of marker projections.
 //
 // The scene is rendered analytically by inverse-mapping every subpixel through
 // the ground plane (y = 0): a deterministic textured surface plus printed

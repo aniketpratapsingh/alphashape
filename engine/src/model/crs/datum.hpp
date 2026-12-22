@@ -1,11 +1,11 @@
 #pragma once
 
 /// @file datum.hpp
-/// @brief Datum-transformation selection and pinning (M12 §4.4, WP-12.4).
+/// @brief Datum-transformation selection and pinning.
 ///
 /// This header declares no new types: the value type is `DatumTransformation`
 /// and the two operations are members of `CoordinateSystem`, as sketched in
-/// M12 §4.2. The implementation lives in datum.cpp so the PROJ-facing code for
+/// The implementation lives in datum.cpp so the PROJ-facing code for
 /// operation selection sits in one translation unit.
 ///
 /// Two ideas:

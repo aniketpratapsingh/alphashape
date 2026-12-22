@@ -1,6 +1,6 @@
 #pragma once
 
-// GPU TV-L1 range-image fusion (M10).
+// GPU TV-L1 range-image fusion.
 //
 // Same inputs, outputs and options as meshing::tv_l1_fusion, executed on the
 // accepted gpu:: layer when a device is available and enabled, with an

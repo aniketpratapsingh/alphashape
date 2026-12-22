@@ -1,6 +1,6 @@
 #pragma once
 
-// Preferences (GUI-32): six tabs over the Preferences struct, plus the update settings and the
+// Preferences: six tabs over the Preferences struct, plus the update settings and the
 // Add Photos import option that predate it.
 //
 //   General     language, theme, recent-files count, undo depth, updates, photo import

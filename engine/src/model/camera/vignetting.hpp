@@ -2,7 +2,7 @@
 
 /// @file vignetting.hpp
 /// @brief Lens vignetting (light falloff towards the frame edge): model, fit
-/// and correction (WP-15.11, CAL-05).
+/// and correction.
 ///
 /// ## Model
 ///

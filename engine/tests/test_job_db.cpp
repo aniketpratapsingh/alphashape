@@ -1,4 +1,4 @@
-// WP-11.10: the job database. JobDb.* runs on whichever backend the configure
+// The job database. JobDb.* runs on whichever backend the configure
 // selected; JobDbFallback.* always runs, so the JSON-lines path is covered on
 // every lane even when SQLite is present.
 

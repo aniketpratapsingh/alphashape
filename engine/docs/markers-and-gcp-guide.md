@@ -1,7 +1,7 @@
 # Markers, ground control and calibration
 
 Markers are user-measurable points that tie the reconstruction to the ground or
-to other chunks. This guide covers the Python surface that WP-13.20 closes out:
+to other chunks. This guide covers the Python surface that closes out:
 placing and detecting markers, importing reference data, weighting control and
 check points, fitting the datum, scale bars, camera calibration and film-scan
 fiducials.

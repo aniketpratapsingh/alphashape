@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Camera grouping and frame statistics through Python (WP-11.8)."""
+"""Camera grouping and frame statistics through Python."""
 
 import os
 import unittest

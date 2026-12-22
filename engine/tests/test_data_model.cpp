@@ -1,6 +1,6 @@
 // Tests for the core data model: ids, containers, and structural equality.
 //
-// The `Assets` suite at the end covers the M11 multi-instance asset containers:
+// The `Assets` suite at the end covers the multi-instance asset containers:
 // ids and labels per kind, the active-asset rule the legacy single-slot
 // accessors follow, deep-copy semantics, validation, and the producing and
 // exporting tasks that append and select assets.
@@ -246,11 +246,11 @@ TEST(DataModel, SensorEqualityTracksCalibrationAndFixedParams) {
     EXPECT_FALSE(a == c);
 }
 
-// -- M11: chunk-local ids, new containers, validation ------------------------
+// -- Multi-instance containers: chunk-local ids, new containers, validation ------
 
 namespace {
 
-/// A chunk carrying one populated instance of every new M11 container, used
+/// A chunk carrying one populated instance of every new container, used
 /// as the equality baseline and as the "valid chunk" fixture.
 Chunk build_m11_chunk() {
     Chunk chunk("m11");
@@ -556,7 +556,7 @@ TEST(DataModel, EqualityCoversEveryContainer) {
         EXPECT_TRUE(differs(c)) << "active tiled model id";
     }
     {
-        // Per-object CRS slots (WP-12.6): every slot is part of chunk identity,
+        // Per-object CRS slots: every slot is part of chunk identity,
         // so a chunk that carries an explicit slot must never compare equal to
         // one that follows its chunk CRS.
         Chunk c = baseline;
@@ -620,7 +620,7 @@ TEST(DataModel, MaskIsValidRequiresMatchingDimensions) {
 }
 
 // ---------------------------------------------------------------------------
-// M11 multi-instance assets
+// Multi-instance assets
 // ---------------------------------------------------------------------------
 
 namespace {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""WP-13.16: the Python Calibration file-I/O surface.
+"""The Python Calibration file-I/O surface.
 
 Pins that Calibration.load reads the JSON interchange format, that the loaded
 object exposes the coefficients, and that Calibration.save writes a file the

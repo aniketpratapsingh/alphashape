@@ -1,4 +1,4 @@
-// test_rasterize.cpp -- z-buffer rasterisation (milestone 8 texturing).
+// test_rasterize.cpp -- z-buffer rasterisation tests.
 //
 // Everything here is analytic: the mesh is a set of planar squares, so the
 // expected pixel coverage follows from intersecting each pixel's unit bearing

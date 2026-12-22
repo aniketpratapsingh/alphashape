@@ -1,4 +1,4 @@
-// WP-13.16: calibration file I/O tests.
+// Calibration file I/O tests.
 //
 // Every format is round-tripped through a real file. The OpenCV projection
 // test re-implements the published pinhole model independently of the engine,

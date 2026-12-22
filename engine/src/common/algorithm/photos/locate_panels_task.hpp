@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file locate_panels_task.hpp
-/// @brief LocateReflectancePanels: find the reference sheet in each photo
-/// (WP-15.13, CAL-07). See reflectance.hpp for the sheet layout.
+/// @brief LocateReflectancePanels: find the reference sheet in each photo.
+/// See reflectance.hpp for the sheet layout.
 ///
 /// Params: `cameras` (labels; empty = every camera with a linked frame),
 /// `panel_name` (the name the located sheets are filed under; it must match a

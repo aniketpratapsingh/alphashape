@@ -1,5 +1,5 @@
 // RegionGizmo.* / TransformDialog.*: the region box gizmo and the numeric object
-// transform dialog (WP-14.15). The gizmo core is driven with synthetic rays; the
+// transform dialog. The gizmo core is driven with synthetic rays; the
 // undo/escape tests go through the viewport's programmatic drag entry points, so
 // they exercise the same command path as a real mouse release.
 

@@ -213,7 +213,7 @@ void Document::save(const std::string& path,
     subset.global_crs() = global_crs_;
     subset.meta() = meta_;
     // next_chunk_id is written verbatim, so an appended copy can never collide
-    // with an id the source project already used (§4.8, PRJ-06).
+    // with an id the source project already used (§4.8).
     subset.workspace().set_next_chunk_id(workspace().next_chunk_id());
 
     std::int32_t first_kept = -1;

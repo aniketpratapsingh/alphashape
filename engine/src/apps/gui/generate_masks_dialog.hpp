@@ -1,6 +1,6 @@
 #pragma once
 
-// GenerateMasksDialog: the Generate Masks task dialog (WP-15.15, M15 section 4.10).
+// GenerateMasksDialog: the Generate Masks task dialog.
 //
 // A TaskDialog (the parameter editors, estimate and validation are the generic ones) with two
 // additions under the parameters:

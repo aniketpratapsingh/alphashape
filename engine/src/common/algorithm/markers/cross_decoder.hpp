@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file cross_decoder.hpp
-/// @brief Cross-target detection (WP-13.8).
+/// @brief Cross-target detection.
 ///
 /// Two printed styles are supported, and both are searched for in one pass:
 ///

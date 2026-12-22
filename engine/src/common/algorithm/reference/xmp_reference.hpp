@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file xmp_reference.hpp
-/// @brief DJI-style XMP position, orientation and RTK metadata (WP-13.3).
+/// @brief DJI-style XMP position, orientation and RTK metadata.
 ///
 /// Cameras flown on DJI-style aircraft write their position, gimbal attitude and
 /// RTK solution into the JPEG APP1 XMP packet (or TIFF tag 700) instead of, or

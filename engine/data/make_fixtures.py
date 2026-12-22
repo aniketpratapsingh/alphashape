@@ -62,7 +62,7 @@ def main():
 
 
 # ---------------------------------------------------------------------------
-# Codec fixtures (milestone 2, package A)
+# Codec fixtures (package A)
 # ---------------------------------------------------------------------------
 # These are the files the image codec and EXIF tests decode. They are written
 # with Pillow, but the tests only ever read them through our own code: exiftool

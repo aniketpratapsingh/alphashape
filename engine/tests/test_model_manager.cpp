@@ -1,4 +1,4 @@
-// WP-15.7: SHA-256, the HTTP client, and the model manager (index, download,
+// SHA-256, the HTTP client, and the model manager (index, download,
 // verify, licence gate). Nothing here touches the network: downloads run
 // against file:// URLs and a loopback HTTP server written in this file.
 

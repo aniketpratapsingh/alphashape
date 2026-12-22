@@ -1,6 +1,6 @@
 #include "model/mesh/uv_charts.hpp"
 
-// UV chart segmentation + flattening for the texturing milestone.
+// UV chart segmentation + flattening for texturing.
 //
 // The pass is self-contained on purpose: it builds its own face-normal, area and
 // adjacency tables instead of going through mesh_ops, so no dependency is added

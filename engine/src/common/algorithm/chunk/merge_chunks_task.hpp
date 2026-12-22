@@ -1,6 +1,6 @@
 #pragma once
 
-// MergeChunks: concatenate several chunks into one new chunk (M11 §4.8).
+// MergeChunks: concatenate several chunks into one new chunk.
 //
 // Not a Metashape task; it is ours, exposed to Python as
 // `Document.merge_chunks(...)` through the ordinary task path. Every id in the

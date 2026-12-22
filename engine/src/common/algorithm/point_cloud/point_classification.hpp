@@ -1,10 +1,10 @@
 #pragma once
 
-// Point-cloud classification with a gradient-boosted tree model (WP-15.14, PC-10,
-// PC-13). The model maps the 24 multi-scale features of features.hpp to a
+// Point-cloud classification with a gradient-boosted tree model.
+// The model maps the 24 multi-scale features of features.hpp to a
 // probability for each of the 18 PointClass values; classify_cloud applies it to a
 // whole cloud with a confidence gate, and assign_class is the shared helper behind
-// manual class assignment (M18's brush and the AssignClass task).
+// manual class assignment (the brush and the AssignClass task).
 
 #include <array>
 #include <cstddef>
@@ -24,7 +24,7 @@ namespace alphashape::point_classification {
 using ClassProbabilities = std::array<float, kPointClassCount>;
 
 /// A point selection: one byte per point, non-zero for selected (the representation
-/// M18's selection model uses). An empty selection means every point.
+/// selection model uses). An empty selection means every point.
 using Selection = std::vector<std::uint8_t>;
 
 class ClassifierModel {

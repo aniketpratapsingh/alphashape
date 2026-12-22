@@ -1,4 +1,4 @@
-// test_mask_matching.cpp -- masks in feature detection and matching (WP-15.2).
+// test_mask_matching.cpp -- masks in feature detection and matching.
 //
 // Runs AddPhotos + MatchPhotos on the three rendered scene fixtures with
 // synthetic masks, and unit-tests the boundary-ring helper used by

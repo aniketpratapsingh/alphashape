@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file project_markers.hpp
-/// @brief Manual marker projection (WP-13.4).
+/// @brief Manual marker projection.
 ///
 /// A marker is a chunk-local 3-D point measured in one or more images. This
 /// module answers the one question the GUI and the Python front end need when a

@@ -680,7 +680,7 @@ TEST(Gpu, CompareHelper) {
 }
 
 // ---------------------------------------------------------------------------
-// WP-10.3: device-local storage, staging and asynchronous submission
+// Device-local storage, staging and asynchronous submission
 // ---------------------------------------------------------------------------
 
 TEST(Gpu, DeviceLocalRoundTrip) {
@@ -1010,7 +1010,7 @@ TEST(Gpu, PoissonDeterministicWithAsync) {
     }
 }
 
-// -- images and samplers (WP-10.2) ------------------------------------------
+// -- images and samplers ------------------------------------------
 
 namespace {
 
@@ -1334,7 +1334,7 @@ TEST(Gpu, ImageDispatchValidationClean) {
 }
 
 // ---------------------------------------------------------------------------
-// WP-31: bounded submissions -- a long dispatch chain is split across command
+// Bounded submissions -- a long dispatch chain is split across command
 // buffers so no single GPU job can starve the display and hang the machine.
 // ---------------------------------------------------------------------------
 

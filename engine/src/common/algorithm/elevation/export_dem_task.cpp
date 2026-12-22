@@ -152,7 +152,7 @@ void ExportDemTask::apply(Document& document, Params& params, const Progress& pr
     options.vertical_epsg = static_cast<int>(params.get_int("vertical_epsg"));
     options.nodata = params.get_float("nodata");
     const bool world_file = params.get_bool("world_file");
-    // The export CRS request (WP-12.9): an unset request writes the raster as
+    // The export CRS request: an unset request writes the raster as
     // stored; a target CRS reprojects it and the file declares the target.
     const elevation::ExportCrs target =
         elevation::parse_export_crs(params.get_int("projection"), params.get_string("crs"),

@@ -1,16 +1,16 @@
 #pragma once
 
 /// @file film.hpp
-/// @brief Fiducial marks on scanned analogue aerial film (WP-13.18a).
+/// @brief Fiducial marks on scanned analogue aerial film.
 ///
 /// A metric film camera exposes fiducial marks at known positions on the film
 /// (millimetres). A scan places those marks at pixel positions; a per-image
 /// 2-D transform from film millimetres to scan pixels is the classical
 /// analytical interior orientation (Kraus 2007, "Photogrammetry", section 3;
-/// ASPRS Manual of Photogrammetry). This work package detects, orders, fits
-/// and stores that transform. Applying it inside projection is WP-13.18b.
+/// ASPRS Manual of Photogrammetry). This module detects, orders, fits
+/// and stores that transform. Applying it inside projection uses it.
 ///
-/// Invariant (WP-13.18b): once a sensor's film geometry is complete
+/// Invariant: once a sensor's film geometry is complete
 /// (`film_geometry_complete`), the pipeline runs in the film-NORMALISED pixel
 /// frame, so `Sensor::width`/`Sensor::height` AND
 /// `Sensor::calibration.width`/`height` ARE the normalised size, and the
@@ -61,7 +61,7 @@ struct FilmSettings {
     std::vector<Fiducial> fiducials;
 
     /// Millimetres per pixel of the film-normalised image, the canonical frame
-    /// every pipeline stage runs in (WP-13.18b). Zero means "not yet known":
+    /// every pipeline stage runs in. Zero means "not yet known":
     /// CalibrateFiducials fills it from the reference scan. No resolution means
     /// no resampling is possible.
     double resolution_mm_per_px = 0.0;

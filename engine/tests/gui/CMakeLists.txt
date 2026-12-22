@@ -3,7 +3,7 @@
 # MaskTools.*, ModelManagerPage.*, PreferencesTest.*, Translations.*, ShortcutsTest.*, HelpCrashTest.*,
 # LogPane.*, Resume.*, Console.*, Scripting.*, Undo.*, ViewerCamera.*, ViewerScene.*, Gui.* and GuiPure.* (MainWindow on the harness in
 # harness.hpp), plus two binaries
-# of their own: the viewport's renderer (ViewerRender.*, see below) and the Phase 1 exit check
+# of their own: the viewport's renderer (ViewerRender.*, see below) and the end-to-end exit check
 # (GuiPipelineEndToEnd.*, also below). Registered with ctest like the engine suite, so they run
 # in the CI shard lanes. QT_QPA_PLATFORM=offscreen: no display needed.
 
@@ -67,7 +67,7 @@ if(TARGET alphashape_crs)
         test_reference_settings.cpp)
 endif()
 
-# The Phase 1 exit check: one window, one project, the whole pipeline through the Workflow menu
+# The end-to-end exit check: one window, one project, the whole pipeline through the Workflow menu
 # and the JobManager. Its own binary because it needs a timeout of its own (a per-test property
 # is not available on a gtest_discover_tests() call, and 120 s would turn a slow CI runner into a
 # failure). Same offscreen platform and the same harness as the suite above.

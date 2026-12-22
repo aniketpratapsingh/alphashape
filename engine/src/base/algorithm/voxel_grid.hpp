@@ -1,7 +1,7 @@
 #pragma once
 
 // A regular voxel grid over an axis-aligned box — the common substrate for the
-// milestone-7 volumetric stages (marching tetrahedra, TV-L1 fusion, screened
+// volumetric stages (marching tetrahedra, TV-L1 fusion, screened
 // Poisson).
 //
 // Indexing convention: values live at voxel CENTRES. The centre of voxel

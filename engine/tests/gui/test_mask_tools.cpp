@@ -1,4 +1,4 @@
-// MaskTools.*: the Photo view's mask tools (WP-15.15). A real PNG is written into the test's
+// MaskTools.*: the Photo view's mask tools. A real PNG is written into the test's
 // scratch directory and linked to a camera, so the tools decode it through the engine's image IO
 // exactly as the application does. Every gesture must land as ONE undo entry and the committed
 // bytes are the full-resolution mask, so the assertions read the document's mask bytes.

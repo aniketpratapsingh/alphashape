@@ -1,6 +1,6 @@
 #pragma once
 
-// Synthetic AprilTag renderer for the WP-13.7 tests.
+// Synthetic AprilTag renderer for the tests.
 //
 // The printed tag is the published family image: a total_width x total_width
 // grid whose cells are filled exactly as the published table describes,

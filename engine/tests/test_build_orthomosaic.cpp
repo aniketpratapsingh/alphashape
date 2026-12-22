@@ -1,5 +1,5 @@
 // test_build_orthomosaic.cpp -- tests for the BuildOrthomosaic /
-// ExportOrthomosaic tasks (milestone 9).
+// ExportOrthomosaic tasks.
 //
 // One expensive setup is shared by every test: the georeferenced aerial
 // fixture, full-resolution depth maps, then BuildDem. The orthomosaic tests
@@ -973,8 +973,8 @@ TEST(BuildOrthomosaic, PlaneToLocalIsExact) {
 // ---------------------------------------------------------------------------
 
 TEST(BuildOrthomosaic, BuildsInTheRequestedCrsWithoutPreprojection) {
-    // Superseded WP-12.8 placement: a differing `projection` used to build on
-    // the DEM's plane and only re-declare the CRS at export. WP-12.9 builds
+    // Superseded placement: a differing `projection` used to build on
+    // the DEM's plane and only re-declare the CRS at export. The task now builds
     // DIRECTLY in the requested CRS (the DEM surface is reprojected once, the
     // photographs are sampled in the target projection), so the stored
     // orthomosaic already carries the request. What the old test pinned — that
@@ -1093,7 +1093,7 @@ TEST(BuildOrthomosaic, Errors) {
                  ValueError);
 
     // `projection` and `crs` are two spellings of one request: disagreeing
-    // values are refused at the boundary (WP-12.8), before any work.
+    // values are refused at the boundary, before any work.
     Params conflict = ortho_params("mosaic", "elevation", 1.0, true, true,
                                    std::int64_t{32632});
     conflict.set("crs", ParamValue{std::string("EPSG:32633")});
@@ -2638,7 +2638,7 @@ TEST(BuildOrthomosaic, BlockWiseSeamsStayContinuousAcrossBorders) {
     // The blocked run may split a border pair the whole run kept together only
     // where the overlap genuinely gives the optimiser a different choice. A
     // restarting seam would split most of them, so the guard is the ratio. 5 %:
-    // after the WP-12.8 surface-frame migration the fixture measures 38 of 1672
+    // after the surface-frame migration the fixture measures 38 of 1672
     // (2.3 %) against 0 for the whole grid — an overlap choice, not a restart.
     EXPECT_LE(split_blocked, split_whole + crossed_both / 20)
         << "seams restarted at block borders: the blocked labelling splits far more "
@@ -3811,11 +3811,11 @@ TEST(BuildOrthomosaic, GhostingFilterRemovesATransientObjectFromOnePhoto) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. WP-12.9: build in the requested CRS and reproject at export
+// 7. Build in the requested CRS and reproject at export
 // ---------------------------------------------------------------------------
 
 TEST(BuildOrthomosaic, ReprojectsOntoDemCrs) {
-    // The spec's BuildOrthomosaic.ReprojectsOntoDemCrs. Before WP-12.9 a request
+    // The spec's BuildOrthomosaic.ReprojectsOntoDemCrs. Previously a request
     // naming a different CRS was silently built on the DEM's plane and only
     // re-declared at export; it now builds IN the requested CRS, so the raster
     // the chunk stores is already in EPSG:3857 and no colours are resampled a
@@ -3935,7 +3935,7 @@ TEST(BuildOrthomosaic, SurfaceReprojectionIsRefusedWhenItCannotFit) {
 }
 
 TEST(ExportOrthomosaic, ReprojectionKeepsEveryColour) {
-    // WP-12.9: an ortho exported to another CRS is nearest-sampled, so every
+    // An ortho exported to another CRS is nearest-sampled, so every
     // colour in the file is a colour that exists in the stored mosaic. Checked
     // on the real ortho of the fixture (a repaired tile would show an invented
     // colour).

@@ -18,7 +18,7 @@ suite against distribution packages (g++ 13.3, CMake 3.28, Ninja, Eigen, Ceres,
 libtiff/png/jpeg-turbo, GTest, pybind11, Vulkan loader + `glslc`) and Mesa's
 llvmpipe software Vulkan driver — no hardware GPU.
 
-M12 adds the CRS engine: **PROJ ≥ 9.3** (MIT, dynamically linked) and its data
+The CRS engine uses **PROJ ≥ 9.3** (MIT, dynamically linked) and its data
 package. Install it before configuring:
 
 ```
@@ -255,7 +255,7 @@ block, the per-stage budgets, the CSV columns and the workflow; the workflow's
 `tools/scale/check_results.py` applies the same budgets without the test
 binary.
 
-### M11 suites
+### Project and data-model suites
 
 - `tests/test_project_layout.cpp` — `ProjectLayout.*`: `.psz` and directory
   round trips, relative and absolute frame paths, missing photos, cache cleanup,
@@ -278,7 +278,7 @@ binary.
   parameter must appear in `doc.xml` with its recorded meta keys, and unknown
   tasks, parameters and wrong value types must be refused.
 
-## Coordinate-system tests (M12)
+## Coordinate-system tests
 
 The C++ suites live in `engine/tests/` and are listed in the
 `if(ALPHASHAPE_USE_PROJ)` block of `engine/tests/CMakeLists.txt`:
@@ -352,7 +352,7 @@ performs network access for the EGM96 source and the NGS service; the test
 suite itself does not. Review the generated diffs before committing them,
 because the fixtures intentionally record a PROJ data version.
 
-## Markers, GCP and calibration tests (M13)
+## Markers, GCP and calibration tests
 
 The marker/GCP/calibration surface is covered by these Python suites, all
 registered in `engine/python/CMakeLists.txt` and run by `ctest`:
@@ -374,7 +374,7 @@ reference noise only; projection noise only; consumer-GNSS only; and both
 noises) and fits each from 9 control points. The exact and GNSS-only scenarios
 must stay within 2 mm 3D total RMS (pipeline exactness), the 1 cm reference
 scenario must keep the 3 held-out check points within 2 cm 3D total RMS (the
-milestone's own scenario), and the two noisy-image scenarios must stay within
+scenario's own bound), and the two noisy-image scenarios must stay within
 1.5x the first-order covariance prediction propagated through the true
 geometry. The same script has a `--real <dir> --gcp <csv>` mode for a real
 aerial block. It runs five alignments of the light fixture; no network access

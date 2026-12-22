@@ -115,9 +115,9 @@ constexpr double kMaxNormalRefineAngle = kPi / 3.0;  // 60 degree refinement cei
 constexpr double kNoMatchCost = 2.0;                 // ZNCC = -1 (no agreement)
 // Scale applied to (1 - ZNCC) to land on each cost type's own [0, 1] interval.
 // The intensity cost keeps the historical (1 - ZNCC) in [0, 2]. The census cost
-// is half that -- (1 - ZNCC) / 2 -- exactly as the plan's algorithm section
-// specifies, so its own scale is [0, 1] and a max_cost of 0.6 means what the
-// plan says it means. Because ZNCC is invariant to a positive scale of either
+// is half that -- (1 - ZNCC) / 2 -- so its own scale is [0, 1] and a
+// max_cost of 0.6 is a fraction of that interval. Because ZNCC is invariant
+// to a positive scale of either
 // input, this cannot be folded into the transformed values; it is applied to the
 // finished per-neighbour cost.
 constexpr double kCensusCostScale = 0.5;
@@ -324,7 +324,7 @@ void prepare_candidate(const WindowCache& wc, double rho, const Eigen::Vector3d&
 /// cameras 22-24 m apart at 60 m altitude share only part of their footprint —
 /// most neighbour views fall into the latter class, so the distinction matters.
 ///
-/// Masks (WP-15.3). A window sample whose projection lands on a masked pixel of
+/// Masks. A window sample whose projection lands on a masked pixel of
 /// `view` leaves the sums like an out-of-bounds sample does, but it is not
 /// counted against the neighbour: the quorum of such a view is 75% of the
 /// samples that were NOT masked (and never fewer than 3), and the ZNCC is
@@ -677,7 +677,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
                plan.origin_x + px;
     };
 
-    // Cost selection (DP-03). The census cost is the ZNCC of the census
+    // Cost selection. The census cost is the ZNCC of the census
     // descriptor values in [0, 1] (census_values()), computed for the reference
     // and every neighbour exactly once here. Transforming into plain FloatImage
     // arrays rather than teaching the cost core a second aggregation is what

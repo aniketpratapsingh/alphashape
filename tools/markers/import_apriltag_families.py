@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import the published AprilTag family tables (WP-13.7).
+"""Import the published AprilTag family tables.
 
 The seven families below are interoperability data: users print the standard
 tags, so our tables must equal the published ones exactly. This script reads

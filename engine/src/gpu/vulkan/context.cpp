@@ -349,7 +349,7 @@ std::shared_ptr<BufferHandle> VulkanBackend::allocate(std::size_t bytes, MemoryK
 // already the synchronisation point for a host copy: the dispatch that later
 // reads the image is submitted after the transfer fence signals, and the
 // transfer command buffer ends with a compute-visible barrier. That keeps the
-// dispatch path free of per-image transitions (WP-10.2 design, §4.1: the
+// dispatch path free of per-image transitions (design, §4.1: the
 // transitions happen once per upload).
 
 VkFormat VulkanBackend::vk_format(Format format) const {

@@ -1,11 +1,11 @@
 // doc.xml format v2: writer layout, determinism, full-container round-trip,
-// empty-container omission and sidecar magics (M11 WP-11.3).
+// empty-container omission and sidecar magics.
 //
 // The v2 writer emits every container of every chunk and every asset of every
 // kind, with bulk data under "chunks/<chunk_id>/". The reader for v2 rebuilds
 // exactly that. These tests assert the documented §4.4 layout, that a load/save
 // of an untouched project reproduces identical bytes, and that a chunk holding
-// two of each asset plus every M11 container survives ProjectIO::save/load with
+// two of each asset plus every multi-instance container survives ProjectIO::save/load with
 // Chunk::operator==.
 
 #include <algorithm>
@@ -48,7 +48,7 @@ namespace {
 namespace fs = std::filesystem;
 
 /// Fuzz iterations. The sanitized build is much slower per attempt, so it runs
-/// the reduced corpus WP-11.4 specifies.
+/// the reduced corpus specifies.
 constexpr int kFuzzCases =
 #ifdef ALPHASHAPE_SANITIZED_BUILD
     2000;
@@ -179,7 +179,7 @@ Mesh make_mesh(double offset, int integer_salt) {
     return mesh;
 }
 
-/// Populate ONE chunk with two of every asset kind and every M11 container.
+/// Populate ONE chunk with two of every asset kind and every multi-instance container.
 /// The fixture is deliberately small (all payloads are a handful of elements)
 /// so the whole document stays far below the 20 MB budget.
 Document build_full_document() {
@@ -350,7 +350,7 @@ Document build_full_document() {
         mask.invert = camera_id == 1;
         mask.data = {0, 0, 1, 1, 0, 0};
         if (camera_id == 1) {
-            // Populate the M15 provenance attributes so the vocabulary test
+            // Populate the mask provenance attributes so the vocabulary test
             // sees every optional one.
             mask.kind = MaskKind::Drawn;
             mask.source = "file";
@@ -894,7 +894,7 @@ TEST_F(ProjectV2, FormatDocMatchesVocabulary) {
                            "docs/project-format-v2.md attribute table");
 }
 
-/// A project written before M11 has version="1" and the flat entry names. The
+/// A project written in the original format has version="1" and the flat entry names. The
 /// v1 reader must still load it exactly as it did, and a re-save must produce
 /// v2 (reading v1 and writing v2 is the documented migration path).
 TEST_F(ProjectV2, ReadsVersionOneAndResavesAsVersionTwo) {
@@ -1016,7 +1016,7 @@ TEST_F(ProjectV2, WritesVersionTwo) {
     const std::string psx = path("full.psx");
     ProjectIO::save(document, psx);
 
-    // The layout tests below are the M11 (v2) vocabulary; the CURRENT version
+    // The layout tests below are the v2 vocabulary; the CURRENT version
     // number is higher because the depth-map sidecar moved to ADM2 (v3) and
     // then ADM3 (v4, repair provenance). Pin both facts: the number, and that
     // the XML it writes is the v2 vocabulary.
@@ -1239,7 +1239,7 @@ TEST_F(ProjectV2, SidecarMagicsAreDistinct) {
         ++sidecars;
     }
     EXPECT_GT(sidecars, 6U);
-    // The M11 containers all appear, i.e. every new magic is exercised.
+    // The multi-instance containers all appear, i.e. every new magic is exercised.
     for (const char* expected : {"AMK1", "ASH1", "ATJ1", "AFR1", "ATM1"}) {
         EXPECT_TRUE(seen.count(expected) == 1U) << expected;
     }
@@ -1247,13 +1247,13 @@ TEST_F(ProjectV2, SidecarMagicsAreDistinct) {
 
 
 // ---------------------------------------------------------------------------
-// WP-11.4: the versioned reader, v1 compatibility and fuzzing (§4.5).
+// The versioned reader, v1 compatibility and fuzzing (§4.5).
 //
 // The v1 fixture is produced by tests/v1_writer.hpp, which reproduces the
-// pre-M11 writer (version="1", flat sidecar names, one asset per kind) and by
+// v1 writer (version="1", flat sidecar names, one asset per kind) and by
 // tests/v1_fixture.hpp, the document behind the checked-in
 // tests/fixtures/v1_project.zip. Reading either back has to yield the document
-// it was saved from: that is what makes every project written before M11 still
+// it was saved from: that is what makes every project written in v1 still
 // openable.
 // ---------------------------------------------------------------------------
 
@@ -1325,7 +1325,7 @@ TEST_F(ProjectV2, LoadsV1Fixture) {
                                           std::istreambuf_iterator<char>());
     const ZipArchive archive = ZipArchive::parse(bytes);
 
-    // The bytes really are the pre-M11 layout: version 1, flat entry names.
+    // The bytes really are the v1 layout: version 1, flat entry names.
     const std::string xml = archive.get_text("doc.xml");
     EXPECT_NE(xml.find("<document version=\"1\""), std::string::npos);
     for (const char* entry : {"tie_points/0.kpt", "tie_points/matches.bin",
@@ -1416,7 +1416,7 @@ TEST_F(ProjectV2, LoadsV1FixtureThroughLazyReader) {
 }
 
 /// The same compatibility promise on a document this build produces: every
-/// container the v1 *writer* could emit (build_full_document), minus the M11
+/// container the v1 *writer* could emit (build_full_document), minus the multi-instance
 /// ones, round-trips through the v1 writer and back.
 TEST_F(ProjectV2, LoadsV1RichProject) {
     Document original = build_full_document();
@@ -1446,7 +1446,7 @@ TEST_F(ProjectV2, LoadsV1RichProject) {
                   [&](const OrthomosaicAsset& a) { return a.id != chunk.active_orthomosaic_id(); });
 
     const ZipArchive archive = ZipArchive::parse(test_v1::write_project(original));
-    // The bytes really are the pre-M11 layout.
+    // The bytes really are the v1 layout.
     const std::string xml = archive.get_text("doc.xml");
     EXPECT_NE(xml.find("<document version=\"1\""), std::string::npos);
     EXPECT_TRUE(archive.contains("tie_points/matches.bin"));
@@ -1495,7 +1495,7 @@ TEST_F(ProjectV2, LoadsV1RichProject) {
     EXPECT_EQ(got.orthomosaics().front().data->labels,
               chunk.orthomosaics().front().data->labels);
 
-    // One asset per kind: v1 could store no more, and M11's containers were
+    // One asset per kind: v1 could store no more, and the multi-instance containers were
     // not in the format at all.
     EXPECT_EQ(got.depth_map_sets().size(), 1U);
     EXPECT_EQ(got.point_clouds().size(), 1U);
@@ -1507,8 +1507,8 @@ TEST_F(ProjectV2, LoadsV1RichProject) {
     EXPECT_TRUE(got.validate().empty());
 }
 
-/// The M9 product shape at real fixture scale: a georeferenced chunk whose DEM
-/// and orthomosaic come from data/aerial_truth_*. That is what an M9-era
+/// The full product shape at real fixture scale: a georeferenced chunk whose DEM
+/// and orthomosaic come from data/aerial_truth_*. That is what an older
 /// project on disk looks like (depth maps, DEM, ortho, all in UTM 33N), and the
 /// v1 reader must return it unchanged. Depth maps are written directly from the
 /// truth surface rather than run through the stereo pipeline, which takes
@@ -1837,7 +1837,7 @@ TEST_F(ProjectV2, ReadReportListsWarnings) {
                 reused.warnings.end());
 }
 
-/// Deterministic mutation fuzzing (§4.5 / WP-11.4).
+/// Deterministic mutation fuzzing (§4.5).
 ///
 /// Each case rebuilds the fixture, applies one mutation, and asserts the whole
 /// error contract: a document or a ProjectIOError -- never another exception

@@ -1,4 +1,4 @@
-// Tests for WP-13.5 marker detection: direct ellipse fitting, Hessian-detent
+// Tests for marker detection: direct ellipse fitting, Hessian-detent
 // blob detection with subpixel refinement, polarity handling, quad detection,
 // and the 12-megapixel timing case. Synthetic sheets come from
 // make_marker_sheet.hpp; no external data is used.

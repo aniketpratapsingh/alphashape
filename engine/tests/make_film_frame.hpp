@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file make_film_frame.hpp
-/// @brief Synthetic analogue film scan for the WP-13.18a detector tests.
+/// @brief Synthetic analogue film scan for the detector tests.
 ///
 /// A dark scan background carries a bright exposed frame (an affine image of
 /// the film rectangle, optionally rotated and mirrored) and dark fiducial marks

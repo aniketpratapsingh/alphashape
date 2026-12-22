@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file refine_markers_task.hpp
-/// @brief RefineMarkers: multi-view consensus refinement of marker projections
-/// (WP-13.9).
+/// @brief RefineMarkers: multi-view consensus refinement of marker projections.
+///
 ///
 /// The decision unit is the marker, not an individual 2-D patch. The task
 /// triangulates the marker from its projections, searches a depth-normalised

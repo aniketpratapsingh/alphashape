@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file mask_ops_task.hpp
-/// @brief InvertMasks, ResetMasks (WP-15.1) and ExportMasks (MASK-14).
+/// @brief InvertMasks, ResetMasks and ExportMasks.
 ///
 /// Both take a `cameras` StringList (camera labels, or numeric camera ids;
 /// empty = every camera) and edit the active chunk's masks in place:

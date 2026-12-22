@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file depth_mask.hpp
-/// @brief Mask helpers for the dense stages (WP-15.3, M15 §4.4).
+/// @brief Mask helpers for the dense stages.
 ///
 /// `exclusion_flags` turns a camera mask into the per-pixel exclusion flags the
 /// PatchMatch search reads at its working resolution; `content_hash` identifies
@@ -36,7 +36,7 @@ bool any_excluded(const std::vector<std::uint8_t>& flags);
 /// mask. Never returns 0 for a non-empty one.
 std::uint64_t content_hash(const Mask& mask);
 
-/// The meshing hook (MASK-13). `samples` holds one depth-sample weight per voxel
+/// The meshing hook. `samples` holds one depth-sample weight per voxel
 /// of `spec` (spec.size() entries, x fastest) contributed by ONE camera; a voxel
 /// whose centre projects, through `calibration` and the world-to-camera pose
 /// (R, t), onto a pixel the mask excludes has its weight zeroed. A voxel that

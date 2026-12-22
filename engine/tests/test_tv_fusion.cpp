@@ -576,7 +576,7 @@ TEST(TvFusion, DeterministicAcrossThreadCountsAndValidates) {
 }
 
 // Test 6: how the data weight trades surface fidelity against regularisation.
-// No assertions here — the numbers are printed for the milestone report.
+// No assertions here — the numbers are printed for the report.
 TEST(TvFusion, LambdaSweep) {
     const Calibration calibration = sphere_calibration();
     const std::vector<Pose> poses = ring_poses();

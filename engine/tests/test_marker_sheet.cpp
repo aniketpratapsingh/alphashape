@@ -1,4 +1,4 @@
-// WP-13.17: printable marker and calibration sheets.
+// Printable marker and calibration sheets.
 //
 // The sheet renderer is checked against the independent decoders: a rasterised
 // page must decode back to exactly the printed code ids, a circular target's

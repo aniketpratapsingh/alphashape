@@ -1,5 +1,5 @@
 // AlignChunks: marker-based alignment of the active chunk onto a reference
-// chunk (M11 §4.8, WP-11.7).
+// chunk.
 //
 // The estimation is the published one (Umeyama 1991) already used by
 // Georeference and AlignCameras: `sfm::estimate_similarity_ransac` with the
@@ -10,7 +10,7 @@
 //     same kind of coordinate;
 //   * the RANSAC threshold, `3 x median sigma` of the marker positions, from
 //     the per-marker covariance (a marker with a zero covariance contributes
-//     the plan's floor of 0.01 m rather than collapsing the threshold to 0);
+//     the floor of 0.01 m rather than collapsing the threshold to 0);
 //   * a post-fit RMS gate (`accuracy_m`, 0 = auto = the threshold) before
 //     anything is written, so a bad fit never half-transforms a chunk;
 //   * the similarity applied to the active chunk and recorded in BOTH chunks'
@@ -20,7 +20,7 @@
 // the REFERENCE chunk's: dst = s R src + t with src in the active frame. Applying
 // it to the active chunk moves it into the reference frame, which is what
 // "align the active chunk onto the reference chunk" means in §4.8 and what the
-// WP-11.7 acceptance test measures (camera centres match the reference's).
+// Acceptance test measures (camera centres match the reference's).
 //
 // Rotation and scale act on CHUNK-LOCAL coordinates, so a camera pose moves as
 //   pose' = pose . S^-1      with S = [sR | t],
@@ -94,7 +94,7 @@ struct MarkerPair {
 };
 
 /// Per-marker 1-sigma position uncertainty. A marker's covariance contributes
-/// its largest axis; a zero covariance falls back to the plan's floor.
+/// its largest axis; a zero covariance falls back to that floor.
 double marker_sigma(const Marker& marker) {
     const Eigen::Matrix3d& covariance = marker.position_covariance;
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(covariance);

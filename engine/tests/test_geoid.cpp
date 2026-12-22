@@ -1,4 +1,4 @@
-// WP-12.5: geoid grids and vertical datums.
+// Geoid grids and vertical datums.
 //
 // Three fixtures back this suite, all checked in so CI needs no network and no
 // PROJ command-line tools:

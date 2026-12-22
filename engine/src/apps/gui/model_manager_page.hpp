@@ -1,6 +1,6 @@
 #pragma once
 
-// ModelManagerPage: the "Models" page of Preferences (WP-15.15, M15 section 4.10).
+// ModelManagerPage: the "Models" page of Preferences.
 //
 // Lists every model of the model manager's index (grouped by task: the machine-learning models
 // are downloaded on first use, not shipped) with its status, size and licence, and offers

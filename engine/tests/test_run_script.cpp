@@ -1,4 +1,4 @@
-// WP-11.10: the RunScript task. Every test skips only when python3 is absent
+// The RunScript task. Every test skips only when python3 is absent
 // from PATH (the task itself reports "RunScript: python3 not found").
 
 #include <algorithm>

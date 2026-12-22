@@ -1,6 +1,6 @@
 #pragma once
 
-// Run-time loader for ONNX Runtime (WP-15.6).
+// Run-time loader for ONNX Runtime.
 //
 // The engine never links ONNX Runtime: the shared library is opened on demand,
 // its OrtGetApiBase entry point is resolved, and an API version between 16 and

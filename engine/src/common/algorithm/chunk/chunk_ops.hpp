@@ -1,7 +1,7 @@
 #pragma once
 
 // Chunk operations shared by the DuplicateChunk / MergeChunks / AppendProject
-// task adapters (milestone 11, plan §4.8).
+// task adapters.
 //
 // A chunk owns a namespace of ids (cameras, sensors, frames, markers,
 // scalebars, groups, components, assets, masks, tie points). Copying or

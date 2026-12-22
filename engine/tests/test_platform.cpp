@@ -1,7 +1,7 @@
 // The portable platform layer: temp files, dynamic libraries, console
 // detection, child-process capture and environment round trips.
 //
-// These are the WP-29.1 acceptance tests (M29 §4.2). They must pass on every
+// These are the acceptance tests. They must pass on every
 // platform, so nothing here names a POSIX or Win32 API -- that is the point of
 // the layer they exercise. The one exception is the Windows-only DLL search
 // order test, which has to plant a file and ask the loader where a module came
@@ -102,10 +102,10 @@ TEST(Platform, UniqueTempPathNoCollision) {
 
 TEST(Platform, DynamicLibrarySymbolLookup) {
     // A library that must exist on every host: the C runtime as the platform
-    // names it. This is the test's own child shared library requirement in the
-    // plan's wording ("a test library built by CMake, or the Vulkan loader when
-    // present with a skip"); a CRT library is always present and always
-    // exports a symbol, so the test needs no build-tree helper target.
+    // names it. This is the test's own child shared library requirement: a CRT
+    // library is always present here and always exports a symbol, so the test
+    // needs no build-tree helper target on any supported
+    // platform.
 #if defined(_WIN32)
     const std::string library = "kernel32.dll";
     const std::string symbol = "GetCurrentProcessId";

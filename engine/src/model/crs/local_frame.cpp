@@ -1,4 +1,4 @@
-// local_frame.cpp -- ECEF-anchored local tangent frame (M12 §4.4, WP-12.6).
+// local_frame.cpp -- ECEF-anchored local tangent frame.
 //
 // Layering note: this file deliberately re-derives the geodetic latitude /
 // longitude of the anchor (and the local east-north-up axes) instead of calling

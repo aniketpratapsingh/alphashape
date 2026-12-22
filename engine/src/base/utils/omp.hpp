@@ -19,7 +19,7 @@
 // succeeded. A build without OpenMP compiles every pragma away.
 
 // The tree has no construct that needs a gate today; the header exists so a
-// future one has exactly one place to declare it (WP-29.1 acceptance: the
+// future one has exactly one place to declare it (acceptance: the
 // abstraction is present even while unused).
 #if defined(_MSC_VER) && !defined(__clang__)
 #define ALPHASHAPE_OMP_SIMD /* /openmp 2.0 ignores simd; /openmp:llvm supports it */

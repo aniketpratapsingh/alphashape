@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file fiducials.hpp
-/// @brief Fiducial-mark detection and ordering on scanned analogue film
-/// (WP-13.18a).
+/// @brief Fiducial-mark detection and ordering on scanned analogue film.
+///
 ///
 /// Pipeline, all our own implementations:
 ///   1. frame quad: Sobel gradient magnitude on a downsampled copy (longest
