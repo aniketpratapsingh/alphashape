@@ -1,4 +1,4 @@
-// ModelManagerPage.*: the Models page of Preferences (WP-15.15). The model manager is real but
+// ModelManagerPage.*: the Models page of Preferences. The model manager is real but
 // its store and its "download server" live in a scratch directory: the entry's URL is a file://
 // URL, so a download is a local copy that still goes through the manager's SHA-256 verification
 // and licence gate.

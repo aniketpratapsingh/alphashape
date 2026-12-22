@@ -1,4 +1,4 @@
-// WP-12.7: reference data conversion (MK-17).
+// Reference data conversion.
 //
 // Three things are checked here, each against an independently computed value:
 //
@@ -508,7 +508,7 @@ TEST(Crs, ConvertReferenceYawGainsMeridianConvergence) {
     EXPECT_NEAR(back.yaw, 0.0, 1e-3);
 }
 
-// WP-13.3 review: convert_reference must carry orientation_deg with the slot,
+// Review: convert_reference must carry orientation_deg with the slot,
 // not only the location, so the heading keeps pointing where it did physically
 // when the camera slot changes from geographic to a projected CRS.
 TEST(Reference, ConvertKeepsOrientationGeometry) {

@@ -1,4 +1,4 @@
-// WP-15.11: vignetting model, estimation and correction.
+// Vignetting model, estimation and correction.
 //
 // Synthetic images are built as round(level * s(x, y)) with a known
 // sensitivity s, so the fit has a ground truth to recover.

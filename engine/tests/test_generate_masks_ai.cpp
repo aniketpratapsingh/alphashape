@@ -1,7 +1,7 @@
-// WP-15.9: GenerateMasks in ai mode against the held-out photographs. Data-gated:
+// GenerateMasks in ai mode against the held-out photographs. Data-gated:
 // the test skips, with the reason, when ONNX Runtime, the verified u2net model, the
 // accepted licence or the held-out directory is missing (the real model is a pinned
-// download, see WP-15.7). Built only with ALPHASHAPE_BUILD_ML.
+// download). Built only with ALPHASHAPE_BUILD_ML.
 
 #include <algorithm>
 #include <cstddef>

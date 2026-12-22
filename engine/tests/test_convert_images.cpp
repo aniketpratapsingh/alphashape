@@ -1,4 +1,4 @@
-// WP-15.12: ConvertImages and the undistortion map.
+// ConvertImages and the undistortion map.
 
 #include <algorithm>
 #include <cmath>

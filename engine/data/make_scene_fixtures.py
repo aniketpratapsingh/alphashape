@@ -3,7 +3,7 @@
 
 Why this exists
 ---------------
-Milestone 3 recovers relative camera pose from matches. A test can only assert
+Matching recovers relative camera pose from matches. A test can only assert
 that the recovered pose is *correct* if it knows the true one, so this script
 renders a few overlapping views of a scene whose geometry it also writes down.
 

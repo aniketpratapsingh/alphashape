@@ -1,5 +1,5 @@
 // test_build_dense.cpp -- tests for the dense-stereo tasks BuildDepthMaps and
-// BuildPointCloud (milestone 6).
+// BuildPointCloud.
 //
 // Unit level: parameter validation, the two validation gates (unaligned chunk,
 // no depth maps), that a rebuild clears the derived point cloud, and that both

@@ -1,4 +1,4 @@
-// test_bake.cpp -- texture baking (milestone 8 texturing).
+// test_bake.cpp -- texture baking tests.
 //
 // The scene is analytic: a subdivided box painted with a smooth procedural
 // colour field, and six synthetic pinhole cameras on the cube-corner directions

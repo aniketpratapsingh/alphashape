@@ -1,4 +1,4 @@
-// test_georeference_markers.cpp -- unit tests for update_transform (WP-13.12).
+// test_georeference_markers.cpp -- unit tests for update_transform.
 //
 // A synthetic chunk is built in an arbitrary local frame: every true ENU point
 // is mapped through one known similarity (scale 0.37, a rotation and a shift).

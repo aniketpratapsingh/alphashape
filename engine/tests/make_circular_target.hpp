@@ -1,6 +1,6 @@
 #pragma once
 
-// Synthetic circular coded targets (WP-13.6 tests).
+// Synthetic circular coded targets (tests).
 //
 // The concentric pattern of target_patterns.hpp is evaluated analytically per
 // subsample in the target frame, so anti-aliased edges are represented by the

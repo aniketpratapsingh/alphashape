@@ -1,5 +1,5 @@
-// test_build_texture.cpp -- tests for the BuildUV and BuildTexture tasks
-// (milestone 8).
+// test_build_texture.cpp -- tests for the BuildUV and BuildTexture tasks.
+//
 //
 // Unit level: parameter validation for both tasks, the validation gates (no
 // model for BuildUV, no UV layout for BuildTexture), and a project save/load

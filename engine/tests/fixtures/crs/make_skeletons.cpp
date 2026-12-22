@@ -1,4 +1,4 @@
-// Generates tests/fixtures/crs/builtin_wkt_skeletons.txt (WP-12.2).
+// Generates tests/fixtures/crs/builtin_wkt_skeletons.txt.
 //
 // Not part of the default build: a developer runs it with the local PROJ (or
 // through the opt-in alphashape_crs_fixtures target) whenever the built-in list

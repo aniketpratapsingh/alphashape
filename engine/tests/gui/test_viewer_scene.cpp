@@ -40,7 +40,7 @@ Transform look_at(const Eigen::Vector3d& eye, const Eigen::Vector3d& target) {
 }
 
 /// A chunk with two aligned cameras sharing one sensor, 100 tie points, 100 dense-cloud points
-/// and a two-triangle quad mesh - the shape the P1-VIEW tests pin down.
+/// and a two-triangle quad mesh - the shape these tests pin down.
 Chunk make_synthetic_chunk() {
     Chunk chunk("Synthetic");
 

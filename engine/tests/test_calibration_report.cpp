@@ -1,4 +1,4 @@
-// WP-13.15b: PDF writer and calibration report tests.
+// PDF writer and calibration report tests.
 //
 // The PDF checks parse the writer's own xref table and confirm every in-use
 // offset lands on an object header, which is what a reader relies on. The

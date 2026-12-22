@@ -1,4 +1,4 @@
-// Tests for WP-13.3: XMP reference extraction and its use by AddPhotos.
+// Tests for XMP reference extraction and its use by AddPhotos.
 //
 // Every packet is synthesised in-process (a small string builder), and the JPEG
 // and TIFF containers are assembled byte-by-byte, so the tests do not depend on

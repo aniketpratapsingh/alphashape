@@ -1,5 +1,5 @@
-// PhotosPane.*, LogPane.* and Undo.*: the Photos dock (WP-14.10, Phase 1 trim), the Log dock
-// (P1-LOG) and the undo/redo integration (WP-14.16, Phase 1 trim), driven offscreen through the
+// PhotosPane.*, LogPane.* and Undo.*: the Photos dock, the Log dock
+// and the undo/redo integration, driven offscreen through the
 // harness.
 //
 // The Photos pane tests build engine documents with cameras and frames. For the thumbnail test
@@ -155,7 +155,7 @@ protected:
 
 }  // namespace
 
-// --- Photos pane (WP-14.10) ----------------------------------------------------------------
+// --- Photos pane ----------------------------------------------------------------
 
 using PhotosPaneTest = PhotosLogUndoBase;
 
@@ -329,7 +329,7 @@ TEST_F(PhotosPaneTest, ContextMenuEnablesAndDisablesThroughTheUndoStack) {
     EXPECT_TRUE(warnings().empty()) << warnings().text();
 }
 
-// WP-15.15: Masks mode draws each photo's mask coverage as a badge ("37%") and its mask as a
+// Masks mode draws each photo's mask coverage as a badge ("37%") and its mask as a
 // hatched overlay; the sort box orders by coverage; Invert / Reset masks are undoable.
 TEST_F(PhotosPaneTest, MaskModeShowsCoverage) {
     QAbstractItemModelTester tester(&model(),
@@ -432,7 +432,7 @@ TEST_F(PhotosPaneTest, InvertAndResetMasksAreUndoable) {
     EXPECT_TRUE(warnings().empty()) << warnings().text();
 }
 
-// WP-15.10 results in the pane: a quality sort, a filter, and a warning badge below the 25th
+// Results in the pane: a quality sort, a filter, and a warning badge below the 25th
 // percentile.
 TEST_F(PhotosPaneTest, LowQualityBadgeFilterAndSort) {
     QAbstractItemModelTester tester(&model(),
@@ -586,7 +586,7 @@ TEST_F(PhotosPaneTest, ReplacingTheDocumentRebuildsTheList) {
     EXPECT_TRUE(warnings().empty()) << warnings().text();
 }
 
-// --- Log pane (P1-LOG) ---------------------------------------------------------------------
+// --- Log pane ---------------------------------------------------------------------
 
 using LogPaneTest = PhotosLogUndoBase;
 
@@ -681,7 +681,7 @@ TEST_F(LogPaneTest, TheLogKeepsAtMostTheLineCap) {
     EXPECT_TRUE(warnings().empty()) << warnings().text();
 }
 
-// --- Undo / redo integration (WP-14.16) ----------------------------------------------------
+// --- Undo / redo integration ----------------------------------------------------
 
 /// The suite name is the feature: the tests read `Undo.GuiEditsRoundTrip` and friends.
 class Undo : public PhotosLogUndoBase {};

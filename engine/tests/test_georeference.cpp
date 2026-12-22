@@ -159,7 +159,7 @@ TEST(Georeference, RecoversKnownSimilarity) {
     const Eigen::Vector3d mapped = (chunk.transform() * Eigen::Vector4d(0, 0, 0, 1)).head<3>();
     EXPECT_LT((mapped - geo::geodetic_to_ecef(origin_new)).norm(), 1e-6);
     EXPECT_EQ(chunk.crs().epsg, 4326);
-    // WP-12.6: the camera references and the (now metric ENU) world are in the
+    // The camera references and the (now metric ENU) world are in the
     // chunk CRS, so both slots are set explicitly to it; the marker slot keeps
     // following the chunk CRS because nothing here touched markers.
     ASSERT_TRUE(chunk.explicit_camera_crs().has_value());
@@ -343,7 +343,7 @@ TEST(Georeference, ConvertsProjectedCameraCrs) {
     }
 }
 
-// WP-13.13b: a track covariance follows the same similarity as its point, so
+// A track covariance follows the same similarity as its point, so
 // the stored float matrix becomes s^2 R C R^T in the georeferenced frame.
 TEST(Georeference, TrackCovarianceFollowsSimilarity) {
     Chunk chunk = make_synthetic_chunk();

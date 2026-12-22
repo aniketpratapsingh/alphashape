@@ -1,4 +1,4 @@
-// test_atlas_pack.cpp -- tests for the texture-atlas packer (milestone 8).
+// test_atlas_pack.cpp -- tests for the texture-atlas packer.
 //
 // What these tests pin:
 //   * every uv lands inside [0,1] and every uv_faces entry is a valid index,

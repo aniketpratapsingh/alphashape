@@ -1,4 +1,4 @@
-// WP-15.14: the LightGBM text-model reader and evaluator, on small hand-written models.
+// The LightGBM text-model reader and evaluator, on small hand-written models.
 
 #include <algorithm>
 #include <cmath>

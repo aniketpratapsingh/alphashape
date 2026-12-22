@@ -1,4 +1,4 @@
-// Coarse-to-fine (pyramid) PatchMatch: WP-17.14.
+// Coarse-to-fine (pyramid) PatchMatch.
 //
 // Two things are tested here and they are deliberately separate:
 //

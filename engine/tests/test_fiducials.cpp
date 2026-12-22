@@ -1,4 +1,4 @@
-// Tests for WP-13.18a: scanned-film fiducial detection, ordering, the
+// Tests for scanned-film fiducial detection, ordering, the
 // per-scan film transform, the derived sensor layout, persistence and the
 // undoable film command.
 
@@ -602,7 +602,7 @@ TEST(ProjectIO, FilmRoundTrips) {
     Sensor sensor;
     sensor.label = "film-camera";
     sensor.film = film_preset("corners4");
-    // The normalised frame (WP-13.18b) must survive the round trip too. A
+    // The normalised frame must survive the round trip too. A
     // complete film geometry means the sizes ARE the normalised ones.
     sensor.film.resolution_mm_per_px = 0.02;
     sensor.film.film_size_mm = Eigen::Vector2d(120.0, 130.0);

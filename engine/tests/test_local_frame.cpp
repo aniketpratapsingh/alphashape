@@ -1,4 +1,4 @@
-// WP-12.6: the ECEF-anchored local frame and the per-object CRS slots.
+// The ECEF-anchored local frame and the per-object CRS slots.
 //
 // The local frame is checked where it matters most -- numerical exactness. The
 // anchor sits at the ECEF magnitude the spec calls out (about 6.4e6 m), the

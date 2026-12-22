@@ -1,4 +1,4 @@
-// WP-12.3: the transform engine between two CoordinateSystems.
+// The transform engine between two CoordinateSystems.
 //
 // Everything here goes through the public API; the raw PROJ calls appear only
 // where the test needs an independent reference (the ECEF comparison for zone

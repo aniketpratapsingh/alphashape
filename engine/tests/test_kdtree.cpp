@@ -1,4 +1,4 @@
-// WP-15.14: the engine's k-d tree, checked against brute force.
+// The engine's k-d tree, checked against brute force.
 
 #include <algorithm>
 #include <cstddef>

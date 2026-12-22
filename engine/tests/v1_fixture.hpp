@@ -5,7 +5,7 @@
 // One builder is shared by the generator (tests/make_v1_fixture.cpp, which
 // writes the checked-in bytes) and by the reader tests, so the fixture and its
 // expectation cannot drift: the test rebuilds this document, re-serialises it
-// with the pre-M11 writer, and asserts the result is byte-identical to the file
+// with the v1 writer, and asserts the result is byte-identical to the file
 // in the repository, then loads that file and compares.
 //
 // Content: one georeferenced chunk with a sensor, three cameras and frames,

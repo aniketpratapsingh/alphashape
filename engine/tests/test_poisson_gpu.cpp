@@ -1,4 +1,4 @@
-// GPU screened-Poisson tests (M10). Every device test skips with a reason when
+// GPU screened-Poisson tests. Every device test skips with a reason when the
 // the layer is unavailable, so the suite runs unchanged on a host without a
 // Vulkan device.
 //

@@ -1,4 +1,4 @@
-// Census transform and cost tests (WP-17.13, DP-03).
+// Census transform and cost tests.
 //
 // The transform is checked against a hand-computed descriptor, and the search's
 // census cost (the ZNCC of the descriptor values in [0, 1]) is checked for its

@@ -1,4 +1,4 @@
-// WP-15.1: mask algebra, morphology, the chunk mask helpers, the InvertMasks /
+// Mask algebra, morphology, the chunk mask helpers, the InvertMasks /
 // ResetMasks tasks and the persisted kind / source / coverage / revision.
 
 #include <algorithm>
@@ -430,7 +430,7 @@ TEST(Masks, RoundTrip) {
     // A project written before the fields existed loads with the defaults and
     // no warning; the cached coverage is recomputed from the pixels.
     std::string xml = archive.get_text("doc.xml");
-    // Strip the M15 attributes from every <mask .../> element.
+    // Strip the provenance attributes from every <mask .../> element.
     const auto strip_attr = [](std::string& tag, const std::string& name) {
         const std::size_t at = tag.find(" " + name + "=\"");
         if (at == std::string::npos) {

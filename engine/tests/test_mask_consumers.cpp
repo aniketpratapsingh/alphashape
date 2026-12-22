@@ -1,4 +1,4 @@
-// test_mask_consumers.cpp -- the mask invariant end to end (WP-15.5).
+// test_mask_consumers.cpp -- the mask invariant end to end.
 //
 // The chain AddPhotos -> GenerateMasks -> MatchPhotos -> AlignCameras ->
 // BuildDepthMaps -> BuildPointCloud runs on the seq_0..7 fixtures (the tree has

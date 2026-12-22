@@ -1,4 +1,4 @@
-// Chunk operations (M11 WP-11.6): duplicate, merge and append with id
+// Chunk operations: duplicate, merge and append with id
 // remapping, plus the chunk-subset save.
 //
 // Every result must pass Chunk::validate(), and every referenced id (camera ->

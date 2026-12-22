@@ -1,4 +1,4 @@
-// WP-13.11a: control points, check points and scale bars in the bundle
+// Control points, check points and scale bars in the bundle
 // adjustment (suite Optimize). Synthetic network with a known truth pose.
 
 #include <algorithm>

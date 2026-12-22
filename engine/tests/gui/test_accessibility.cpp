@@ -1,4 +1,4 @@
-// Accessibility.*: the accessibility baseline of the main window (M14 section 4.12, WP-14.23).
+// Accessibility.*: the accessibility baseline of the main window.
 //
 //   NamesPresent              every dock, pane, tab bar, table, tool button, text field and the
 //                             viewport has a non-empty accessible name; the viewport is a Canvas.

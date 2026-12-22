@@ -1,4 +1,4 @@
-// test_obj.cpp -- tests for the Wavefront OBJ writer (milestone 8).
+// test_obj.cpp -- tests for the Wavefront OBJ writer.
 //
 // What these tests pin:
 //   * the element counts a parser reads back (v, vt, f),

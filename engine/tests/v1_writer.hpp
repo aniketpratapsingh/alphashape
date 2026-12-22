@@ -1,6 +1,6 @@
-// tests/v1_writer.hpp -- the pre-M11 doc.xml writer, kept for tests only.
+// tests/v1_writer.hpp -- the v1 doc.xml writer, kept for tests only.
 //
-// WP-11.4 needs v1 projects to test the versioned reader against, and the
+// V1 projects are needed to test the versioned reader against, and the
 // production writer must never emit v1 again. This header reproduces the writer
 // exactly as it stood before the split (c4acca0, when doc.xml.cpp held both
 // directions): version="1", the flat sidecar entry names, and one asset per
@@ -126,7 +126,7 @@ void write_tie_points(const Chunk& chunk, docxml::XmlNode& node, ZipArchive& arc
 }
 
 /// Dense products, mesh with texture pages, DEM and orthomosaic -- each written
-/// only when non-empty, exactly the pre-M11 conditionals.
+/// only when non-empty, exactly the v1 conditionals.
 
 /// The depth-map encoding that shipped with v1 ("ADM1"): four i32s, two u8
 /// flags, then the pixel blocks, with no alignment fingerprint. v1 projects in
@@ -214,7 +214,7 @@ void write_assets(const Chunk& chunk, docxml::XmlNode& node, ZipArchive& archive
 
 }  // namespace detail
 
-/// Serialise `document` exactly as the pre-M11 writer did, into a new zip.
+/// Serialise `document` exactly as the v1 writer did, into a new zip.
 std::vector<std::uint8_t> write_project(const Document& document) {
     ZipArchive archive;
     const Workspace& workspace = document.workspace();

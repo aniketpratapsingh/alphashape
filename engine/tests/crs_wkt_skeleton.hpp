@@ -1,6 +1,6 @@
 #pragma once
 
-// WKT2:2019 structural normalisation for the CRS golden fixtures (WP-12.2).
+// WKT2:2019 structural normalisation for the CRS golden fixtures.
 //
 // WKT2 text is not a stable identity. Between PROJ data releases the same EPSG
 // code renders differently in at least four ways, all of which this normaliser

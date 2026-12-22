@@ -1,4 +1,4 @@
-// Marker-based chunk alignment (M11 §4.8, WP-11.7): AlignChunks.
+// Marker-based chunk alignment: AlignChunks.
 //
 // The scene is the aerial fixture (12 truth-posed cameras in a local ENU frame).
 // Two chunks stand for the same site in different frames: the ACTIVE chunk in

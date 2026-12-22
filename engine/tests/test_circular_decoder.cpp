@@ -1,4 +1,4 @@
-// Tests for WP-13.6 circular coded targets: the greedy code tables, decoding of
+// Tests for circular coded targets: the greedy code tables, decoding of
 // every code at several radii, rotation/blur/tilt robustness, foreign-word
 // rejection, centre accuracy, plain-shape rejection, and an end-to-end
 // detect-and-decode sheet. Synthetic targets come from make_circular_target.hpp.
@@ -440,7 +440,7 @@ TEST(Markers, CentreErrorUnderBlur) {
     double squared = 0.0;
     std::uint32_t seed = 6000U;
     // Measured on the parity-1 targets: their black centre dot is the fiducial
-    // the WP-13.5 detector reports, and refine_ellipse_center locks onto it.
+    // the detector reports, and refine_ellipse_center locks onto it.
     // Without a centre dot (parity 0) the first radial edges differ per ring
     // sector, so the outer-border ellipse centre is used; that centre is less
     // accurate under heavy blur (a documented limitation, not measured here).

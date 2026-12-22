@@ -1,4 +1,4 @@
-// WP-14.11: the reference table the Reference pane renders.
+// The reference table the Reference pane renders.
 //
 // The local chunk keeps every coordinate in chunk-local units, so a known
 // per-row offset makes both RMSE figures analytic. The geographic chunk

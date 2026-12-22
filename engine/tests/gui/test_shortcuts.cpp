@@ -1,4 +1,4 @@
-// ShortcutsTest.*: the shortcut table and editor (WP-14.20) over the real main window's actions.
+// ShortcutsTest.*: the shortcut table and editor over the real main window's actions.
 
 #include <gtest/gtest.h>
 
