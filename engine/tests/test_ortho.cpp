@@ -858,7 +858,7 @@ TEST(Ortho, SteepSurfaceSeenObliquelyAtGoodIncidenceIsColoured) {
         static_cast<std::size_t>(ramp_col);
 
     const Eigen::Vector2d xy = grid.pixel_center(ramp_col, mid_row);
-    const double z = dem.at(ramp_col, mid_row);
+    const double z = static_cast<double>(dem.at(ramp_col, mid_row));
     const Eigen::Vector3d dir =
         (centre - Eigen::Vector3d(xy.x(), xy.y(), z)).normalized();
     const Eigen::Vector3d normal = Eigen::Vector3d(-10.0, 0.0, 1.0).normalized();
