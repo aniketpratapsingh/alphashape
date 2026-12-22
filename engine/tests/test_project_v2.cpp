@@ -1513,7 +1513,7 @@ TEST_F(ProjectV2, LoadsV1RichProject) {
 /// v1 reader must return it unchanged. Depth maps are written directly from the
 /// truth surface rather than run through the stereo pipeline, which takes
 /// minutes per image on the CI VM and is covered by its own tests.
-TEST_F(ProjectV2, LoadsV1M9Project) {
+TEST_F(ProjectV2, LoadsV1ProjectWithElevation) {
     using namespace alphashape::aerial_fixture;
     const TruthGrid truth = load_truth_dem();
 

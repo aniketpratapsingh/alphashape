@@ -62,8 +62,8 @@ void require_reprojectable(const CRS& raster_crs, const crs::CoordinateSystem& t
     if (target.epsg() == 0) {
         throw ValueError(std::string(task) +
                          ": a custom (non-EPSG) target CRS cannot be written yet: GeoTIFF "
-                         "GeoKeys carry authority codes here, and WKT GeoKeys land with "
-                         "WP-12.10");
+                         "GeoKeys carry authority codes here, and WKT GeoKeys are "
+                         "not written yet");
     }
 }
 

@@ -297,7 +297,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
             throw ValueError("camera " + std::to_string(camera.id) + " has no sensor");
         }
         // The effective (master) sensor owns the calibration the pipeline
-        // uses, so the film-normalised intrinsics come from there (WP-13.16).
+        // uses, so the film-normalised intrinsics come from there.
         const Sensor& sensor = effective_sensor(*chunk, camera);
         // A non-positive focal length makes the epipolar threshold undefined.
         if (!(sensor.calibration.f > 0.0)) {

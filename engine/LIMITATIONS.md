@@ -860,9 +860,10 @@ toolchain versions are those listed in this section.
   regenerates it in memory and compares byte for byte, so the checked-in file
   cannot drift from the builder; `LoadsV1Fixture` reads it, and
   `LoadsV1RichProject` does the same on a document this build produces. A
-  v1 **M9** project (`LoadsV1M9Project`) is built from `data/aerial_truth_dem`;
-  it writes the DEM and the depth maps directly rather than running the stereo
-  pipeline, which takes minutes per image on the CI VM.
+  v1 project with elevation and orthomosaic (`LoadsV1ProjectWithElevation`) is
+  built from `data/aerial_truth_dem`; it writes the DEM and the depth maps
+  directly rather than running the stereo pipeline, which takes minutes per
+  image on the CI VM.
 - **Fuzzing covers the archive, the XML and every sidecar.**
   `ProjectV2.FuzzCorruptArchives` runs 10 000 deterministic cases (seed
   `0x5eed`, 2 000 under `ALPHASHAPE_SANITIZED_BUILD`) across six mutation
@@ -1719,7 +1720,7 @@ documentation. The engine guide is
   area, and focal length and the vertical principal point are almost fully
   correlated (r = −0.96). For a survey that needs vertical accuracy, use the GCPs
   without camera RTK priors. See the real-block section of
-  `docs/m13-validation.md`.
+  `docs/gcp-validation.md`.
 
 ## Vignetting
 

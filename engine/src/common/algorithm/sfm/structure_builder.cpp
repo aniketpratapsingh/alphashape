@@ -11,7 +11,7 @@
 //     require real parallax, register by number of visible triangulated points,
 //     and filter observations by reprojection error and parallax between rounds.
 //
-// Pipeline (steps 0-4 of the milestone spec):
+// Pipeline (four stages):
 //   0. Precompute one bearing per keypoint with Calibration::unproject.
 //   1. If >= 2 cameras carry an initial_pose, continue: adopt those poses and
 //      the tracks' initial points, then go straight to registration.

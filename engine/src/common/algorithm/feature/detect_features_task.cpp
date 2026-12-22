@@ -260,7 +260,7 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
                     "the chunk");
     }
     // Reads the raw scan for a digital camera and the film-normalised image for
-    // a scanned film (WP-13.18b), so detection always sees pipeline pixels.
+    // a scanned film, so detection always sees pipeline pixels.
     // The decoded RGB is only needed for its luminance and size, so it is
     // released before the scale space (the detection peak) is built.
     int width = 0;
@@ -281,8 +281,8 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
     std::vector<Detection> detections = detector.detect(space);
 
     // Fiducial marks are at the same film position in every frame and would
-    // form zero-parallax matches. A general border/mask belongs to the masks
-    // milestone; this only covers the film frame's own geometry.
+    // form zero-parallax matches. A general border/mask is handled by the
+    // mask pipeline; this only covers the film frame's own geometry.
     if (fiducial_exclusion_mm > 0.0) {
         const Sensor* sensor = find_effective_sensor(chunk, *camera);
         if (sensor != nullptr && sensor->film.enabled &&

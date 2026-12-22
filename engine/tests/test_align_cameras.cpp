@@ -531,7 +531,7 @@ TEST(AlignCamerasReset, ResetRealigns) {
     // (MatchPhotos is currently NOT bit-deterministic across runs under OpenMP:
     // on the sequence fixtures two fresh documents occasionally store a
     // different inlier set for a pair, which then changes the tracks. That is
-    // upstream of this task, in match/*, and outside this milestone's scope; a
+    // upstream of this task, in match/*, and outside this task's scope; a
     // fresh-document comparison would therefore be flaky for reasons unrelated
     // to the alignment. Reporting it here so it is not lost.)
     Document document = aligned_document(seq_files());

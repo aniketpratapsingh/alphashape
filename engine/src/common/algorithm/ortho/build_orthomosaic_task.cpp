@@ -794,7 +794,7 @@ struct ResolvedOptions {
     ColourMode colour = ColourMode::None;
     double resolution = 0.0;  ///< 0 = automatic
     int projection = 0;
-    /// The requested output CRS (M12 §4.9), as the DTO the parameter produced.
+    /// The requested output CRS, as the DTO the parameter produced.
     /// Unset = the DEM's own CRS.
     CRS crs;
     /// Internal A/B switch for the label-first path (see the block loop). True
@@ -922,8 +922,7 @@ ResolvedOptions resolve_options(const Params& params) {
     }
     // `projection` (Int EPSG, retained) and `crs` (String, new) must agree when
     // both are set. An unset request builds in the DEM's CRS; a DIFFERENT one
-    // reprojects the surface once and builds the mosaic in the requested CRS
-    // (WP-12.9).
+    // reprojects the surface once and builds the mosaic in the requested CRS.
     const std::string crs_text = params.get_string("crs");
     if (!crs_text.empty()) {
         options.crs = elevation::parse_crs_param(crs_text);
@@ -1261,7 +1260,7 @@ struct CameraEntry {
     Eigen::Vector3d t = Eigen::Vector3d::Zero();
     Eigen::Vector3d centre_local = Eigen::Vector3d::Zero();
     std::string image_path;  ///< resolved absolute path to the photograph
-    /// Film geometry (WP-13.18b), so the decode can resample a scanned film.
+    /// Film geometry, so the decode can resample a scanned film.
     FilmSettings film;
     std::optional<Eigen::Matrix3d> film_transform;
     /// The stored sample the DISPLAY image is decoded from, or -1 for the
@@ -3605,7 +3604,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     }
     progress.update("initialize", 0.5);
 
-    // The plane frame (M12 §4.9, §4.10): the DEM's when it records a CRS,
+    // The plane frame: the DEM's when it records a CRS,
     // unless the run requests a DIFFERENT one — then the DEM surface is
     // reprojected into that CRS once up front and the mosaic is built there
     // directly, so the photographs are sampled in the requested projection
