@@ -550,6 +550,32 @@ TEST(MatchPhotos, RecordsAllEightParamsInMeta) {
     }
 }
 
+// A reused keypoint set from an older detector carries no cull-state meta:
+// MatchPhotos that re-detects only the missing cameras must record "unknown"
+// rather than falsely recording "0".
+TEST(MatchPhotos, ReusedKeypointsWithoutCullMetaRecordUnknownState) {
+    Document document = make_scene_document();
+    run_match_photos(document);
+    Chunk& chunk = *document.active_chunk();
+    std::vector<KeypointSet> kept;
+    for (KeypointSet& set : chunk.tie_points().keypoint_sets) {
+        if (set.camera_id == 0) kept.push_back(std::move(set));
+    }
+    ASSERT_EQ(kept.size(), 1U);
+    chunk.tie_points().keypoint_sets = std::move(kept);
+    auto& items = chunk.meta().items;
+    items.erase(std::remove_if(items.begin(), items.end(),
+                               [](const std::pair<std::string, std::string>& item) {
+                                   return item.first == "DetectFeatures/spatial_cull/active";
+                               }),
+                items.end());
+
+    run_match_photos(document);
+    const std::string* state = chunk.meta().find("DetectFeatures/spatial_cull/active");
+    ASSERT_NE(state, nullptr);
+    EXPECT_EQ(*state, "unknown");
+}
+
 }  // namespace
 }  // namespace alphashape
 

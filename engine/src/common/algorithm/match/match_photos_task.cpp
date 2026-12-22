@@ -1082,7 +1082,18 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     tie_points.matches = std::move(all_matches);
     tie_points.tracks = std::move(tracks);
     if (detected_here) {
-        chunk->meta().set("DetectFeatures/spatial_cull/active", any_spatial_cull ? "1" : "0");
+        // "1" if any committed keypoint set is known to be spatially culled,
+        // "0" if every set is known unculled. A reused set with no recorded
+        // cull state (an older DetectFeatures or another producer) makes the
+        // run's state unknown rather than falsely "0".
+        std::string cull_state = any_spatial_cull ? "1" : "0";
+        if (!any_spatial_cull && !have_set.empty()) {
+            const std::string* previous = chunk->meta().find("DetectFeatures/spatial_cull/active");
+            if (previous == nullptr || *previous == "unknown") {
+                cull_state = "unknown";
+            }
+        }
+        chunk->meta().set("DetectFeatures/spatial_cull/active", cull_state);
     }
     if (guided_result.has_value()) {
         Meta& meta = chunk->meta();
