@@ -894,11 +894,12 @@ TEST(StructureBuilder, ResectionWithTwoGrossOutliersIsRejected) {
 // accepted: the estimated-lens minimum is 6, RANSAC keeps all 6, every inlier
 // has positive depth, projects within the bound and the RMS stays under the
 // cap. On the calibrated 12-point rule this camera would never be attempted.
-TEST(StructureBuilder, EstimatedLensResectsFromSixCleanPoints) {
-    GtScene scene = make_arc_scene(42, 0.5, /*n_cameras=*/4, /*arc_deg=*/60.0,
+// `extra` receives the index of the added estimated-lens camera.
+GtScene make_estimated_six_point_scene(std::uint32_t seed, std::size_t& extra) {
+    GtScene scene = make_arc_scene(seed, 0.5, /*n_cameras=*/4, /*arc_deg=*/60.0,
                                    /*n_points=*/300);
     scene.input.sensors.push_back(BuilderSensor{0, {}, true});
-    const std::size_t extra = scene.input.cameras.size();
+    extra = scene.input.cameras.size();
     const double pi = 3.14159265358979323846;
     const double angle = 45.0 * pi / 180.0;
     const Eigen::Vector3d centre =
@@ -921,7 +922,7 @@ TEST(StructureBuilder, EstimatedLensResectsFromSixCleanPoints) {
     extra_camera.sensor_id = 0;  // the estimated-lens sensor
     extra_camera.calibration = scene.cal;
 
-    std::mt19937 rng(79);
+    std::mt19937 rng(seed + 37);
     const auto dx = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalf, kBoxHalf); };
     const auto dz = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalfZ, kBoxHalfZ); };
     const auto noise = [](std::mt19937& g) { return rng::normal(g, 0.0, 0.5); };
@@ -962,8 +963,14 @@ TEST(StructureBuilder, EstimatedLensResectsFromSixCleanPoints) {
         scene.track_to_point.push_back(scene.true_points.size() - 1);
         ++placed;
     }
-    ASSERT_EQ(placed, 6u);
+    EXPECT_EQ(placed, 6u);
     scene.input.cameras.push_back(extra_camera);
+    return scene;
+}
+
+TEST(StructureBuilder, EstimatedLensResectsFromSixCleanPoints) {
+    std::size_t extra = 0;
+    const GtScene scene = make_estimated_six_point_scene(42, extra);
 
     const BuilderResult result = build_incremental(scene.input, BuilderOptions{});
     for (std::size_t c = 0; c < extra; ++c) {
@@ -977,6 +984,30 @@ TEST(StructureBuilder, EstimatedLensResectsFromSixCleanPoints) {
                 report.worst_rotation_deg, report.worst_centre);
     EXPECT_LT(report.worst_rotation_deg, 1.0);
     EXPECT_LT(report.worst_centre, 0.03 * kArcRadius);
+}
+
+// An explicit caller minimum binds an estimated-lens sensor too: with the
+// calibrated minimum left at its default the camera resects from 6 points, but
+// a caller asking for 20 (or 8) keeps the camera out. A caller value below the
+// estimated floor still leaves the 6-point estimated minimum in force.
+TEST(StructureBuilder, EstimatedLensHonoursTheCallersMinimum) {
+    std::size_t extra = 0;
+    const GtScene scene = make_estimated_six_point_scene(43, extra);
+
+    BuilderOptions strict;
+    strict.min_resection_points = 20;
+    EXPECT_FALSE(build_incremental(scene.input, strict).poses[extra].has_value())
+        << "a caller minimum of 20 must not be lowered to 6 for an estimated lens";
+
+    BuilderOptions middle;
+    middle.min_resection_points = 8;
+    EXPECT_FALSE(build_incremental(scene.input, middle).poses[extra].has_value())
+        << "an explicit caller minimum between the estimated default and 12 binds";
+
+    BuilderOptions roomy;
+    roomy.min_resection_points = 4;
+    EXPECT_TRUE(build_incremental(scene.input, roomy).poses[extra].has_value())
+        << "the estimated-lens 6-point minimum still applies when the caller asks for 4";
 }
 
 TEST(StructureBuilder, ContinuesFromInitialPoses) {

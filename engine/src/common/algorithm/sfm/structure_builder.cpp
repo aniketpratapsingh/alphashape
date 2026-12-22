@@ -1212,10 +1212,21 @@ std::size_t resection_point_count(const Scene& s, std::size_t cam) {
 }
 
 std::size_t min_resection_points_for(const Scene& s, std::size_t cam) {
-    return s.cam_sensor[cam] < s.sensor_estimated.size() &&
-                   s.sensor_estimated[s.cam_sensor[cam]] != 0
-               ? s.opt->min_resection_points_estimated
-               : s.opt->min_resection_points;
+    const BuilderOptions& opt = *s.opt;
+    const bool estimated = s.cam_sensor[cam] < s.sensor_estimated.size() &&
+                           s.sensor_estimated[s.cam_sensor[cam]] != 0;
+    if (!estimated) {
+        return opt.min_resection_points;
+    }
+    // An estimated lens gets the lower 6-point default only when the caller
+    // left the calibrated minimum at its built-in value. A caller's explicit
+    // minimum (e.g. a stricter 20) is a deliberate floor and binds every
+    // camera; the estimated-lens value is itself never lowered below its own
+    // configured minimum.
+    if (opt.min_resection_points == kDefaultMinResectionPoints) {
+        return opt.min_resection_points_estimated;
+    }
+    return std::max(opt.min_resection_points, opt.min_resection_points_estimated);
 }
 
 /// Resect camera `cam` against the triangulated tracks it observes. Returns true

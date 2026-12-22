@@ -78,6 +78,13 @@ struct BuilderInput {
                                        ///< .point = initial point if continuing
 };
 
+/// The built-in calibrated-camera minimum. `BuilderOptions::min_resection_points`
+/// defaulting to exactly this value is how the builder recognises that the
+/// caller left the default: an estimated-focal sensor then uses
+/// `min_resection_points_estimated`. Any other value is an explicit caller
+/// minimum and applies to every camera, estimated lenses included.
+inline constexpr std::size_t kDefaultMinResectionPoints = 12;
+
 /// Every tunable in this builder (all ours; see structure_builder.cpp).
 struct BuilderOptions {
     std::size_t min_pair_inliers = 30;     ///< initial-pair candidates
@@ -85,11 +92,14 @@ struct BuilderOptions {
     std::size_t init_pair_candidates = 30; ///< evaluate the top-N pairs by match count
     /// Minimum triangulated observations a calibrated camera needs before a
     /// resection is attempted (the historical 12).
-    std::size_t min_resection_points = 12;
+    std::size_t min_resection_points = kDefaultMinResectionPoints;
     /// For a sensor whose focal is only a guess, P3P needs 3 and 6 leaves the
     /// RANSAC room to reject an outlier while staying usable on blocks where
     /// neighbouring views share few triangulated points; such a resection must
-    /// also leave this many validated inliers after the solve.
+    /// also leave this many validated inliers after the solve. Only used when
+    /// the caller left min_resection_points at its default; an explicit
+    /// min_resection_points is a floor that the estimated-lens minimum never
+    /// goes below.
     std::size_t min_resection_points_estimated = 6;
     double resection_threshold_px = 4.0;
     double triangulation_min_parallax_deg = 1.5;
