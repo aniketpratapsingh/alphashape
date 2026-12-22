@@ -744,14 +744,18 @@ TEST(StructureBuilder, BridgesCamerasThatShareNoTracks) {
     EXPECT_LT(report.worst_centre, 0.03 * kArcRadius);
 }
 
-// A camera with exactly 6 triangulated correspondences, 4 of them consistent
-// with a wrong pose and 2 gross outliers. RANSAC returns a 4-inlier pose, but
-// the configured minimum is 6: the camera must be rejected (or, if a solver
-// were ever to place it, placed correctly) and never registered at the wrong
-// pose.
+// A camera of an estimated-lens sensor with exactly 6 triangulated
+// correspondences, 4 of them consistent with a wrong pose and 2 gross outliers.
+// The estimated-lens minimum is 6, so the resection is attempted: RANSAC finds
+// the 4-inlier wrong pose, which fails the 6-inlier minimum (and would fail the
+// reprojection validation even if it counted). The camera must stay
+// unregistered. If the estimated-lens validation were dropped -- accepting any
+// successful RANSAC like the calibrated path -- the 4-inlier wrong pose would
+// register it and the assertion below would fail.
 TEST(StructureBuilder, ResectionWithTwoGrossOutliersIsRejected) {
     GtScene scene = make_arc_scene(41, 0.5, /*n_cameras=*/4, /*arc_deg=*/60.0,
                                    /*n_points=*/300);
+    scene.input.sensors.push_back(BuilderSensor{0, {}, true});
     const std::size_t extra = scene.input.cameras.size();
     const double pi = 3.14159265358979323846;
     const double angle = 45.0 * pi / 180.0;
@@ -782,6 +786,7 @@ TEST(StructureBuilder, ResectionWithTwoGrossOutliersIsRejected) {
 
     BuilderCamera extra_camera;
     extra_camera.id = static_cast<std::int32_t>(extra);
+    extra_camera.sensor_id = 0;  // the estimated-lens sensor
     extra_camera.calibration = scene.cal;
 
     std::mt19937 rng(77);
@@ -853,17 +858,98 @@ TEST(StructureBuilder, ResectionWithTwoGrossOutliersIsRejected) {
     for (std::size_t c = 0; c < extra; ++c) {
         EXPECT_TRUE(result.poses[c].has_value()) << "arc camera " << c;
     }
-    if (result.poses[extra].has_value()) {
-        const AlignmentReport report = evaluate(scene, result);
-        std::printf("[structure_builder] outlier resection placed: worst rot = %.4f deg, "
-                    "worst centre = %.4f\n",
-                    report.worst_rotation_deg, report.worst_centre);
-        EXPECT_LT(report.worst_rotation_deg, 1.0)
-            << "a 6-point resection with 2 gross outliers was placed at the wrong pose";
-        EXPECT_LT(report.worst_centre, 0.02 * kArcRadius);
-    } else {
-        std::printf("[structure_builder] outlier resection rejected\n");
+    EXPECT_FALSE(result.poses[extra].has_value())
+        << "a 6-point resection with 2 gross outliers left only 4 consistent "
+           "inliers and must not register the camera";
+}
+
+// The same estimated-lens sensor with exactly 6 CLEAN triangulated tracks is
+// accepted: the estimated-lens minimum is 6, RANSAC keeps all 6, every inlier
+// has positive depth, projects within the bound and the RMS stays under the
+// cap. On the calibrated 12-point rule this camera would never be attempted.
+TEST(StructureBuilder, EstimatedLensResectsFromSixCleanPoints) {
+    GtScene scene = make_arc_scene(42, 0.5, /*n_cameras=*/4, /*arc_deg=*/60.0,
+                                   /*n_points=*/300);
+    scene.input.sensors.push_back(BuilderSensor{0, {}, true});
+    const std::size_t extra = scene.input.cameras.size();
+    const double pi = 3.14159265358979323846;
+    const double angle = 45.0 * pi / 180.0;
+    const Eigen::Vector3d centre =
+        kArcRadius * Eigen::Vector3d(std::sin(angle), 0.0, std::cos(angle));
+    const Eigen::Vector3d forward = (-centre).normalized();
+    const Eigen::Vector3d right = forward.cross(Eigen::Vector3d::UnitY()).normalized();
+    const Eigen::Vector3d up = right.cross(forward);
+    Eigen::Matrix3d R_wc;
+    R_wc.col(0) = right;
+    R_wc.col(1) = -up;
+    R_wc.col(2) = forward;
+    AbsolutePose true_pose;
+    true_pose.R = R_wc.transpose();
+    true_pose.t = -true_pose.R * centre;
+    scene.true_centres.push_back(centre);
+    scene.true_poses.push_back(true_pose);
+
+    BuilderCamera extra_camera;
+    extra_camera.id = static_cast<std::int32_t>(extra);
+    extra_camera.sensor_id = 0;  // the estimated-lens sensor
+    extra_camera.calibration = scene.cal;
+
+    std::mt19937 rng(79);
+    const auto dx = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalf, kBoxHalf); };
+    const auto dz = [](std::mt19937& g) { return rng::uniform_real(g, -kBoxHalfZ, kBoxHalfZ); };
+    const auto noise = [](std::mt19937& g) { return rng::normal(g, 0.0, 0.5); };
+    std::size_t placed = 0;
+    for (int attempt = 0; attempt < 20000 && placed < 6; ++attempt) {
+        const Eigen::Vector3d point = draw3(rng, dx, dx, dz);
+        Eigen::Vector2d px[3];
+        bool visible = true;
+        const AbsolutePose* poses[3] = {&scene.true_poses[0], &scene.true_poses[1],
+                                        &true_pose};
+        for (int v = 0; v < 3; ++v) {
+            const Eigen::Vector3d p_cam = poses[v]->R * point + poses[v]->t;
+            if (!(p_cam.z() > 0.0)) {
+                visible = false;
+                break;
+            }
+            px[v] = scene.cal.project(p_cam) + draw2(rng, noise, noise);
+            visible = visible && px[v].x() > 10.0 && px[v].x() < kWidth - 10.0 &&
+                      px[v].y() > 10.0 && px[v].y() < kHeight - 10.0;
+        }
+        if (!visible) continue;
+        const std::uint32_t kp_extra =
+            static_cast<std::uint32_t>(extra_camera.pixels.size());
+        extra_camera.pixels.push_back(px[2]);
+        const std::uint32_t kp0 =
+            static_cast<std::uint32_t>(scene.input.cameras[0].pixels.size());
+        scene.input.cameras[0].pixels.push_back(px[0]);
+        const std::uint32_t kp1 =
+            static_cast<std::uint32_t>(scene.input.cameras[1].pixels.size());
+        scene.input.cameras[1].pixels.push_back(px[1]);
+        Track track;
+        track.observations.push_back(Observation{0, kp0});
+        track.observations.push_back(Observation{1, kp1});
+        track.observations.push_back(
+            Observation{static_cast<std::int32_t>(extra), kp_extra});
+        scene.input.tracks.push_back(track);
+        scene.true_points.push_back(point);
+        scene.track_to_point.push_back(scene.true_points.size() - 1);
+        ++placed;
     }
+    ASSERT_EQ(placed, 6u);
+    scene.input.cameras.push_back(extra_camera);
+
+    const BuilderResult result = build_incremental(scene.input, BuilderOptions{});
+    for (std::size_t c = 0; c < extra; ++c) {
+        EXPECT_TRUE(result.poses[c].has_value()) << "arc camera " << c;
+    }
+    ASSERT_TRUE(result.poses[extra].has_value())
+        << "an estimated-lens camera with 6 clean triangulated points must register";
+    const AlignmentReport report = evaluate(scene, result);
+    std::printf("[structure_builder] 6-clean-point estimated resection: worst rot = %.4f deg, "
+                "worst centre = %.4f\n",
+                report.worst_rotation_deg, report.worst_centre);
+    EXPECT_LT(report.worst_rotation_deg, 1.0);
+    EXPECT_LT(report.worst_centre, 0.03 * kArcRadius);
 }
 
 TEST(StructureBuilder, ContinuesFromInitialPoses) {
