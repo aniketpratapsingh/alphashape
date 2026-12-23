@@ -25,7 +25,7 @@ on:
   workflow_dispatch:
     inputs:
       max_images:
-        description: "Use only the first N photographs (0 = all 524); a small N is a smoke run"
+        description: "Use only the N photographs nearest the first by GPS (0 = all 524); a small N is a smoke run"
         type: string
         default: "0"
       keypoints:
