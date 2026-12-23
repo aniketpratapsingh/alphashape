@@ -480,8 +480,10 @@ std::array<bool, kCalibrationParamCount> intrinsic_free_mask(const Scene& s,
             }
         }
     }
-    if (cameras < s.opt->min_cameras_for_intrinsics ||
-        observations < kMinIntrinsicObservations) {
+    const std::size_t min_cameras = s.sensor_estimated[slot] != 0
+                                        ? s.opt->min_cameras_for_intrinsics_estimated
+                                        : s.opt->min_cameras_for_intrinsics;
+    if (cameras < min_cameras || observations < kMinIntrinsicObservations) {
         return mask;
     }
     // Packed order: f, cx, cy, b1, b2, k1, k2, k3, k4, p1, p2, p3, p4.
