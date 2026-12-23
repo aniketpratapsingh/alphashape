@@ -513,7 +513,9 @@ Similarity umeyama(const std::vector<Eigen::Vector3d>& src,
     }
     Similarity sim;
     sim.R = svd.matrixU() * d * svd.matrixV().transpose();
-    sim.scale = (svd.singularValues().asDiagonal() * d).trace() / var_src;
+    const Eigen::Vector3d singular = svd.singularValues();
+    sim.scale = (singular.x() * d(0, 0) + singular.y() * d(1, 1) + singular.z() * d(2, 2)) /
+                var_src;
     sim.t = mu_dst - sim.scale * sim.R * mu_src;
     return sim;
 }
