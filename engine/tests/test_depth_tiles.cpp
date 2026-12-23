@@ -228,6 +228,7 @@ TEST(DepthTiles, MatchesWhole) {
     DepthRun untiled_run;
     untiled_run.filter_mode = "disabled";
     untiled_run.tile_size = 0;
+    double whole_seconds = 0.0;
     {
         // A whole-map search runs on the GPU when there is one, a tiled search on
         // the CPU; the two differ in float arithmetic, which is not what this test
@@ -237,19 +238,33 @@ TEST(DepthTiles, MatchesWhole) {
             GpuOff() { gpu::set_enabled(false); }
             ~GpuOff() { gpu::set_enabled(was); }
         } gpu_off;
+        const auto started = std::chrono::steady_clock::now();
         run_depth(whole, untiled_run);
+        whole_seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     }
 
     DepthRun tiled_run = untiled_run;
     tiled_run.tile_size = 128;
     reset_depth_map_tile_count();
+    const auto tiled_started = std::chrono::steady_clock::now();
     run_depth(tiled, tiled_run);
+    const double tiled_seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - tiled_started).count();
     EXPECT_GT(depth_map_tile_count(), 12U) << "the tiled run must have searched several tiles per map";
 
     const std::vector<DepthMap> a = read_all_maps(*whole.active_chunk());
     const std::vector<DepthMap> b = read_all_maps(*tiled.active_chunk());
     ASSERT_EQ(a.size(), b.size());
     ASSERT_FALSE(a.empty());
+    std::cout << "[depthtiles] whole_seconds=" << whole_seconds
+              << " tiled_seconds=" << tiled_seconds
+              << " tiled_over_whole="
+              << (whole_seconds > 0.0 ? tiled_seconds / whole_seconds : 0.0)
+              << " seconds_per_camera_whole="
+              << whole_seconds / static_cast<double>(a.size())
+              << " seconds_per_camera_tiled="
+              << tiled_seconds / static_cast<double>(a.size()) << std::endl;
 
     std::size_t pixels = 0;
     std::size_t joint = 0;
