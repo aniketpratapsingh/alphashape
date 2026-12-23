@@ -604,6 +604,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
 
                     std::vector<std::uint8_t> inlier(putative.size(), 0);
                     std::size_t geometric_inliers = 0;
+                    bool accept_weak = false;
                     const bool estimated_lens =
                         estimated_cameras.count(pair.a) != 0 ||
                         estimated_cameras.count(pair.b) != 0;
@@ -672,6 +673,20 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                                 }
                                 diag_gap[index] = static_cast<int>(pair.a - pair.b);
                             }
+                            // Keep only the matches that satisfy the tight pixel
+                            // bound: a loose inlier far from the epipolar line is a
+                            // noisy correspondence that poisons tracks in a sparse
+                            // block. A pair with fewer than six tight matches has no
+                            // usable support and is rejected.
+                            if (tight_inliers >= 6) {
+                                for (std::size_t k = 0; k < order.size(); ++k) {
+                                    inlier[order[k]] = tight_result.inliers[k];
+                                }
+                                geometric_inliers = tight_inliers;
+                                accept_weak = true;
+                            } else {
+                                geometric_inliers = 0;
+                            }
                         }
                     } else {
                         const Calibration& cal_a = sensor_of.at(pair.a)->calibration;
@@ -696,7 +711,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         geometric_inliers = essential.success ? essential.inlier_count : 0;
                     }
                     epipolar_inliers[index] = static_cast<std::uint32_t>(geometric_inliers);
-                    if (geometric_inliers < kMinPairInliers) {
+                    if (geometric_inliers < kMinPairInliers && !accept_weak) {
                         reject_reason[index] = 2;
                         continue;
                     }
