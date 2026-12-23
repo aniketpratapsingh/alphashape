@@ -813,9 +813,9 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                     continue;
                 }
                 const Mask* mask_a =
-                    filter_mask ? match::matching_mask(*chunk, pair.a, apply_masks) : nullptr;
+                    filter_mask ? mask::matching_mask(*chunk, pair.a, apply_masks) : nullptr;
                 const Mask* mask_b =
-                    filter_mask ? match::matching_mask(*chunk, pair.b, apply_masks) : nullptr;
+                    filter_mask ? mask::matching_mask(*chunk, pair.b, apply_masks) : nullptr;
                 const Frame& frame_a = *frame_of.at(pair.a);
                 const Frame& frame_b = *frame_of.at(pair.b);
                 PairMatches result;
