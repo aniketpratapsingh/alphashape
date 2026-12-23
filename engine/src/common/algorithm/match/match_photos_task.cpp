@@ -749,7 +749,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         }
                         result.matches.push_back(putative[k]);
                     }
-                    if (result.matches.size() < kMinPairInliers) {
+                    if (result.matches.size() < kMinPairInliers && !accept_weak) {
                         reject_reason[index] = 3;
                         continue;
                     }
