@@ -32,6 +32,7 @@
 
 #include "base/platform/memory.hpp"
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "base/utils/rss_sampler.hpp"
 #include "common/algorithm/stereo/build_depth_maps_task.hpp"
 #include "common/algorithm/stereo/depth_map_reader.hpp"
@@ -75,6 +76,25 @@ struct TempDir {
 struct GlobalLimitGuard {
     explicit GlobalLimitGuard(std::uint64_t bytes) { core::MemoryBudget::set_global_limit(bytes); }
     ~GlobalLimitGuard() { core::MemoryBudget::set_global_limit(core::default_limit_bytes()); }
+};
+
+/// Collects every Info log line while it lives and restores the log sink after.
+struct LogCapture {
+    LogLevel previous_level;
+    std::string text;
+    LogCapture() : previous_level(Log::level()) {
+        Log::set_level(LogLevel::Info);
+        Log::set_sink([this](LogLevel, const std::string& message) {
+            text += message;
+            text += '\n';
+        });
+    }
+    ~LogCapture() {
+        Log::set_sink({});
+        Log::set_level(previous_level);
+    }
+    LogCapture(const LogCapture&) = delete;
+    LogCapture& operator=(const LogCapture&) = delete;
 };
 
 struct DepthRun {
@@ -208,6 +228,7 @@ TEST(DepthTiles, MatchesWhole) {
     DepthRun untiled_run;
     untiled_run.filter_mode = "disabled";
     untiled_run.tile_size = 0;
+    double whole_seconds = 0.0;
     {
         // A whole-map search runs on the GPU when there is one, a tiled search on
         // the CPU; the two differ in float arithmetic, which is not what this test
@@ -217,19 +238,33 @@ TEST(DepthTiles, MatchesWhole) {
             GpuOff() { gpu::set_enabled(false); }
             ~GpuOff() { gpu::set_enabled(was); }
         } gpu_off;
+        const auto started = std::chrono::steady_clock::now();
         run_depth(whole, untiled_run);
+        whole_seconds =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     }
 
     DepthRun tiled_run = untiled_run;
     tiled_run.tile_size = 128;
     reset_depth_map_tile_count();
+    const auto tiled_started = std::chrono::steady_clock::now();
     run_depth(tiled, tiled_run);
+    const double tiled_seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - tiled_started).count();
     EXPECT_GT(depth_map_tile_count(), 12U) << "the tiled run must have searched several tiles per map";
 
     const std::vector<DepthMap> a = read_all_maps(*whole.active_chunk());
     const std::vector<DepthMap> b = read_all_maps(*tiled.active_chunk());
     ASSERT_EQ(a.size(), b.size());
     ASSERT_FALSE(a.empty());
+    std::cout << "[depthtiles] whole_seconds=" << whole_seconds
+              << " tiled_seconds=" << tiled_seconds
+              << " tiled_over_whole="
+              << (whole_seconds > 0.0 ? tiled_seconds / whole_seconds : 0.0)
+              << " seconds_per_camera_whole="
+              << whole_seconds / static_cast<double>(a.size())
+              << " seconds_per_camera_tiled="
+              << tiled_seconds / static_cast<double>(a.size()) << std::endl;
 
     std::size_t pixels = 0;
     std::size_t joint = 0;
@@ -391,6 +426,57 @@ TEST(DepthTiles, AutoChoosesDiskOverBudget) {
     // The disk result is exactly the memory result for the same tiles.
     const std::vector<DepthMap> disk = read_all_maps(chunk);
     const std::vector<DepthMap> memory = read_all_maps(*reference.active_chunk());
+    ASSERT_EQ(disk.size(), memory.size());
+    ASSERT_FALSE(disk.empty());
+    for (std::size_t m = 0; m < disk.size(); ++m) {
+        EXPECT_EQ(disk[m].camera_id, memory[m].camera_id);
+        EXPECT_EQ(disk[m].width, memory[m].width);
+        EXPECT_EQ(disk[m].height, memory[m].height);
+        EXPECT_EQ(disk[m].depths, memory[m].depths) << "camera " << disk[m].camera_id;
+        EXPECT_EQ(disk[m].normals, memory[m].normals) << "camera " << disk[m].camera_id;
+        EXPECT_EQ(disk[m].confidence, memory[m].confidence) << "camera " << disk[m].camera_id;
+        EXPECT_EQ(disk[m].alignment_fingerprint, memory[m].alignment_fingerprint);
+        EXPECT_EQ(disk[m].filter_mode, memory[m].filter_mode);
+    }
+}
+
+TEST(DepthTiles, DiskWholeSearchMatchesMemory) {
+    Document memory_document = aligned_document(seq_files(4));
+    Document disk_document = aligned_document(seq_files(4));
+
+    // A limit large enough that each small map's whole-map working set fits:
+    // the disk path must search whole maps and still store them on disk.
+    const GlobalLimitGuard guard(4096ULL * kMiB);
+    struct GpuOff {
+        bool was = gpu::enabled();
+        GpuOff() { gpu::set_enabled(false); }
+        ~GpuOff() { gpu::set_enabled(was); }
+    } gpu_off;
+
+    DepthRun memory_run;
+    memory_run.downscale = kSmallDownscale;
+    memory_run.storage = "memory";
+    memory_run.reuse = false;
+    reset_depth_map_tile_count();
+    run_depth(memory_document, memory_run);
+    EXPECT_EQ(depth_map_tile_count(), 0U) << "the memory run must search whole maps";
+
+    DepthRun disk_run = memory_run;
+    disk_run.storage = "disk";
+    LogCapture capture;
+    reset_depth_map_tile_count();
+    run_depth(disk_document, disk_run);
+    EXPECT_EQ(depth_map_tile_count(), 0U)
+        << "a map whose whole-map working set fits must not be searched in tiles on disk";
+    EXPECT_NE(capture.text.find("BuildDepthMaps: searched "), std::string::npos) << capture.text;
+    EXPECT_NE(capture.text.find(" 0 tiled"), std::string::npos) << capture.text;
+
+    const Chunk& disk_chunk = *disk_document.active_chunk();
+    ASSERT_NE(disk_chunk.depth_map_store(), nullptr) << "the set must still live on disk";
+    EXPECT_TRUE(disk_chunk.depth_maps().empty());
+
+    const std::vector<DepthMap> disk = read_all_maps(disk_chunk);
+    const std::vector<DepthMap> memory = read_all_maps(*memory_document.active_chunk());
     ASSERT_EQ(disk.size(), memory.size());
     ASSERT_FALSE(disk.empty());
     for (std::size_t m = 0; m < disk.size(); ++m) {
