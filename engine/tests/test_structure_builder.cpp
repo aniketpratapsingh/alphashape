@@ -1549,8 +1549,9 @@ GtScene make_outlier_resection_scene() {
             const bool cam2_sees = project_ok(2, x, &px2_true);
             Eigen::Vector2d wrong;
             for (int attempt = 0; attempt < 20; ++attempt) {
-                wrong = Eigen::Vector2d(rng::uniform_real(rng, 0.0, kStripWidth),
-                                        rng::uniform_real(rng, 0.0, kStripHeight));
+                const double wx = rng::uniform_real(rng, 0.0, kStripWidth);
+                const double wy = rng::uniform_real(rng, 0.0, kStripHeight);
+                wrong = Eigen::Vector2d(wx, wy);
                 if (!cam2_sees || (wrong - px2_true).norm() > 150.0) break;
             }
             cameras[2].pixels[p] = wrong;
