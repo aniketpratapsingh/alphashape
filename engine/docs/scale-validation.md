@@ -14,6 +14,8 @@ in memory. The scale run checks that claim on a real block, stage by stage, on a
   OpenDroneMap project for publishing it. Nothing is committed here: the runner
   downloads the commit's source tarball, writes only the photographs, and checks
   every file's size and git blob SHA-1 against `tools/scale/odm_zoo_images.txt`.
+  Fetched files get a fixed modification time, so the input hash and depth-map
+  fingerprints stay identical across the jobs that fetch them again.
 - **Pipeline.** Six stages, each its own job, the project handed on as a
   compressed artifact:
 
