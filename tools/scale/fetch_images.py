@@ -286,9 +286,20 @@ def main():
 
     commit, entries = read_manifest(args.manifest)
     if args.max_images > 0:
-        positions = scan_positions(commit, entries)
+        positions = None
+        for attempt in range(1, 4):
+            try:
+                positions = scan_positions(commit, entries)
+                break
+            except (OSError, tarfile.TarError) as error:
+                print(f"GPS scan interrupted: {error}", file=sys.stderr)
+                time.sleep(10 * attempt)
+        if positions is None:
+            print("could not read the photographs' GPS positions", file=sys.stderr)
+            return 1
         entries = select_nearest(entries, positions, args.max_images)
-        print(f"selected {len(entries)} photographs nearest {entries[0][2]} by GPS")
+        print(f"selected {len(entries)} photographs nearest {entries[0][2]} by GPS "
+              f"({len(positions)} positions read)")
     out = args.out or args.verify
 
     if args.verify:
