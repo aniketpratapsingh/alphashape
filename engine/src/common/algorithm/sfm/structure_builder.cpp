@@ -137,6 +137,11 @@ struct Scene {
     std::size_t filter_dropped_parallax = 0;  ///< cleared by filter_points: low parallax
     std::size_t resection_fail_logs = 0;      ///< cap on rejected-resection diagnostic lines
     std::vector<std::uint8_t> track_fail;     ///< diagnostics: last failure code per track
+    /// True when the verified view graph is sparse (fewer than four pairs per
+    /// camera). A sparse block cannot tolerate weak observations or a guessed
+    /// lens held until ten cameras: the estimated-lens protections apply there,
+    /// while a dense block keeps the calibrated schedule and track policy.
+    bool sparse_graph = false;
 };
 
 // --- helpers (definitions below) ---
@@ -310,6 +315,7 @@ void init_scene(Scene& s, const std::map<std::int32_t, std::size_t>& id_to_index
     s.pose.assign(s.ncams, AbsolutePose{});
     s.point.assign(s.ntracks, std::nullopt);
     s.track_fail.assign(s.ntracks, 0);
+    s.sparse_graph = s.ncams > 0 && s.in->matches.size() < 4U * s.ncams;
     for (std::size_t t = 0; t < s.ntracks; ++t) {
         s.point[t] = in.tracks[t].point;  // initial point if continuing
     }
@@ -491,9 +497,10 @@ std::array<bool, kCalibrationParamCount> intrinsic_free_mask(const Scene& s,
             }
         }
     }
-    const std::size_t min_cameras = s.sensor_estimated[slot] != 0
-                                        ? s.opt->min_cameras_for_intrinsics_estimated
-                                        : s.opt->min_cameras_for_intrinsics;
+    const std::size_t min_cameras =
+        s.sensor_estimated[slot] != 0 && s.sparse_graph
+            ? s.opt->min_cameras_for_intrinsics_estimated
+            : s.opt->min_cameras_for_intrinsics;
     if (cameras < min_cameras || observations < kMinIntrinsicObservations) {
         return mask;
     }
@@ -1367,12 +1374,16 @@ bool resect_camera(Scene& s, std::size_t cam) {
     if (rms > kMaxResectionRmsPx) {
         return fail("inlier RMS above the cap", result.inlier_count, verified, rms);
     }
-    // The camera's outlier observations must not stay in the tracks: a single
-    // bad observation makes filter_points drop the whole track, and the track
-    // is what the next camera needs. Drop them now, before the point filter.
-    for (std::size_t i = 0; i < world.size(); ++i) {
-        if (outlier[i] != 0) {
-            drop_observation(s, obs_tracks[i], std::make_pair(cam, obs_keypoints[i]));
+    // On a sparse block the camera's outlier observations must not stay in the
+    // tracks: a single bad observation makes filter_points drop the whole
+    // track, and the track is what the next camera needs. Drop them now,
+    // before the point filter. A dense block has enough redundancy to keep the
+    // historical track policy.
+    if (s.sparse_graph) {
+        for (std::size_t i = 0; i < world.size(); ++i) {
+            if (outlier[i] != 0) {
+                drop_observation(s, obs_tracks[i], std::make_pair(cam, obs_keypoints[i]));
+            }
         }
     }
     s.pose[cam] = result.pose;

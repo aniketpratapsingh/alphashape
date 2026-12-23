@@ -57,30 +57,14 @@ constexpr double kEpipolarThresholdPx = 2.0;
 /// the lens calibration is only a guess (2 px at a 500 px focal is 0.004 rad).
 /// Expressing it as an angle keeps the tolerance from shrinking with image size.
 constexpr double kEpipolarThresholdRad = 0.004;
-/// Pixel cap on the estimated-lens threshold above, applied only to far pairs.
-/// The fundamental matrix absorbs the focal, so its residual is a pixel-space
-/// noise measure that does not grow with the focal; at an 18 MP frame's 3531 px
-/// focal the uncapped angular threshold reached 14 px and admitted false
-/// long-baseline pairs whose tracks then starved the incremental alignment.
-/// Four pixels is twice the threshold's own value at a 500 px focal. Local
-/// pairs keep the angular threshold: a pair whose cameras are within the flight
-/// spacing can be a true overlap, and the tighter cap there dropped enough
-/// genuine pairs to split a whole block into components.
+/// Pixel cap on the estimated-lens threshold above. The fundamental matrix
+/// absorbs the focal, so its residual is a pixel-space noise measure that does
+/// not grow with the focal; at an 18 MP frame's 3531 px focal the uncapped
+/// angular threshold reached 14 px and admitted weak pairs whose noisy matches
+/// then starved the incremental alignment on a sparse block. Four pixels is
+/// twice the threshold's own value at a 500 px focal, so small images keep
+/// their historical behaviour.
 constexpr double kEpipolarThresholdCapPx = 4.0;
-/// A pair whose reference cameras are farther apart than this many median
-/// consecutive-camera spacings is "far": unlikely to overlap, so a loose
-/// epipolar residual is more likely a false match than a weak true one.
-constexpr double kFarPairSpacings = 4.5;
-
-/// Distance in metres between two WGS-84 reference positions (x longitude,
-/// y latitude in degrees, z altitude in metres).
-double reference_distance_m(const Eigen::Vector3d& a, const Eigen::Vector3d& b) {
-    const double dy = (a.y() - b.y()) * 111320.0;
-    const double dx =
-        (a.x() - b.x()) * 111320.0 * std::cos(a.y() * 3.14159265358979 / 180.0);
-    const double dz = a.z() - b.z();
-    return std::sqrt(dx * dx + dy * dy + dz * dz);
-}
 
 /// Deterministic per-pair RANSAC seed: a splitmix64 mix of the two camera ids,
 /// so the sampled hypothesis set does not depend on thread scheduling. The
@@ -114,9 +98,8 @@ void sort_pairs_matches(std::vector<KeypointMatch>& matches) {
 
 }  // namespace
 
-double estimated_lens_epipolar_threshold_px(double focal_px, bool far_pair) {
-    const double angular = kEpipolarThresholdRad * focal_px;
-    return far_pair ? std::min(angular, kEpipolarThresholdCapPx) : angular;
+double estimated_lens_epipolar_threshold_px(double focal_px) {
+    return std::min(kEpipolarThresholdRad * focal_px, kEpipolarThresholdCapPx);
 }
 
 void MatchPhotosTask::declare_params(Params& params) const {
@@ -596,36 +579,12 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                                                 : kEpipolarThresholdPx)
                             << " px"
                             << (first_estimated
-                                    ? " (estimated lens, fundamental matrix; far pairs capped at 4 px)"
+                                    ? " (estimated lens, fundamental matrix)"
                                     : " (essential matrix)");
         const Sensor& first_sensor = *sensor_of.at(camera_ids.front());
         log(LogLevel::Info) << "MatchPhotos: first sensor '" << first_sensor.model << "' focal length "
                             << first_sensor.focal_length_mm << " mm, pixel size " << first_sensor.pixel_size_um
                             << " um; focal length as a fraction of the longer side " << cal.f / std::max(cal.width, cal.height);
-    }
-
-    // Median spacing between consecutive referenced cameras: the scale that
-    // separates a local pair from a far one for the estimated-lens threshold.
-    double median_spacing_m = 0.0;
-    {
-        std::vector<double> spacings;
-        std::optional<Eigen::Vector3d> previous;
-        for (const std::int32_t id : camera_ids) {
-            const Camera* camera = camera_by_id.at(id);
-            if (!camera->reference.location.has_value()) {
-                previous.reset();
-                continue;
-            }
-            const Eigen::Vector3d& p = *camera->reference.location;
-            if (previous.has_value()) {
-                spacings.push_back(reference_distance_m(p, *previous));
-            }
-            previous = p;
-        }
-        if (!spacings.empty()) {
-            std::sort(spacings.begin(), spacings.end());
-            median_spacing_m = spacings[spacings.size() / 2];
-        }
     }
 
     if (pair_count > 0) {
@@ -689,19 +648,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                             sensor_of.at(pair.a)->calibration.f *
                             sensor_of.at(pair.b)->calibration.f);
                         sfm::FundamentalOptions options;
-                        bool far_pair = false;
-                        if (median_spacing_m > 0.0) {
-                            const Camera* cam_a = camera_by_id.at(pair.a);
-                            const Camera* cam_b = camera_by_id.at(pair.b);
-                            if (cam_a->reference.location.has_value() &&
-                                cam_b->reference.location.has_value()) {
-                                far_pair =
-                                    reference_distance_m(*cam_a->reference.location,
-                                                         *cam_b->reference.location) >
-                                    kFarPairSpacings * median_spacing_m;
-                            }
-                        }
-                        options.threshold_px = estimated_lens_epipolar_threshold_px(f_geo, far_pair);
+                        options.threshold_px = estimated_lens_epipolar_threshold_px(f_geo);
                         options.seed = pair_seed(pair.a, pair.b);
                         options.progressive = true;
                         const sfm::FundamentalResult geometric =

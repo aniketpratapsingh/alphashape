@@ -1429,12 +1429,23 @@ TEST(StructureBuilder, WrongFocalPriorStillRegistersStraightStrip) {
 }
 
 TEST(StructureBuilder, EstimatedLensIsRefinedFromThreeCameras) {
-    // A 3x3 nadir block has nine cameras, fewer than the calibrated ten-camera
-    // gate. An estimated lens must be freed from three cameras instead of
-    // waiting for ten, which a single flight line may never reach.
+    // A sparse 3x3 nadir block has nine cameras, fewer than the calibrated
+    // ten-camera gate. An estimated lens must be freed from three cameras
+    // instead of waiting for ten, which a sparse block may never reach.
     const GtScene scene = make_nadir_block(105, 0.2, /*grid=*/3, /*n_points=*/300);
     BuilderInput input = scene.input;
     input.sensors.push_back(BuilderSensor{0, {}, true});
+    // Fewer than four verified pairs per camera makes the block sparse.
+    std::sort(input.matches.begin(), input.matches.end(),
+              [](const PairMatches& a, const PairMatches& b) {
+                  if (a.matches.size() != b.matches.size()) {
+                      return a.matches.size() > b.matches.size();
+                  }
+                  if (a.camera_a != b.camera_a) return a.camera_a < b.camera_a;
+                  return a.camera_b < b.camera_b;
+              });
+    if (input.matches.size() > 8) input.matches.resize(8);
+    ASSERT_LT(input.matches.size(), 4U * input.cameras.size());
     BuilderOptions options;
     ASSERT_EQ(options.min_cameras_for_intrinsics, 10U);
     const BuilderResult result = build_incremental(input, options);

@@ -10,24 +10,21 @@ Fixed
   an estimated focal so alignment may refine it, and unlisted models keep the
   fallback unchanged. Cameras with focal-plane resolution or a 35 mm equivalent
   tag keep their existing routes.
-- **MatchPhotos: the estimated-lens epipolar threshold is capped at 4 px for
-  far pairs.** The fundamental-matrix check for a guessed lens used 0.004 rad
-  times the focal: 2 px at a 500 px focal, but 14 px at an 18 MP frame's
-  3531 px focal. The fundamental matrix absorbs the focal, so its residual does
-  not grow with the focal; the loose threshold admitted false long-baseline
-  pairs whose tracks then starved incremental alignment on a single flight
-  line. A pair whose reference cameras are more than 4.5 median
-  consecutive-camera spacings apart is verified at no more than 4 px; local
-  pairs keep the angular threshold, and pairs without references keep it too.
-- **AlignCameras: an estimated lens is freed from three registered cameras.**
-  The ten-camera self-calibration gate could not be reached on a single flight
-  line whose chain starved first; a guessed focal is now refined from three
-  cameras instead. Calibrated sensors keep the ten-camera gate.
-- **AlignCameras: outlier observations of a resected estimated-lens camera are
-  dropped.** One bad observation made the point filter discard the whole track
-  that the next camera needed to resect. The outliers are removed from their
-  tracks when the camera is accepted, so the valid observations survive.
-  Calibrated sensors keep the historical resection behaviour.
+- **MatchPhotos: the estimated-lens epipolar threshold is capped at 4 px.** The
+  fundamental-matrix check for a guessed lens used 0.004 rad times the focal:
+  2 px at a 500 px focal, but 14 px at an 18 MP frame's 3531 px focal. The
+  fundamental matrix absorbs the focal, so its residual does not grow with the
+  focal; the loose threshold admitted weak pairs whose noisy matches then
+  starved incremental alignment on a sparse block. Small images keep the
+  angular threshold unchanged.
+- **AlignCameras: sparse blocks use the estimated-lens protections.** A block
+  with fewer than four verified pairs per camera cannot tolerate a guessed lens
+  held until ten cameras or a bad observation left in a track. On such a block
+  an estimated lens is freed from three registered cameras, and the outlier
+  observations of a newly resected camera are removed from their tracks so the
+  point filter does not discard the whole track the next camera needs. A dense
+  block keeps the ten-camera gate and the historical track policy; calibrated
+  sensors keep both everywhere.
 - **Scale validation: `select` input chooses how `max_images` picks
   photographs.** `nearest` (the default) takes the N nearest the first
   photograph by GPS, a compact patch; `first` takes the first N in filename

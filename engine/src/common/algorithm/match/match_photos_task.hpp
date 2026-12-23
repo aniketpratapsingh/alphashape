@@ -23,13 +23,12 @@
 namespace alphashape {
 
 /// The pixel epipolar threshold for verifying a pair on a sensor whose focal is
-/// only a guess: 0.004 rad times the focal. `far_pair` marks a pair whose
-/// cameras are far apart relative to the flight spacing (unlikely to overlap):
-/// its threshold is capped at 4 px, because the fundamental matrix absorbs the
-/// focal and the residual does not grow with it, while the uncapped angular
-/// threshold reached 14 px on an 18 MP frame and admitted false long-baseline
-/// pairs. Local pairs keep the angular threshold.
-double estimated_lens_epipolar_threshold_px(double focal_px, bool far_pair = false);
+/// only a guess: 0.004 rad times the focal, capped at 4 px. The fundamental
+/// matrix absorbs the focal, so its residual is a pixel-space noise measure
+/// that does not grow with the focal; the uncapped angular threshold reached
+/// 14 px on an 18 MP frame and admitted weak pairs whose noisy matches starved
+/// a sparse block.
+double estimated_lens_epipolar_threshold_px(double focal_px);
 
 class MatchPhotosTask : public AbstractTask {
 public:
