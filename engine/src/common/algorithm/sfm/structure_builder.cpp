@@ -1752,8 +1752,13 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         if (cancelled && cancelled()) {
             throw CancelledError("cancelled");
         }
-        // Best candidate: most triangulated-point views, ties by lower index.
+        // Best candidate: prefer a camera adjacent in input order to a
+        // registered camera (the frontier of a sequential flight line), then the
+        // most triangulated-point views, ties by lower index. Without the
+        // frontier preference a long-baseline false match can make a distant
+        // camera look like the best next view and its tracks starve the chain.
         std::size_t best = kNoIndex, best_count = 0;
+        bool best_frontier = false;
         for (std::size_t c = 0; c < s.ncams; ++c) {
             if (s.registered[c] != 0 || s.failed[c] != 0) {
                 continue;
@@ -1762,7 +1767,17 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
             if (count < min_resection_points_for(s, c)) {
                 continue;
             }
-            if (count > best_count) {
+            const bool frontier = (c > 0 && s.registered[c - 1] != 0) ||
+                                  (c + 1 < s.ncams && s.registered[c + 1] != 0);
+            if (frontier != best_frontier) {
+                if (frontier) {
+                    best = c;
+                    best_count = count;
+                    best_frontier = true;
+                }
+                continue;
+            }
+            if (best == kNoIndex || count > best_count) {
                 best_count = count;
                 best = c;
             }
