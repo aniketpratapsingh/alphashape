@@ -11,8 +11,12 @@
 //   0   success
 //   1   engine runtime error (any alphashape::Error / std::exception)
 //   2   the requested task is not in the registry (UnsupportedTaskError)
+//   3   the task was cancelled and --save-on-cancel saved its partial results
 //   64  bad usage (EX_USAGE from sysexits.h)
 
+#include <chrono>
+#include <cmath>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +45,10 @@
 
 namespace {
 
+/// Set by SIGINT/SIGTERM when the opt-in cancellation flags are in use. Only a
+/// plain sig_atomic_t assignment happens in the handler.
+volatile std::sig_atomic_t g_stop_signal = 0;
+
 constexpr const char* kUsage =
     "Usage:\n"
     "  alphashape-cli --list-tasks\n"
@@ -50,6 +58,7 @@ constexpr const char* kUsage =
     "  alphashape-cli --list-params <Task>\n"
     "  alphashape-cli --project <file.psx> --task <Task> [--set key=value ...]\n"
     "      [--save-layout dir|psz] [--chunks <id,id,...>] [--python-path <dir>]\n"
+    "      [--time-budget <seconds>] [--save-on-cancel]\n"
     "  alphashape-cli --new <file.psx> --add-images <img> [<img> ...]\n"
     "      [--save-layout dir|psz] [--chunks <id,id,...>]\n"
     "  alphashape-cli --make-sheet <type> --out <file.pdf|file.png>\n"
@@ -57,8 +66,14 @@ constexpr const char* kUsage =
     "      [--dpi 300] [--cols 9 --rows 6 --square-mm 25]\n"
     "  alphashape-cli --help\n"
     "\n"
+    "--time-budget cancels the task when the given wall-clock seconds elapse;\n"
+    "--save-on-cancel saves the project when a task is cancelled (by the budget or\n"
+    "SIGINT/SIGTERM) and exits 3 when the result is partial and resumable.\n"
+    "\n"
     "Sheet types: circular12 circular14 circular16 circular20 cross\n"
     "             apriltag36h11 chessboard\n";
+
+void stop_signal_handler(int) { g_stop_signal = 1; }
 
 /// Thrown for malformed command lines; distinct from engine errors so main can
 /// map it to exit 64 rather than 1.
@@ -129,6 +144,10 @@ struct Options {
     std::vector<std::int32_t> chunk_ids;
     /// Directory prepended to RunScript's PYTHONPATH (the built module).
     std::string python_path;
+    /// Wall-clock seconds after which the task is cancelled; 0 disables it.
+    double time_budget_seconds = 0.0;
+    /// Save the project when a task is cancelled and exit with code 3.
+    bool save_on_cancel = false;
     bool has_make_sheet = false;
     std::string make_sheet;
     bool has_out = false;
@@ -245,6 +264,14 @@ Options parse_args(int argc, char** argv) {
             opts.chunk_ids = parse_chunk_ids(take_value());
         } else if (arg == "--python-path") {
             opts.python_path = take_value();
+        } else if (arg == "--time-budget") {
+            opts.time_budget_seconds = parse_double(take_value());
+            if (!std::isfinite(opts.time_budget_seconds) ||
+                opts.time_budget_seconds <= 0.0) {
+                throw UsageError{};
+            }
+        } else if (arg == "--save-on-cancel") {
+            opts.save_on_cancel = true;
         } else if (arg == "--make-sheet") {
             opts.has_make_sheet = true;
             opts.make_sheet = take_value();
@@ -358,7 +385,8 @@ int run_list_params(const std::string& task_name) {
 int run_project(const std::string& project, const std::string& task_name,
                 const std::vector<std::string>& set_values,
                 const std::string& save_layout,
-                const std::vector<std::int32_t>& chunk_ids) {
+                const std::vector<std::int32_t>& chunk_ids,
+                double time_budget_seconds, bool save_on_cancel) {
     alphashape::TaskRegistry& registry = alphashape::builtin_registry();
     const alphashape::TaskEntry& entry = registry.require(task_name);  // throws if unknown
 
@@ -386,7 +414,48 @@ int run_project(const std::string& project, const std::string& task_name,
     }
 
     const bool tty = alphashape::platform::is_tty(alphashape::platform::Stream::Stderr);
-    alphashape::run_task(registry, *document, task_name, params, make_progress(tty));
+    alphashape::Progress progress = make_progress(tty);
+    const bool cancellation_opt_in = time_budget_seconds > 0.0 || save_on_cancel;
+    if (cancellation_opt_in) {
+        // A long task polls Progress::cancelled; a signal becomes a clean stop
+        // instead of killing the process before its work can be saved.
+        g_stop_signal = 0;
+        std::signal(SIGINT, stop_signal_handler);
+        std::signal(SIGTERM, stop_signal_handler);
+#ifdef SIGBREAK
+        std::signal(SIGBREAK, stop_signal_handler);
+#endif
+        const auto started = std::chrono::steady_clock::now();
+        progress.cancelled = [started, time_budget_seconds]() {
+            if (g_stop_signal != 0) {
+                return true;
+            }
+            if (time_budget_seconds > 0.0) {
+                const double elapsed = std::chrono::duration<double>(
+                                           std::chrono::steady_clock::now() - started)
+                                           .count();
+                if (elapsed >= time_budget_seconds) {
+                    return true;
+                }
+            }
+            return false;
+        };
+    }
+    try {
+        alphashape::run_task(registry, *document, task_name, params, progress);
+    } catch (const alphashape::CancelledError&) {
+        if (!save_on_cancel) {
+            throw;
+        }
+        if (tty) {
+            std::fprintf(stderr, "\n");
+        }
+        document->save(save_path_for(project, save_layout), chunk_ids);
+        std::fprintf(stderr,
+                     "cancelled: saved partial results to %s (exit 3, resumable)\n",
+                     project.c_str());
+        return 3;
+    }
     if (tty) {
         std::fprintf(stderr, "\n");
     }
@@ -498,6 +567,9 @@ int dispatch(const Options& opts) {
     if (opts.has_project && !opts.has_task) {
         throw UsageError{};
     }
+    if ((opts.time_budget_seconds > 0.0 || opts.save_on_cancel) && !opts.has_project) {
+        throw UsageError{};  // the cancellation flags only apply to a task run
+    }
 
     if (opts.list_tasks) return run_list_tasks();
     if (opts.gpu_info) return run_gpu_info();
@@ -510,7 +582,7 @@ int dispatch(const Options& opts) {
     if (opts.has_make_sheet) return run_make_sheet(opts);
     if (opts.has_project) {
         return run_project(opts.project, opts.task, opts.set_values, opts.save_layout,
-                           opts.chunk_ids);
+                           opts.chunk_ids, opts.time_budget_seconds, opts.save_on_cancel);
     }
     throw UsageError{};  // no mode selected
 }
