@@ -19,6 +19,7 @@
 
 #include "common/algorithm/sfm/absolute_pose.hpp"  // AbsolutePose
 
+#include <cstdint>
 #include <optional>
 #include <vector>
 
@@ -32,15 +33,26 @@ struct TriangulationOptions {
                                        ///< must have reprojection angle < this
 };
 
+/// Why triangulate_multiview returned nullopt (diagnostics).
+enum class TriangulationFailure : std::uint8_t {
+    None = 0,
+    Degenerate,    ///< point at infinity / degenerate system
+    BehindCamera,  ///< negative depth in some view
+    LowParallax,   ///< max pairwise parallax below the minimum
+    ReprojectionAngle,  ///< an observation's ray angle exceeds the limit
+};
+
 /// N-view linear triangulation (DLT on bearings): each observation contributes
 /// the rows of [b]_x (R X + t) = 0 (we use all three rows per observation; the
 /// third is a linear combination and only improves the SVD conditioning). Solve
 /// the homogeneous system by SVD, dehomogenise (reject w ~ 0). Then require:
 /// positive depth in every view, max pairwise parallax >= min_parallax_rad, and
-/// the optional angle check. nullopt on failure.
+/// the optional angle check. nullopt on failure; when `failure` is given it
+/// receives the reason.
 std::optional<Eigen::Vector3d> triangulate_multiview(const std::vector<AbsolutePose>& poses,
                                                      const std::vector<Eigen::Vector3d>& bearings,
-                                                     const TriangulationOptions& options);
+                                                     const TriangulationOptions& options,
+                                                     TriangulationFailure* failure = nullptr);
 
 /// Max angle between the viewing rays of X from the given camera centres
 /// (C = -R^T t), radians.

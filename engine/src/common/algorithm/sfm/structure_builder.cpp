@@ -136,6 +136,7 @@ struct Scene {
     std::size_t filter_dropped_reproj = 0;    ///< cleared by filter_points: reprojection
     std::size_t filter_dropped_parallax = 0;  ///< cleared by filter_points: low parallax
     std::size_t resection_fail_logs = 0;      ///< cap on rejected-resection diagnostic lines
+    std::vector<std::uint8_t> track_fail;     ///< diagnostics: last failure code per track
 };
 
 // --- helpers (definitions below) ---
@@ -308,6 +309,7 @@ void init_scene(Scene& s, const std::map<std::int32_t, std::size_t>& id_to_index
     s.failed.assign(s.ncams, 0);
     s.pose.assign(s.ncams, AbsolutePose{});
     s.point.assign(s.ntracks, std::nullopt);
+    s.track_fail.assign(s.ntracks, 0);
     for (std::size_t t = 0; t < s.ntracks; ++t) {
         s.point[t] = in.tracks[t].point;  // initial point if continuing
     }
@@ -389,12 +391,17 @@ void triangulate_track(Scene& s, std::size_t ti) {
         obs_bearings.push_back(s.bearings[cam][kp]);
     }
     if (poses.size() < 2) {
+        s.track_fail[ti] = 7;
         return;
     }
     TriangulationOptions options;
     options.min_parallax_rad = deg2rad(s.opt->triangulation_min_parallax_deg);
     options.max_angle_error_rad = s.opt->max_reprojection_px / f;
-    s.point[ti] = triangulate_multiview(poses, obs_bearings, options);
+    TriangulationFailure failure = TriangulationFailure::None;
+    s.point[ti] = triangulate_multiview(poses, obs_bearings, options, &failure);
+    s.track_fail[ti] = s.point[ti].has_value()
+                           ? std::uint8_t{0}
+                           : static_cast<std::uint8_t>(static_cast<std::uint8_t>(failure) + 1);
 }
 
 /// Triangulate every track with >= 2 registered observations and no point yet.
@@ -412,6 +419,8 @@ void triangulate_new_tracks(Scene& s) {
         }
         if (registered_obs >= 2) {
             triangulate_track(s, ti);
+        } else {
+            s.track_fail[ti] = 7;
         }
     }
 }
@@ -440,9 +449,11 @@ void filter_points(Scene& s) {
         const bool bad_parallax = !bad_reproj && max_parallax(poses, x) < min_parallax;
         if (bad_reproj) {
             s.point[ti] = std::nullopt;
+            s.track_fail[ti] = 5;
             ++s.filter_dropped_reproj;
         } else if (bad_parallax) {
             s.point[ti] = std::nullopt;
+            s.track_fail[ti] = 6;
             ++s.filter_dropped_parallax;
         }
     }
@@ -1828,6 +1839,7 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         std::size_t no_points = 0, few_points = 0, rejected = 0, no_tracks = 0;
         std::size_t elig_any = 0, elig_min = 0, max_elig = 0;
         std::string few_details;
+        std::string elig_details;
         for (std::size_t c = 0; c < s.ncams; ++c) {
             if (s.registered[c] != 0) {
                 continue;
@@ -1848,6 +1860,29 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
             elig_any += eligible > 0 ? std::size_t{1} : std::size_t{0};
             elig_min += eligible >= min_resection_points_for(s, c) ? std::size_t{1} : std::size_t{0};
             max_elig = std::max(max_elig, eligible);
+            if (eligible > 0 && (s.failed[c] != 0 || count < min_resection_points_for(s, c)) &&
+                elig_details.size() < 220) {
+                std::size_t hist[8] = {};
+                for (std::size_t ti : s.cam_tracks[c]) {
+                    std::size_t registered_obs = 0;
+                    for (const auto& [obs_cam, kp] : s.track_obs[ti]) {
+                        (void)kp;
+                        registered_obs +=
+                            s.registered[obs_cam] != 0 ? std::size_t{1} : std::size_t{0};
+                    }
+                    if (registered_obs >= 2 && !s.point[ti].has_value()) {
+                        hist[s.track_fail[ti] & 7] += 1;
+                    }
+                }
+                if (!elig_details.empty()) elig_details += ", ";
+                elig_details += std::to_string(s.camera_id[c]) + ":" + std::to_string(count) +
+                                "/" + std::to_string(eligible) + " [";
+                for (int k = 0; k < 8; ++k) {
+                    if (k > 0) elig_details += ",";
+                    elig_details += std::to_string(hist[k]);
+                }
+                elig_details += "]";
+            }
             if (s.failed[c] != 0) {
                 ++rejected;
             } else if (count == 0) {
@@ -1866,6 +1901,12 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
                             << elig_any << " (at least the resection minimum: " << elig_min
                             << ", max eligible tracks " << max_elig << ")"
                             << (few_details.empty() ? std::string{} : "; below minimum (camera:points/eligible) " + few_details);
+        if (!elig_details.empty()) {
+            log(LogLevel::Info)
+                << "AlignCameras: eligible tracks without a point (camera:points/eligible "
+                   "[none,degenerate,behind,parallax,angle,filter_reproj,filter_parallax,few_obs]): "
+                << elig_details;
+        }
         log(LogLevel::Info) << "AlignCameras: registration stopped at " << registered_count(s)
                             << "/" << s.ncams << " (" << (registered_count(s) - seed_registered)
                             << " added, " << bridged << " of them from pair geometries, "
