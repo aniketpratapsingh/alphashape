@@ -346,6 +346,137 @@ GtScene make_nadir_block(std::uint32_t seed, double sigma_px, int grid = 4, int 
     return scene;
 }
 
+// ---------------------------------------------------------------------------
+// Synthetic straight strip for a wrong focal prior
+// ---------------------------------------------------------------------------
+//
+// One straight flight line of nadir cameras along x over gently undulating
+// terrain, spaced for the given forward overlap at the true focal. Small
+// per-camera altitude, tilt and roll variations break the focal/depth
+// degeneracy of a perfectly parallel strip, so the lens is observable and a
+// wrong seed focal leaves real reprojection error. The true lens projects the
+// observations; the builder is handed `seed_f` on every camera of sensor 0.
+
+constexpr int kStripWidth = 640;
+constexpr int kStripHeight = 480;
+constexpr double kStripFlightHeight = 30.0;
+
+GtScene make_nadir_strip(std::uint32_t seed, double sigma_px, int n_cameras, double overlap,
+                         double true_f, double seed_f, int n_points) {
+    GtScene scene;
+    Calibration truth;
+    truth.type = CameraType::Frame;
+    truth.width = kStripWidth;
+    truth.height = kStripHeight;
+    truth.f = true_f;
+    scene.cal = truth;
+    scene.cal.f = seed_f;  // the calibration the builder starts from
+    std::mt19937 rng(seed);
+
+    const double footprint_x = kStripFlightHeight * kStripWidth / true_f;
+    const double footprint_y = kStripFlightHeight * kStripHeight / true_f;
+    const double baseline = (1.0 - overlap) * footprint_x;
+    const double x_min = -0.5 * footprint_x;
+    const double x_max = (n_cameras - 1) * baseline + 0.5 * footprint_x;
+    const double y_half = 0.5 * footprint_y;
+
+    const auto relief = [](double x, double y) {
+        return 2.5 * std::sin(0.09 * x) * std::cos(0.17 * y) + 1.2 * std::sin(0.21 * y);
+    };
+    const auto dx = [&](std::mt19937& g) { return rng::uniform_real(g, x_min, x_max); };
+    const auto dy = [&](std::mt19937& g) { return rng::uniform_real(g, -y_half, y_half); };
+    for (int i = 0; i < n_points; ++i) {
+        const Eigen::Vector2d xy = draw2(rng, dx, dy);
+        scene.true_points.push_back(Eigen::Vector3d(xy.x(), xy.y(), relief(xy.x(), xy.y())));
+    }
+
+    for (int c = 0; c < n_cameras; ++c) {
+        const double x = c * baseline;
+        const Eigen::Vector3d centre(x, 0.0,
+                                     kStripFlightHeight + 1.5 * std::sin(0.7 * c + 0.4));
+        scene.true_centres.push_back(centre);
+        const Eigen::Vector3d target(centre.x() + 2.0 * std::sin(0.6 * c + 0.2),
+                                     centre.y() + 2.0 * std::cos(0.4 * c + 0.7), 0.0);
+        const Eigen::Vector3d forward = (target - centre).normalized();
+        const Eigen::Vector3d right = forward.cross(Eigen::Vector3d::UnitY()).normalized();
+        const Eigen::Vector3d up = right.cross(forward);
+        Eigen::Matrix3d R_wc;  // columns: right, down, forward
+        R_wc.col(0) = right;
+        R_wc.col(1) = -up;
+        R_wc.col(2) = forward;
+        const double roll = 0.05 * std::sin(1.1 * c + 0.3);
+        const Eigen::Matrix3d R_roll =
+            Eigen::AngleAxisd(roll, Eigen::Vector3d::UnitZ()).toRotationMatrix();
+        AbsolutePose pose;
+        pose.R = R_roll * R_wc.transpose();
+        pose.t = -pose.R * centre;
+        scene.true_poses.push_back(pose);
+    }
+
+    const auto noise = [sigma_px](std::mt19937& g) { return rng::normal(g, 0.0, sigma_px); };
+    std::vector<std::vector<std::uint8_t>> visible(static_cast<std::size_t>(n_cameras));
+    for (int c = 0; c < n_cameras; ++c) {
+        BuilderCamera bc;
+        bc.id = c;
+        bc.sensor_id = 0;
+        bc.calibration = scene.cal;
+        bc.pixels.assign(scene.true_points.size(), Eigen::Vector2d(0.0, 0.0));
+        visible[static_cast<std::size_t>(c)].assign(scene.true_points.size(), 0);
+        for (std::size_t p = 0; p < scene.true_points.size(); ++p) {
+            const Eigen::Vector3d p_cam =
+                scene.true_poses[static_cast<std::size_t>(c)].R * scene.true_points[p] +
+                scene.true_poses[static_cast<std::size_t>(c)].t;
+            if (!(p_cam.z() > 0.0)) {
+                continue;
+            }
+            const Eigen::Vector2d px = truth.project(p_cam);
+            if (px.x() < 0.0 || px.x() > kStripWidth || px.y() < 0.0 || px.y() > kStripHeight) {
+                continue;
+            }
+            visible[static_cast<std::size_t>(c)][p] = 1;
+            bc.pixels[p] = px + draw2(rng, noise, noise);
+        }
+        scene.input.cameras.push_back(bc);
+    }
+
+    for (std::size_t p = 0; p < scene.true_points.size(); ++p) {
+        Track track;
+        for (int c = 0; c < n_cameras; ++c) {
+            if (visible[static_cast<std::size_t>(c)][p] != 0) {
+                track.observations.push_back(Observation{c, static_cast<std::uint32_t>(p)});
+            }
+        }
+        if (track.observations.size() < 2) {
+            continue;
+        }
+        scene.track_to_point.push_back(p);
+        scene.input.tracks.push_back(track);
+    }
+
+    for (int i = 0; i < n_cameras; ++i) {
+        for (int j = i + 1; j < n_cameras; ++j) {
+            PairMatches pair;
+            pair.camera_a = i;
+            pair.camera_b = j;
+            for (std::size_t t = 0; t < scene.input.tracks.size(); ++t) {
+                bool in_i = false, in_j = false;
+                for (const Observation& o : scene.input.tracks[t].observations) {
+                    in_i = in_i || o.camera_id == i;
+                    in_j = in_j || o.camera_id == j;
+                }
+                if (in_i && in_j) {
+                    const std::uint32_t p = static_cast<std::uint32_t>(scene.track_to_point[t]);
+                    pair.matches.push_back(KeypointMatch{p, p});
+                }
+            }
+            if (!pair.matches.empty()) {
+                scene.input.matches.push_back(pair);
+            }
+        }
+    }
+    return scene;
+}
+
 struct Similarity {
     Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
     Eigen::Vector3d t = Eigen::Vector3d::Zero();
@@ -1266,6 +1397,33 @@ TEST(StructureBuilder, EstimatedFocalIsRefinedWithFitIntrinsicsOff) {
     ASSERT_TRUE(refined.has_value()) << "an estimated seed lens must be self-calibrated";
     EXPECT_NEAR(refined->f, kNadirTrueF, 0.02 * kNadirTrueF)
         << "f = " << refined->f << " (truth " << kNadirTrueF << ")";
+}
+
+TEST(StructureBuilder, WrongFocalPriorStillRegistersStraightStrip) {
+    // A single straight flight line of 20 cameras with 60% forward overlap and
+    // a sensor whose focal is only a guess. A seed 40% too long must not starve
+    // the sequential chain: every camera registers, at least as many as with
+    // the correct seed.
+    constexpr double kTrueF = 630.0;
+    constexpr int kCameras = 20;
+    GtScene correct = make_nadir_strip(201, 0.3, kCameras, 0.6, kTrueF, kTrueF, 1500);
+    GtScene wrong = make_nadir_strip(201, 0.3, kCameras, 0.6, kTrueF, 1.4 * kTrueF, 1500);
+    BuilderInput correct_input = correct.input;
+    BuilderInput wrong_input = wrong.input;
+    correct_input.sensors.push_back(BuilderSensor{0, {}, true});
+    wrong_input.sensors.push_back(BuilderSensor{0, {}, true});
+    const BuilderOptions options;
+
+    const BuilderResult correct_result = build_incremental(correct_input, options);
+    const BuilderResult wrong_result = build_incremental(wrong_input, options);
+    std::printf("[structure_builder] strip: correct prior %zu/%d (rms %.4f), "
+                "40%% wrong prior %zu/%d (rms %.4f)\n",
+                correct_result.registered, kCameras, correct_result.final_rms_px,
+                wrong_result.registered, kCameras, wrong_result.final_rms_px);
+    EXPECT_EQ(correct_result.registered, static_cast<std::size_t>(kCameras))
+        << "the correct prior must register the whole strip";
+    EXPECT_GE(wrong_result.registered, correct_result.registered)
+        << "a 40% wrong focal prior must not register fewer cameras than the correct one";
 }
 
 // ---------------------------------------------------------------------------
