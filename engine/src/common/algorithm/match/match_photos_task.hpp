@@ -22,12 +22,12 @@
 
 namespace alphashape {
 
-/// The pixel epipolar threshold for verifying a pair on a sensor whose focal is
-/// only a guess: 0.004 rad times the focal, capped at 4 px. The fundamental
-/// matrix absorbs the focal, so its residual is a pixel-space noise measure
-/// that does not grow with the focal; the uncapped angular threshold reached
-/// 14 px on an 18 MP frame and admitted weak pairs whose noisy matches starved
-/// a sparse block.
+/// The tight pixel epipolar threshold used to re-verify estimated-lens pairs in
+/// a sparse block (fewer than four verified pairs per estimated camera):
+/// 0.004 rad times the focal, capped at 4 px. The fundamental matrix absorbs
+/// the focal, so its residual is a pixel-space noise measure that does not grow
+/// with the focal; the uncapped angular threshold reached 14 px on an 18 MP
+/// frame and admitted weak pairs whose noisy matches starved a sparse block.
 double estimated_lens_epipolar_threshold_px(double focal_px);
 
 class MatchPhotosTask : public AbstractTask {

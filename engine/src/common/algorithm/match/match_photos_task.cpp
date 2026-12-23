@@ -569,17 +569,25 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     std::vector<std::uint8_t> reject_reason(pair_count, 0);
     std::vector<std::uint32_t> putative_count(pair_count, 0);  // matches before verification
     std::vector<std::uint32_t> epipolar_inliers(pair_count, 0);  // best model's inliers
+    // Estimated-lens pairs are verified at the angular threshold; a sparse
+    // estimated-lens block re-verifies them at the tight 4 px cap after the
+    // first pass (see below).
+    std::vector<std::uint8_t> estimated_pair(pair_count, 0);
+    std::vector<std::vector<KeypointMatch>> estimated_putative(pair_count);
+    std::vector<double> estimated_f_geo(pair_count, 0.0);
     if (Log::enabled(LogLevel::Info) && !camera_ids.empty()) {
         const Calibration& cal = sensor_of.at(camera_ids.front())->calibration;
         const bool first_estimated = estimated_cameras.count(camera_ids.front()) != 0;
         log(LogLevel::Info) << "MatchPhotos: first camera's calibration " << cal.width << "x" << cal.height
                             << " px, f " << cal.f << " px, c (" << cal.cx << ", " << cal.cy << "), k1 "
                             << cal.k1 << ", epipolar threshold "
-                            << (first_estimated ? estimated_lens_epipolar_threshold_px(cal.f)
+                            << (first_estimated ? kEpipolarThresholdRad * cal.f
                                                 : kEpipolarThresholdPx)
                             << " px"
                             << (first_estimated
-                                    ? " (estimated lens, fundamental matrix)"
+                                    ? " (estimated lens, fundamental matrix; sparse block tightens to " +
+                                          std::to_string(estimated_lens_epipolar_threshold_px(cal.f)) +
+                                          " px)"
                                     : " (essential matrix)");
         const Sensor& first_sensor = *sensor_of.at(camera_ids.front());
         log(LogLevel::Info) << "MatchPhotos: first sensor '" << first_sensor.model << "' focal length "
@@ -623,6 +631,8 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         // tens of pixels on any rotated pair. A fundamental matrix
                         // absorbs any wrong intrinsics, so it verifies the
                         // correspondences rather than the calibration seed.
+                        estimated_pair[index] = 1;
+                        estimated_putative[index] = putative;
                         std::vector<std::size_t> order(putative.size());
                         for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
                         std::vector<int> descriptor_distance(putative.size(), 0);
@@ -647,8 +657,9 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         const double f_geo = std::sqrt(
                             sensor_of.at(pair.a)->calibration.f *
                             sensor_of.at(pair.b)->calibration.f);
+                        estimated_f_geo[index] = f_geo;
                         sfm::FundamentalOptions options;
-                        options.threshold_px = estimated_lens_epipolar_threshold_px(f_geo);
+                        options.threshold_px = kEpipolarThresholdRad * f_geo;
                         options.seed = pair_seed(pair.a, pair.b);
                         options.progressive = true;
                         const sfm::FundamentalResult geometric =
@@ -741,6 +752,114 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         }
     }
     progress.update("match", 1.0);
+    // A sparse estimated-lens block (fewer than four verified pairs per
+    // estimated camera) cannot tolerate weak pairs: their noisy matches starve
+    // the incremental chain. Re-verify the estimated-lens pairs at the tight
+    // 4 px cap. A dense block keeps the angular threshold.
+    if (pair_count > 0 && !estimated_cameras.empty()) {
+        std::size_t kept_estimated = 0;
+        for (std::size_t i = 0; i < pair_count; ++i) {
+            if (estimated_pair[i] != 0 && matched[i].has_value()) {
+                ++kept_estimated;
+            }
+        }
+        if (kept_estimated < 4U * estimated_cameras.size()) {
+            for (std::size_t i = 0; i < pair_count; ++i) {
+                if (estimated_pair[i] == 0) {
+                    continue;
+                }
+                const match::CameraPair& pair = candidates[i];
+                const KeypointSet& set_a = *set_of.at(pair.a);
+                const KeypointSet& set_b = *set_of.at(pair.b);
+                const std::vector<KeypointMatch>& putative = estimated_putative[i];
+                std::vector<std::size_t> order(putative.size());
+                for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+                std::vector<int> descriptor_distance(putative.size(), 0);
+                for (std::size_t k = 0; k < putative.size(); ++k) {
+                    descriptor_distance[k] = match::hamming(
+                        set_a.descriptors[putative[k].index_a],
+                        set_b.descriptors[putative[k].index_b]);
+                }
+                std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+                    if (descriptor_distance[x] != descriptor_distance[y]) {
+                        return descriptor_distance[x] < descriptor_distance[y];
+                    }
+                    return x < y;
+                });
+                std::vector<Eigen::Vector2d> px_a(putative.size());
+                std::vector<Eigen::Vector2d> px_b(putative.size());
+                for (std::size_t k = 0; k < order.size(); ++k) {
+                    const KeypointMatch& m = putative[order[k]];
+                    px_a[k] = keypoint_to_pixel(set_a.keypoints[m.index_a]);
+                    px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
+                }
+                sfm::FundamentalOptions tight;
+                tight.threshold_px =
+                    estimated_lens_epipolar_threshold_px(estimated_f_geo[i]);
+                tight.seed = pair_seed(pair.a, pair.b);
+                tight.progressive = true;
+                const sfm::FundamentalResult geometric =
+                    sfm::estimate_fundamental_ransac(px_a, px_b, tight);
+                std::vector<std::uint8_t> inlier(putative.size(), 0);
+                for (std::size_t k = 0; k < order.size(); ++k) {
+                    inlier[order[k]] = geometric.inliers[k];
+                }
+                const std::size_t geometric_inliers =
+                    geometric.success ? geometric.inlier_count : std::size_t{0};
+                epipolar_inliers[i] = static_cast<std::uint32_t>(geometric_inliers);
+                if (geometric_inliers < kMinPairInliers) {
+                    matched[i] = std::nullopt;
+                    reject_reason[i] = 2;
+                    continue;
+                }
+                const Mask* mask_a =
+                    filter_mask ? match::matching_mask(*chunk, pair.a, apply_masks) : nullptr;
+                const Mask* mask_b =
+                    filter_mask ? match::matching_mask(*chunk, pair.b, apply_masks) : nullptr;
+                const Frame& frame_a = *frame_of.at(pair.a);
+                const Frame& frame_b = *frame_of.at(pair.b);
+                PairMatches result;
+                result.camera_a = pair.a;
+                result.camera_b = pair.b;
+                for (std::size_t k = 0; k < putative.size(); ++k) {
+                    if (inlier[k] == 0) {
+                        continue;
+                    }
+                    if (mask_a != nullptr) {
+                        const Keypoint& kp = set_a.keypoints[putative[k].index_a];
+                        if (mask::keypoint_near_mask_boundary(
+                                *mask_a, static_cast<double>(kp.x), static_cast<double>(kp.y),
+                                frame_a.width(), frame_a.height())) {
+                            continue;
+                        }
+                    }
+                    if (mask_b != nullptr) {
+                        const Keypoint& kp = set_b.keypoints[putative[k].index_b];
+                        if (mask::keypoint_near_mask_boundary(
+                                *mask_b, static_cast<double>(kp.x), static_cast<double>(kp.y),
+                                frame_b.width(), frame_b.height())) {
+                            continue;
+                        }
+                    }
+                    result.matches.push_back(putative[k]);
+                }
+                if (result.matches.size() < kMinPairInliers) {
+                    matched[i] = std::nullopt;
+                    reject_reason[i] = 3;
+                    continue;
+                }
+                sort_pairs_matches(result.matches);
+                matched[i] = std::move(result);
+                reject_reason[i] = 0;
+            }
+            if (Log::enabled(LogLevel::Info)) {
+                log(LogLevel::Info)
+                    << "MatchPhotos: sparse estimated-lens block (" << kept_estimated
+                    << " pair(s) for " << estimated_cameras.size()
+                    << " camera(s)); estimated-lens pairs re-verified at the tight cap";
+            }
+        }
+    }
     if (Log::enabled(LogLevel::Info) && pair_count > 0) {
         std::size_t few_putative = 0, failed_geometry = 0, masked = 0, kept = 0;
         std::vector<std::size_t> inliers;
