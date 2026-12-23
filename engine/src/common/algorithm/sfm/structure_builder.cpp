@@ -1698,6 +1698,16 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
                             << " track(s), " << input.matches.size() << " pair(s); started with "
                             << seed_registered << " registered, " << point_count(s)
                             << " point(s)";
+        std::size_t len2 = 0, len3 = 0, len4 = 0, len5 = 0;
+        for (const Track& track : input.tracks) {
+            const std::size_t n = track.observations.size();
+            if (n == 2) ++len2;
+            else if (n == 3) ++len3;
+            else if (n == 4) ++len4;
+            else if (n >= 5) ++len5;
+        }
+        log(LogLevel::Info) << "AlignCameras: track lengths: 2: " << len2 << ", 3: " << len3
+                            << ", 4: " << len4 << ", 5+: " << len5;
     }
     while (true) {
         if (cancelled && cancelled()) {
@@ -1788,7 +1798,8 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         // Why the cameras left over were not registered: too few triangulated
         // points seen (and how many saw none) or a rejected resection.
         std::size_t no_points = 0, few_points = 0, rejected = 0, no_tracks = 0;
-        std::size_t starved_eligible = 0;  // saw no point though >=1 track spans 2+ registered cameras
+        std::size_t elig_any = 0, elig_min = 0, max_elig = 0;
+        std::string few_details;
         for (std::size_t c = 0; c < s.ncams; ++c) {
             if (s.registered[c] != 0) {
                 continue;
@@ -1797,32 +1808,36 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
                 ++no_tracks;
             }
             const std::size_t count = resection_point_count(s, c);
+            std::size_t eligible = 0;
+            for (std::size_t ti : s.cam_tracks[c]) {
+                std::size_t registered_obs = 0;
+                for (const auto& [obs_cam, kp] : s.track_obs[ti]) {
+                    (void)kp;
+                    registered_obs += s.registered[obs_cam] != 0 ? std::size_t{1} : std::size_t{0};
+                }
+                eligible += registered_obs >= 2 ? std::size_t{1} : std::size_t{0};
+            }
+            elig_any += eligible > 0 ? std::size_t{1} : std::size_t{0};
+            elig_min += eligible >= min_resection_points_for(s, c) ? std::size_t{1} : std::size_t{0};
+            max_elig = std::max(max_elig, eligible);
             if (s.failed[c] != 0) {
                 ++rejected;
             } else if (count == 0) {
                 ++no_points;
-                bool eligible = false;
-                for (std::size_t ti : s.cam_tracks[c]) {
-                    std::size_t registered_obs = 0;
-                    for (const auto& [obs_cam, kp] : s.track_obs[ti]) {
-                        (void)kp;
-                        registered_obs += s.registered[obs_cam] != 0 ? std::size_t{1} : std::size_t{0};
-                    }
-                    if (registered_obs >= 2) {
-                        eligible = true;
-                        break;
-                    }
-                }
-                starved_eligible += eligible ? std::size_t{1} : std::size_t{0};
             } else {
                 ++few_points;
+                if (few_details.size() < 160) {
+                    if (!few_details.empty()) few_details += ", ";
+                    few_details += std::to_string(s.camera_id[c]) + ":" +
+                                   std::to_string(count) + "/" + std::to_string(eligible);
+                }
             }
         }
-        if (starved_eligible != 0) {
-            log(LogLevel::Info) << "AlignCameras: " << starved_eligible
-                                << " of the unregistered cameras have a track spanning two or more "
-                                   "registered cameras but no triangulated point";
-        }
+        log(LogLevel::Info) << "AlignCameras: unregistered cameras with tracks spanning two or "
+                               "more registered cameras: "
+                            << elig_any << " (at least the resection minimum: " << elig_min
+                            << ", max eligible tracks " << max_elig << ")"
+                            << (few_details.empty() ? std::string{} : "; below minimum (camera:points/eligible) " + few_details);
         log(LogLevel::Info) << "AlignCameras: registration stopped at " << registered_count(s)
                             << "/" << s.ncams << " (" << (registered_count(s) - seed_registered)
                             << " added, " << bridged << " of them from pair geometries, "
