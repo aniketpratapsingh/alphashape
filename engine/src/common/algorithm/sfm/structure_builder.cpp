@@ -133,6 +133,8 @@ struct Scene {
     std::size_t observations_dropped = 0;
     std::size_t tracks_pruned = 0;
     std::size_t tracks_retriangulated = 0;
+    std::size_t filter_dropped_reproj = 0;    ///< cleared by filter_points: reprojection
+    std::size_t filter_dropped_parallax = 0;  ///< cleared by filter_points: low parallax
 };
 
 // --- helpers (definitions below) ---
@@ -423,7 +425,7 @@ void filter_points(Scene& s) {
             continue;
         }
         const Eigen::Vector3d x = *s.point[ti];
-        bool drop = false;
+        bool bad_reproj = false;
         std::vector<AbsolutePose> poses;
         for (const auto& [cam, kp] : s.track_obs[ti]) {
             if (s.registered[cam] == 0) {
@@ -431,14 +433,16 @@ void filter_points(Scene& s) {
             }
             poses.push_back(s.pose[cam]);
             if (reprojection_error_px(s, cam, kp, x) > s.opt->max_reprojection_px) {
-                drop = true;
+                bad_reproj = true;
             }
         }
-        if (!drop && max_parallax(poses, x) < min_parallax) {
-            drop = true;
-        }
-        if (drop) {
+        const bool bad_parallax = !bad_reproj && max_parallax(poses, x) < min_parallax;
+        if (bad_reproj) {
             s.point[ti] = std::nullopt;
+            ++s.filter_dropped_reproj;
+        } else if (bad_parallax) {
+            s.point[ti] = std::nullopt;
+            ++s.filter_dropped_parallax;
         }
     }
 }
@@ -761,6 +765,13 @@ void run_global_ba(Scene& s) {
     }
     if (bearings_refreshed) {
         s.link_pose.clear();
+    }
+    if (Log::enabled(LogLevel::Info) && registered_count(s) <= 15) {
+        log(LogLevel::Info) << "AlignCameras: BA at " << registered_count(s) << " camera(s): RMS "
+                            << rms_before << " -> " << rms_after << " -> "
+                            << reprojection_rms_px(idx.problem) << " px, f "
+                            << s.sensor_cal[s.cam_sensor[s.index_a]].f
+                            << (any_reverted ? " (reverted)" : "");
     }
 }
 
@@ -1109,6 +1120,9 @@ bool choose_initial_pair(Scene& s) {
     std::size_t par_a = kNoIndex, par_b = kNoIndex, any_a = kNoIndex, any_b = kNoIndex;
     std::size_t par_inliers = 0;
     double any_parallax = -1.0;
+    double par_median = 0.0, any_median = 0.0;
+    std::int32_t par_id_a = -1, par_id_b = -1, any_id_a = -1, any_id_b = -1;
+    std::size_t par_matches = 0, any_matches = 0;
     RelativePose par_pose, any_pose;
 
     for (const Candidate& cand : candidates) {
@@ -1159,15 +1173,23 @@ bool choose_initial_pair(Scene& s) {
         if (!have_any_best || median > any_parallax) {
             have_any_best = true;
             any_parallax = median;
+            any_median = median;
             any_a = ca;
             any_b = cb;
+            any_id_a = cand.id_a;
+            any_id_b = cand.id_b;
+            any_matches = cand.match_count;
             any_pose = essential.pose;
         }
         if (median >= min_parallax && (!have_parallax_best || essential.inlier_count > par_inliers)) {
             have_parallax_best = true;
             par_inliers = essential.inlier_count;
+            par_median = median;
             par_a = ca;
             par_b = cb;
+            par_id_a = cand.id_a;
+            par_id_b = cand.id_b;
+            par_matches = cand.match_count;
             par_pose = essential.pose;
         }
     }
@@ -1180,6 +1202,15 @@ bool choose_initial_pair(Scene& s) {
                                                                     : "no pair verified"))
                             << ", median parallax " << (have_any_best ? any_parallax * 180.0 / kPi : 0.0)
                             << " deg (best), inliers " << par_inliers;
+        if (have_parallax_best || have_any_best) {
+            log(LogLevel::Info) << "AlignCameras: initial pair "
+                                << (have_parallax_best ? par_id_a : any_id_a) << " - "
+                                << (have_parallax_best ? par_id_b : any_id_b) << " ("
+                                << (have_parallax_best ? par_matches : any_matches)
+                                << " matches, median parallax "
+                                << (have_parallax_best ? par_median : any_median) * 180.0 / kPi
+                                << " deg)";
+        }
     }
     if (have_parallax_best) {
         s.index_a = par_a;
@@ -1704,7 +1735,9 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         std::fill(s.failed.begin(), s.failed.end(), 0);
         s.order.push_back(best);
 
+        const std::size_t points_before_triangulate = point_count(s);
         triangulate_new_tracks(s);
+        const std::size_t points_after_triangulate = point_count(s);
 
         const std::size_t registered_now = registered_count(s);
         const bool small_model = registered_now < options.global_ba_small_model;
@@ -1734,11 +1767,21 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         const std::size_t points_before = point_count(s);
         filter_points(s);
         points_filtered += points_before - point_count(s);
-        if (Log::enabled(LogLevel::Info) && (registered_now % 25 == 0)) {
+        if (Log::enabled(LogLevel::Info) &&
+            (registered_now <= 15 || registered_now % 25 == 0)) {
             log(LogLevel::Info) << "AlignCameras: " << registered_now << " registered, "
                                 << point_count(s) << " point(s), " << resection_failures
                                 << " failed resection(s), " << points_filtered
                                 << " point(s) filtered so far";
+            log(LogLevel::Info) << "AlignCameras: round " << registered_now << ": camera "
+                                << s.camera_id[best] << " added from " << best_count
+                                << " point(s), triangulated "
+                                << (points_after_triangulate - points_before_triangulate)
+                                << " new, filtered " << (points_before - point_count(s))
+                                << " (reprojection " << s.filter_dropped_reproj
+                                << ", parallax " << s.filter_dropped_parallax
+                                << " so far), " << point_count(s) << " point(s) left, f "
+                                << camera_calibration(s, best).f;
         }
     }
     if (Log::enabled(LogLevel::Info)) {
@@ -1766,7 +1809,9 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
                             << " added, " << bridged << " of them from pair geometries, "
                             << resection_failures
                             << " resection(s) rejected, " << points_filtered
-                            << " point(s) filtered); unregistered: " << no_tracks
+                            << " point(s) filtered (reprojection " << s.filter_dropped_reproj
+                            << ", parallax " << s.filter_dropped_parallax
+                            << ")); unregistered: " << no_tracks
                             << " without tracks, " << no_points << " seeing no triangulated point, "
                             << few_points << " seeing fewer than the resection minimum, "
                             << rejected << " failing resection";
