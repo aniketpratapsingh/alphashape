@@ -656,6 +656,9 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                                 tight_result.success ? tight_result.inlier_count : 0;
                             diag_inl14[index] = static_cast<std::uint32_t>(geometric.inlier_count);
                             diag_inl4[index] = static_cast<std::uint32_t>(tight_inliers);
+                            if (tight_inliers < 6) {
+                                geometric_inliers = 0;  // no tight support: likely a false pair
+                            }
                             if (tight_inliers < kMinPairInliers) {
                                 diag_lost4[index] = 1;
                                 const Camera* ca = camera_by_id.at(pair.a);
