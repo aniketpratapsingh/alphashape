@@ -57,6 +57,14 @@ constexpr double kEpipolarThresholdPx = 2.0;
 /// the lens calibration is only a guess (2 px at a 500 px focal is 0.004 rad).
 /// Expressing it as an angle keeps the tolerance from shrinking with image size.
 constexpr double kEpipolarThresholdRad = 0.004;
+/// Pixel cap on the estimated-lens threshold above. The fundamental matrix
+/// absorbs the focal, so its residual is a pixel-space noise measure that does
+/// not grow with the focal; at an 18 MP frame's 3531 px focal the uncapped
+/// angular threshold reached 14 px and admitted false long-baseline pairs whose
+/// tracks then starved the incremental alignment. Four pixels is twice the
+/// threshold's own value at a 500 px focal, so small images keep their
+/// historical behaviour while large frames stay bounded.
+constexpr double kEpipolarThresholdCapPx = 4.0;
 
 /// Deterministic per-pair RANSAC seed: a splitmix64 mix of the two camera ids,
 /// so the sampled hypothesis set does not depend on thread scheduling. The
@@ -89,6 +97,10 @@ void sort_pairs_matches(std::vector<KeypointMatch>& matches) {
 }
 
 }  // namespace
+
+double estimated_lens_epipolar_threshold_px(double focal_px) {
+    return std::min(kEpipolarThresholdRad * focal_px, kEpipolarThresholdCapPx);
+}
 
 void MatchPhotosTask::declare_params(Params& params) const {
     // Names mirror Metashape's public matchPhotos() Python API.
@@ -563,7 +575,8 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         log(LogLevel::Info) << "MatchPhotos: first camera's calibration " << cal.width << "x" << cal.height
                             << " px, f " << cal.f << " px, c (" << cal.cx << ", " << cal.cy << "), k1 "
                             << cal.k1 << ", epipolar threshold "
-                            << (first_estimated ? kEpipolarThresholdRad * cal.f : kEpipolarThresholdPx)
+                            << (first_estimated ? estimated_lens_epipolar_threshold_px(cal.f)
+                                                : kEpipolarThresholdPx)
                             << " px" << (first_estimated ? " (estimated lens, fundamental matrix)"
                                                            : " (essential matrix)");
         const Sensor& first_sensor = *sensor_of.at(camera_ids.front());
@@ -633,7 +646,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                             sensor_of.at(pair.a)->calibration.f *
                             sensor_of.at(pair.b)->calibration.f);
                         sfm::FundamentalOptions options;
-                        options.threshold_px = kEpipolarThresholdRad * f_geo;
+                        options.threshold_px = estimated_lens_epipolar_threshold_px(f_geo);
                         options.seed = pair_seed(pair.a, pair.b);
                         options.progressive = true;
                         const sfm::FundamentalResult geometric =

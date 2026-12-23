@@ -22,6 +22,13 @@
 
 namespace alphashape {
 
+/// The pixel epipolar threshold for verifying a pair on a sensor whose focal is
+/// only a guess: 0.004 rad times the focal, capped at 4 px. The fundamental
+/// matrix absorbs the focal, so its residual is a pixel-space noise measure
+/// that does not grow with the focal; the uncapped angular threshold reached
+/// 14 px on an 18 MP frame and admitted false long-baseline pairs.
+double estimated_lens_epipolar_threshold_px(double focal_px);
+
 class MatchPhotosTask : public AbstractTask {
 public:
     std::string name() const override { return "MatchPhotos"; }

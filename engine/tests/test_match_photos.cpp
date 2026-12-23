@@ -29,6 +29,7 @@
 #include "base/utils/error.hpp"
 #include "common/algorithm/feature/detect_features_task.hpp"
 #include "common/algorithm/match/hamming_matcher.hpp"
+#include "common/algorithm/match/match_photos_task.hpp"
 #include "common/algorithm/sfm/essential.hpp"
 #include "common/algorithm/sfm/fundamental.hpp"
 #include "common/core/document.hpp"
@@ -645,6 +646,21 @@ TEST(MatchPhotos, DetectionUnderATightBudgetGivesTheSameTiePoints) {
     }
     ASSERT_FALSE(unlimited.active_chunk()->tie_points().matches.empty());
     EXPECT_TRUE(unlimited.active_chunk()->tie_points() == tight.active_chunk()->tie_points());
+}
+
+// The estimated-lens fundamental-matrix threshold was 0.004 rad times the focal:
+// 2 px at a 500 px focal, but 14.1 px at an 18 MP frame's 3531 px focal. The
+// fundamental matrix absorbs the focal, so its residual does not grow with the
+// focal; the loose threshold admitted false long-baseline pairs whose tracks
+// then starved the incremental alignment on a single flight line. The threshold
+// is capped at 4 px.
+TEST(MatchPhotos, EstimatedLensEpipolarThresholdIsCappedInPixels) {
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(250.0), 1.0, 1e-12);
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(500.0), 2.0, 1e-12);
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(1000.0), 4.0, 1e-12);
+    // 3531 px: uncapped 14.1 px, capped at 4 px.
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(3531.15), 4.0, 1e-12);
+    EXPECT_LE(estimated_lens_epipolar_threshold_px(20000.0), 4.0);
 }
 
 }  // namespace

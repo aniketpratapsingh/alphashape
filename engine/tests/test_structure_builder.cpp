@@ -1426,6 +1426,155 @@ TEST(StructureBuilder, WrongFocalPriorStillRegistersStraightStrip) {
         << "a 40% wrong focal prior must not register fewer cameras than the correct one";
 }
 
+TEST(StructureBuilder, EstimatedLensIsRefinedFromThreeCameras) {
+    // A 3x3 nadir block has nine cameras, fewer than the calibrated ten-camera
+    // gate. An estimated lens must be freed from three cameras instead of
+    // waiting for ten, which a single flight line may never reach.
+    const GtScene scene = make_nadir_block(105, 0.2, /*grid=*/3, /*n_points=*/300);
+    BuilderInput input = scene.input;
+    input.sensors.push_back(BuilderSensor{0, {}, true});
+    BuilderOptions options;
+    ASSERT_EQ(options.min_cameras_for_intrinsics, 10U);
+    const BuilderResult result = build_incremental(input, options);
+    EXPECT_EQ(result.registered, input.cameras.size());
+    const std::optional<Calibration> refined = refined_for(result, 0);
+    ASSERT_TRUE(refined.has_value())
+        << "an estimated lens must be refined once three cameras are registered";
+}
+
+// A 4-camera scene for the estimated-lens outlier cleanup: cameras 0 and 1 are
+// the initial pair; camera 2 sees a clean set A and a second set B through
+// deliberately wrong pixels; camera 3 sees only B validly. Camera 2 registers
+// first (it sees A and B). Without dropping its outlier observations, the point
+// filter discards every B track because camera 2's observation is grossly
+// wrong, and camera 3 is left with no triangulated point. Dropping the outliers
+// keeps B and camera 3 registers.
+GtScene make_outlier_resection_scene() {
+    GtScene scene;
+    Calibration cal;
+    cal.type = CameraType::Frame;
+    cal.width = kStripWidth;
+    cal.height = kStripHeight;
+    cal.f = 630.0;
+    scene.cal = cal;
+    std::mt19937 rng(207);
+    const double flight_height = 30.0;
+    const std::vector<Eigen::Vector3d> centres = {
+        Eigen::Vector3d(0.0, 0.0, flight_height),
+        Eigen::Vector3d(12.0, 0.0, flight_height + 0.5),
+        Eigen::Vector3d(6.0, 0.0, flight_height - 0.5),
+        Eigen::Vector3d(7.0, 0.0, flight_height + 0.8)};
+    for (const Eigen::Vector3d& centre : centres) {
+        scene.true_centres.push_back(centre);
+        const Eigen::Vector3d target(centre.x(), centre.y(), 0.0);
+        const Eigen::Vector3d forward = (target - centre).normalized();
+        const Eigen::Vector3d right = forward.cross(Eigen::Vector3d::UnitY()).normalized();
+        const Eigen::Vector3d up = right.cross(forward);
+        Eigen::Matrix3d R_wc;  // columns: right, down, forward
+        R_wc.col(0) = right;
+        R_wc.col(1) = -up;
+        R_wc.col(2) = forward;
+        AbsolutePose pose;
+        pose.R = R_wc.transpose();
+        pose.t = -pose.R * centre;
+        scene.true_poses.push_back(pose);
+    }
+    const auto relief = [](double x, double y) {
+        return 1.5 * std::sin(0.15 * x) * std::cos(0.2 * y) + 0.8 * std::sin(0.25 * y);
+    };
+    const auto draw_points = [&](int count, std::vector<Eigen::Vector3d>& out) {
+        for (int i = 0; i < count; ++i) {
+            const double x = rng::uniform_real(rng, -5.0, 17.0);
+            const double y = rng::uniform_real(rng, -10.0, 10.0);
+            out.push_back(Eigen::Vector3d(x, y, relief(x, y)));
+        }
+    };
+    std::vector<Eigen::Vector3d> points_a, points_b;
+    draw_points(90, points_a);
+    draw_points(70, points_b);
+    const std::size_t na = points_a.size();
+    scene.true_points.insert(scene.true_points.end(), points_a.begin(), points_a.end());
+    scene.true_points.insert(scene.true_points.end(), points_b.begin(), points_b.end());
+
+    const std::size_t total = scene.true_points.size();
+    std::vector<BuilderCamera> cameras(4);
+    for (int c = 0; c < 4; ++c) {
+        cameras[static_cast<std::size_t>(c)].id = c;
+        cameras[static_cast<std::size_t>(c)].sensor_id = 0;
+        cameras[static_cast<std::size_t>(c)].calibration = scene.cal;
+        cameras[static_cast<std::size_t>(c)].pixels.assign(total, Eigen::Vector2d(0.0, 0.0));
+    }
+    const auto project_ok = [&](int c, const Eigen::Vector3d& x, Eigen::Vector2d* px) {
+        const AbsolutePose& pose = scene.true_poses[static_cast<std::size_t>(c)];
+        const Eigen::Vector3d p_cam = pose.R * x + pose.t;
+        if (!(p_cam.z() > 0.0)) return false;
+        *px = cal.project(p_cam);
+        return px->x() >= 0.0 && px->x() <= kStripWidth && px->y() >= 0.0 &&
+               px->y() <= kStripHeight;
+    };
+    std::map<std::pair<std::int32_t, std::int32_t>, PairMatches> pairs;
+    const auto add_matches = [&](int a, int b, std::uint32_t keypoint) {
+        const std::pair<std::int32_t, std::int32_t> key(std::min(a, b), std::max(a, b));
+        PairMatches& pair = pairs[key];
+        pair.camera_a = key.first;
+        pair.camera_b = key.second;
+        pair.matches.push_back(KeypointMatch{keypoint, keypoint});
+    };
+    for (std::size_t p = 0; p < total; ++p) {
+        const Eigen::Vector3d& x = scene.true_points[p];
+        const bool is_a = p < na;
+        const int third = is_a ? 2 : 3;
+        Eigen::Vector2d px0, px1, px3;
+        if (!project_ok(0, x, &px0) || !project_ok(1, x, &px1) ||
+            !project_ok(third, x, &px3)) {
+            continue;  // not seen by the three cameras this point belongs to
+        }
+        cameras[0].pixels[p] = px0;
+        cameras[1].pixels[p] = px1;
+        cameras[static_cast<std::size_t>(third)].pixels[p] = px3;
+        Track track;
+        track.observations.push_back(Observation{0, static_cast<std::uint32_t>(p)});
+        track.observations.push_back(Observation{1, static_cast<std::uint32_t>(p)});
+        if (is_a) {
+            track.observations.push_back(Observation{2, static_cast<std::uint32_t>(p)});
+            add_matches(0, 1, static_cast<std::uint32_t>(p));
+            add_matches(0, 2, static_cast<std::uint32_t>(p));
+            add_matches(1, 2, static_cast<std::uint32_t>(p));
+        } else {
+            // Camera 2 sees this point through a deliberately wrong pixel.
+            const Eigen::Vector2d wrong(px0.x() > kStripWidth * 0.5 ? px0.x() - 160.0
+                                                                    : px0.x() + 160.0,
+                                        px0.y() > kStripHeight * 0.5 ? px0.y() - 120.0
+                                                                     : px0.y() + 120.0);
+            cameras[2].pixels[p] = wrong;
+            track.observations.push_back(Observation{2, static_cast<std::uint32_t>(p)});
+            track.observations.push_back(Observation{3, static_cast<std::uint32_t>(p)});
+            add_matches(0, 1, static_cast<std::uint32_t>(p));
+            add_matches(0, 3, static_cast<std::uint32_t>(p));
+            add_matches(1, 3, static_cast<std::uint32_t>(p));
+        }
+        scene.track_to_point.push_back(p);
+        scene.input.tracks.push_back(track);
+    }
+    for (auto& entry : pairs) {
+        scene.input.matches.push_back(std::move(entry.second));
+    }
+    scene.input.cameras = std::move(cameras);
+    return scene;
+}
+
+TEST(StructureBuilder, ResectedCameraOutlierObservationsDoNotPoisonTracks) {
+    GtScene scene = make_outlier_resection_scene();
+    BuilderInput input = scene.input;
+    input.sensors.push_back(BuilderSensor{0, {}, true});
+    const BuilderOptions options;
+    const BuilderResult result = build_incremental(input, options);
+    std::printf("[structure_builder] outlier resection: %zu/%zu registered, rms %.4f\n",
+                result.registered, input.cameras.size(), result.final_rms_px);
+    EXPECT_EQ(result.registered, input.cameras.size())
+        << "the camera behind the outlier-observing camera must still register";
+}
+
 // ---------------------------------------------------------------------------
 // Local bundle adjustment, post-BA filters, retriangulation
 // ---------------------------------------------------------------------------
