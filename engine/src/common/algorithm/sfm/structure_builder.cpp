@@ -442,7 +442,15 @@ void filter_points(Scene& s) {
                 continue;
             }
             poses.push_back(s.pose[cam]);
-            if (reprojection_error_px(s, cam, kp, x) > s.opt->max_reprojection_px) {
+            double error = reprojection_error_px(s, cam, kp, x);
+            const bool estimated =
+                s.cam_sensor[cam] < s.sensor_estimated.size() &&
+                s.sensor_estimated[s.cam_sensor[cam]] != 0;
+            if (estimated && s.bearings[cam][kp].squaredNorm() > 0.0) {
+                error = reprojection_angle_error(s.pose[cam], x, s.bearings[cam][kp]) *
+                        camera_f(s, cam);
+            }
+            if (error > s.opt->max_reprojection_px) {
                 bad_reproj = true;
             }
         }
