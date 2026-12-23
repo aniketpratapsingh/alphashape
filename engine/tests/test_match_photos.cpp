@@ -652,15 +652,20 @@ TEST(MatchPhotos, DetectionUnderATightBudgetGivesTheSameTiePoints) {
 // 2 px at a 500 px focal, but 14.1 px at an 18 MP frame's 3531 px focal. The
 // fundamental matrix absorbs the focal, so its residual does not grow with the
 // focal; the loose threshold admitted false long-baseline pairs whose tracks
-// then starved the incremental alignment on a single flight line. The threshold
-// is capped at 4 px.
-TEST(MatchPhotos, EstimatedLensEpipolarThresholdIsCappedInPixels) {
+// then starved the incremental alignment on a single flight line. Far pairs
+// (farther apart than the flight spacing) are capped at 4 px; local pairs keep
+// the angular threshold.
+TEST(MatchPhotos, EstimatedLensEpipolarThresholdIsCappedForFarPairs) {
     EXPECT_NEAR(estimated_lens_epipolar_threshold_px(250.0), 1.0, 1e-12);
     EXPECT_NEAR(estimated_lens_epipolar_threshold_px(500.0), 2.0, 1e-12);
     EXPECT_NEAR(estimated_lens_epipolar_threshold_px(1000.0), 4.0, 1e-12);
-    // 3531 px: uncapped 14.1 px, capped at 4 px.
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(3531.15), 4.0, 1e-12);
-    EXPECT_LE(estimated_lens_epipolar_threshold_px(20000.0), 4.0);
+    // 3531 px local pair: uncapped 14.1 px.
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(3531.15), 0.004 * 3531.15, 1e-9);
+    // 3531 px far pair: capped at 4 px.
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(3531.15, true), 4.0, 1e-12);
+    EXPECT_LE(estimated_lens_epipolar_threshold_px(20000.0, true), 4.0);
+    // The cap never tightens a small image below its angular threshold.
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(500.0, true), 2.0, 1e-12);
 }
 
 }  // namespace

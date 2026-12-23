@@ -10,13 +10,15 @@ Fixed
   an estimated focal so alignment may refine it, and unlisted models keep the
   fallback unchanged. Cameras with focal-plane resolution or a 35 mm equivalent
   tag keep their existing routes.
-- **MatchPhotos: the estimated-lens epipolar threshold is capped at 4 px.** The
-  fundamental-matrix check for a guessed lens used 0.004 rad times the focal:
-  2 px at a 500 px focal, but 14 px at an 18 MP frame's 3531 px focal. The
-  fundamental matrix absorbs the focal, so its residual does not grow with the
-  focal; the loose threshold admitted false long-baseline pairs whose tracks
-  then starved incremental alignment on a single flight line. Small images keep
-  the angular threshold unchanged.
+- **MatchPhotos: the estimated-lens epipolar threshold is capped at 4 px for
+  far pairs.** The fundamental-matrix check for a guessed lens used 0.004 rad
+  times the focal: 2 px at a 500 px focal, but 14 px at an 18 MP frame's
+  3531 px focal. The fundamental matrix absorbs the focal, so its residual does
+  not grow with the focal; the loose threshold admitted false long-baseline
+  pairs whose tracks then starved incremental alignment on a single flight
+  line. A pair whose reference cameras are more than 4.5 median
+  consecutive-camera spacings apart is verified at no more than 4 px; local
+  pairs keep the angular threshold, and pairs without references keep it too.
 - **AlignCameras: an estimated lens is freed from three registered cameras.**
   The ten-camera self-calibration gate could not be reached on a single flight
   line whose chain starved first; a guessed focal is now refined from three
