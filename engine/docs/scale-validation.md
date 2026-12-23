@@ -20,7 +20,7 @@ in memory. The scale run checks that claim on a real block, stage by stage, on a
   | stage | tasks | parameters other than the defaults |
   | --- | --- | --- |
   | `align` | create project, `MatchPhotos`, `AlignCameras` | `keypoint_limit_per_mpx=250` |
-  | `depth` | `BuildDepthMaps` | `downscale=4` ("medium" quality), `resume=on` |
+  | `depth` | `BuildDepthMaps` | `downscale=4` ("medium" quality), `resume=true` |
   | `cloud` | `BuildPointCloud` | |
   | `mesh` | `BuildModel` | `out_of_core=on` |
   | `dem` | `BuildDem` | |
@@ -35,7 +35,7 @@ in memory. The scale run checks that claim on a real block, stage by stage, on a
   runner job allows (the job limit is 6 h). The depth stage therefore runs as up
   to four chained jobs (`depth1` to `depth4`): each invokes the CLI with
   `--time-budget 18900` (5 h 15 min) and `--save-on-cancel` on `BuildDepthMaps`
-  with `resume=on`. A link stopped by its budget saves the project with the
+  with `resume=true`. A link stopped by its budget saves the project with the
   depth maps finished so far and the task's resume/checkpoint folder under
   `<project>.files/scratch`, exits 3 (partial, resumable), and the next link
   downloads that project, continues from the finished cameras, and repeats. The
@@ -111,16 +111,16 @@ long tasks that support resuming:
 - `--save-on-cancel` saves the project when the task is cancelled (by the budget
   or a signal) before exiting. The exit code is 3 ("partial, resumable") when
   the saved project can be continued; without this flag a cancellation is still
-  an error with exit code 1. With `resume=on` on `BuildDepthMaps` the saved
+  an error with exit code 1. With `resume=true` on `BuildDepthMaps` the saved
   project keeps the finished maps and the checkpoint folder, and a later run
-  with `resume=on` continues from them.
+  with `resume=true` continues from them.
 
 Example depth link:
 
 ```
 tools/scale_run.sh --stage depth --project scale-work/site.psx \
   --time-budget 18900 --save-on-cancel
-# SCALE_SET_BuildDepthMaps="resume=on"
+# SCALE_SET_BuildDepthMaps="resume=true"
 ```
 
 ## Tests

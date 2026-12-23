@@ -165,7 +165,7 @@ jobs:
           stage: depth
           previous-project: scale-project-align
           max-images: ${{ inputs.max_images }}
-          depth-settings: "resume=on"
+          depth-settings: "resume=true"
           time-budget: "18900"
           save-on-cancel: "true"
           artifact-suffix: "1"
@@ -187,7 +187,7 @@ jobs:
           stage: depth
           previous-project: scale-project-depth1
           max-images: ${{ inputs.max_images }}
-          depth-settings: "resume=on"
+          depth-settings: "resume=true"
           time-budget: "18900"
           save-on-cancel: "true"
           artifact-suffix: "2"
@@ -209,7 +209,7 @@ jobs:
           stage: depth
           previous-project: scale-project-depth2
           max-images: ${{ inputs.max_images }}
-          depth-settings: "resume=on"
+          depth-settings: "resume=true"
           time-budget: "18900"
           save-on-cancel: "true"
           artifact-suffix: "3"
@@ -231,7 +231,7 @@ jobs:
           stage: depth
           previous-project: scale-project-depth3
           max-images: ${{ inputs.max_images }}
-          depth-settings: "resume=on"
+          depth-settings: "resume=true"
           time-budget: "18900"
           save-on-cancel: "true"
           artifact-suffix: "4"

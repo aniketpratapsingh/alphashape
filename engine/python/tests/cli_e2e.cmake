@@ -124,7 +124,7 @@ endif()
 #      continues and exits 0.
 execute_process(
     COMMAND "${CLI}" --project "${SCENE_PROJECT}" --task BuildDepthMaps
-            --set downscale=8 --set resume=on
+            --set downscale=8 --set resume=true
             --time-budget 0.000001 --save-on-cancel
     RESULT_VARIABLE rc
     OUTPUT_VARIABLE out
@@ -134,7 +134,7 @@ if(NOT rc EQUAL 3)
 endif()
 execute_process(
     COMMAND "${CLI}" --project "${SCENE_PROJECT}" --task BuildDepthMaps
-            --set downscale=8 --set resume=on
+            --set downscale=8 --set resume=true
     RESULT_VARIABLE rc
     OUTPUT_VARIABLE out
     ERROR_VARIABLE err)

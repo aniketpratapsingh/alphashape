@@ -1221,7 +1221,7 @@ TEST(Checkpoint, CliTimeBudgetSavesResumable) {
                                       "--set",
                                       "filter_mode=mild",
                                       "--set",
-                                      "resume=on"};
+                                      "resume=true"};
         argv.insert(argv.end(), extra.begin(), extra.end());
         return platform::run_process_capture(argv);
     };
