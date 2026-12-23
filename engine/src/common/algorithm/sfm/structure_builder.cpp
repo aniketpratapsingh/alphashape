@@ -135,6 +135,7 @@ struct Scene {
     std::size_t tracks_retriangulated = 0;
     std::size_t filter_dropped_reproj = 0;    ///< cleared by filter_points: reprojection
     std::size_t filter_dropped_parallax = 0;  ///< cleared by filter_points: low parallax
+    std::size_t resection_fail_logs = 0;      ///< cap on rejected-resection diagnostic lines
 };
 
 // --- helpers (definitions below) ---
@@ -1269,6 +1270,7 @@ std::size_t min_resection_points_for(const Scene& s, std::size_t cam) {
 bool resect_camera(Scene& s, std::size_t cam) {
     std::vector<Eigen::Vector3d> world, obs_bearings;
     std::vector<std::uint32_t> obs_keypoints;
+    std::vector<std::size_t> obs_tracks;
     for (std::size_t ti : s.cam_tracks[cam]) {
         if (!s.point[ti].has_value()) {
             continue;
@@ -1281,12 +1283,24 @@ bool resect_camera(Scene& s, std::size_t cam) {
             world.push_back(*s.point[ti]);
             obs_bearings.push_back(s.bearings[cam][kp]);
             obs_keypoints.push_back(kp);
+            obs_tracks.push_back(ti);
         }
     }
     const bool estimated_lens =
         s.cam_sensor[cam] < s.sensor_estimated.size() &&
         s.sensor_estimated[s.cam_sensor[cam]] != 0;
     const std::size_t min_points = min_resection_points_for(s, cam);
+    const auto fail = [&](const char* reason, std::size_t inliers, std::size_t verified,
+                          double rms) {
+        if (s.resection_fail_logs < 12) {
+            ++s.resection_fail_logs;
+            log(LogLevel::Info) << "AlignCameras: resection of camera " << s.camera_id[cam]
+                                << " from " << world.size() << " point(s) rejected: " << reason
+                                << " (inliers " << inliers << ", verified " << verified << ", rms "
+                                << rms << ")";
+        }
+        return false;
+    };
     if (world.size() < min_points) {
         return false;
     }
@@ -1296,7 +1310,7 @@ bool resect_camera(Scene& s, std::size_t cam) {
     const AbsolutePoseResult result =
         estimate_absolute_pose_ransac(world, obs_bearings, options);
     if (!result.success) {
-        return false;
+        return fail("RANSAC found no pose", result.inlier_count, 0, 0.0);
     }
     if (!estimated_lens) {
         s.pose[cam] = result.pose;
@@ -1304,37 +1318,49 @@ bool resect_camera(Scene& s, std::size_t cam) {
         return true;
     }
     if (result.inlier_count < min_points) {
-        return false;
+        return fail("too few inliers", result.inlier_count, 0, 0.0);
     }
     const Calibration& cal = camera_calibration(s, cam);
     std::size_t verified = 0;
     double sum_squared = 0.0;
+    std::vector<std::uint8_t> outlier(world.size(), 0);
     for (std::size_t i = 0; i < world.size(); ++i) {
         if (result.inliers[i] == 0) {
+            outlier[i] = 1;
             continue;
         }
         const Eigen::Vector3d p_cam = result.pose.R * world[i] + result.pose.t;
         // Every inlier must lie in front of the camera (shared convention:
         // positive depth means p_cam . bearing > 0) and project cleanly.
         if (!(p_cam.dot(obs_bearings[i]) > 0.0)) {
-            return false;
+            return fail("inlier behind the camera", result.inlier_count, verified, 0.0);
         }
         Eigen::Vector2d px;
         if (!cal.try_project(p_cam, &px)) {
-            return false;
+            return fail("inlier does not project", result.inlier_count, verified, 0.0);
         }
         const double error = (px - s.in->cameras[cam].pixels[obs_keypoints[i]]).norm();
         if (error > s.opt->resection_threshold_px) {
+            outlier[i] = 1;
             continue;  // the pixel-space check disagrees with the angle inlier
         }
         sum_squared += error * error;
         ++verified;
     }
+    const double rms = verified > 0 ? std::sqrt(sum_squared / static_cast<double>(verified)) : 0.0;
     if (verified < min_points) {
-        return false;
+        return fail("too few verified inliers", result.inlier_count, verified, rms);
     }
-    if (std::sqrt(sum_squared / static_cast<double>(verified)) > kMaxResectionRmsPx) {
-        return false;
+    if (rms > kMaxResectionRmsPx) {
+        return fail("inlier RMS above the cap", result.inlier_count, verified, rms);
+    }
+    // The camera's outlier observations must not stay in the tracks: a single
+    // bad observation makes filter_points drop the whole track, and the track
+    // is what the next camera needs. Drop them now, before the point filter.
+    for (std::size_t i = 0; i < world.size(); ++i) {
+        if (outlier[i] != 0) {
+            drop_observation(s, obs_tracks[i], std::make_pair(cam, obs_keypoints[i]));
+        }
     }
     s.pose[cam] = result.pose;
     s.registered[cam] = 1;
