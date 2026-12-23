@@ -1788,6 +1788,7 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         // Why the cameras left over were not registered: too few triangulated
         // points seen (and how many saw none) or a rejected resection.
         std::size_t no_points = 0, few_points = 0, rejected = 0, no_tracks = 0;
+        std::size_t starved_eligible = 0;  // saw no point though >=1 track spans 2+ registered cameras
         for (std::size_t c = 0; c < s.ncams; ++c) {
             if (s.registered[c] != 0) {
                 continue;
@@ -1800,9 +1801,27 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
                 ++rejected;
             } else if (count == 0) {
                 ++no_points;
+                bool eligible = false;
+                for (std::size_t ti : s.cam_tracks[c]) {
+                    std::size_t registered_obs = 0;
+                    for (const auto& [obs_cam, kp] : s.track_obs[ti]) {
+                        (void)kp;
+                        registered_obs += s.registered[obs_cam] != 0 ? std::size_t{1} : std::size_t{0};
+                    }
+                    if (registered_obs >= 2) {
+                        eligible = true;
+                        break;
+                    }
+                }
+                starved_eligible += eligible ? std::size_t{1} : std::size_t{0};
             } else {
                 ++few_points;
             }
+        }
+        if (starved_eligible != 0) {
+            log(LogLevel::Info) << "AlignCameras: " << starved_eligible
+                                << " of the unregistered cameras have a track spanning two or more "
+                                   "registered cameras but no triangulated point";
         }
         log(LogLevel::Info) << "AlignCameras: registration stopped at " << registered_count(s)
                             << "/" << s.ncams << " (" << (registered_count(s) - seed_registered)

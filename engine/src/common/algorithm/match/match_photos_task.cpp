@@ -761,6 +761,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
             const std::size_t edges[] = {1, 2, 5, 20, static_cast<std::size_t>(-1)};
             std::size_t total[5] = {0, 0, 0, 0, 0}, ok[5] = {0, 0, 0, 0, 0};
             std::vector<std::uint32_t> adjacent_putative;
+            std::string unverified_adjacent;
             for (std::size_t i = 0; i < pair_count; ++i) {
                 const std::size_t pa = position.at(candidates[i].a);
                 const std::size_t pb = position.at(candidates[i].b);
@@ -769,7 +770,14 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                 while (gap > edges[bucket]) ++bucket;
                 ++total[bucket];
                 ok[bucket] += matched[i].has_value();
-                if (gap == 1) adjacent_putative.push_back(putative_count[i]);
+                if (gap == 1) {
+                    adjacent_putative.push_back(putative_count[i]);
+                    if (!matched[i].has_value()) {
+                        if (!unverified_adjacent.empty()) unverified_adjacent += ", ";
+                        unverified_adjacent += std::to_string(candidates[i].a) + "-" +
+                                               std::to_string(candidates[i].b);
+                    }
+                }
             }
             std::sort(adjacent_putative.begin(), adjacent_putative.end());
             log(LogLevel::Info) << "MatchPhotos: verified/candidate by capture-order gap: 1: " << ok[0]
@@ -780,6 +788,10 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                                 << (adjacent_putative.empty()
                                         ? 0
                                         : adjacent_putative[adjacent_putative.size() / 2]);
+            if (!unverified_adjacent.empty()) {
+                log(LogLevel::Info) << "MatchPhotos: unverified adjacent pairs: "
+                                    << unverified_adjacent;
+            }
         }
         log(LogLevel::Info) << "MatchPhotos: " << kept << "/" << pair_count << " pair(s) verified ("
                             << few_putative << " with too few putative matches, " << failed_geometry
