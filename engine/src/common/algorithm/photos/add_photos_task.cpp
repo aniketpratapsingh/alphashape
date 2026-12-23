@@ -625,6 +625,18 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
                                                         : XmpReference{};
 
             const std::optional<double> pixel_size_um = corrected_pixel_size_um(exif, info.width);
+            if (Log::enabled(LogLevel::Info) && i == 0) {
+                log(LogLevel::Info) << "AddPhotos: EXIF probe model=" << exif.model.value_or("-")
+                                    << " f_mm=" << exif.focal_length_mm.value_or(-1.0)
+                                    << " f35=" << exif.focal_length_35mm.value_or(-1.0)
+                                    << " xres=" << exif.focal_plane_x_resolution.value_or(-1.0)
+                                    << " yres=" << exif.focal_plane_y_resolution.value_or(-1.0)
+                                    << " unit=" << exif.focal_plane_resolution_unit.value_or(-1)
+                                    << " pxdim=" << exif.pixel_x_dimension.value_or(-1)
+                                    << " pydim=" << exif.pixel_y_dimension.value_or(-1)
+                                    << " orient=" << exif.orientation.value_or(-1)
+                                    << " img=" << info.width << "x" << info.height;
+            }
             const double focal_pixels = initial_focal_pixels(exif, info.width, info.height, pixel_size_um);
             const bool metric_focal =
                 (exif.focal_length_mm.has_value() && *exif.focal_length_mm > 0.0 &&
