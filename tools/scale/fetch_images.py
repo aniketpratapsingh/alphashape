@@ -8,6 +8,10 @@ runner's disk. Each file is checked against ``odm_zoo_images.txt`` (byte count a
 git blob SHA-1, which GitHub publishes for every file of a commit) and a file that
 is already present and verifies is not fetched again.
 
+With ``--max-images N`` the N photographs nearest the first manifest photograph
+by EXIF GPS position are selected, so a small run is a compact, overlapping patch
+of the block rather than a single flight line.
+
     fetch_images.py --out DIR [--manifest FILE] [--max-images N]
     fetch_images.py --verify DIR [--manifest FILE]
 
@@ -15,6 +19,8 @@ Exit status 0 only when every selected file is present and verified.
 """
 import argparse
 import hashlib
+import math
+import struct
 import sys
 import tarfile
 import time
@@ -65,6 +71,180 @@ def missing_or_bad(out, entries):
     return [e for e in entries if not verified(out / e[2], e[0], e[1])]
 
 
+# The EXIF APP1 segment is near the start of a JPEG; this many bytes hold it.
+EXIF_PREFIX_BYTES = 512 * 1024
+
+
+def tiff_gps(tiff):
+    """Return (longitude, latitude, altitude) from a TIFF/EXIF block, or None."""
+    if len(tiff) < 8 or tiff[:2] not in (b"II", b"MM"):
+        return None
+    endian = "<" if tiff[:2] == b"II" else ">"
+    if struct.unpack_from(endian + "H", tiff, 2)[0] != 42:
+        return None
+
+    def u16(off):
+        return struct.unpack_from(endian + "H", tiff, off)[0]
+
+    def u32(off):
+        return struct.unpack_from(endian + "I", tiff, off)[0]
+
+    def ifd(off):
+        if off + 2 > len(tiff):
+            return {}
+        entries = {}
+        count = u16(off)
+        for k in range(count):
+            e = off + 2 + 12 * k
+            if e + 12 > len(tiff):
+                break
+            tag = u16(e)
+            typ = u16(e + 2)
+            n = u32(e + 4)
+            size = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 9: 4, 10: 8}.get(typ, 1) * n
+            voff = e + 8 if size <= 4 else u32(e + 8)
+            entries[tag] = (typ, n, voff)
+        return entries
+
+    def rationals(entry):
+        typ, n, voff = entry
+        if typ not in (5, 10):
+            return []
+        values = []
+        for i in range(n):
+            o = voff + 8 * i
+            if o + 8 > len(tiff):
+                return []
+            if typ == 5:
+                num, den = struct.unpack_from(endian + "II", tiff, o)
+            else:
+                num, den = struct.unpack_from(endian + "ii", tiff, o)
+            values.append(num / den if den else 0.0)
+        return values
+
+    def text(entry):
+        typ, n, voff = entry
+        if typ != 2:
+            return ""
+        return tiff[voff:voff + n].split(b"\0", 1)[0].decode("ascii", "replace")
+
+    def integer(entry):
+        typ, n, voff = entry
+        if n < 1:
+            return None
+        if typ == 1:
+            return tiff[voff]
+        if typ == 3:
+            return u16(voff)
+        if typ == 4:
+            return u32(voff)
+        return None
+
+    ifd0 = ifd(u32(4))
+    if 0x8825 not in ifd0:
+        return None
+    gps_offset = integer(ifd0[0x8825])
+    if gps_offset is None:
+        return None
+    gps = ifd(gps_offset)
+    if not all(tag in gps for tag in (0x0001, 0x0002, 0x0003, 0x0004)):
+        return None
+    lat = rationals(gps[0x0002])
+    lon = rationals(gps[0x0004])
+    if len(lat) < 3 or len(lon) < 3:
+        return None
+    latitude = lat[0] + lat[1] / 60.0 + lat[2] / 3600.0
+    longitude = lon[0] + lon[1] / 60.0 + lon[2] / 3600.0
+    if text(gps[0x0001]).upper().startswith("S"):
+        latitude = -latitude
+    if text(gps[0x0003]).upper().startswith("W"):
+        longitude = -longitude
+    altitude = None
+    if 0x0006 in gps:
+        values = rationals(gps[0x0006])
+        if values:
+            altitude = values[0]
+            if 0x0005 in gps and integer(gps[0x0005]) == 1:
+                altitude = -altitude
+    return longitude, latitude, altitude
+
+
+def jpeg_gps(data):
+    """Return (longitude, latitude, altitude) from the EXIF header of a JPEG."""
+    if data[:2] != b"\xff\xd8":
+        return None
+    i = 2
+    while i + 4 <= len(data):
+        if data[i] != 0xFF:
+            return None
+        while i < len(data) and data[i] == 0xFF:
+            i += 1
+        if i >= len(data):
+            return None
+        marker = data[i]
+        i += 1
+        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+            continue
+        if marker == 0xDA:
+            return None
+        if i + 2 > len(data):
+            return None
+        seglen = int.from_bytes(data[i:i + 2], "big")
+        if seglen < 2:
+            return None
+        segment = data[i + 2:i + seglen]
+        if marker == 0xE1 and segment[:6] == b"Exif\x00\x00":
+            return tiff_gps(segment[6:])
+        i += seglen
+    return None
+
+
+def scan_positions(commit, entries):
+    """Stream the tarball once, reading the EXIF GPS header of every photograph."""
+    url = f"https://codeload.github.com/{REPOSITORY}/tar.gz/{commit}"
+    request = urllib.request.Request(url, headers={"User-Agent": "scale-fetch"})
+    wanted = {e[2] for e in entries}
+    positions = {}
+    with urllib.request.urlopen(request, timeout=120) as response:
+        with tarfile.open(fileobj=response, mode="r|gz") as archive:
+            for member in archive:
+                if not member.isfile():
+                    continue
+                parts = member.name.split("/", 2)
+                if len(parts) != 3 or parts[1] != "images" or parts[2] not in wanted:
+                    continue
+                source = archive.extractfile(member)
+                gps = jpeg_gps(source.read(EXIF_PREFIX_BYTES))
+                if gps is not None:
+                    positions[parts[2]] = gps
+    return positions
+
+
+def select_nearest(entries, positions, count):
+    """Return the `count` entries nearest the first entry by GPS, in manifest order."""
+    reference = positions.get(entries[0][2])
+    if reference is None:
+        reference = next((positions[e[2]] for e in entries if e[2] in positions), None)
+    if reference is None:
+        return entries[:count]
+    lon0, lat0, _ = reference
+    cos_lat = math.cos(math.radians(lat0))
+    ranked = []
+    for index, entry in enumerate(entries):
+        position = positions.get(entry[2])
+        if position is None:
+            distance = float("inf")
+        else:
+            lon, lat, _ = position
+            dx = math.radians(lon - lon0) * cos_lat * 111320.0
+            dy = math.radians(lat - lat0) * 111320.0
+            distance = math.hypot(dx, dy)
+        ranked.append((distance, index))
+    ranked.sort()
+    chosen = sorted(ranked[:count], key=lambda item: item[1])
+    return [entries[item[1]] for item in chosen]
+
+
 def stream_missing(out, commit, wanted):
     """Stream the commit tarball once, writing the wanted photographs."""
     url = f"https://codeload.github.com/{REPOSITORY}/tar.gz/{commit}"
@@ -101,12 +281,25 @@ def main():
     group.add_argument("--verify", type=Path, help="only verify this directory")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--max-images", type=int, default=0,
-                        help="use only the first N photographs by name (0 = all)")
+                        help="use only the N photographs nearest the first by GPS (0 = all)")
     args = parser.parse_args()
 
     commit, entries = read_manifest(args.manifest)
     if args.max_images > 0:
-        entries = entries[: args.max_images]
+        positions = None
+        for attempt in range(1, 4):
+            try:
+                positions = scan_positions(commit, entries)
+                break
+            except (OSError, tarfile.TarError) as error:
+                print(f"GPS scan interrupted: {error}", file=sys.stderr)
+                time.sleep(10 * attempt)
+        if positions is None:
+            print("could not read the photographs' GPS positions", file=sys.stderr)
+            return 1
+        entries = select_nearest(entries, positions, args.max_images)
+        print(f"selected {len(entries)} photographs nearest {entries[0][2]} by GPS "
+              f"({len(positions)} positions read)")
     out = args.out or args.verify
 
     if args.verify:
