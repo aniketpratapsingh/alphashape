@@ -48,8 +48,11 @@ std::vector<std::string> split_commas(const std::string& line) {
     return fields;
 }
 
-/// Rows keyed by their first column (the stage); a stage that appears twice keeps its
-/// last row. Empty when the file cannot be read.
+/// Rows keyed by their first column (the stage). A stage that appears more than
+/// once (the chained depth stage: one row per link) is aggregated the same way
+/// tools/scale/check_results.py does: seconds summed, peak and scratch the
+/// worst link, product counts and exit code the last link. Empty when the file
+/// cannot be read.
 std::map<std::string, Row> read_table(const std::string& path) {
     std::map<std::string, Row> table;
     std::ifstream in(path);
@@ -58,6 +61,14 @@ std::map<std::string, Row> read_table(const std::string& path) {
         return table;
     }
     const std::vector<std::string> header = split_commas(line);
+    const auto value = [](const Row& row, const char* key) {
+        const auto it = row.find(key);
+        return it == row.end() || it->second.empty() ? 0.0 : std::strtod(it->second.c_str(), nullptr);
+    };
+    const auto cell = [](const Row& row, const char* key) {
+        const auto it = row.find(key);
+        return it == row.end() ? std::string() : it->second;
+    };
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') {
             line.pop_back();
@@ -70,7 +81,31 @@ std::map<std::string, Row> read_table(const std::string& path) {
         for (std::size_t i = 0; i < header.size(); ++i) {
             row[header[i]] = i < fields.size() ? fields[i] : std::string();
         }
-        table[fields.empty() ? std::string() : fields[0]] = row;
+        const std::string stage = fields.empty() ? std::string() : fields[0];
+        const auto found = table.find(stage);
+        if (found == table.end()) {
+            table[stage] = row;
+            continue;
+        }
+        const Row& previous = found->second;
+        Row merged = row;
+        merged["seconds"] = std::to_string(value(previous, "seconds") + value(row, "seconds"));
+        merged["peak_mb"] = std::to_string(std::max(value(previous, "peak_mb"), value(row, "peak_mb")));
+        merged["scratch_bytes_after"] =
+            std::to_string(std::max(value(previous, "scratch_bytes_after"),
+                                    value(row, "scratch_bytes_after")));
+        merged["scratch_files"] =
+            std::to_string(std::max(value(previous, "scratch_files"), value(row, "scratch_files")));
+        for (const char* key : {"points", "faces", "dem_cells", "cameras"}) {
+            if (cell(row, key).empty()) {
+                merged[key] = cell(previous, key);
+            }
+        }
+        const int previous_code = static_cast<int>(value(previous, "exit_code"));
+        if (previous_code != 0 && previous_code != 3) {
+            merged["exit_code"] = cell(previous, "exit_code");
+        }
+        found->second = merged;
     }
     return table;
 }

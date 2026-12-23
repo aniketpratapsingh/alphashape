@@ -13,9 +13,13 @@ name: Scale validation
 # verified against tools/scale/odm_zoo_images.txt. Only numbers and logs are uploaded.
 #
 # One job per stage, so each stays well under the 6 h job limit. The project (the .psx
-# and its .files tree, scratch excluded) travels between jobs as one zstd archive in an
-# artifact. The final job collects every stage's row into results.csv and judges it
-# with tools/scale/check_results.py against tools/scale/budgets.csv.
+# and its .files tree, scratch excluded except a resumable task's checkpoint folder)
+# travels between jobs as one zstd archive in an artifact. Depth maps take longer than
+# one job allows, so the depth stage is chained: up to four links each run with a time
+# budget and save their resumable partial result, and the next link resumes; the point
+# cloud depends on the last link. The final job collects every stage's row into
+# results.csv and judges it with tools/scale/check_results.py against
+# tools/scale/budgets.csv (chained links: summed wall time, maximum peak memory).
 #
 # The design target is a 16 GB machine; a runner has 16 GB in total and the operating
 # system needs part of it, so the budgets are scaled down to a 12 GB limit overall.
@@ -144,32 +148,124 @@ jobs:
           match-settings: ${{ inputs.match_settings }}
           align-settings: ${{ inputs.align_settings }}
 
-  depth:
-    name: Stage depth maps
+  depth1:
+    name: Stage depth maps (1/4)
     needs: align
     if: ${{ inputs.stages == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
+    outputs:
+      partial: ${{ steps.stage.outputs.partial }}
+      done: ${{ steps.stage.outputs.done }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-      - uses: ./.github/actions/scale-stage
+      - id: stage
+        uses: ./.github/actions/scale-stage
         with:
           stage: depth
           previous-project: scale-project-align
           max-images: ${{ inputs.max_images }}
+          depth-settings: "resume=on"
+          time-budget: "18900"
+          save-on-cancel: "true"
+          artifact-suffix: "1"
+
+  depth2:
+    name: Stage depth maps (2/4)
+    needs: depth1
+    if: ${{ inputs.stages == 'all' && needs.depth1.outputs.partial == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      partial: ${{ steps.stage.outputs.partial }}
+      done: ${{ steps.stage.outputs.done }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - id: stage
+        uses: ./.github/actions/scale-stage
+        with:
+          stage: depth
+          previous-project: scale-project-depth1
+          max-images: ${{ inputs.max_images }}
+          depth-settings: "resume=on"
+          time-budget: "18900"
+          save-on-cancel: "true"
+          artifact-suffix: "2"
+
+  depth3:
+    name: Stage depth maps (3/4)
+    needs: depth2
+    if: ${{ inputs.stages == 'all' && needs.depth2.outputs.partial == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      partial: ${{ steps.stage.outputs.partial }}
+      done: ${{ steps.stage.outputs.done }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - id: stage
+        uses: ./.github/actions/scale-stage
+        with:
+          stage: depth
+          previous-project: scale-project-depth2
+          max-images: ${{ inputs.max_images }}
+          depth-settings: "resume=on"
+          time-budget: "18900"
+          save-on-cancel: "true"
+          artifact-suffix: "3"
+
+  depth4:
+    name: Stage depth maps (4/4)
+    needs: depth3
+    if: ${{ inputs.stages == 'all' && needs.depth3.outputs.partial == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    outputs:
+      partial: ${{ steps.stage.outputs.partial }}
+      done: ${{ steps.stage.outputs.done }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - id: stage
+        uses: ./.github/actions/scale-stage
+        with:
+          stage: depth
+          previous-project: scale-project-depth3
+          max-images: ${{ inputs.max_images }}
+          depth-settings: "resume=on"
+          time-budget: "18900"
+          save-on-cancel: "true"
+          artifact-suffix: "4"
 
   cloud:
     name: Stage point cloud
-    needs: depth
-    if: ${{ inputs.stages == 'all' }}
+    needs: [depth1, depth2, depth3, depth4]
+    if: ${{ !cancelled() && inputs.stages == 'all' && (needs.depth1.outputs.done == 'true' || needs.depth2.outputs.done == 'true' || needs.depth3.outputs.done == 'true' || needs.depth4.outputs.done == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - id: select
+        name: Select the completed depth project
+        shell: bash
+        env:
+          D1: ${{ needs.depth1.outputs.done }}
+          D2: ${{ needs.depth2.outputs.done }}
+          D3: ${{ needs.depth3.outputs.done }}
+          D4: ${{ needs.depth4.outputs.done }}
+        run: |
+          if [ "$D4" = "true" ]; then
+            echo "artifact=scale-project-depth4" >> "$GITHUB_OUTPUT"
+          elif [ "$D3" = "true" ]; then
+            echo "artifact=scale-project-depth3" >> "$GITHUB_OUTPUT"
+          elif [ "$D2" = "true" ]; then
+            echo "artifact=scale-project-depth2" >> "$GITHUB_OUTPUT"
+          else
+            echo "artifact=scale-project-depth1" >> "$GITHUB_OUTPUT"
+          fi
       - uses: ./.github/actions/scale-stage
         with:
           stage: cloud
-          previous-project: scale-project-depth
+          previous-project: ${{ steps.select.outputs.artifact }}
           max-images: ${{ inputs.max_images }}
 
   mesh:
@@ -216,7 +312,7 @@ jobs:
 
   results:
     name: Results
-    needs: [build, align, depth, cloud, mesh, dem, ortho]
+    needs: [build, align, depth1, depth2, depth3, depth4, cloud, mesh, dem, ortho]
     if: ${{ !cancelled() && inputs.stages == 'all' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -234,7 +330,7 @@ jobs:
           : > "$out"
           shopt -s nullglob
           header_written=0
-          for stage in align depth cloud mesh dem ortho; do
+          for stage in align depth1 depth2 depth3 depth4 cloud mesh dem ortho; do
             file="scale/in/scale-results-$stage/results.csv"
             [ -f "$file" ] || continue
             if [ "$header_written" -eq 0 ]; then head -n 1 "$file" > "$out"; header_written=1; fi

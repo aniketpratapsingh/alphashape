@@ -20,7 +20,7 @@ in memory. The scale run checks that claim on a real block, stage by stage, on a
   | stage | tasks | parameters other than the defaults |
   | --- | --- | --- |
   | `align` | create project, `MatchPhotos`, `AlignCameras` | `keypoint_limit_per_mpx=250` |
-  | `depth` | `BuildDepthMaps` | `downscale=4` ("medium" quality) |
+  | `depth` | `BuildDepthMaps` | `downscale=4` ("medium" quality), `resume=on` |
   | `cloud` | `BuildPointCloud` | |
   | `mesh` | `BuildModel` | `out_of_core=on` |
   | `dem` | `BuildDem` | |
@@ -31,6 +31,19 @@ in memory. The scale run checks that claim on a real block, stage by stage, on a
   benchmark uses on a 16 GB runner; at the task default of 1000 the keypoints of
   524 frames do not fit beside the memory limit. Extra settings for a task come
   from the environment of `tools/scale_run.sh`, as `SCALE_SET_<Task>="key=value ..."`.
+- **Chained depth stage.** Depth maps of the full block take longer than one
+  runner job allows (the job limit is 6 h). The depth stage therefore runs as up
+  to four chained jobs (`depth1` to `depth4`): each invokes the CLI with
+  `--time-budget 18900` (5 h 15 min) and `--save-on-cancel` on `BuildDepthMaps`
+  with `resume=on`. A link stopped by its budget saves the project with the
+  depth maps finished so far and the task's resume/checkpoint folder under
+  `<project>.files/scratch`, exits 3 (partial, resumable), and the next link
+  downloads that project, continues from the finished cameras, and repeats. The
+  chain stops as soon as a link exits 0; the point-cloud job depends on all four
+  links and selects the artifact of the link that completed. The artifact packer
+  excludes scratch except the `resume-*` checkpoint folder a partial link keeps;
+  a completed stage still leaves scratch empty. The scratch measurement ignores
+  that folder only on a partial (exit 3) link.
 - **Memory limit.** Every stage runs with `ALPHASHAPE_MEMORY_LIMIT_MB=12288`. The
   design target is a 16 GB machine; a runner has 16 GB in total and the operating
   system needs part of it, so the limit and the budgets below are scaled down.
@@ -52,7 +65,10 @@ every 200 ms) each stage may reach:
 
 A stage also fails the run when it exits non-zero, or when anything is left in
 its scratch directory (`<project>.files/scratch` and the run's temporary
-directory) after a successful run.
+directory) after a successful run. A chained stage is judged by the sum of its
+links: wall seconds add up, the peak is the largest link's peak, and the exit
+code and product counts are the last link's. A partial link (exit 3) is allowed
+only before a link that completes with exit 0.
 
 ## Running it
 
@@ -79,7 +95,33 @@ python3 tools/scale/check_results.py scale-results/results.csv
 
 Each stage appends a row to `scale-results/results.csv`:
 `stage,seconds,peak_mb,project_bytes,scratch_bytes_after,scratch_files,points,faces,dem_cells,cameras,exit_code`.
-`tools/measure_rss.sh <csv> -- <command>` is the memory sampler on its own.
+A chained stage appends one row per link (all with the stage's name); the judge
+aggregates them as described above. `tools/measure_rss.sh <csv> -- <command>` is
+the memory sampler on its own.
+
+## CLI cancellation flags
+
+`alphashape-cli --project <file.psx> --task <Task>` accepts two opt-in flags for
+long tasks that support resuming:
+
+- `--time-budget <seconds>` cancels the task (through its progress cancellation
+  hook) when the wall-clock budget elapses. SIGINT and SIGTERM are handled as a
+  cancel request when either opt-in flag is given. Off by default; a task without
+  the flags behaves as before.
+- `--save-on-cancel` saves the project when the task is cancelled (by the budget
+  or a signal) before exiting. The exit code is 3 ("partial, resumable") when
+  the saved project can be continued; without this flag a cancellation is still
+  an error with exit code 1. With `resume=on` on `BuildDepthMaps` the saved
+  project keeps the finished maps and the checkpoint folder, and a later run
+  with `resume=on` continues from them.
+
+Example depth link:
+
+```
+tools/scale_run.sh --stage depth --project scale-work/site.psx \
+  --time-budget 18900 --save-on-cancel
+# SCALE_SET_BuildDepthMaps="resume=on"
+```
 
 ## Tests
 
