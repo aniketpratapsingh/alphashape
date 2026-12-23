@@ -633,7 +633,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                             sensor_of.at(pair.a)->calibration.f *
                             sensor_of.at(pair.b)->calibration.f);
                         sfm::FundamentalOptions options;
-                        options.threshold_px = kEpipolarThresholdRad * f_geo;
+                        options.threshold_px = std::min(kEpipolarThresholdRad * f_geo, 4.0);
                         options.seed = pair_seed(pair.a, pair.b);
                         options.progressive = true;
                         const sfm::FundamentalResult geometric =
