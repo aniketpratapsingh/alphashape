@@ -18,6 +18,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/photos/camera_groups.hpp"
+#include "common/algorithm/photos/focal_prior.hpp"
 #include "common/algorithm/reference/xmp_reference.hpp"
 #include "common/core/frame.hpp"
 #include "image/io/exif.hpp"
@@ -32,10 +33,6 @@ namespace alphashape {
 namespace {
 
 namespace fs = std::filesystem;
-
-/// The focal length in pixels that an unknown lens is assumed to have, as a
-/// multiple of the frame's long edge (see the header for why 1.2).
-constexpr double kDefaultFocalFactor = 1.2;
 
 /// The identity of a sensor: everything that must match for two photos to be
 /// considered shots through the same imaging device. focal_length_mm is
@@ -126,53 +123,6 @@ void warn_calibration_disagrees() {
             << "AddPhotos: photos of one sensor carry different XMP lens calibrations; "
                "using the first photo's values";
     });
-}
-
-/// Derive the pixel pitch in micrometres, corrected for a JPEG that was scaled
-/// after the EXIF was written.
-///
-/// FocalPlaneXResolution is "the number of pixels in the image width (X)
-/// direction per FocalPlaneResolutionUnit". That sentence is about the image
-/// the tag was written for, whose width is PixelXDimension (0xA002). If a
-/// downstream tool resized the file, the tag still describes the ORIGINAL
-/// grid: the pitch it implies is the original pixel pitch. The pitch that
-/// belongs to the pixels we actually have is that value scaled by
-/// original_width / actual_width — a smaller resized image has larger pixels,
-/// so the pitch grows. Comparing the two widths is exactly the check for
-/// "was this file resized".
-std::optional<double> corrected_pixel_size_um(const ExifData& exif, int width) {
-    std::optional<double> size_um = exif.pixel_size_um();
-    if (!size_um.has_value()) {
-        return std::nullopt;
-    }
-    if (exif.pixel_x_dimension.has_value() && width > 0 &&
-        *exif.pixel_x_dimension != width) {
-        *size_um *= static_cast<double>(*exif.pixel_x_dimension) /
-                    static_cast<double>(width);
-    }
-    return size_um;
-}
-
-/// The three-route focal length, documented in the header.
-double initial_focal_pixels(const ExifData& exif, int width, int height,
-                            const std::optional<double>& pixel_size_um) {
-    const bool have_focal_mm =
-        exif.focal_length_mm.has_value() && *exif.focal_length_mm > 0.0;
-    if (have_focal_mm && pixel_size_um.has_value() && *pixel_size_um > 0.0) {
-        return *exif.focal_length_mm * 1000.0 / *pixel_size_um;
-    }
-    const bool have_focal_35mm =
-        exif.focal_length_35mm.has_value() && *exif.focal_length_35mm > 0.0;
-    if (have_focal_35mm) {
-        const double w = static_cast<double>(width);
-        const double h = static_cast<double>(height);
-        // The 35mm tag is the focal length that would give the same field of
-        // view on a 36x24 frame, so the diagonal ratio converts it to pixels:
-        // the field of view is 2*atan(half_frame_diagonal / f), and equal field
-        // of view means f_px / frame_diagonal_px == f35 / 36x24 diagonal.
-        return *exif.focal_length_35mm * std::hypot(w, h) / std::hypot(36.0, 24.0);
-    }
-    return kDefaultFocalFactor * static_cast<double>(std::max(width, height));
 }
 
 /// Map a DJI `DewarpData` coefficient list to the engine's Calibration.
@@ -624,25 +574,10 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
                 want_xmp && exif.xmp_packet.has_value() ? parse_xmp_reference(*exif.xmp_packet)
                                                         : XmpReference{};
 
-            const std::optional<double> pixel_size_um = corrected_pixel_size_um(exif, info.width);
-            if (Log::enabled(LogLevel::Info) && i == 0) {
-                log(LogLevel::Info) << "AddPhotos: EXIF probe model=" << exif.model.value_or("-")
-                                    << " f_mm=" << exif.focal_length_mm.value_or(-1.0)
-                                    << " f35=" << exif.focal_length_35mm.value_or(-1.0)
-                                    << " xres=" << exif.focal_plane_x_resolution.value_or(-1.0)
-                                    << " yres=" << exif.focal_plane_y_resolution.value_or(-1.0)
-                                    << " unit=" << exif.focal_plane_resolution_unit.value_or(-1)
-                                    << " pxdim=" << exif.pixel_x_dimension.value_or(-1)
-                                    << " pydim=" << exif.pixel_y_dimension.value_or(-1)
-                                    << " orient=" << exif.orientation.value_or(-1)
-                                    << " img=" << info.width << "x" << info.height;
-            }
-            const double focal_pixels = initial_focal_pixels(exif, info.width, info.height, pixel_size_um);
-            const bool metric_focal =
-                (exif.focal_length_mm.has_value() && *exif.focal_length_mm > 0.0 &&
-                 pixel_size_um.has_value() && *pixel_size_um > 0.0) ||
-                (exif.focal_length_35mm.has_value() && *exif.focal_length_35mm > 0.0);
-            item.focal_from_fallback = !metric_focal;
+            const FocalPrior prior = initial_focal_prior(exif, info.width, info.height);
+            const double focal_pixels = prior.focal_pixels;
+            const double pixel_size_um = prior.pixel_size_um;
+            item.focal_from_fallback = prior.estimated();
 
             item.key = SensorKey{or_default(exif.make), or_default(exif.model),
                                  exif.focal_length_mm.value_or(0.0), info.width, info.height};
@@ -673,7 +608,7 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
                 item.sensor.type = CameraType::Frame;
                 item.sensor.width = info.width;
                 item.sensor.height = info.height;
-                item.sensor.pixel_size_um = pixel_size_um.value_or(0.0);
+                item.sensor.pixel_size_um = pixel_size_um;
                 item.sensor.focal_length_mm = item.key.focal_length_mm;
                 item.sensor.make = item.key.make;
                 item.sensor.model = item.key.model;

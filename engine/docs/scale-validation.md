@@ -62,9 +62,12 @@ On GitHub, from the Actions tab or
 gh workflow run scale.yml --ref <branch>
 ```
 
-Inputs: `max_images` (use only the first N photographs; a small N makes a smoke
-run) and `keypoints`. The final job uploads `results.csv`, the budgets, and the
-tail of every stage log, and writes the verdict table to the run summary.
+Inputs: `max_images` (use only N photographs; a small N makes a smoke run),
+`select` (how `max_images` picks them: `nearest`, the N nearest the first
+photograph by GPS, a compact patch, the default; or `first`, the first N in
+filename order, which is one flight line of the block) and `keypoints`. The
+final job uploads `results.csv`, the budgets, and the tail of every stage log,
+and writes the verdict table to the run summary.
 
 Locally, with a built `alphashape-cli`:
 

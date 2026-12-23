@@ -20,6 +20,7 @@
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/photos/add_photos_task.hpp"
+#include "common/algorithm/photos/focal_prior.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "common/io/project_io.hpp"
@@ -223,6 +224,68 @@ TEST(AddPhotos, FallbackRouteUsesTheDefaultConstantAndUnknownLabel) {
     const std::string* estimated = chunk.cameras().front().meta.find("image/focal_estimated");
     ASSERT_NE(estimated, nullptr) << "the fallback focal must be marked as estimated";
     EXPECT_EQ(*estimated, "1");
+}
+
+// A compact camera can write a focal length in millimetres and nothing else:
+// no FocalPlaneXResolution/Unit and no FocalLengthIn35mmFilm. The Sony
+// DSC-WX220 does exactly this. Without the sensor-width table the initial
+// focal is 1.2 * 4896 = 5875.2 px, about 60% longer than the lens's true
+// ~3530 px (1/2.3" sensor, 6.17 mm wide), and alignment starves on a single
+// flight line. The table route must convert the EXIF focal length instead.
+TEST(FocalPrior, SensorWidthTableCoversFocalOnlyExif) {
+    ExifData exif;
+    exif.make = "SONY";
+    exif.model = "DSC-WX220";
+    exif.focal_length_mm = 4.45;
+    exif.pixel_x_dimension = 4896;
+    exif.pixel_y_dimension = 3672;
+    ASSERT_FALSE(exif.pixel_size_um().has_value());
+    ASSERT_FALSE(exif.focal_length_35mm.has_value());
+
+    const FocalPrior prior = initial_focal_prior(exif, 4896, 3672);
+    EXPECT_EQ(prior.source, FocalPriorSource::SensorDatabase);
+    EXPECT_NEAR(prior.focal_pixels, 4.45 * 4896.0 / 6.17, 1e-6);
+    EXPECT_NEAR(prior.pixel_size_um, 6170.0 / 4896.0, 1e-9);
+    EXPECT_TRUE(prior.estimated()) << "a nominal sensor width is still a guess";
+    // The 35mm-equivalent reading of the same lens (25 mm on a 36x24 frame)
+    // agrees with the table within a couple of percent.
+    EXPECT_NEAR(prior.focal_pixels, 25.0 * std::hypot(4896.0, 3672.0) / std::hypot(36.0, 24.0),
+                0.03 * prior.focal_pixels);
+}
+
+TEST(FocalPrior, ExifRoutesOutrankTheSensorWidthTable) {
+    ExifData exif;
+    exif.model = "DSC-WX220";
+    exif.focal_length_mm = 4.45;
+    // Focal plane data present: route 1 wins and keeps its metric pitch.
+    exif.focal_plane_x_resolution = 20160.0;  // pixels per inch -> 1.26 um pitch
+    exif.focal_plane_resolution_unit = 2;
+    FocalPrior prior = initial_focal_prior(exif, 4896, 3672);
+    EXPECT_EQ(prior.source, FocalPriorSource::FocalPlane);
+    EXPECT_FALSE(prior.estimated());
+    EXPECT_NEAR(prior.focal_pixels, 4.45 * 20160.0 / 25.4, 1e-6);
+    // Without the pitch, a 35mm equivalent outranks the table.
+    exif.focal_plane_x_resolution.reset();
+    exif.focal_plane_resolution_unit.reset();
+    exif.focal_length_35mm = 25.0;
+    prior = initial_focal_prior(exif, 4896, 3672);
+    EXPECT_EQ(prior.source, FocalPriorSource::Equivalent35mm);
+    EXPECT_FALSE(prior.estimated());
+}
+
+TEST(FocalPrior, UnknownModelKeepsTheFallback) {
+    ExifData exif;
+    exif.make = "Unknown";
+    exif.model = "Not-A-Listed-Camera";
+    exif.focal_length_mm = 4.45;
+    const FocalPrior prior = initial_focal_prior(exif, 4896, 3672);
+    EXPECT_EQ(prior.source, FocalPriorSource::Fallback);
+    EXPECT_DOUBLE_EQ(prior.focal_pixels, 1.2 * 4896.0);
+    EXPECT_EQ(prior.pixel_size_um, 0.0);
+    EXPECT_TRUE(prior.estimated());
+    // The table lookup trims and ignores case.
+    EXPECT_TRUE(sensor_width_mm("  dsc-wx220 ").has_value());
+    EXPECT_FALSE(sensor_width_mm("").has_value());
 }
 
 TEST(AddPhotos, GpsIsLoadedWithLongitudeLatitudeAltitude) {
