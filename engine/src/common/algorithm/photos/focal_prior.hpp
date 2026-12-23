@@ -32,13 +32,10 @@ struct FocalPrior {
     /// table's sensor width over the image width. 0 when unknown.
     double pixel_size_um = 0.0;
     FocalPriorSource source = FocalPriorSource::Fallback;
-    /// True when alignment should treat the focal as a guess it may refine: the
-    /// fallback constant, or the sensor-width table whose width is a nominal
-    /// camera specification rather than a measured calibration.
-    bool estimated() const {
-        return source == FocalPriorSource::Fallback ||
-               source == FocalPriorSource::SensorDatabase;
-    }
+    /// True when alignment should treat the focal as a guess it may refine: only
+    /// the fallback constant. A sensor-width table entry is a published camera
+    /// specification and is trusted like the 35 mm equivalent route.
+    bool estimated() const { return source == FocalPriorSource::Fallback; }
 };
 
 /// The sensor width in millimetres for a camera model, or nullopt when the
