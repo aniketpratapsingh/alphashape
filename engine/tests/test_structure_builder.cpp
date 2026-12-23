@@ -1492,8 +1492,8 @@ GtScene make_outlier_resection_scene() {
         }
     };
     std::vector<Eigen::Vector3d> points_a, points_b;
-    draw_points(90, points_a);
-    draw_points(70, points_b);
+    draw_points(250, points_a);
+    draw_points(60, points_b);
     const std::size_t na = points_a.size();
     scene.true_points.insert(scene.true_points.end(), points_a.begin(), points_a.end());
     scene.true_points.insert(scene.true_points.end(), points_b.begin(), points_b.end());
@@ -1543,11 +1543,16 @@ GtScene make_outlier_resection_scene() {
             add_matches(0, 2, static_cast<std::uint32_t>(p));
             add_matches(1, 2, static_cast<std::uint32_t>(p));
         } else {
-            // Camera 2 sees this point through a deliberately wrong pixel.
-            const Eigen::Vector2d wrong(px0.x() > kStripWidth * 0.5 ? px0.x() - 160.0
-                                                                    : px0.x() + 160.0,
-                                        px0.y() > kStripHeight * 0.5 ? px0.y() - 120.0
-                                                                     : px0.y() + 120.0);
+            // Camera 2 sees this point through a deliberately wrong pixel, far
+            // from its true projection so it can never be a RANSAC inlier.
+            Eigen::Vector2d px2_true(0.0, 0.0);
+            const bool cam2_sees = project_ok(2, x, &px2_true);
+            Eigen::Vector2d wrong;
+            for (int attempt = 0; attempt < 20; ++attempt) {
+                wrong = Eigen::Vector2d(rng::uniform_real(rng, 0.0, kStripWidth),
+                                        rng::uniform_real(rng, 0.0, kStripHeight));
+                if (!cam2_sees || (wrong - px2_true).norm() > 150.0) break;
+            }
             cameras[2].pixels[p] = wrong;
             track.observations.push_back(Observation{2, static_cast<std::uint32_t>(p)});
             track.observations.push_back(Observation{3, static_cast<std::uint32_t>(p)});
