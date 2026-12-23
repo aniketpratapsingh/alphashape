@@ -6,6 +6,343 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **BuildDem: out-of-core build.** A new `out_of_core` parameter (`auto`, `off`
+  or `on`, default `auto`) builds a DEM larger than the memory budget by writing
+  tiles to a scratch store instead of whole-grid buffers: aggregation, TGV
+  smoothing and hole filling run tile by tile, and the result is saved and
+  loaded through the streaming GeoTIFF path. The store-backed path reproduces
+  the in-memory product -- the same valid/nodata coverage, support mask,
+  confidence normalisation, `cell_spread_max` and `refine_edges` -- and differs
+  only in the tiled TGV seams and a coarse pass for holes wider than a tile.
+  Holes wider than a per-tile window can see go wholly to a whole-grid coarse
+  pass instead of having their rim filled from one partial window; smaller
+  holes still fill per tile with the halo. The coarse pass averages at least
+  2x2 fine cells per coarse cell and uses only measured cells, and the per-tile
+  fill masks its window to measured cells, so a fill written by an earlier tile
+  cannot seed a cascade into later tiles. On steep relief with large holes
+  spanning tile borders the store-backed DEM agrees with the in-memory one: at
+  least 99.9% of cells outside the holes within 1e-3 of the height range, and
+  the hole fill within the documented bound. `auto` selects it only when the
+  estimated working set exceeds 25% of the budget (and steps aside for
+  `refine_edges`, which needs the whole grid), so a DEM that fits in memory
+  keeps its byte-identical output. `out_of_core_tile` sets the tile edge.
+  Python `Elevation.data`, `heights()` and `height_at()` read a store-backed DEM
+  (including a large one loaded from a project): `height_at()` samples a 2x2
+  window without materialising the DEM, and `data` / `heights()` read the full
+  extent into the returned array with the same warning as materialising.
+
+- **BuildDepthMaps: tiled search and on-disk depth maps for large projects.**
+  Depth maps no longer have to fit in memory. `depth_storage` (`auto`, `memory`
+  or `disk`) chooses where the finished set lives: with `auto` (the default) a
+  set estimated at more than a quarter of the memory limit is written, tile by
+  tile, to an on-disk store under the project's scratch area, and everything
+  that reads depth maps (point cloud, DEM, orthomosaic, project save) reads it
+  from there. `tile_size` (default 512) is the edge of the tiles a map is stored
+  in and, on disk or when set explicitly, searched in: a tiled search holds one
+  tile and its border at a time, draws each pixel's random hypotheses from the
+  pixel's position in the whole map, and agrees with the whole-map search to
+  within the search's own noise. A cancelled run keeps the finished maps in the
+  store and the next run resumes from them. Small projects keep searching whole
+  maps in memory and are unchanged.
+
+- **BuildDepthMaps: spatial neighbour prefilter for large blocks.** Choosing each
+  camera's neighbours used to score every pair of cameras that share a tie point,
+  which grows with the square of the number of cameras seeing each point. With
+  `spatial_prefilter` on, each reference camera first takes the `candidate_pool`
+  (default 30) cameras closest to it, measured by centre distance relative to the
+  capture distance and the angle between the viewing directions, and only those are
+  scored by shared tie points. The default `auto` turns it on above 200 aligned
+  cameras, so smaller projects pick exactly the neighbours they always did; `on`
+  and `off` force the choice. With it on, a tiled search also drops, tile by tile,
+  the neighbours that cannot see the tile (falling back to the camera's full set
+  when fewer than two can).
+
+- **GeoTIFF export: strip layout, streamed overviews, PackBits, own LZW codec.**
+  `ExportDem`, `ExportOrthomosaic` and `ExportRaster` take a new `strip_height`
+  (default 0, which keeps the tiled layout) and `compression` accepts `packbits`
+  next to `none`, `deflate`, `lzw` and `jpeg`. A positive `strip_height`
+  writes a stripped GeoTIFF; combined with `overview_levels` the base image is
+  written strip by strip and every overview level (a nodata-aware 2x2 mean of the
+  level above, written as a reduced-resolution subfile after the base image) is
+  built from the rows of the previous one, so memory does not grow with the
+  raster: a 20000 x 20000 float write with overviews stays within a few
+  megabytes of working strips. A store-backed orthomosaic exported with
+  `overview_levels` now streams from the store instead of being materialised.
+  With `overview_levels` of -1 the strip layout stops halving before the smaller
+  level drops below 256 pixels (a 5000 x 5000 raster gets four overviews). LZW
+  strips are produced by a TIFF 6.0 LZW encoder written for this project. Every
+  default is unchanged: with no new option set, the bytes written are identical
+  to before.
+
+- **GUI: memory and scratch in the job queue and preferences.** A new Queue pane
+  lists the session's jobs with a RAM column (the running job's resident-memory
+  growth, its estimate and whether that estimate is measured or from the cold
+  model, and a note when the task would work out of core under the current
+  limit) and a Scratch column (the size of the job's scratch folders, measured
+  off the GUI thread). A job that fails on the memory budget reads "memory
+  budget exceeded: need X GB, budget Y GB", taken from the figures the error now
+  carries, and offers "Retry with lower settings" with the task's out-of-core
+  switch on. Preferences > Advanced gains the memory limit (the
+  `ALPHASHAPE_MEMORY_LIMIT_MB` variable still overrides it), a scratch soft
+  limit, and a Clear scratch button that removes only stale scratch folders.
+  BuildDem, BuildPointCloud, BuildDepthMaps and BuildOrthomosaic share one
+  sizing rule for their out-of-core choice; their output is unchanged.
+
+- **BuildModel: out-of-core TV-L1 meshing.** New `out_of_core` parameter (`auto`,
+  `off` or `on`, default `auto`) for the depth-map source. With it on, the fusion
+  volume lives in bricks on disk: the depth histograms are accumulated through
+  the depth-map reader (so a store-backed set no longer has to fit in memory),
+  the primal-dual sweeps stream over the bricks, and the surface is extracted
+  brick by brick with the same marching-tetrahedra routine, merged on exact
+  lattice edges, and decimated (as one mesh when it fits the memory budget,
+  otherwise brick by brick with the seam vertices pinned). `auto` switches on
+  only when the in-memory volume would exceed a quarter of the memory budget, so
+  a model that fits keeps its byte-identical in-memory result. `ooc_functional`
+  other than `tv`, `volumetric_masks` and `ooc_tgv_mesh` need the whole volume:
+  `on` refuses them and `auto` stays in memory.
+
+- **BuildOrthomosaic: out-of-core output.** New `out_of_core` (`auto`, `off` or
+  `on`, default `auto`) and `band_rows` parameters. With the store on, every
+  processing block's result is written to an on-disk tiled store instead of one
+  grid-sized RGBA buffer, the hole fill runs window by window from the store, and
+  the finished orthomosaic keeps the store as its backing: `ExportOrthomosaic`
+  streams a plain GeoTIFF from it tile by tile, and a project save streams it
+  into the project archive. `auto` switches on only when the whole-grid working
+  set exceeds a quarter of the memory budget, so an orthomosaic that fits keeps
+  its byte-identical in-memory output. `band_rows` defaults to 0, which picks
+  the largest block side that fits the budget (up to one block over the whole
+  grid); an explicit non-zero value forces that side. The store memory model
+  charges the cameras' summed footprints clipped to the busiest window instead
+  of each reaching camera times the whole window, and the output store's tile
+  edge follows the block side so a block writes aligned whole tiles. The task
+  honours `ALPHASHAPE_MEMORY_LIMIT_MB` and reports it in its error messages; a
+  resumed run keeps the block and store-tile layout the interrupted run was
+  written with even if the memory limit changed. Out-of-core output uses these
+  larger blocks, so pixels at block seams can differ slightly from smaller-block
+  runs and sit closer to the whole-grid in-memory result. `multiband` and
+  `hole_fill_method="texture"` need the whole grid: `on` refuses them and `auto`
+  stays in memory. Consumers that need every pixel (colourisation, pansharpening,
+  raster transforms, the Python `data` accessor, the GUI preview) materialise the
+  grid on demand with a logged warning.
+
+- **BuildPointCloud: out-of-core fusion.** A new `out_of_core` parameter
+  (`auto`, `off` or `on`, default `auto`) fuses the depth maps into an on-disk
+  point cloud store instead of one in-memory cloud, so a dense cloud larger than
+  the memory budget can be built. The back-projected samples go through an
+  external sort keyed by voxel cell and each cell is reduced with the in-memory
+  arithmetic, so the stored cloud has the same points, attributes and order as
+  the in-memory result. `auto` switches on only when the estimated point data
+  exceeds a quarter of the memory budget, so a cloud that fits keeps its
+  byte-identical output. `ExportPointCloud` (PLY, LAS, LAZ) and project save
+  stream from the store, a large point cloud in a project loads as a store, and
+  the Python `Chunk.point_cloud_chunks(max_points)` iterator walks it in slices.
+  Tasks that read the point vectors load the cloud they work on, with a logged
+  warning; `uniform_sampling` needs the whole cloud, so `on` refuses it and `auto`
+  stays in memory.
+
+- **Resume interrupted builds.** `BuildDepthMaps`, `BuildModel`, `BuildDem` and
+  `BuildOrthomosaic` take a new `resume` parameter (default off). A cancelled or
+  killed run keeps a progress file in a scratch folder named after the project, the
+  chunk, the task and its settings, and a later run with `resume` on continues from
+  the finished cameras, phases and sweep blocks, tiles, or blocks instead of starting
+  over, with the same output as an uninterrupted run. The folder survives an
+  application restart (the startup sweep keeps it while its progress file is under
+  seven days old). A run with different settings uses a different folder and leaves
+  the old one for that stale-scratch sweep; a run whose inputs changed, or whose
+  file is damaged, logs a warning and starts clean in its existing folder. On success
+  the progress file is removed and the folder is removed, except that a DEM or
+  orthomosaic keeps it as the product's own store. The Queue dock offers **Resume**
+  for a cancelled job of such a task when its checkpoint folder exists, which queues
+  it again with the same settings. The per-task granularity is in LIMITATIONS.md.
+
+- **Developer tooling: scale validation on a 524-photograph block.** A manually
+  dispatched workflow (`scale.yml`) runs the whole pipeline, one job per stage,
+  on the OpenDroneMap data-zoo block (18 MP frames, CC0-1.0) under a 12 GB
+  memory limit. `tools/scale_run.sh` runs one stage and appends its time, peak
+  resident memory (sampled by `tools/measure_rss.sh`), leftover scratch and
+  product counts to a results CSV; `tools/scale/check_results.py` fails the
+  run when a stage exceeds its memory budget or leaves scratch files behind.
+  The `scale`-labelled `Scale.*` tests judge the same CSV and skip without
+  `ALPHASHAPE_SCALE_DATA`. No product behaviour changes. See
+  `engine/docs/scale-validation.md`.
+
+- **BuildTexture: out-of-core page baking.** New `out_of_core` (`auto`, `off` or
+  `on`, default `auto`) and `bake_tile` (default 1024) parameters. With it on,
+  each diffuse page is baked tile by tile into an on-disk page store, using the
+  same per-texel colour code as the in-memory baker over a window with a halo, so
+  no page-sized buffer is held; the per-face view assignment is read per tile
+  from a table in scratch. `auto` switches on only when one page's in-memory bake
+  would exceed a quarter of the memory budget, so a page that fits keeps its
+  byte-identical in-memory result. Natural blending needs the whole page: `on`
+  refuses it and `auto` stays in memory. `ExportTexture` and project save compose
+  one page at a time; other consumers compose the pages into memory with a logged
+  warning (see LIMITATIONS.md).
+
+### Changed
+
+- **CI: sanitizer test shards are balanced by duration.** The light tests of the
+  sanitizer workflow are packed into eight shards from recorded test times
+  instead of a fixed stride, so no shard runs far longer than the others.
+
+- **CI: Coverity capture uploads use the large-file flow.** The weekly scan
+  compresses the capture with xz and uploads it through the init, signed-URL
+  upload and enqueue steps, avoiding the request-size limit of the old
+  single-request endpoint.
+
+- **BuildDepthMaps: images are decoded already reduced.** The working-resolution
+  luminance is read straight from the file at the requested downscale, so the
+  full-resolution colour frame is never held. The result is bit-identical to the
+  previous decode-then-box-reduce path.
+- **BuildModel: TV-L1 fusion accepts an on-disk depth-map set.** The maps are
+  read into memory for the fusion under a reservation from the memory budget; a
+  set that does not fit is refused with the size needed and the alternatives
+  (`depth_storage` "memory" with a larger limit, a point cloud source or a height
+  field), instead of the previous blanket refusal.
+
+- **BuildOrthomosaic: a store-backed DEM is read window by window.** An
+  out-of-core DEM is no longer copied into one raster for the build. Its height
+  range, the 99th-percentile height and the median height are taken by streaming
+  the store, the automatic output cell is measured through a small tile cache, and
+  each processing block reads only the DEM window its rays can reach: the block
+  plus the distance an occlusion march toward its cameras can travel, plus four
+  cells. The product is the same bytes as with the DEM in memory. Reprojecting the
+  DEM into another CRS, `surface_data` of `model` or `point_cloud`, `color_correction`,
+  `roof_edge_interpolation` and `seam_roof_edges` still need the whole surface and
+  materialise it.
+- **Projects: a large orthomosaic loads into a tiled store.** An orthomosaic whose
+  RGBA payload is at least the project stream threshold (256 MiB by default) is
+  loaded tile by tile into an on-disk store, as the DEM and the point cloud
+  already were, instead of one in-memory raster. A smaller one loads as before.
+
+- **BuildOrthomosaic: cancelling now ends the job as Cancelled.** The block loop threw
+  a plain error on a cancel request, so the job queue showed it as Failed.
+
+- **Tiled raster store: concurrent tile writes.** `write_tile()` now encodes,
+  deflates and writes each tile outside any store-wide lock, so several threads
+  can write distinct tiles at once; only the decoded-tile cache and the
+  per-directory creation are synchronised. Writing the same tile from two
+  threads at once remains unsupported.
+
+- **Large projects save and load with bounded memory.** A dense product
+  (depth-map set, point cloud or mesh) whose encoded size reaches 256 MiB is
+  now written to a scratch file and streamed into the project archive, and
+  extracted the same way on load, instead of being built as a second full-size
+  in-memory copy. Smaller products keep the in-memory path, so an ordinary
+  project's bytes and peak memory are unchanged. The threshold is adjustable
+  through `ProjectIO::set_stream_threshold`.
+
+### Fixed
+
+- **DetectFeatures: keypoint caps are spread over the frame when the cap is
+  the limiting factor.** When the keypoint limit (including
+  `keypoint_limit_per_mpx`) cuts the detections, the selection coverage — the
+  fraction of detected keypoints the cap keeps, minus the mean of the normalised
+  entropy of their counts and the occupied-cell fraction over the 192-cell
+  grid — decides, and only when the cap is sparse (under 32 keypoints per grid
+  cell). Below the threshold the budget is dealt round-robin over a grid of
+  square cells, strongest first within each cell, then re-sorted
+  strongest-first; above it, or when the cap is dense, the global
+  strongest-first selection stays exactly as before. On an 18 MP block at 250
+  keypoints per megapixel this raised the verified pairs from 229 to 370 and the
+  largest connected view-graph component from 70 to 98 of 100 photographs.
+- **MatchPhotos: pair verification for an unknown lens.** When a sensor's focal
+  came from the AddPhotos fallback, pairs on it are checked with a fundamental
+  matrix on the pixel coordinates and an angular epipolar threshold (0.004 rad,
+  about 2 px at a 500 px focal) instead of an essential matrix with a fixed 2 px
+  threshold. With a guessed focal the essential residual grows with the pair's
+  relative rotation and good matches were rejected on 18 MP frames. Calibrated
+  sensors keep the essential-matrix check unchanged.
+- **AlignCameras: an unknown lens is self-calibrated during alignment.** AddPhotos
+  marks the cameras of a sensor whose focal came from the unknown-lens fallback;
+  AlignCameras refines that sensor's calibration during alignment even with
+  `fit_intrinsics` off. The wider divergence limits (50% focal change and a 25%
+  RMS rise) apply only to such estimated-focal sensors; calibrated sensors keep
+  the original 30% and 5% guards. On an 18 MP block seeded at 1.2 times the long
+  edge the refined focal converged to the lens's true focal and the georeferencing
+  RMS dropped from tens of metres to under a metre.
+- **AlignCameras resects a camera of a guessed lens from 6 triangulated points
+  and validates the fit.** P3P is determined by 3 points; 6 gives the RANSAC
+  room to reject an outlier while letting a camera resect in sparse-overlap
+  areas where neighbouring views share only a handful of triangulated tracks. A
+  camera of a sensor whose focal came from the AddPhotos fallback is registered
+  only when at least 6 observations are inliers, the inliers have positive
+  depth, project within the resection pixel bound and their reprojection RMS
+  stays within it. An explicit caller `min_resection_points` (e.g. a stricter
+  20) still binds these sensors: the 6-point default applies only when the
+  calibrated minimum was left at its built-in value. Calibrated sensors keep
+  the historical 12-point acceptance. On the 524-photograph block this takes
+  registration from 492 to over 500 cameras.
+- **`bridge_registration` for AlignCameras (opt-in, off by default).** When no
+  camera can be resected (each camera is verified against its neighbours but no
+  point is seen by three views, as on a block with little overlap) the solver
+  used to stop after the initial pair. With the option on, a camera verified
+  against at least two registered cameras is placed from those pair geometries,
+  then refined by bundle adjustment; the pair orientations must agree across all
+  registered pairs and the candidate pose must reproduce the pair matches before
+  it is accepted. Estimated lenses use the fundamental-matrix check for pairs,
+  fitted on the normalized coordinates the working calibration unprojects each
+  pixel to (so a self-calibrated distortion term cannot bias the pair pose).
+  The log reports how many cameras were placed this way. Pass
+  `bridge_registration=on` to enable it.
+- **Alignment starts from the largest connected block of cameras.** The
+  incremental solver only reaches the cameras connected to its initial pair, and
+  it used to pick that pair by match count alone, so a small, tightly matched
+  cluster could win over the block it was not part of (a 100-photograph subset of
+  a drone block registered 5 cameras where the largest connected block holds 53).
+  The pair is now chosen inside the connected set with the most cameras.
+- **Alignment logs a summary of why cameras were or were not registered.**
+  MatchPhotos reports keypoints per image, the candidate pairs before and after
+  the prematch, why pairs were rejected and the connected components of the
+  verified view graph; AlignCameras reports the initial pair search and why the
+  cameras left over could not be registered. The scale-validation workflow can
+  run the alignment stage alone and accepts extra AlignCameras settings.
+  MatchPhotos records the DetectFeatures spatial-cull state as `unknown` when it
+  reuses keypoint sets with no recorded state instead of falsely `0`.
+- **BuildOrthomosaic: a coarse seam pass with no labels falls back to fine
+  rectification.** Label-first chooses seams on a stride-4 grid, then rectifies
+  each camera at full resolution only near the cells it won. A camera reaching
+  a window as a thin sliver can miss every coarse cell, so the coarse pass named
+  no camera and the window was left empty. In that block only, the block now
+  rectifies every reaching camera at full resolution, preserving the coverage
+  the previous path produced; blocks whose coarse pass carried coverage keep
+  their label-first regions, and the fallback stays within the block plan's
+  estimated peak (its tiles are the summed footprints the window estimate
+  charges).
+- **Orthorectify: the stretch limit is the incidence against the surface
+  normal.** A separate view-vs-vertical floor also rejected cells on steep ground
+  that the camera faced squarely, where the footprint is not stretched at all.
+  Grazing views are still rejected by the incidence test against the local DEM
+  normal (cosine at least 0.25, a footprint stretched no more than 4x); the
+  colour-model point projection uses the same incidence rule (with a cheap
+  direction-only pre-filter before the DEM normal read), so it admits the same
+  steep, well-faced surfaces as the rectifier.
+
+- **PROJ no longer prints missing-grid warnings during a transform.** Listing the
+  candidate datum operations for a pair instantiates grid-based operations a
+  curated `proj-data` bundle may omit (for WGS 84 / GDA2020 it tries
+  `au_icsm_GDA94_GDA2020_conformal_and_distortion.tif`, which the selected
+  grid-free operations do not need). The engine already diagnoses a missing grid
+  with an actionable error, so PROJ's default stderr messages for those expected
+  probes are suppressed. A run on EPSG:7854 (GDA2020 / MGA zone 54) is quiet.
+
+- **Scratch trees: two live trees with one job id no longer share a directory.**
+  Two out-of-core products held at once in one process (a second orthomosaic or
+  DEM built or loaded while the first is still open) used the same
+  `<job-id>-<pid>` scratch tree, so the later one overwrote the earlier one's
+  tiles and the first to be released removed the other's. A taken name now gets a
+  numeric suffix.
+
+- **AddPhotos: zeroed XMP optical-centre placeholders keep the principal point
+  centred.** Some cameras (an Autel XT705 packet) write
+  `CalibratedOpticalCenterX`/`Y` as `0` beside a valid
+  `CalibratedFocalLength`. Reading 0 as an absolute pixel coordinate moved the
+  principal point to the image corner (`cx = -width/2`), breaking matching and
+  alignment on the RTK block (21 of 176 cameras registered instead of 169). An
+  optical centre outside the image is now ignored for that axis; the focal
+  length still applies.
+
 ## [0.7.0] - 2026-12-12
 
 ### Added
