@@ -557,6 +557,10 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     std::vector<std::uint8_t> reject_reason(pair_count, 0);
     std::vector<std::uint32_t> putative_count(pair_count, 0);  // matches before verification
     std::vector<std::uint32_t> epipolar_inliers(pair_count, 0);  // best model's inliers
+    std::vector<std::uint8_t> diag_lost4(pair_count, 0);
+    std::vector<std::uint32_t> diag_inl14(pair_count, 0), diag_inl4(pair_count, 0);
+    std::vector<double> diag_dist(pair_count, 0.0);
+    std::vector<int> diag_gap(pair_count, -1);
     if (Log::enabled(LogLevel::Info) && !camera_ids.empty()) {
         const Calibration& cal = sensor_of.at(camera_ids.front())->calibration;
         const bool first_estimated = estimated_cameras.count(camera_ids.front()) != 0;
@@ -643,6 +647,32 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         }
                         geometric_inliers = geometric.inlier_count;
                         if (!geometric.success) geometric_inliers = 0;
+                        if (geometric.success && geometric.inlier_count >= kMinPairInliers) {
+                            sfm::FundamentalOptions tight = options;
+                            tight.threshold_px = std::min(options.threshold_px, 4.0);
+                            const sfm::FundamentalResult tight_result =
+                                sfm::estimate_fundamental_ransac(px_a, px_b, tight);
+                            const std::size_t tight_inliers =
+                                tight_result.success ? tight_result.inlier_count : 0;
+                            diag_inl14[index] = static_cast<std::uint32_t>(geometric.inlier_count);
+                            diag_inl4[index] = static_cast<std::uint32_t>(tight_inliers);
+                            if (tight_inliers < kMinPairInliers) {
+                                diag_lost4[index] = 1;
+                                const Camera* ca = camera_by_id.at(pair.a);
+                                const Camera* cb = camera_by_id.at(pair.b);
+                                if (ca->reference.location.has_value() &&
+                                    cb->reference.location.has_value()) {
+                                    const Eigen::Vector3d& pa = *ca->reference.location;
+                                    const Eigen::Vector3d& pb = *cb->reference.location;
+                                    const double dy = (pa.y() - pb.y()) * 111320.0;
+                                    const double dx = (pa.x() - pb.x()) * 111320.0 *
+                                                      std::cos(pa.y() * 3.14159265358979 / 180.0);
+                                    const double dz = pa.z() - pb.z();
+                                    diag_dist[index] = std::sqrt(dx * dx + dy * dy + dz * dz);
+                                }
+                                diag_gap[index] = static_cast<int>(pair.a - pair.b);
+                            }
+                        }
                     } else {
                         const Calibration& cal_a = sensor_of.at(pair.a)->calibration;
                         const Calibration& cal_b = sensor_of.at(pair.b)->calibration;
@@ -753,6 +783,24 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                             << (failed_inliers.empty() ? 0 : failed_inliers[failed_inliers.size() / 2])
                             << ", 90th percentile "
                             << (failed_inliers.empty() ? 0 : failed_inliers[failed_inliers.size() * 9 / 10]);
+        {
+            std::string lost;
+            std::size_t lost_count = 0;
+            for (std::size_t i = 0; i < pair_count; ++i) {
+                if (diag_lost4[i] == 0) continue;
+                ++lost_count;
+                if (lost.size() < 900) {
+                    if (!lost.empty()) lost += ", ";
+                    lost += std::to_string(candidates[i].a) + "-" +
+                            std::to_string(candidates[i].b) +
+                            " d=" + std::to_string(static_cast<int>(diag_dist[i])) + " gap=" +
+                            std::to_string(diag_gap[i]) + " inl=" +
+                            std::to_string(diag_inl14[i]) + "/" + std::to_string(diag_inl4[i]);
+                }
+            }
+            log(LogLevel::Info) << "MatchPhotos: pairs lost at 4 px: " << lost_count << " ["
+                                << lost << "]";
+        }
         {
             // Verification by distance in capture order: neighbours in a strip should
             // verify nearly always, so this separates weak matching from a bad pair list.
