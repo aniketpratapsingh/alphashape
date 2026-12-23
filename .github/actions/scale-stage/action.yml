@@ -28,6 +28,32 @@ inputs:
     description: Extra AlignCameras settings (space-separated key=value).
     required: false
     default: ""
+  depth-settings:
+    description: Extra BuildDepthMaps settings (space-separated key=value).
+    required: false
+    default: ""
+  time-budget:
+    description: Wall-clock seconds after which the CLI task cancels itself; empty means no budget.
+    required: false
+    default: ""
+  save-on-cancel:
+    description: >-
+      "true" runs with --save-on-cancel and treats exit 3 (partial, resumable) as a
+      successful partial result that is packed and uploaded for the next link.
+    required: false
+    default: "false"
+  artifact-suffix:
+    description: Suffix appended to the project and results artifact names (unique per chained link).
+    required: false
+    default: ""
+
+outputs:
+  partial:
+    description: "true when the stage stopped at its time budget with a resumable partial result."
+    value: ${{ steps.stage.outputs.partial }}
+  done:
+    description: "true when the stage completed (exit 0)."
+    value: ${{ steps.stage.outputs.done }}
 
 runs:
   using: composite
@@ -90,6 +116,7 @@ runs:
       run: tools/scale_run.sh --fetch scale-data/images --max-images "$MAX_IMAGES"
 
     - name: Run the stage
+      id: stage
       shell: bash
       env:
         STAGE: ${{ inputs.stage }}
@@ -97,11 +124,35 @@ runs:
         SCALE_KEYPOINTS: ${{ inputs.keypoints }}
         SCALE_SET_MatchPhotos: ${{ inputs.match-settings }}
         SCALE_SET_AlignCameras: ${{ inputs.align-settings }}
+        SCALE_SET_BuildDepthMaps: ${{ inputs.depth-settings }}
+        TIME_BUDGET: ${{ inputs.time-budget }}
+        SAVE_ON_CANCEL: ${{ inputs.save-on-cancel }}
         ALPHASHAPE_CLI: ${{ github.workspace }}/scale-bin/alphashape-cli
       run: |
-        tools/scale_run.sh --stage "$STAGE" --project "$PWD/scale-work/site.psx" \
+        set +e
+        args=(--stage "$STAGE" --project "$PWD/scale-work/site.psx" \
           --images "$PWD/scale-data/images" --max-images "$MAX_IMAGES" \
-          --results "scale-results/results.csv" --logs "scale-results/logs"
+          --results "scale-results/results.csv" --logs "scale-results/logs")
+        if [ -n "$TIME_BUDGET" ]; then
+          args+=(--time-budget "$TIME_BUDGET")
+        fi
+        if [ "$SAVE_ON_CANCEL" = "true" ]; then
+          args+=(--save-on-cancel)
+        fi
+        tools/scale_run.sh "${args[@]}"
+        status=$?
+        set -e
+        partial=false
+        done=false
+        if [ "$status" -eq 0 ]; then
+          done=true
+        elif [ "$status" -eq 3 ] && [ "$SAVE_ON_CANCEL" = "true" ]; then
+          partial=true
+        else
+          exit "$status"
+        fi
+        echo "partial=$partial" >> "$GITHUB_OUTPUT"
+        echo "done=$done" >> "$GITHUB_OUTPUT"
 
     - name: Show the end of the log on failure
       if: failure()
@@ -116,16 +167,29 @@ runs:
       if: success()
       shell: bash
       run: |
-        # Scratch is checked empty by the run; the temporary directory is not part of the project.
+        # Scratch is checked empty by the run, except the resume/checkpoint folder a
+        # partial chained task keeps for the next link. Only that folder travels on;
+        # the temporary directory is not part of the project.
+        scratch=scale-work/site.files/scratch
+        excludes=()
+        if [ -d "$scratch" ]; then
+          while IFS= read -r -d '' entry; do
+            name=$(basename "$entry")
+            case "$name" in
+              resume-*) echo "packing resume folder: $name" ;;
+              *) excludes+=("--exclude=site.files/scratch/$name") ;;
+            esac
+          done < <(find "$scratch" -mindepth 1 -maxdepth 1 -print0)
+        fi
         mkdir -p scale-out
         tar --use-compress-program="zstd -T0 -3" -cf scale-out/project.tar.zst \
-          -C scale-work --exclude=./tmp --exclude='*.files/scratch' site.psx site.files
+          -C scale-work --exclude=./tmp "${excludes[@]}" site.psx site.files
         ls -l scale-out
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
       if: success()
       with:
-        name: scale-project-${{ inputs.stage }}
+        name: scale-project-${{ inputs.stage }}${{ inputs.artifact-suffix }}
         path: scale-out/project.tar.zst
         compression-level: 0
         retention-days: 3
@@ -134,7 +198,7 @@ runs:
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
       if: always()
       with:
-        name: scale-results-${{ inputs.stage }}
+        name: scale-results-${{ inputs.stage }}${{ inputs.artifact-suffix }}
         path: scale-results/
         retention-days: 30
         if-no-files-found: warn

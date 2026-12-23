@@ -5,6 +5,7 @@
 #   tools/scale_run.sh --fetch <dir> [--max-images N]
 #   tools/scale_run.sh --stage <name> --project <file.psx> [--images <dir>]
 #                      [--results <csv>] [--logs <dir>] [--max-images N]
+#                      [--time-budget <seconds>] [--save-on-cancel]
 #
 # Stages, in pipeline order (each runs on the project the previous one saved):
 #   align   create the project from the photographs, MatchPhotos, AlignCameras
@@ -35,13 +36,18 @@
 #   points,faces,dem_cells,cameras,exit_code
 # Scratch is measured in the project's own scratch directory and in the
 # temporary directory the run was given (TMPDIR is pointed beside the project).
-# The script exits with the stage's exit status.
+# --time-budget and --save-on-cancel are passed to the CLI task: a task stopped
+# by its budget saves its resumable state and exits 3. On that partial result
+# the kept resume-* folder in the project scratch is expected and not counted
+# as leftover scratch. The script exits with the stage's exit status.
 set -euo pipefail
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cli=${ALPHASHAPE_CLI:-build/src/apps/cli/alphashape-cli}
 memory_mb=${SCALE_MEMORY_LIMIT_MB:-12288}
 keypoints=${SCALE_KEYPOINTS:-250}
+time_budget=${SCALE_TIME_BUDGET:-}
+save_on_cancel=${SCALE_SAVE_ON_CANCEL:-0}
 
 usage() {
     sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' >&2
@@ -49,12 +55,23 @@ usage() {
 }
 
 # Total bytes and file count under the given directories (missing ones count as 0).
+# With --ignore-resume, top-level resume-* folders (a resumable task's checkpoint
+# tree, carried on to the next chained run) are skipped.
 tree_stats() {
     python3 -I - "$@" <<'PY'
 import os, sys
 size = files = 0
-for root in sys.argv[1:]:
-    for base, _, names in os.walk(root):
+ignore_resume = False
+roots = []
+for arg in sys.argv[1:]:
+    if arg == "--ignore-resume":
+        ignore_resume = True
+    else:
+        roots.append(arg)
+for root in roots:
+    for base, dirs, names in os.walk(root):
+        if ignore_resume and base == root:
+            dirs[:] = [d for d in dirs if not d.startswith("resume-")]
         for name in names:
             path = os.path.join(base, name)
             if not os.path.islink(path):
@@ -75,6 +92,12 @@ run_task() {
     local project=$1 task=$2
     shift 2
     local args=(--project "$project" --task "$task")
+    if [ -n "$time_budget" ]; then
+        args+=(--time-budget "$time_budget")
+    fi
+    if [ "$save_on_cancel" -eq 1 ]; then
+        args+=(--save-on-cancel)
+    fi
     local setting
     for setting in "$@"; do
         args+=(--set "$setting")
@@ -141,6 +164,8 @@ do_stage() {
     mkdir -p "$tmp_dir"
     export TMPDIR=$tmp_dir
     export ALPHASHAPE_MEMORY_LIMIT_MB=$memory_mb
+    export SCALE_TIME_BUDGET=$time_budget
+    export SCALE_SAVE_ON_CANCEL=$save_on_cancel
 
     local log="$logs/$stage.log"
     local started status
@@ -157,7 +182,11 @@ do_stage() {
     [ -f "$logs/$stage-rss.peak" ] && peak=$(cat "$logs/$stage-rss.peak")
     local project_bytes scratch_bytes scratch_files
     project_bytes=$(tree_stats "$files_dir" "$project" | cut -d' ' -f1)
-    read -r scratch_bytes scratch_files < <(tree_stats "$files_dir/scratch" "$tmp_dir")
+    local scratch_args=("$files_dir/scratch" "$tmp_dir")
+    if [ "$status" -eq 3 ] && [ "$save_on_cancel" -eq 1 ]; then
+        scratch_args=(--ignore-resume "${scratch_args[@]}")
+    fi
+    read -r scratch_bytes scratch_files < <(tree_stats "${scratch_args[@]}")
 
     local points faces cells_w cells_h cells cameras
     points=$(last_match 'BuildPointCloud: ([0-9]+) points from' "$log")
@@ -193,6 +222,8 @@ while [ "$#" -gt 0 ]; do
         --results) results=${2:?}; shift 2 ;;
         --logs) logs=${2:?}; shift 2 ;;
         --max-images) max_images=${2:?}; shift 2 ;;
+        --time-budget) time_budget=${2:?}; shift 2 ;;
+        --save-on-cancel) save_on_cancel=1; shift 1 ;;
         -h | --help) usage ;;
         *) echo "unknown argument: $1" >&2; usage ;;
     esac
