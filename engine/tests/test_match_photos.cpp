@@ -661,15 +661,15 @@ TEST(MatchPhotos, DetectionUnderATightBudgetGivesTheSameTiePoints) {
 // to 14.1 px. The sparse-block re-verify caps it at 4 px and never loosens it
 // for small frames.
 TEST(MatchPhotos, EstimatedLensThresholdScalesWithImageSizeNotFocal) {
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(4896, 3672), 23.5008, 1e-9);
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(4896, 3672), 19.584, 1e-9);
     // Portrait-stored frame: the longer side is the height.
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(3672, 4896), 23.5008, 1e-9);
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(480, 360), 2.304, 1e-9);
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(3672, 4896), 19.584, 1e-9);
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(480, 360), 1.92, 1e-9);
     EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(4896, 3672), 4.0, 1e-12);
     EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(3672, 4896), 4.0, 1e-12);
     EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(1000, 800), 4.0, 1e-12);
     // Never looser than the dense threshold on a small frame.
-    EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(480, 360), 2.304, 1e-9);
+    EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(480, 360), 1.92, 1e-9);
 }
 
 // Boundary of the shared sparse-block predicate used by both MatchPhotos and

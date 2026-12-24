@@ -62,7 +62,7 @@ constexpr double kEpipolarThresholdPx = 2.0;
 /// keeps that effective tolerance independent of the focal estimate, so a
 /// corrected sensor prior (5875 -> 3531 px) does not shrink it to 14.1 px and
 /// lose registration on the full block.
-constexpr double kEstimatedLensEpipolarFraction = 0.0048;
+constexpr double kEstimatedLensEpipolarFraction = 0.0040;
 /// Pixel cap on the estimated-lens threshold for the sparse-block re-verify.
 /// The fundamental matrix absorbs the focal, so its residual is a pixel-space
 /// noise measure that does not grow with the focal; at an 18 MP frame's 3531 px
