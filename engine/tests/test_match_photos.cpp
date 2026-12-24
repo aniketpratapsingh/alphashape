@@ -656,21 +656,21 @@ TEST(MatchPhotos, DetectionUnderATightBudgetGivesTheSameTiePoints) {
 }
 
 // The estimated-lens epipolar threshold is a pixel value tied to the frame's
-// longer side, not to the focal estimate: the historical 0.004 rad times the
-// 1.2 * long-edge fallback focal equals 0.0048 * long edge, 23.5 px on a
-// 4896 px frame. A corrected sensor prior (5875 -> 3531 px) must not shrink it
-// to 14.1 px. The sparse-block re-verify caps it at 4 px and never loosens it
-// for small frames.
+// longer side, not to the focal estimate: the shipped 0.0040 fraction is
+// 19.6 px on a 4896 px frame (chosen from full-block/strip measurements; the
+// corrected prior's angular value was 14.1 px and the historical effective
+// value 23.5 px). The sparse-block re-verify caps it at 4 px and never loosens
+// it for small frames.
 TEST(MatchPhotos, EstimatedLensThresholdScalesWithImageSizeNotFocal) {
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(4896, 3672), 23.5008, 1e-9);
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(4896, 3672), 19.584, 1e-9);
     // Portrait-stored frame: the longer side is the height.
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(3672, 4896), 23.5008, 1e-9);
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(480, 360), 2.304, 1e-9);
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(3672, 4896), 19.584, 1e-9);
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(480, 360), 1.92, 1e-9);
     EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(4896, 3672), 4.0, 1e-12);
     EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(3672, 4896), 4.0, 1e-12);
     EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(1000, 800), 4.0, 1e-12);
     // Never looser than the dense threshold on a small frame.
-    EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(480, 360), 2.304, 1e-9);
+    EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(480, 360), 1.92, 1e-9);
 }
 
 // Boundary of the shared sparse-block predicate used by both MatchPhotos and
@@ -768,7 +768,7 @@ TEST(MatchPhotos, SparseEstimatedLensBlockUsesTheTightReverify) {
 // the tight re-verify. The synthetic block has nine cameras on an arc, all 36
 // pairs verified with 150 correspondences each: mean incidence is exactly 8
 // (the dense side of the shared predicate boundary). Ten correspondences in
-// one camera are shifted vertically by 12 px, so the loose 23.5 px threshold
+// one camera are shifted vertically by 12 px, so the loose 19.6 px threshold
 // keeps them while the tight 4 px cap would drop them.
 TEST(MatchPhotos, DenseEstimatedLensBlockKeepsTheImageSizeThreshold) {
     constexpr int kWidth = 4896;

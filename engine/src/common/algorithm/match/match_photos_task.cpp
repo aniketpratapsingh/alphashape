@@ -59,10 +59,19 @@ constexpr double kEpipolarThresholdPx = 2.0;
 /// threshold was 0.004 rad times the focal; the fallback focal is 1.2 times the
 /// longer side, so its effective pixel threshold was 0.0048 times the longer
 /// side (23.5 px on a 4896 px frame). Expressing it as an image-size fraction
-/// keeps that effective tolerance independent of the focal estimate, so a
-/// corrected sensor prior (5875 -> 3531 px) does not shrink it to 14.1 px and
-/// lose registration on the full block.
-constexpr double kEstimatedLensEpipolarFraction = 0.0048;
+/// keeps the tolerance independent of the focal estimate, so a corrected
+/// sensor prior (5875 -> 3531 px) does not shrink it to 14.1 px and lose
+/// registration on the full block.
+///
+/// Measured on the 524-photo block (registration out of 524) and the 60-photo
+/// strip (filename order) at candidate fractions, with the sparse strip
+/// re-verified at its 4 px cap in every case:
+///   0.0048 (23.5 px): block 502/524, strip 45/60
+///   0.0040 (19.6 px): block 507/524, strip 45/60
+///   0.0035 (17.1 px): block 501/524, strip 45/60
+///   0.0029 (14.1 px, the corrected-prior angular value): block 500/524
+/// 0.0040 restores the block to 507/524 without losing the strip, so it ships.
+constexpr double kEstimatedLensEpipolarFraction = 0.0040;
 /// Pixel cap on the estimated-lens threshold for the sparse-block re-verify.
 /// The fundamental matrix absorbs the focal, so its residual is a pixel-space
 /// noise measure that does not grow with the focal; at an 18 MP frame's 3531 px
