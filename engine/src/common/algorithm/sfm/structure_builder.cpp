@@ -59,6 +59,7 @@
 #include "base/utils/log.hpp"
 #include "common/algorithm/sfm/bundle_adjustment.hpp"
 #include "common/algorithm/sfm/essential.hpp"
+#include "common/algorithm/sfm/estimated_lens_graph.hpp"
 #include "common/algorithm/sfm/fundamental.hpp"
 #include "common/algorithm/sfm/triangulation.hpp"
 
@@ -137,10 +138,13 @@ struct Scene {
     std::size_t filter_dropped_parallax = 0;  ///< cleared by filter_points: low parallax
     std::size_t resection_fail_logs = 0;      ///< cap on rejected-resection diagnostic lines
     std::vector<std::uint8_t> track_fail;     ///< diagnostics: last failure code per track
-    /// True when the verified view graph is sparse (fewer than four pairs per
-    /// camera). A sparse block cannot tolerate weak observations or a guessed
-    /// lens held until ten cameras: the estimated-lens protections apply there,
-    /// while a dense block keeps the calibrated schedule and track policy.
+    /// True when the verified view graph around estimated-lens cameras is
+    /// sparse, by the shared predicate in estimated_lens_graph.hpp: fewer than
+    /// eight verified pair incidences per estimated camera on average (each
+    /// pair touches two cameras). A sparse block cannot tolerate weak
+    /// observations or a guessed lens held until ten cameras: the estimated-lens
+    /// protections apply there, while a dense block keeps the calibrated
+    /// schedule and track policy. MatchPhotos calls the same predicate.
     bool sparse_graph = false;
 };
 
@@ -315,7 +319,26 @@ void init_scene(Scene& s, const std::map<std::int32_t, std::size_t>& id_to_index
     s.pose.assign(s.ncams, AbsolutePose{});
     s.point.assign(s.ntracks, std::nullopt);
     s.track_fail.assign(s.ntracks, 0);
-    s.sparse_graph = s.ncams > 0 && s.in->matches.size() < 4U * s.ncams;
+    // Sparsity is the same shared predicate MatchPhotos uses: verified pair
+    // incidences on estimated-lens cameras, each pair contributing one per
+    // estimated endpoint.
+    std::vector<std::uint8_t> estimated_camera(s.ncams, 0);
+    std::size_t estimated_cameras = 0;
+    for (std::size_t c = 0; c < s.ncams; ++c) {
+        if (s.cam_sensor[c] < s.sensor_estimated.size() &&
+            s.sensor_estimated[s.cam_sensor[c]] != 0) {
+            estimated_camera[c] = 1;
+            ++estimated_cameras;
+        }
+    }
+    std::size_t estimated_incidences = 0;
+    for (const PairMatches& pair : in.matches) {
+        const std::size_t ia = id_to_index.at(pair.camera_a);
+        const std::size_t ib = id_to_index.at(pair.camera_b);
+        estimated_incidences += estimated_camera[ia] != 0 ? 1U : 0U;
+        estimated_incidences += estimated_camera[ib] != 0 ? 1U : 0U;
+    }
+    s.sparse_graph = estimated_lens_graph_is_sparse(estimated_incidences, estimated_cameras);
     for (std::size_t t = 0; t < s.ntracks; ++t) {
         s.point[t] = in.tracks[t].point;  // initial point if continuing
     }
@@ -1379,6 +1402,16 @@ bool resect_camera(Scene& s, std::size_t cam) {
     // track, and the track is what the next camera needs. Drop them now,
     // before the point filter. A dense block has enough redundancy to keep the
     // historical track policy.
+    //
+    // This exclusion is deliberately per-run: only the in-memory Scene
+    // track_obs is edited, while the chunk's tie-point track observations keep
+    // the outlier. That is acceptable because the drop exists solely to keep
+    // this incremental run's point filter from discarding a track the next
+    // camera still needs; the track's stored point is triangulated from the
+    // remaining clean observations, and later bundle adjustment refines poses
+    // and points with robust loss. Persisting the edit would mutate the
+    // user's tie points as a side effect of an alignment run, which is a larger
+    // change than the alignment fix needs.
     if (s.sparse_graph) {
         for (std::size_t i = 0; i < world.size(); ++i) {
             if (outlier[i] != 0) {

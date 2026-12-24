@@ -20,7 +20,7 @@ namespace alphashape {
 enum class FocalPriorSource {
     FocalPlane,      ///< FocalLength + FocalPlaneXResolution / ResolutionUnit
     Equivalent35mm,  ///< FocalLengthIn35mmFilm
-    SensorDatabase,  ///< FocalLength + a sensor width from the built-in table
+    SensorDatabase,  ///< FocalLength + a sensor width from the built-in table (long side)
     Fallback,        ///< 1.2 x the longer image side
 };
 
@@ -29,7 +29,7 @@ enum class FocalPriorSource {
 struct FocalPrior {
     double focal_pixels = 0.0;
     /// Pixel pitch in micrometres: from FocalPlaneXResolution/Unit, or from the
-    /// table's sensor width over the image width. 0 when unknown.
+    /// table's sensor width over the image's longer side. 0 when unknown.
     double pixel_size_um = 0.0;
     FocalPriorSource source = FocalPriorSource::Fallback;
     /// True when alignment should treat the focal as a guess it may refine: the

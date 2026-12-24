@@ -288,6 +288,94 @@ TEST(FocalPrior, UnknownModelKeepsTheFallback) {
     EXPECT_FALSE(sensor_width_mm("").has_value());
 }
 
+TEST(FocalPrior, SensorWidthTableUsesTheLongSideForPortraitFrames) {
+    ExifData exif;
+    exif.model = "DSC-WX220";
+    exif.focal_length_mm = 4.45;
+    const FocalPrior landscape = initial_focal_prior(exif, 4896, 3672);
+    const FocalPrior portrait = initial_focal_prior(exif, 3672, 4896);
+    EXPECT_EQ(portrait.source, FocalPriorSource::SensorDatabase);
+    EXPECT_NEAR(portrait.focal_pixels, landscape.focal_pixels, 1e-9);
+    EXPECT_NEAR(portrait.pixel_size_um, landscape.pixel_size_um, 1e-12);
+    EXPECT_NEAR(portrait.focal_pixels, 4.45 * 4896.0 / 6.17, 1e-6);
+}
+
+// End-to-end AddPhotos on a focal-only EXIF fixture whose model is in the
+// sensor-width table: the imported sensor must get the converted focal
+// (~3531 px on a 4896 px frame, not the 5875 px fallback) and stay flagged as
+// estimated so alignment may refine it.
+TEST(AddPhotos, FocalOnlyExifWithListedModelUsesSensorWidthTable) {
+    const std::string path = fixture("cam_wx220.jpg");
+    const ExifData exif = read_exif(path);
+    ASSERT_TRUE(exif.focal_length_mm.has_value());
+    EXPECT_NEAR(*exif.focal_length_mm, 4.45, 1e-9);
+    ASSERT_TRUE(exif.model.has_value());
+    EXPECT_EQ(*exif.model, "DSC-WX220");
+    ASSERT_FALSE(exif.pixel_size_um().has_value());
+    ASSERT_FALSE(exif.focal_length_35mm.has_value());
+
+    Document document = document_with_chunk();
+    add_photos(document, {path});
+    Chunk& chunk = *document.active_chunk();
+    ASSERT_EQ(chunk.sensors().size(), 1U);
+    const Sensor& sensor = chunk.sensors().front();
+    const ImageInfo info = read_image_info(path);
+    ASSERT_EQ(info.width, 4896);
+    ASSERT_EQ(info.height, 3672);
+    const double expected_f = 4.45 * 4896.0 / 6.17;
+    EXPECT_NEAR(sensor.calibration.f, expected_f, 1e-6);
+    EXPECT_NEAR(sensor.calibration.f, 3531.15, 0.1);
+    EXPECT_NEAR(sensor.pixel_size_um, 6170.0 / 4896.0, 1e-9);
+    ASSERT_EQ(chunk.cameras().size(), 1U);
+    const std::string* estimated = chunk.cameras().front().meta.find("image/focal_estimated");
+    ASSERT_NE(estimated, nullptr) << "the table-derived focal must be marked as estimated";
+    EXPECT_EQ(*estimated, "1");
+}
+
+// A portrait-stored frame has height > width; the published sensor width is
+// the long side, so the pixel pitch and focal divide by max(width, height).
+TEST(AddPhotos, PortraitStoredFocalOnlyExifUsesTheLongSide) {
+    const std::string path = fixture("cam_wx220_portrait.jpg");
+    const ImageInfo info = read_image_info(path);
+    ASSERT_EQ(info.width, 150);
+    ASSERT_EQ(info.height, 200);
+    Document document = document_with_chunk();
+    add_photos(document, {path});
+    Chunk& chunk = *document.active_chunk();
+    ASSERT_EQ(chunk.sensors().size(), 1U);
+    const Sensor& sensor = chunk.sensors().front();
+    EXPECT_NEAR(sensor.calibration.f, 4.45 * 200.0 / 6.17, 1e-6);
+    EXPECT_NEAR(sensor.pixel_size_um, 6170.0 / 200.0, 1e-9);
+    ASSERT_EQ(chunk.cameras().size(), 1U);
+    const std::string* estimated = chunk.cameras().front().meta.find("image/focal_estimated");
+    ASSERT_NE(estimated, nullptr);
+    EXPECT_EQ(*estimated, "1");
+}
+
+// A focal-only EXIF whose model is not in the table keeps the 1.2 * long-edge
+// fallback, still flagged as estimated.
+TEST(AddPhotos, FocalOnlyExifWithUnknownModelKeepsTheFallback) {
+    const std::string path = fixture("cam_unknown_focal_only.jpg");
+    const ExifData exif = read_exif(path);
+    ASSERT_TRUE(exif.focal_length_mm.has_value());
+    ASSERT_FALSE(exif.pixel_size_um().has_value());
+    ASSERT_FALSE(exif.focal_length_35mm.has_value());
+    const ImageInfo info = read_image_info(path);
+    Document document = document_with_chunk();
+    add_photos(document, {path});
+    Chunk& chunk = *document.active_chunk();
+    ASSERT_EQ(chunk.sensors().size(), 1U);
+    const Sensor& sensor = chunk.sensors().front();
+    EXPECT_DOUBLE_EQ(sensor.calibration.f,
+                     1.2 * static_cast<double>(std::max(info.width, info.height)));
+    EXPECT_EQ(sensor.pixel_size_um, 0.0);
+    EXPECT_EQ(sensor.focal_length_mm, 4.45);
+    ASSERT_EQ(chunk.cameras().size(), 1U);
+    const std::string* estimated = chunk.cameras().front().meta.find("image/focal_estimated");
+    ASSERT_NE(estimated, nullptr);
+    EXPECT_EQ(*estimated, "1");
+}
+
 TEST(AddPhotos, GpsIsLoadedWithLongitudeLatitudeAltitude) {
     Document document = document_with_chunk();
     add_photos(document, {fixture("cam_a2.jpg"), fixture("cam_b1.jpg")});

@@ -31,6 +31,7 @@
 #include "common/algorithm/match/hamming_matcher.hpp"
 #include "common/algorithm/match/match_photos_task.hpp"
 #include "common/algorithm/sfm/essential.hpp"
+#include "common/algorithm/sfm/estimated_lens_graph.hpp"
 #include "common/algorithm/sfm/fundamental.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
@@ -157,16 +158,19 @@ const std::vector<std::string>& scene_files() {
     return files;
 }
 
-/// A fresh document with the three scene photos imported through AddPhotos.
-Document make_scene_document() {
+/// A fresh document with the given photos imported through AddPhotos.
+Document make_document(const std::vector<std::string>& files) {
     Document document;
     Chunk& chunk = document.workspace().add_chunk("Chunk 1");
     document.set_active_chunk_id(chunk.id());
     Params params = make_params(builtin_registry().require("AddPhotos"));
-    params.set("filenames", ParamValue{scene_files()});
+    params.set("filenames", ParamValue{files});
     run_task(builtin_registry(), document, "AddPhotos", params);
     return document;
 }
+
+/// A fresh document with the three scene photos imported through AddPhotos.
+Document make_scene_document() { return make_document(scene_files()); }
 
 /// Run MatchPhotos with the fixture-appropriate keypoint cap. Extra key/value
 /// overrides are applied on top of the defaults.
@@ -348,7 +352,9 @@ TEST(MatchPhotos, CalibratedSensorKeepsTheEssentialCheck) {
             px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
         }
         sfm::FundamentalOptions foptions;
-        foptions.threshold_px = 0.004 * std::sqrt(cal_a.f * cal_b.f);
+        foptions.threshold_px = std::max(
+            estimated_lens_epipolar_threshold_px(cal_a.width, cal_a.height),
+            estimated_lens_epipolar_threshold_px(cal_b.width, cal_b.height));
         foptions.seed = pair_seed_for(pair.camera_a, pair.camera_b);
         foptions.progressive = true;
         const sfm::FundamentalResult fundamental =
@@ -648,19 +654,146 @@ TEST(MatchPhotos, DetectionUnderATightBudgetGivesTheSameTiePoints) {
     EXPECT_TRUE(unlimited.active_chunk()->tie_points() == tight.active_chunk()->tie_points());
 }
 
-// The estimated-lens fundamental-matrix threshold was 0.004 rad times the focal:
-// 2 px at a 500 px focal, but 14.1 px at an 18 MP frame's 3531 px focal. The
-// fundamental matrix absorbs the focal, so its residual does not grow with the
-// focal; the loose threshold admitted weak pairs whose noisy matches then
-// starved the incremental alignment on a sparse block. The threshold is capped
-// at 4 px.
-TEST(MatchPhotos, EstimatedLensEpipolarThresholdIsCappedInPixels) {
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(250.0), 1.0, 1e-12);
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(500.0), 2.0, 1e-12);
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(1000.0), 4.0, 1e-12);
-    // 3531 px: uncapped 14.1 px, capped at 4 px.
-    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(3531.15), 4.0, 1e-12);
-    EXPECT_LE(estimated_lens_epipolar_threshold_px(20000.0), 4.0);
+// The estimated-lens epipolar threshold is a pixel value tied to the frame's
+// longer side, not to the focal estimate: the historical 0.004 rad times the
+// 1.2 * long-edge fallback focal equals 0.0048 * long edge, 23.5 px on a
+// 4896 px frame. A corrected sensor prior (5875 -> 3531 px) must not shrink it
+// to 14.1 px. The sparse-block re-verify caps it at 4 px and never loosens it
+// for small frames.
+TEST(MatchPhotos, EstimatedLensThresholdScalesWithImageSizeNotFocal) {
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(4896, 3672), 23.5008, 1e-9);
+    // Portrait-stored frame: the longer side is the height.
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(3672, 4896), 23.5008, 1e-9);
+    EXPECT_NEAR(estimated_lens_epipolar_threshold_px(480, 360), 2.304, 1e-9);
+    EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(4896, 3672), 4.0, 1e-12);
+    EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(3672, 4896), 4.0, 1e-12);
+    EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(1000, 800), 4.0, 1e-12);
+    // Never looser than the dense threshold on a small frame.
+    EXPECT_NEAR(sparse_estimated_lens_epipolar_threshold_px(480, 360), 2.304, 1e-9);
+}
+
+// Boundary of the shared sparse-block predicate used by both MatchPhotos and
+// the incremental builder: mean verified pair incidences per estimated camera
+// below 8 is sparse; at 8 it is dense.
+TEST(EstimatedLensGraph, SparsePredicateBoundary) {
+    EXPECT_FALSE(estimated_lens_graph_is_sparse(0, 0));
+    EXPECT_TRUE(estimated_lens_graph_is_sparse(79, 10));   // 7.9 per camera
+    EXPECT_FALSE(estimated_lens_graph_is_sparse(80, 10));  // exactly 8
+    EXPECT_TRUE(estimated_lens_graph_is_sparse(95, 12));
+    EXPECT_FALSE(estimated_lens_graph_is_sparse(96, 12));
+}
+
+// Recompute a stored pair's estimated-lens fundamental inliers at `threshold_px`
+// from the chunk's keypoint sets, using the same seed and ordering as the task.
+std::vector<KeypointMatch> expected_estimated_matches(const Chunk& chunk,
+                                                      const PairMatches& pair,
+                                                      double threshold_px) {
+    const KeypointSet& set_a = *set_for(chunk, pair.camera_a);
+    const KeypointSet& set_b = *set_for(chunk, pair.camera_b);
+    const std::vector<KeypointMatch> putative =
+        match::match_descriptors(set_a.descriptors, set_b.descriptors, match::MatchOptions{});
+    std::vector<std::size_t> order(putative.size());
+    for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+    std::vector<int> distance(putative.size(), 0);
+    for (std::size_t k = 0; k < putative.size(); ++k) {
+        distance[k] = match::hamming(set_a.descriptors[putative[k].index_a],
+                                     set_b.descriptors[putative[k].index_b]);
+    }
+    std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+        if (distance[x] != distance[y]) return distance[x] < distance[y];
+        return x < y;
+    });
+    std::vector<Eigen::Vector2d> px_a(putative.size()), px_b(putative.size());
+    for (std::size_t k = 0; k < order.size(); ++k) {
+        const KeypointMatch& m = putative[order[k]];
+        px_a[k] = keypoint_to_pixel(set_a.keypoints[m.index_a]);
+        px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
+    }
+    sfm::FundamentalOptions options;
+    options.threshold_px = threshold_px;
+    options.seed = pair_seed_for(pair.camera_a, pair.camera_b);
+    options.progressive = true;
+    const sfm::FundamentalResult result =
+        sfm::estimate_fundamental_ransac(px_a, px_b, options);
+    std::vector<KeypointMatch> expected;
+    for (std::size_t k = 0; k < order.size(); ++k) {
+        if (result.inliers[k] != 0) expected.push_back(putative[order[k]]);
+    }
+    std::sort(expected.begin(), expected.end(),
+              [](const KeypointMatch& x, const KeypointMatch& y) {
+                  return x.index_a < y.index_a;
+              });
+    return expected;
+}
+
+// Three estimated-lens cameras have only three verified pairs, so the block is
+// sparse and MatchPhotos must run the tight re-verify branch. Inflate the
+// calibration dimensions to an 18 MP frame so the dense threshold (23.5 px)
+// and the tight cap (4 px) differ; the stored matches must be the tight set.
+TEST(MatchPhotos, SparseEstimatedLensBlockUsesTheTightReverify) {
+    Document document = make_scene_document();
+    Chunk& chunk = *document.active_chunk();
+    for (Camera& camera : chunk.cameras()) {
+        camera.meta.set("image/focal_estimated", "1");
+    }
+    chunk.sensors()[0].calibration.width = 4896;
+    chunk.sensors()[0].calibration.height = 3672;
+
+    run_match_photos(document);
+    ASSERT_EQ(chunk.tie_points().matches.size(), 3U);
+    EXPECT_TRUE(estimated_lens_graph_is_sparse(
+        2U * chunk.tie_points().matches.size(), chunk.cameras().size()));
+    const double loose = estimated_lens_epipolar_threshold_px(4896, 3672);
+    const double tight = sparse_estimated_lens_epipolar_threshold_px(4896, 3672);
+    bool loose_differs = false;
+    for (const PairMatches& pair : chunk.tie_points().matches) {
+        const std::vector<KeypointMatch> tight_expected =
+            expected_estimated_matches(chunk, pair, tight);
+        ASSERT_EQ(tight_expected.size(), pair.matches.size())
+            << "pair " << pair.camera_a << "," << pair.camera_b;
+        for (std::size_t k = 0; k < tight_expected.size(); ++k) {
+            EXPECT_EQ(tight_expected[k].index_a, pair.matches[k].index_a);
+            EXPECT_EQ(tight_expected[k].index_b, pair.matches[k].index_b);
+        }
+        if (expected_estimated_matches(chunk, pair, loose) != pair.matches) {
+            loose_differs = true;
+        }
+    }
+    EXPECT_TRUE(loose_differs)
+        << "the fixture must distinguish the tight and loose thresholds";
+}
+
+// A dense estimated-lens block (twelve calgrid views, many verified pairs)
+// keeps the image-size threshold and must not run the tight re-verify.
+TEST(MatchPhotos, DenseEstimatedLensBlockKeepsTheImageSizeThreshold) {
+    std::vector<std::string> files;
+    for (int i = 0; i < 12; ++i) {
+        files.push_back(fixture("calgrid_" + std::to_string(i) + ".jpg"));
+    }
+    Document document = make_document(files);
+    Chunk& chunk = *document.active_chunk();
+    for (Camera& camera : chunk.cameras()) {
+        camera.meta.set("image/focal_estimated", "1");
+    }
+    chunk.sensors()[0].calibration.width = 4896;
+    chunk.sensors()[0].calibration.height = 3672;
+
+    run_match_photos(document);
+    ASSERT_FALSE(chunk.tie_points().matches.empty());
+    const std::size_t incidences = 2U * chunk.tie_points().matches.size();
+    EXPECT_FALSE(estimated_lens_graph_is_sparse(incidences, chunk.cameras().size()))
+        << chunk.tie_points().matches.size() << " verified pair(s) for "
+        << chunk.cameras().size() << " estimated camera(s)";
+    const double loose = estimated_lens_epipolar_threshold_px(4896, 3672);
+    const PairMatches& pair = chunk.tie_points().matches.front();
+    const std::vector<KeypointMatch> loose_expected =
+        expected_estimated_matches(chunk, pair, loose);
+    ASSERT_EQ(loose_expected.size(), pair.matches.size())
+        << "pair " << pair.camera_a << "," << pair.camera_b;
+    for (std::size_t k = 0; k < loose_expected.size(); ++k) {
+        EXPECT_EQ(loose_expected[k].index_a, pair.matches[k].index_a);
+        EXPECT_EQ(loose_expected[k].index_b, pair.matches[k].index_b);
+    }
 }
 
 }  // namespace

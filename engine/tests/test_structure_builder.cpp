@@ -17,6 +17,7 @@
 
 #include "base/utils/error.hpp"
 #include "base/utils/portable_rng.hpp"
+#include "common/algorithm/sfm/estimated_lens_graph.hpp"
 #include "common/algorithm/sfm/structure_builder.hpp"
 #include "model/camera/calibration.hpp"
 #include "test_rng_helpers.hpp"
@@ -1435,7 +1436,8 @@ TEST(StructureBuilder, EstimatedLensIsRefinedFromThreeCameras) {
     const GtScene scene = make_nadir_block(105, 0.2, /*grid=*/3, /*n_points=*/300);
     BuilderInput input = scene.input;
     input.sensors.push_back(BuilderSensor{0, {}, true});
-    // Fewer than four verified pairs per camera makes the block sparse.
+    // Fewer than eight verified pair incidences per estimated camera makes
+    // the block sparse; each pair touches two cameras.
     std::sort(input.matches.begin(), input.matches.end(),
               [](const PairMatches& a, const PairMatches& b) {
                   if (a.matches.size() != b.matches.size()) {
@@ -1445,7 +1447,8 @@ TEST(StructureBuilder, EstimatedLensIsRefinedFromThreeCameras) {
                   return a.camera_b < b.camera_b;
               });
     if (input.matches.size() > 8) input.matches.resize(8);
-    ASSERT_LT(input.matches.size(), 4U * input.cameras.size());
+    ASSERT_TRUE(estimated_lens_graph_is_sparse(2U * input.matches.size(),
+                                               input.cameras.size()));
     BuilderOptions options;
     ASSERT_EQ(options.min_cameras_for_intrinsics, 10U);
     const BuilderResult result = build_incremental(input, options);
@@ -1453,6 +1456,39 @@ TEST(StructureBuilder, EstimatedLensIsRefinedFromThreeCameras) {
     const std::optional<Calibration> refined = refined_for(result, 0);
     ASSERT_TRUE(refined.has_value())
         << "an estimated lens must be refined once three cameras are registered";
+}
+
+// The shared sparse predicate boundary: nine fully connected estimated
+// cameras average exactly eight verified pair incidences per camera, which is
+// dense (the ten-camera self-calibration gate stays), while one pair fewer is
+// sparse and frees the estimated lens from three cameras. MatchPhotos uses the
+// same predicate for its tight re-verify switch.
+TEST(StructureBuilder, SharedSparseBoundaryControlsEarlySelfCalibration) {
+    const GtScene scene = make_arc_scene(31, 0.5, /*n_cameras=*/9, /*arc_deg=*/60.0,
+                                         /*n_points=*/600);
+    BuilderInput dense = scene.input;
+    for (BuilderCamera& camera : dense.cameras) {
+        camera.sensor_id = 0;
+        camera.calibration.f *= 1.1;  // a wrong seed the refinement must move
+    }
+    dense.sensors.push_back(BuilderSensor{0, {}, true});
+    ASSERT_EQ(dense.matches.size(), 36U);
+    ASSERT_FALSE(estimated_lens_graph_is_sparse(2U * dense.matches.size(),
+                                                dense.cameras.size()));
+    const BuilderOptions options;
+    const BuilderResult dense_result = build_incremental(dense, options);
+    EXPECT_EQ(dense_result.registered, dense.cameras.size());
+    EXPECT_FALSE(refined_for(dense_result, 0).has_value())
+        << "a dense block must keep the ten-camera self-calibration gate";
+
+    BuilderInput sparse = dense;
+    sparse.matches.pop_back();
+    ASSERT_TRUE(estimated_lens_graph_is_sparse(2U * sparse.matches.size(),
+                                               sparse.cameras.size()));
+    const BuilderResult sparse_result = build_incremental(sparse, options);
+    EXPECT_EQ(sparse_result.registered, sparse.cameras.size());
+    EXPECT_TRUE(refined_for(sparse_result, 0).has_value())
+        << "a sparse block must free the estimated lens from three cameras";
 }
 
 // A 4-camera scene for the estimated-lens outlier cleanup: cameras 0 and 1 are

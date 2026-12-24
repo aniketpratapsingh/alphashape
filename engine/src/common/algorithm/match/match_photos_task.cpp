@@ -30,6 +30,7 @@
 #include "common/algorithm/match/ransac_3d.hpp"
 #include "common/algorithm/match/tracks.hpp"
 #include "common/algorithm/sfm/essential.hpp"
+#include "common/algorithm/sfm/estimated_lens_graph.hpp"
 #include "common/algorithm/sfm/fundamental.hpp"
 #include "common/io/camera_image.hpp"
 #include "common/core/frame.hpp"
@@ -53,17 +54,22 @@ constexpr std::size_t kMinPairInliers = 15;
 /// Epipolar inlier threshold in pixels for a calibrated sensor's essential-matrix
 /// check (the historical behaviour, 2 px).
 constexpr double kEpipolarThresholdPx = 2.0;
-/// Epipolar inlier threshold in radians for the fundamental-matrix check used when
-/// the lens calibration is only a guess (2 px at a 500 px focal is 0.004 rad).
-/// Expressing it as an angle keeps the tolerance from shrinking with image size.
-constexpr double kEpipolarThresholdRad = 0.004;
-/// Pixel cap on the estimated-lens threshold above. The fundamental matrix
-/// absorbs the focal, so its residual is a pixel-space noise measure that does
-/// not grow with the focal; at an 18 MP frame's 3531 px focal the uncapped
-/// angular threshold reached 14 px and admitted weak pairs whose noisy matches
-/// then starved the incremental alignment on a sparse block. Four pixels is
-/// twice the threshold's own value at a 500 px focal, so small images keep
-/// their historical behaviour.
+/// Fraction of the frame's longer side used as the fundamental-matrix epipolar
+/// threshold for a pair with an estimated lens. The historical angular
+/// threshold was 0.004 rad times the focal; the fallback focal is 1.2 times the
+/// longer side, so its effective pixel threshold was 0.0048 times the longer
+/// side (23.5 px on a 4896 px frame). Expressing it as an image-size fraction
+/// keeps that effective tolerance independent of the focal estimate, so a
+/// corrected sensor prior (5875 -> 3531 px) does not shrink it to 14.1 px and
+/// lose registration on the full block.
+constexpr double kEstimatedLensEpipolarFraction = 0.0048;
+/// Pixel cap on the estimated-lens threshold for the sparse-block re-verify.
+/// The fundamental matrix absorbs the focal, so its residual is a pixel-space
+/// noise measure that does not grow with the focal; at an 18 MP frame's 3531 px
+/// focal the uncapped threshold reached 14 px and admitted weak pairs whose
+/// noisy matches then starved the incremental alignment on a sparse block. Four
+/// pixels is twice the threshold's own value at a 500 px focal, so small images
+/// keep their historical behaviour.
 constexpr double kEpipolarThresholdCapPx = 4.0;
 
 /// Deterministic per-pair RANSAC seed: a splitmix64 mix of the two camera ids,
@@ -98,8 +104,14 @@ void sort_pairs_matches(std::vector<KeypointMatch>& matches) {
 
 }  // namespace
 
-double estimated_lens_epipolar_threshold_px(double focal_px) {
-    return std::min(kEpipolarThresholdRad * focal_px, kEpipolarThresholdCapPx);
+double estimated_lens_epipolar_threshold_px(int width, int height) {
+    return kEstimatedLensEpipolarFraction *
+           static_cast<double>(std::max(width, height));
+}
+
+double sparse_estimated_lens_epipolar_threshold_px(int width, int height) {
+    return std::min(estimated_lens_epipolar_threshold_px(width, height),
+                    kEpipolarThresholdCapPx);
 }
 
 void MatchPhotosTask::declare_params(Params& params) const {
@@ -569,24 +581,27 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     std::vector<std::uint8_t> reject_reason(pair_count, 0);
     std::vector<std::uint32_t> putative_count(pair_count, 0);  // matches before verification
     std::vector<std::uint32_t> epipolar_inliers(pair_count, 0);  // best model's inliers
-    // Estimated-lens pairs are verified at the angular threshold; a sparse
+    // Estimated-lens pairs are verified at the image-size threshold; a sparse
     // estimated-lens block re-verifies them at the tight 4 px cap after the
-    // first pass (see below).
+    // first pass (see below). The putative matches are not kept between the
+    // passes: a dense block never re-verifies, and copying every pair's
+    // putative vector for 5000+ pairs was a large peak-memory cost. The sparse
+    // branch recomputes them deterministically instead.
     std::vector<std::uint8_t> estimated_pair(pair_count, 0);
-    std::vector<std::vector<KeypointMatch>> estimated_putative(pair_count);
-    std::vector<double> estimated_f_geo(pair_count, 0.0);
     if (Log::enabled(LogLevel::Info) && !camera_ids.empty()) {
         const Calibration& cal = sensor_of.at(camera_ids.front())->calibration;
         const bool first_estimated = estimated_cameras.count(camera_ids.front()) != 0;
         log(LogLevel::Info) << "MatchPhotos: first camera's calibration " << cal.width << "x" << cal.height
                             << " px, f " << cal.f << " px, c (" << cal.cx << ", " << cal.cy << "), k1 "
                             << cal.k1 << ", epipolar threshold "
-                            << (first_estimated ? kEpipolarThresholdRad * cal.f
-                                                : kEpipolarThresholdPx)
+                            << (first_estimated
+                                    ? estimated_lens_epipolar_threshold_px(cal.width, cal.height)
+                                    : kEpipolarThresholdPx)
                             << " px"
                             << (first_estimated
                                     ? " (estimated lens, fundamental matrix; sparse block tightens to " +
-                                          std::to_string(estimated_lens_epipolar_threshold_px(cal.f)) +
+                                          std::to_string(sparse_estimated_lens_epipolar_threshold_px(
+                                              cal.width, cal.height)) +
                                           " px)"
                                     : " (essential matrix)");
         const Sensor& first_sensor = *sensor_of.at(camera_ids.front());
@@ -632,7 +647,6 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         // absorbs any wrong intrinsics, so it verifies the
                         // correspondences rather than the calibration seed.
                         estimated_pair[index] = 1;
-                        estimated_putative[index] = putative;
                         std::vector<std::size_t> order(putative.size());
                         for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
                         std::vector<int> descriptor_distance(putative.size(), 0);
@@ -654,12 +668,12 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                             px_a[k] = keypoint_to_pixel(set_a.keypoints[m.index_a]);
                             px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
                         }
-                        const double f_geo = std::sqrt(
-                            sensor_of.at(pair.a)->calibration.f *
-                            sensor_of.at(pair.b)->calibration.f);
-                        estimated_f_geo[index] = f_geo;
+                        const Calibration& cal_a = sensor_of.at(pair.a)->calibration;
+                        const Calibration& cal_b = sensor_of.at(pair.b)->calibration;
                         sfm::FundamentalOptions options;
-                        options.threshold_px = kEpipolarThresholdRad * f_geo;
+                        options.threshold_px = std::max(
+                            estimated_lens_epipolar_threshold_px(cal_a.width, cal_a.height),
+                            estimated_lens_epipolar_threshold_px(cal_b.width, cal_b.height));
                         options.seed = pair_seed(pair.a, pair.b);
                         options.progressive = true;
                         const sfm::FundamentalResult geometric =
@@ -752,18 +766,23 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         }
     }
     progress.update("match", 1.0);
-    // A sparse estimated-lens block (fewer than four verified pairs per
-    // estimated camera) cannot tolerate weak pairs: their noisy matches starve
-    // the incremental chain. Re-verify the estimated-lens pairs at the tight
-    // 4 px cap. A dense block keeps the angular threshold.
+    // A sparse estimated-lens block cannot tolerate weak pairs: their noisy
+    // matches starve the incremental chain. Sparsity is the shared predicate
+    // in estimated_lens_graph.hpp, computed from the verified pair incidences
+    // on estimated cameras; the builder uses the same function. Re-verify the
+    // estimated-lens pairs at the tight cap, recomputing their putative matches
+    // deterministically instead of keeping a copy of every pair's vector. A
+    // dense block keeps the image-size threshold.
     if (pair_count > 0 && !estimated_cameras.empty()) {
-        std::size_t kept_estimated = 0;
+        std::size_t estimated_incidences = 0;
         for (std::size_t i = 0; i < pair_count; ++i) {
             if (estimated_pair[i] != 0 && matched[i].has_value()) {
-                ++kept_estimated;
+                const match::CameraPair& pair = candidates[i];
+                estimated_incidences += estimated_cameras.count(pair.a) != 0 ? 1U : 0U;
+                estimated_incidences += estimated_cameras.count(pair.b) != 0 ? 1U : 0U;
             }
         }
-        if (kept_estimated < 4U * estimated_cameras.size()) {
+        if (estimated_lens_graph_is_sparse(estimated_incidences, estimated_cameras.size())) {
             for (std::size_t i = 0; i < pair_count; ++i) {
                 if (estimated_pair[i] == 0) {
                     continue;
@@ -771,7 +790,13 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                 const match::CameraPair& pair = candidates[i];
                 const KeypointSet& set_a = *set_of.at(pair.a);
                 const KeypointSet& set_b = *set_of.at(pair.b);
-                const std::vector<KeypointMatch>& putative = estimated_putative[i];
+                const std::vector<KeypointMatch> putative = match::match_descriptors(
+                    set_a.descriptors, set_b.descriptors, match::MatchOptions{});
+                if (putative.size() < kMinPairInliers) {
+                    matched[i] = std::nullopt;
+                    reject_reason[i] = 1;
+                    continue;
+                }
                 std::vector<std::size_t> order(putative.size());
                 for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
                 std::vector<int> descriptor_distance(putative.size(), 0);
@@ -793,9 +818,12 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                     px_a[k] = keypoint_to_pixel(set_a.keypoints[m.index_a]);
                     px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
                 }
+                const Calibration& cal_a = sensor_of.at(pair.a)->calibration;
+                const Calibration& cal_b = sensor_of.at(pair.b)->calibration;
                 sfm::FundamentalOptions tight;
-                tight.threshold_px =
-                    estimated_lens_epipolar_threshold_px(estimated_f_geo[i]);
+                tight.threshold_px = std::max(
+                    sparse_estimated_lens_epipolar_threshold_px(cal_a.width, cal_a.height),
+                    sparse_estimated_lens_epipolar_threshold_px(cal_b.width, cal_b.height));
                 tight.seed = pair_seed(pair.a, pair.b);
                 tight.progressive = true;
                 const sfm::FundamentalResult geometric =
@@ -854,9 +882,13 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
             }
             if (Log::enabled(LogLevel::Info)) {
                 log(LogLevel::Info)
-                    << "MatchPhotos: sparse estimated-lens block (" << kept_estimated
-                    << " pair(s) for " << estimated_cameras.size()
-                    << " camera(s)); estimated-lens pairs re-verified at the tight cap";
+                    << "MatchPhotos: sparse estimated-lens block (" << estimated_incidences
+                    << " pair incidence(s) for " << estimated_cameras.size()
+                    << " estimated camera(s), mean "
+                    << static_cast<double>(estimated_incidences) /
+                           static_cast<double>(estimated_cameras.size())
+                    << " < " << kSparseIncidentPairsPerEstimatedCamera
+                    << "); estimated-lens pairs re-verified at the tight cap";
             }
         }
     }

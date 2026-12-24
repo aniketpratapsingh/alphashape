@@ -134,11 +134,14 @@ FocalPrior initial_focal_prior(const ExifData& exif, int width, int height) {
     }
     // No pixel pitch or 35 mm equivalent in EXIF: a known camera model's
     // published sensor width still converts the EXIF focal length to pixels.
-    if (have_focal_mm && width > 0) {
+    // The published width is the sensor's long side, so divide by the image's
+    // longer side, not by width: a portrait-stored frame has height > width.
+    const int long_side = std::max(width, height);
+    if (have_focal_mm && long_side > 0) {
         const std::optional<double> width_mm =
             sensor_width_mm(exif.model.value_or(std::string()));
         if (width_mm.has_value() && *width_mm > 0.0) {
-            prior.pixel_size_um = *width_mm * 1000.0 / static_cast<double>(width);
+            prior.pixel_size_um = *width_mm * 1000.0 / static_cast<double>(long_side);
             prior.focal_pixels = *exif.focal_length_mm * 1000.0 / prior.pixel_size_um;
             prior.source = FocalPriorSource::SensorDatabase;
             return prior;

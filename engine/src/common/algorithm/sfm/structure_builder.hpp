@@ -125,12 +125,13 @@ struct BuilderOptions {
     /// bend around it.
     std::size_t min_cameras_for_intrinsics = 10;
     /// Same threshold for a sensor whose seed focal is only a guess (the
-    /// AddPhotos fallback or the sensor-width table) in a sparse block (fewer
-    /// than four verified pairs per camera). A guess must be corrected as soon
-    /// as the geometry can observe it: on a sparse sequential chain the
-    /// registration can starve before ten cameras if the lens is held, so an
-    /// estimated lens is freed from three registered cameras instead. A dense
-    /// block keeps the ten-camera gate.
+    /// AddPhotos fallback or the sensor-width table) in a sparse block (the
+    /// shared predicate in estimated_lens_graph.hpp: fewer than eight verified
+    /// pair incidences per estimated camera on average). A guess must be
+    /// corrected as soon as the geometry can observe it: on a sparse sequential
+    /// chain the registration can starve before ten cameras if the lens is held,
+    /// so an estimated lens is freed from three registered cameras instead. A
+    /// dense block keeps the ten-camera gate.
     std::size_t min_cameras_for_intrinsics_estimated = 3;
     /// Registered-camera count at which the full free set (f, cx, cy, k1, k2,
     /// k3, p1, p2) is released. Between min_cameras_for_intrinsics and this the

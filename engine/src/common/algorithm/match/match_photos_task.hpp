@@ -22,13 +22,22 @@
 
 namespace alphashape {
 
+/// Epipolar inlier threshold in pixels for the fundamental-matrix check on an
+/// estimated-lens pair: 0.0048 times the frame's longer side. The threshold is
+/// a pixel value that scales with image size, not with the focal estimate: the
+/// historical angular threshold was 0.004 rad times the 1.2 * long-edge fallback
+/// focal, i.e. 0.0048 * long edge, and a corrected prior (5875 -> 3531 px on a
+/// 4896 px frame) must not silently shrink the tolerance from 23.5 to 14.1 px.
+double estimated_lens_epipolar_threshold_px(int width, int height);
+
 /// The tight pixel epipolar threshold used to re-verify estimated-lens pairs in
-/// a sparse block (fewer than four verified pairs per estimated camera):
-/// 0.004 rad times the focal, capped at 4 px. The fundamental matrix absorbs
-/// the focal, so its residual is a pixel-space noise measure that does not grow
-/// with the focal; the uncapped angular threshold reached 14 px on an 18 MP
-/// frame and admitted weak pairs whose noisy matches starved a sparse block.
-double estimated_lens_epipolar_threshold_px(double focal_px);
+/// a sparse block: the estimated-lens threshold capped at 4 px. A dense block
+/// keeps estimated_lens_epipolar_threshold_px; the sparse switch exists because
+/// a sparse strip cannot tolerate the weak pairs the looser dense threshold
+/// admits (measured: the 524-photo block registers 507/524 at the loose
+/// threshold versus 490/524 at the 4 px cap, while the 60-photo strip registers
+/// 6/60 at the loose threshold versus 45/60 with the cap).
+double sparse_estimated_lens_epipolar_threshold_px(int width, int height);
 
 class MatchPhotosTask : public AbstractTask {
 public:
