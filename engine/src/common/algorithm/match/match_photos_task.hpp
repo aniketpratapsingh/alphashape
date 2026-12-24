@@ -22,6 +22,23 @@
 
 namespace alphashape {
 
+/// Epipolar inlier threshold in pixels for the fundamental-matrix check on an
+/// estimated-lens pair: 0.0040 times the frame's longer side (19.6 px on a
+/// 4896 px frame). The threshold is a pixel value that scales with image size,
+/// not with the focal estimate: a corrected prior (5875 -> 3531 px) must not
+/// silently shrink the tolerance. The fraction was chosen from full-block and
+/// strip measurements recorded beside the constant in match_photos_task.cpp.
+double estimated_lens_epipolar_threshold_px(int width, int height);
+
+/// The tight pixel epipolar threshold used to re-verify estimated-lens pairs in
+/// a sparse block: the estimated-lens threshold capped at 4 px. A dense block
+/// keeps estimated_lens_epipolar_threshold_px; the sparse switch exists because
+/// a sparse strip cannot tolerate the weak pairs the looser dense threshold
+/// admits (measured: the 524-photo block registers 507/524 at the shipped
+/// threshold versus 490/524 at the 4 px cap, while the 60-photo strip registers
+/// 45/60 with the cap versus a much smaller count at the loose threshold).
+double sparse_estimated_lens_epipolar_threshold_px(int width, int height);
+
 class MatchPhotosTask : public AbstractTask {
 public:
     std::string name() const override { return "MatchPhotos"; }

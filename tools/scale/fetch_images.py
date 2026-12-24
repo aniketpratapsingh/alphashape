@@ -9,10 +9,13 @@ git blob SHA-1, which GitHub publishes for every file of a commit) and a file th
 is already present and verifies is not fetched again.
 
 With ``--max-images N`` the N photographs nearest the first manifest photograph
-by EXIF GPS position are selected, so a small run is a compact, overlapping patch
-of the block rather than a single flight line.
+by EXIF GPS position are selected by default (``--selection nearest``), so a small
+run is a compact, overlapping patch of the block rather than a single flight line.
+``--selection first`` selects the first N photographs in manifest (filename) order
+instead, which is one flight line of the block; it skips the GPS scan.
 
     fetch_images.py --out DIR [--manifest FILE] [--max-images N]
+                    [--selection nearest|first]
     fetch_images.py --verify DIR [--manifest FILE]
 
 Exit status 0 only when every selected file is present and verified.
@@ -281,25 +284,32 @@ def main():
     group.add_argument("--verify", type=Path, help="only verify this directory")
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--max-images", type=int, default=0,
-                        help="use only the N photographs nearest the first by GPS (0 = all)")
+                        help="use only the first N photographs (0 = all)")
+    parser.add_argument("--selection", choices=("nearest", "first"), default="nearest",
+                        help="how --max-images picks: nearest by GPS to the first "
+                             "photograph, or first in manifest (filename) order")
     args = parser.parse_args()
 
     commit, entries = read_manifest(args.manifest)
     if args.max_images > 0:
-        positions = None
-        for attempt in range(1, 4):
-            try:
-                positions = scan_positions(commit, entries)
-                break
-            except (OSError, tarfile.TarError) as error:
-                print(f"GPS scan interrupted: {error}", file=sys.stderr)
-                time.sleep(10 * attempt)
-        if positions is None:
-            print("could not read the photographs' GPS positions", file=sys.stderr)
-            return 1
-        entries = select_nearest(entries, positions, args.max_images)
-        print(f"selected {len(entries)} photographs nearest {entries[0][2]} by GPS "
-              f"({len(positions)} positions read)")
+        if args.selection == "first":
+            entries = entries[:args.max_images]
+            print(f"selected the first {len(entries)} photographs by filename")
+        else:
+            positions = None
+            for attempt in range(1, 4):
+                try:
+                    positions = scan_positions(commit, entries)
+                    break
+                except (OSError, tarfile.TarError) as error:
+                    print(f"GPS scan interrupted: {error}", file=sys.stderr)
+                    time.sleep(10 * attempt)
+            if positions is None:
+                print("could not read the photographs' GPS positions", file=sys.stderr)
+                return 1
+            entries = select_nearest(entries, positions, args.max_images)
+            print(f"selected {len(entries)} photographs nearest {entries[0][2]} by GPS "
+                  f"({len(positions)} positions read)")
     out = args.out or args.verify
 
     if args.verify:

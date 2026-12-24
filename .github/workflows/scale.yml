@@ -25,9 +25,14 @@ on:
   workflow_dispatch:
     inputs:
       max_images:
-        description: "Use only the N photographs nearest the first by GPS (0 = all 524); a small N is a smoke run"
+        description: "Use only N photographs (0 = all 524); a small N is a smoke run"
         type: string
         default: "0"
+      select:
+        description: "How max_images picks photographs: nearest by GPS to the first (compact patch), or first in filename order (one flight line)"
+        type: choice
+        options: [nearest, first]
+        default: nearest
       keypoints:
         description: "MatchPhotos keypoint_limit_per_mpx"
         type: string
@@ -62,10 +67,15 @@ jobs:
       - name: Validate the dispatch inputs
         env:
           MAX_IMAGES: ${{ inputs.max_images }}
+          SELECT: ${{ inputs.select }}
           KEYPOINTS: ${{ inputs.keypoints }}
           MATCH_SETTINGS: ${{ inputs.match_settings }}
           ALIGN_SETTINGS: ${{ inputs.align_settings }}
         run: |
+          case "$SELECT" in
+            nearest|first) ;;
+            *) echo "::error::select must be nearest or first, got '$SELECT'"; exit 1 ;;
+          esac
           [ -z "$MATCH_SETTINGS" ] || printf '%s\n' "$MATCH_SETTINGS" | grep -Eq '^[a-z0-9_= ]+$' || {
             echo "::error::match_settings may hold only lowercase letters, digits, _ = and spaces"; exit 1; }
           [ -z "$ALIGN_SETTINGS" ] || printf '%s\n' "$ALIGN_SETTINGS" | grep -Eq '^[a-z0-9_= ]+$' || {
@@ -140,6 +150,7 @@ jobs:
         with:
           stage: align
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
           keypoints: ${{ inputs.keypoints }}
           match-settings: ${{ inputs.match_settings }}
           align-settings: ${{ inputs.align_settings }}
@@ -157,6 +168,7 @@ jobs:
           stage: depth
           previous-project: scale-project-align
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
 
   cloud:
     name: Stage point cloud
@@ -171,6 +183,7 @@ jobs:
           stage: cloud
           previous-project: scale-project-depth
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
 
   mesh:
     name: Stage mesh
@@ -185,6 +198,7 @@ jobs:
           stage: mesh
           previous-project: scale-project-cloud
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
 
   dem:
     name: Stage DEM
@@ -199,6 +213,7 @@ jobs:
           stage: dem
           previous-project: scale-project-mesh
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
 
   ortho:
     name: Stage orthomosaic
@@ -213,6 +228,7 @@ jobs:
           stage: ortho
           previous-project: scale-project-dem
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
 
   results:
     name: Results

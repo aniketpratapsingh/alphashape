@@ -54,10 +54,20 @@ double max_parallax(const std::vector<AbsolutePose>& poses, const Eigen::Vector3
 
 std::optional<Eigen::Vector3d> triangulate_multiview(const std::vector<AbsolutePose>& poses,
                                                      const std::vector<Eigen::Vector3d>& bearings,
-                                                     const TriangulationOptions& options) {
+                                                     const TriangulationOptions& options,
+                                                     TriangulationFailure* failure) {
+    const auto reject = [&](TriangulationFailure reason) -> std::optional<Eigen::Vector3d> {
+        if (failure != nullptr) {
+            *failure = reason;
+        }
+        return std::nullopt;
+    };
+    if (failure != nullptr) {
+        *failure = TriangulationFailure::None;
+    }
     const std::size_t n = poses.size();
     if (n < 2 || bearings.size() != n) {
-        return std::nullopt;
+        return reject(TriangulationFailure::Degenerate);
     }
     // Each observation contributes the rows of [b]_x (R X + t) = 0, i.e. the
     // 3x4 block  [ [b]_x R | [b]_x t ]  acting on the homogeneous X = (X,1).
@@ -69,7 +79,7 @@ std::optional<Eigen::Vector3d> triangulate_multiview(const std::vector<AbsoluteP
     for (std::size_t i = 0; i < n; ++i) {
         const double bn = bearings[i].norm();
         if (bn <= 0.0) {
-            return std::nullopt;
+            return reject(TriangulationFailure::Degenerate);
         }
         const Vec3 b = bearings[i] / bn;
         const Mat3 bx = skew(b);
@@ -79,7 +89,7 @@ std::optional<Eigen::Vector3d> triangulate_multiview(const std::vector<AbsoluteP
     Eigen::JacobiSVD<Eigen::MatrixXd> svd(A, Eigen::ComputeFullV);
     const Eigen::VectorXd y = svd.matrixV().col(3);
     if (std::abs(y[3]) < 1e-12) {
-        return std::nullopt;  // point at infinity
+        return reject(TriangulationFailure::Degenerate);  // point at infinity
     }
     const Vec3 X = y.head<3>() / y[3];
 
@@ -87,12 +97,12 @@ std::optional<Eigen::Vector3d> triangulate_multiview(const std::vector<AbsoluteP
     for (std::size_t i = 0; i < n; ++i) {
         const Vec3 b = bearings[i] / bearings[i].norm();
         if ((poses[i].R * X + poses[i].t).dot(b) <= 0.0) {
-            return std::nullopt;
+            return reject(TriangulationFailure::BehindCamera);
         }
     }
     // Parallax gate.
     if (max_parallax(poses, X) < options.min_parallax_rad) {
-        return std::nullopt;
+        return reject(TriangulationFailure::LowParallax);
     }
     // Optional per-observation reprojection angle gate.
     if (options.max_angle_error_rad > 0.0) {
@@ -100,12 +110,12 @@ std::optional<Eigen::Vector3d> triangulate_multiview(const std::vector<AbsoluteP
             const Vec3 d = poses[i].R * X + poses[i].t;
             const double dn = d.norm();
             if (dn <= 0.0) {
-                return std::nullopt;
+                return reject(TriangulationFailure::Degenerate);
             }
             const Vec3 b = bearings[i] / bearings[i].norm();
             const double c = std::clamp(d.dot(b) / dn, -1.0, 1.0);
             if (std::acos(c) >= options.max_angle_error_rad) {
-                return std::nullopt;
+                return reject(TriangulationFailure::ReprojectionAngle);
             }
         }
     }
