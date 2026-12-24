@@ -1078,8 +1078,11 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         raw_store = std::make_shared<DepthMapStore>(
             DepthMapStore::create(new_store_root(document), infos));
         raw_store->take_ownership();
-        // The filter reads a neighbour pixel by pixel; a few tiles are enough.
-        raw_store->set_cache_cap_bytes(16ULL * 1024ULL * 1024ULL);
+        // The filter reads each reference map against its whole neighbourhood in
+        // parallel: up to max_neighbors maps of several tiles each. A 512 MiB
+        // cache holds that working set at the default tile size, so the filter
+        // does not re-decode evicted tiles on every pixel.
+        raw_store->set_cache_cap_bytes(512ULL * 1024ULL * 1024ULL);
         for (const stereo::ViewNeighbourhood& hood : neighbourhoods) {
             if (reused_ids.count(hood.camera_id) != 0) {
                 write_map_to_store(*raw_store, existing_reader->read_map(hood.camera_id));

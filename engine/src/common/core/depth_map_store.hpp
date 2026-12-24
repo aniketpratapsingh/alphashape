@@ -162,8 +162,8 @@ public:
     void take_ownership() { owns_root_ = true; }
 
     /// Set the byte cap of the decoded-tile cache (default 64 MiB) and evict down
-    /// to it. For a store whose readers touch few tiles at a time; the cap is not
-    /// reserved from any budget, so it may only be lowered after create().
+    /// to it. The cap is not reserved from any budget, so a caller that passes a
+    /// budget to create() must not raise it beyond what was reserved.
     void set_cache_cap_bytes(std::uint64_t cap);
 
     /// Drop the decoded-tile cache and rewrite the manifest.
