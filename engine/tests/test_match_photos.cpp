@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -763,36 +764,119 @@ TEST(MatchPhotos, SparseEstimatedLensBlockUsesTheTightReverify) {
         << "the fixture must distinguish the tight and loose thresholds";
 }
 
-// A dense estimated-lens block (twelve calgrid views, many verified pairs)
-// keeps the image-size threshold and must not run the tight re-verify.
+// A dense estimated-lens block keeps the image-size threshold and must not run
+// the tight re-verify. The synthetic block has nine cameras on an arc, all 36
+// pairs verified with 150 correspondences each: mean incidence is exactly 8
+// (the dense side of the shared predicate boundary). Ten correspondences in
+// one camera are shifted vertically by 12 px, so the loose 23.5 px threshold
+// keeps them while the tight 4 px cap would drop them.
 TEST(MatchPhotos, DenseEstimatedLensBlockKeepsTheImageSizeThreshold) {
-    std::vector<std::string> files;
-    for (int i = 0; i < 12; ++i) {
-        files.push_back(fixture("calgrid_" + std::to_string(i) + ".jpg"));
-    }
-    Document document = make_document(files);
-    Chunk& chunk = *document.active_chunk();
-    for (Camera& camera : chunk.cameras()) {
-        camera.meta.set("image/focal_estimated", "1");
-    }
-    chunk.sensors()[0].calibration.width = 4896;
-    chunk.sensors()[0].calibration.height = 3672;
+    constexpr int kWidth = 4896;
+    constexpr int kHeight = 3672;
+    constexpr double kFocal = 3500.0;
+    constexpr int kCameras = 9;
+    constexpr int kPoints = 150;
+    constexpr double kPi = 3.14159265358979323846;
 
-    run_match_photos(document);
-    ASSERT_FALSE(chunk.tie_points().matches.empty());
-    const std::size_t incidences = 2U * chunk.tie_points().matches.size();
-    EXPECT_FALSE(estimated_lens_graph_is_sparse(incidences, chunk.cameras().size()))
-        << chunk.tie_points().matches.size() << " verified pair(s) for "
-        << chunk.cameras().size() << " estimated camera(s)";
-    const double loose = estimated_lens_epipolar_threshold_px(4896, 3672);
-    const PairMatches& pair = chunk.tie_points().matches.front();
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("Chunk 1");
+    document.set_active_chunk_id(chunk.id());
+    Sensor sensor;
+    sensor.label = "synthetic";
+    sensor.type = CameraType::Frame;
+    sensor.width = kWidth;
+    sensor.height = kHeight;
+    sensor.calibration = Calibration::initial(CameraType::Frame, kWidth, kHeight, kFocal);
+    chunk.sensors().push_back(sensor);
+    const Calibration cal = chunk.sensors()[0].calibration;
+
+    std::vector<Eigen::Matrix3d> rotations(static_cast<std::size_t>(kCameras));
+    std::vector<Eigen::Vector3d> translations(static_cast<std::size_t>(kCameras));
+    for (int i = 0; i < kCameras; ++i) {
+        const double a = (-30.0 + 60.0 * static_cast<double>(i) / (kCameras - 1)) * kPi / 180.0;
+        const Eigen::Vector3d centre = 15.0 * Eigen::Vector3d(std::sin(a), 0.0, std::cos(a));
+        const Eigen::Vector3d forward = (-centre).normalized();
+        const Eigen::Vector3d right = forward.cross(Eigen::Vector3d::UnitY()).normalized();
+        const Eigen::Vector3d up = right.cross(forward);
+        Eigen::Matrix3d R_wc;
+        R_wc.col(0) = right;
+        R_wc.col(1) = -up;
+        R_wc.col(2) = forward;
+        rotations[static_cast<std::size_t>(i)] = R_wc.transpose();
+        translations[static_cast<std::size_t>(i)] = -R_wc.transpose() * centre;
+        Camera camera;
+        camera.id = i;
+        camera.sensor_id = 0;
+        camera.enabled = false;
+        camera.meta.set("image/focal_estimated", "1");
+        chunk.cameras().push_back(camera);
+        auto frame = std::make_shared<Frame>("synthetic_" + std::to_string(i) + ".jpg",
+                                             kWidth, kHeight);
+        frame->set_id(i);
+        frame->set_camera_id(i);
+        chunk.frames().push_back(frame);
+    }
+
+    std::vector<Eigen::Vector3d> points;
+    for (int ix = 0; ix < 5; ++ix) {
+        for (int iy = 0; iy < 5; ++iy) {
+            for (int iz = 0; iz < 6; ++iz) {
+                points.emplace_back(-4.0 + 2.0 * ix, -4.0 + 2.0 * iy, -2.5 + 1.0 * iz);
+            }
+        }
+    }
+    ASSERT_EQ(points.size(), static_cast<std::size_t>(kPoints));
+
+    for (int i = 0; i < kCameras; ++i) {
+        KeypointSet set;
+        set.camera_id = i;
+        for (std::size_t p = 0; p < points.size(); ++p) {
+            const Eigen::Vector3d p_cam =
+                rotations[static_cast<std::size_t>(i)] * points[p] +
+                translations[static_cast<std::size_t>(i)];
+            ASSERT_GT(p_cam.z(), 0.0);
+            Eigen::Vector2d px = cal.project(p_cam);
+            if (i == kCameras - 1 && p >= 140) {
+                px.y() += 12.0;  // outside the tight cap, inside the loose one
+            }
+            Keypoint keypoint;
+            keypoint.x = static_cast<float>(px.x() - 0.5);
+            keypoint.y = static_cast<float>(px.y() - 0.5);
+            set.keypoints.push_back(keypoint);
+            Descriptor descriptor;
+            for (std::size_t b = 0; b < Descriptor::kBytes; ++b) {
+                descriptor.bytes[b] = static_cast<std::uint8_t>((p + b) & 0xFFU);
+            }
+            set.descriptors.push_back(descriptor);
+        }
+        chunk.tie_points().keypoint_sets.push_back(std::move(set));
+    }
+
+    Params params = make_params(builtin_registry().require("MatchPhotos"));
+    params.set("generic_preselection", false);
+    params.set("reference_preselection", true);
+    params.set("reference_preselection_mode", std::string("sequential"));
+    params.set("reference_preselection_neighbors", std::int64_t{20});
+    run_task(builtin_registry(), document, "MatchPhotos", params);
+
+    ASSERT_EQ(chunk.tie_points().matches.size(), 36U);
+    EXPECT_FALSE(estimated_lens_graph_is_sparse(
+        2U * chunk.tie_points().matches.size(), chunk.cameras().size()))
+        << "mean incidence is exactly 8, the dense side of the boundary";
+    const double loose = estimated_lens_epipolar_threshold_px(kWidth, kHeight);
+    const double tight = sparse_estimated_lens_epipolar_threshold_px(kWidth, kHeight);
+    const PairMatches* pair = find_pair(chunk, 0, kCameras - 1);
+    ASSERT_NE(pair, nullptr);
     const std::vector<KeypointMatch> loose_expected =
-        expected_estimated_matches(chunk, pair, loose);
-    ASSERT_EQ(loose_expected.size(), pair.matches.size())
-        << "pair " << pair.camera_a << "," << pair.camera_b;
+        expected_estimated_matches(chunk, *pair, loose);
+    const std::vector<KeypointMatch> tight_expected =
+        expected_estimated_matches(chunk, *pair, tight);
+    ASSERT_EQ(loose_expected.size(), pair->matches.size())
+        << "pair " << pair->camera_a << "," << pair->camera_b;
+    EXPECT_EQ(tight_expected.size(), 140U) << "the tight cap must drop the 10 shifted matches";
     for (std::size_t k = 0; k < loose_expected.size(); ++k) {
-        EXPECT_EQ(loose_expected[k].index_a, pair.matches[k].index_a);
-        EXPECT_EQ(loose_expected[k].index_b, pair.matches[k].index_b);
+        EXPECT_EQ(loose_expected[k].index_a, pair->matches[k].index_a);
+        EXPECT_EQ(loose_expected[k].index_b, pair->matches[k].index_b);
     }
 }
 
