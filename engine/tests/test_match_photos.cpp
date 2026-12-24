@@ -826,6 +826,14 @@ TEST(MatchPhotos, DenseEstimatedLensBlockKeepsTheImageSizeThreshold) {
         }
     }
     ASSERT_EQ(points.size(), static_cast<std::size_t>(kPoints));
+    // Reorder the grid so the first eight correspondences are not collinear:
+    // progressive sampling starts on the first eight and a degenerate sample
+    // would stop the search before it grows its pool.
+    std::vector<Eigen::Vector3d> ordered(points.size());
+    for (std::size_t p = 0; p < points.size(); ++p) {
+        ordered[p] = points[(p * 53U + 7U) % points.size()];
+    }
+    points = std::move(ordered);
 
     for (int i = 0; i < kCameras; ++i) {
         KeypointSet set;
