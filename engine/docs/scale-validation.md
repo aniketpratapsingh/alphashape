@@ -35,13 +35,13 @@ in memory. The scale run checks that claim on a real block, stage by stage, on a
   from the environment of `tools/scale_run.sh`, as `SCALE_SET_<Task>="key=value ..."`.
 - **Chained depth stage.** Depth maps of the full block take longer than one
   runner job allows (the job limit is 6 h). The depth stage therefore runs as up
-  to four chained jobs (`depth1` to `depth4`): each invokes the CLI with
+  to six chained jobs (`depth1` to `depth6`): each invokes the CLI with
   `--time-budget 18900` (5 h 15 min) and `--save-on-cancel` on `BuildDepthMaps`
   with `resume=true`. A link stopped by its budget saves the project with the
   depth maps finished so far and the task's resume/checkpoint folder under
   `<project>.files/scratch`, exits 3 (partial, resumable), and the next link
   downloads that project, continues from the finished cameras, and repeats. The
-  chain stops as soon as a link exits 0; the point-cloud job depends on all four
+  chain stops as soon as a link exits 0; the point-cloud job depends on all six
   links and selects the artifact of the link that completed. The artifact packer
   excludes scratch except the `resume-*` checkpoint folder a partial link keeps;
   a completed stage still leaves scratch empty. The scratch measurement ignores
