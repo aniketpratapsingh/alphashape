@@ -321,7 +321,7 @@ jobs:
   mesh:
     name: Stage mesh
     needs: cloud
-    if: ${{ inputs.stages == 'all' }}
+    if: ${{ !cancelled() && inputs.stages == 'all' && needs.cloud.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -335,7 +335,7 @@ jobs:
   dem:
     name: Stage DEM
     needs: mesh
-    if: ${{ inputs.stages == 'all' }}
+    if: ${{ !cancelled() && inputs.stages == 'all' && needs.mesh.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -349,7 +349,7 @@ jobs:
   ortho:
     name: Stage orthomosaic
     needs: dem
-    if: ${{ inputs.stages == 'all' }}
+    if: ${{ !cancelled() && inputs.stages == 'all' && needs.dem.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
