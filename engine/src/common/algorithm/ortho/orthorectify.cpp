@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -513,6 +514,8 @@ std::atomic<std::uint64_t> g_occlusion_samples{0};
 
 namespace {
 std::atomic<bool> g_project_before_march{true};
+std::atomic<std::uint64_t> g_diag_cells{0}, g_diag_ground{0}, g_diag_project{0}, g_diag_march{0},
+    g_diag_normal{0}, g_diag_colour{0};
 std::atomic<std::uint64_t> g_count_cells{0};
 std::atomic<std::uint64_t> g_count_no_ground{0};
 std::atomic<std::uint64_t> g_count_grazing{0};
@@ -538,6 +541,12 @@ OrthoCellCounts ortho_cell_counts() {
     out.stretched = g_count_stretched.load(std::memory_order_relaxed);
     out.valid = g_count_valid.load(std::memory_order_relaxed);
     out.march_samples = occlusion_sample_count();
+    out.diag_cells = g_diag_cells.load(std::memory_order_relaxed);
+    out.ns_ground = g_diag_ground.load(std::memory_order_relaxed);
+    out.ns_project = g_diag_project.load(std::memory_order_relaxed);
+    out.ns_march = g_diag_march.load(std::memory_order_relaxed);
+    out.ns_normal = g_diag_normal.load(std::memory_order_relaxed);
+    out.ns_colour = g_diag_colour.load(std::memory_order_relaxed);
     return out;
 }
 
@@ -1164,14 +1173,30 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
     std::uint64_t n_occluded = 0;
     std::uint64_t n_stretched = 0;
     std::uint64_t n_valid = 0;
+    std::uint64_t ns_ground = 0, ns_project = 0, ns_march = 0, ns_normal = 0, ns_colour = 0;
+    std::uint64_t diag_cells = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) reduction(+ : march_samples, n_no_ground, n_grazing, n_off_image, n_hidden, n_occluded, n_stretched, n_valid)
+#pragma omp parallel for schedule(static) reduction(+ : march_samples, n_no_ground, n_grazing, n_off_image, n_hidden, n_occluded, n_stretched, n_valid, ns_ground, ns_project, ns_march, ns_normal, ns_colour, diag_cells)
 #endif
     for (int row = 0; row < height; ++row) {
         for (int col = 0; col < width; ++col) {
             // The cell centre. On a window, evaluate it on the PARENT lattice:
             // the window's own origin differs from the parent's by up to one ulp,
             // which over millions of cells flips a few bilinear samples.
+            const bool diag_timed = ((row * 31 + col) & 63) == 0;
+            std::chrono::steady_clock::time_point diag_last;
+            if (diag_timed) {
+                diag_last = std::chrono::steady_clock::now();
+                ++diag_cells;
+            }
+#define DIAG_LAP(bucket)                                                                  \
+    if (diag_timed) {                                                                     \
+        const auto diag_now = std::chrono::steady_clock::now();                           \
+        bucket += static_cast<std::uint64_t>(                                             \
+            std::chrono::duration_cast<std::chrono::nanoseconds>(diag_now - diag_last)    \
+                .count());                                                                \
+        diag_last = diag_now;                                                             \
+    }
             const Eigen::Vector2d centre_xy =
                 lattice != nullptr
                     ? Eigen::Vector2d(
@@ -1187,6 +1212,7 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             const double z = sample_dem(dem, dem_nodata, x, y);
             if (z == static_cast<double>(dem_nodata)) {
                 ++n_no_ground;
+                DIAG_LAP(ns_ground);
                 continue;  // no ground here
             }
             // Support gate: a cell the DEM extrapolated beyond the measured area
@@ -1199,6 +1225,7 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
                 !cell_supported(support->mask != nullptr ? *support->mask : kEmptySupport,
                                 dem.grid, x, y, support->allow_unsupported)) {
                 ++n_no_ground;
+                DIAG_LAP(ns_ground);
                 continue;
             }
             const Eigen::Vector3d P(x, y, z);
@@ -1211,14 +1238,17 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             const double distance = to_cam.norm();
             if (distance <= 0.0) {
                 ++n_no_ground;
+                DIAG_LAP(ns_ground);
                 continue;
             }
             const Eigen::Vector3d dir = to_cam / distance;
             if (!can_reach_min_incidence(dir.z())) {
                 ++n_grazing;
+                DIAG_LAP(ns_ground);
                 continue;  // clearly grazing: cannot pass the incidence rule
             }
 
+            DIAG_LAP(ns_ground);
             // -- project -----------------------------------------------------
             // The tests of a cell are independent conditions: it is coloured only
             // when every one of them holds, so their ORDER does not change which
@@ -1236,14 +1266,17 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
                 const int verdict = project_cell(P, u, v, p_cam_z);
                 if (verdict == 1) {
                     ++n_off_image;
+                    DIAG_LAP(ns_project);
                     continue;
                 }
                 if (verdict == 2) {
                     ++n_hidden;
+                    DIAG_LAP(ns_project);
                     continue;
                 }
             }
 
+            DIAG_LAP(ns_project);
             // -- occlusion: march from P toward the camera centre -----------
             // The stop is METRIC and exact: a ray can only be blocked while it
             // is at or below the tallest DEM sample, so it terminates at the
@@ -1272,16 +1305,20 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             march_samples += samples;
             if (occluded) {
                 ++n_occluded;
+                DIAG_LAP(ns_march);
                 continue;
             }
+            DIAG_LAP(ns_march);
             if (!project_first) {
                 const int verdict = project_cell(P, u, v, p_cam_z);
                 if (verdict == 1) {
                     ++n_off_image;
+                    DIAG_LAP(ns_project);
                     continue;
                 }
                 if (verdict == 2) {
                     ++n_hidden;
+                    DIAG_LAP(ns_project);
                     continue;
                 }
             }
@@ -1302,8 +1339,10 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             const double cos_incidence = dir.dot(normal);
             if (!(cos_incidence >= kMinIncidenceCosine)) {
                 ++n_stretched;
+                DIAG_LAP(ns_normal);
                 continue;
             }
+            DIAG_LAP(ns_normal);
             const double edge = std::min(std::min(u, iw - u), std::min(v, ih - v));
             const double taper = std::clamp(edge / taper_span, 0.0, 1.0);
             const double score = std::max(epsilon, cos_view * taper);
@@ -1321,6 +1360,7 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             tile.rgb[cell * 3 + 2] = rgb[2];
             tile.valid[cell] = 1;
             ++n_valid;
+            DIAG_LAP(ns_colour);
             tile.score[cell] = static_cast<float>(score);
             // Opt-in multiband: sample every band at the SAME (u, v) the
             // display colour was read at, so the band planes share this cell's
@@ -1339,6 +1379,12 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
     // One atomic per tile, not per cell: the counter is test-only, but the
     // rectifier is on the task's hot path and must not pay for it.
     g_occlusion_samples.fetch_add(march_samples, std::memory_order_relaxed);
+    g_diag_cells.fetch_add(diag_cells, std::memory_order_relaxed);
+    g_diag_ground.fetch_add(ns_ground, std::memory_order_relaxed);
+    g_diag_project.fetch_add(ns_project, std::memory_order_relaxed);
+    g_diag_march.fetch_add(ns_march, std::memory_order_relaxed);
+    g_diag_normal.fetch_add(ns_normal, std::memory_order_relaxed);
+    g_diag_colour.fetch_add(ns_colour, std::memory_order_relaxed);
     g_count_cells.fetch_add(cells, std::memory_order_relaxed);
     g_count_no_ground.fetch_add(n_no_ground, std::memory_order_relaxed);
     g_count_grazing.fetch_add(n_grazing, std::memory_order_relaxed);
