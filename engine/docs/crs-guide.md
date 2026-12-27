@@ -1,6 +1,6 @@
-# Coordinate systems (M12)
+# Coordinate systems
 
-This guide describes the coordinate-system layer M12 added: how it is layered,
+This guide describes the coordinate-system layer: how it is layered,
 how to add a CRS or a geoid, and the conventions every caller relies on. The
 headers and implementation are normative; this page is the map. Operational
 limits are in [`../LIMITATIONS.md`](../LIMITATIONS.md), and the tests and fixture

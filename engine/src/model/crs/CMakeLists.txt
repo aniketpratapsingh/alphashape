@@ -1,9 +1,9 @@
-# alphashape_crs — the M12 coordinate-system engine (PROJ-backed).
+# alphashape_crs — the coordinate-system engine (PROJ-backed).
 #
 # The library is only built when PROJ is available; with
 # -DALPHASHAPE_USE_PROJ=OFF the legacy geo::Projection stub in src/model/geo
 # remains the only CRS facility and the Crs.* tests are skipped. PROJ is linked
-# PRIVATE: no public header includes <proj.h> (see WP-12.1 §4.1 — pimpl), so
+# PRIVATE: no public header includes <proj.h> (pimpl), so
 # nothing downstream needs PROJ's include directories or its target.
 if(NOT ALPHASHAPE_USE_PROJ)
     return()
@@ -47,4 +47,4 @@ target_compile_definitions(alphashape_crs PUBLIC ALPHASHAPE_USE_PROJ=1)
 # through ALPHASHAPE_PROJECT_SOURCE_DIR.
 
 # A packing step would move the staged data to <prefix>/share/proj, where the
-# exe-relative search finds it; install rules arrive with M29.
+# exe-relative search finds it; install rules are not written yet.

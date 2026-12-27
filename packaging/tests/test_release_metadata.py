@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the release metadata generators (WP-29.8).
+"""Tests for the release metadata generators.
 
     python3 packaging/tests/test_release_metadata.py
 

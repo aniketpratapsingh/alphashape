@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file generate_masks_task.hpp
-/// @brief GenerateMasks (WP-15.4, WP-15.9, M15 §4.3): build per-camera masks from
+/// @brief GenerateMasks: build per-camera masks from
 /// alpha, a mask file, the background colour, a model silhouette, a saliency
 /// network or defocus detection.
 ///

@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file u2net.hpp
-/// @brief U2-Net saliency: preprocessing, inference and post-processing (WP-15.8).
+/// @brief U2-Net saliency: preprocessing, inference and post-processing.
 ///
 /// Qin et al., "U2-Net: Going Deeper with Nested U-Structure for Salient Object
 /// Detection", Pattern Recognition 106 (2020). The network itself is an ONNX

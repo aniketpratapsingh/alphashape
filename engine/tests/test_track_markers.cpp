@@ -1,4 +1,4 @@
-// WP-13.10: TrackMarkers, pyramidal Lucas-Kanade with a forward-backward
+// TrackMarkers, pyramidal Lucas-Kanade with a forward-backward
 // check. The synthetic 20-frame sequence is rendered by make_marker_sequence.
 
 #include <algorithm>

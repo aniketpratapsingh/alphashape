@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file geoid.hpp
-/// @brief Geoid grids and undulation evaluation (M12 §4.5).
+/// @brief Geoid grids and undulation evaluation.
 ///
 /// A geoid grid stores undulations N — geoid height above the reference
 /// ellipsoid, metres — as a single-band GeoTIFF. `GeoidGrid` evaluates such a
@@ -85,7 +85,7 @@ private:
     std::shared_ptr<const Impl> impl_;
 };
 
-/// One geoid definition in a `GeoidStore` (M12 §4.5). `path` is absolute for a
+/// One geoid definition in a `GeoidStore`. `path` is absolute for a
 /// grid loaded from disk; a store persisted to `<project>.files/geoids/` stores
 /// the bare file name next to its `index.xml` and resolves it on load.
 struct GeoidModel {
@@ -108,7 +108,7 @@ struct GeoidModel {
     }
 };
 
-/// The geoid collection of a project (M12 §4.5, §4.8).
+/// The geoid collection of a project.
 ///
 /// A store holds ready-made entries for the models installed with PROJ
 /// (`from_proj_data()` — EGM96 and EGM2008 when their grids are present) plus

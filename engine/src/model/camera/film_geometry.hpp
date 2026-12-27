@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file film_geometry.hpp
-/// @brief The canonical film-normalised pixel frame (WP-13.18b).
+/// @brief The canonical film-normalised pixel frame.
 ///
 /// Each scanned film is resampled once, at load time, into a frame whose pixel
 /// grid is metric. Pixel (0.5, 0.5) is the centre of the top-left pixel (the

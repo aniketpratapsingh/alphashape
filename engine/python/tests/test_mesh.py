@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Mesh view + textures + export: Chunk.model, BuildUV/BuildTexture, ExportModel.
 
-Milestone 7 added the BuildModel meshing task and the ExportModel /
-ExportPointCloud PLY writers; milestone 8 added the BuildUV / BuildTexture
+This file covers the BuildModel meshing task and the ExportModel /
+ExportPointCloud PLY writers, the BuildUV / BuildTexture
 texturing tasks and the OBJ writer. What this file pins is:
 
   * Chunk.model -> {vertices (Nx3), faces (Fx3 int, in range), colors (Nx3
@@ -138,7 +138,7 @@ class TestMeshView(unittest.TestCase):
 
 
 class TestUvAndTexture(unittest.TestCase):
-    """BuildUV lays out the mesh and BuildTexture bakes a page (milestone 8)."""
+    """BuildUV lays out the mesh and BuildTexture bakes a page."""
 
     def test_uv_layout_matches_face_count(self):
         _, chunk = textured_document()

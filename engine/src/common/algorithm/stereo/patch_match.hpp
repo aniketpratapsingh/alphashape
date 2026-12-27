@@ -27,8 +27,8 @@ namespace alphashape::stereo {
 /// Census  (1 - ZNCC) / 2 computed on the census descriptor values (census.hpp):
 ///         each pixel's 16-bit census mask is read as a sample in [0, 1]
 ///         (mask / 65535) and the existing ZNCC aggregation runs on those
-///         values. The half factor puts this cost on its own [0, 1] interval, as
-///         the plan specifies, so its max_cost default (0.6) is a fraction of
+///         values. The half factor puts this cost on its own [0, 1] interval,
+///         so its max_cost default (0.6) is a fraction of
 ///         that interval. The descriptor is invariant to any monotone intensity
 ///         change, so this survives exposure, white-balance and gamma
 ///         differences between overlapping images and keeps a usable signal on
@@ -50,7 +50,7 @@ struct PMView {
     Calibration calibration;             // matches image resolution (scaled_calibration)
     Eigen::Matrix3d R = Eigen::Matrix3d::Identity();  // world->camera
     Eigen::Vector3d t = Eigen::Vector3d::Zero();
-    /// Optional per-pixel exclusion flags at the image's resolution (WP-15.3):
+    /// Optional per-pixel exclusion flags at the image's resolution:
     /// width * height bytes, non-zero = masked. A masked reference pixel gets no
     /// depth (depth -1, cost 2.0) and is never a propagation source; a masked
     /// window sample, on either side, leaves the ZNCC sums and the sums are
@@ -104,7 +104,7 @@ struct PatchMatchOptions {
     /// pixel's own neighbourhood, while `window_radius` is the patch the search
     /// correlates.
     CensusOptions census = {};
-    /// Coarse-to-fine search (WP-17.14). 1 = a single level at the reference
+    /// Coarse-to-fine search. 1 = a single level at the reference
     /// resolution (the pre-pyramid behaviour), 0 = automatic (as many halvings
     /// as keep the shorter side at or above `pyramid_min_size`), N > 1 = exactly
     /// N levels, clamped to what the geometry and the iteration budget allow.
@@ -186,7 +186,7 @@ struct PatchMatchResult {
 };
 
 /// Fraction, in [0, 1], of the window samples supporting pixel (x, y) of a
-/// finished map that were masked (WP-15.3, `filter_mask`). The support of a
+/// finished map that were masked (`filter_mask`). The support of a
 /// pixel is every reference window sample paired with every neighbour whose
 /// image the sample projects into, on the final plane (depth, normal); a pair is
 /// masked when the reference sample or the neighbour sample it lands on is

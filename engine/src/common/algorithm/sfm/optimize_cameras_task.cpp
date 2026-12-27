@@ -208,7 +208,7 @@ void OptimizeCamerasTask::declare_params(Params& params) const {
                     "Select the distortion terms automatically (ordered forward selection)."});
     // The case the benchmark measured: a block with surveyed control points
     // needs the richer model, while a block whose only georeferencing is camera
-    // positions does not (docs/m13-validation.md). On by default, so a chunk
+    // positions does not (docs/gcp-validation.md). On by default, so a chunk
     // without control points, or a call that holds every base coefficient,
     // solves exactly as before. When it engages and the caller enabled none of
     // the higher-order terms (k4, b1, b2, p3, p4), those become candidates for
@@ -287,7 +287,7 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
     sfm::BAProblem problem;
     problem.poses.reserve(camera_index.size());
 
-    // Master links (WP-13.16). A slave resolves to its master, so both share
+    // Master links. A slave resolves to its master, so both share
     // one BA calibration slot and the free mask comes from the master's
     // fixed_params. An invalid link is a hard error before any work is done.
     validate_sensor_masters(chunk->sensors());
@@ -818,7 +818,7 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
     // The automatic trigger is deliberately narrow. Control points carry
     // surveyed references at a few centimetres, and on such a block the richer
     // model is the difference between a 7.9 cm and a 6.5 cm horizontal check
-    // (see docs/m13-validation.md). Camera references alone do not justify it:
+    // (see docs/gcp-validation.md). Camera references alone do not justify it:
     // a consumer drone block regressed on every DEM and ortho metric when the
     // model was widened. So the condition is control markers, not merely a
     // georeferenced chunk.
@@ -1170,7 +1170,7 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
     const double attitude_rms_deg =
         attitude_n == 0 ? 0.0 : std::sqrt(attitude_sq / static_cast<double>(attitude_n));
     // Written only when there is a rotation prior, so a project without
-    // measured attitudes keeps exactly the metadata it had before WP-13.21.
+    // measured attitudes keeps exactly the metadata it had before.
     if (!problem.rotation_priors.empty()) {
         staged.meta().set("optimize_cameras.attitude_rms_deg", meta_number(attitude_rms_deg));
     }
@@ -1293,7 +1293,7 @@ void OptimizeCamerasTask::apply(Document& document, Params& params, const Progre
 
     if (Log::enabled(LogLevel::Info)) {
         // The attitude clause appears only when there is a rotation prior, so
-        // orientation-free projects log the same line as before WP-13.21.
+        // orientation-free projects log the same line as before.
         std::ostringstream message;
         message << "OptimizeCameras: RMS " << report.initial_rms_px << " -> "
                 << report.final_rms_px << " px (" << report.observations

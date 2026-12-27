@@ -64,7 +64,7 @@ struct TiePoints {
 };
 
 /// Depth map container: one depth estimate per pixel of a (possibly
-/// downscaled) camera image, produced by the dense-stereo stage (milestone 6).
+/// downscaled) camera image, produced by the dense-stereo stage.
 ///
 /// DEPTH SEMANTICS: a depth value is the distance from the camera centre along
 /// the pixel's UNIT bearing, in chunk-local units — NOT the camera-frame Z
@@ -243,7 +243,7 @@ struct DepthMapSetInfo {
 // included above, so the meshing library can consume geometry without
 // depending on common/. Their container slots on Chunk are below.
 
-/// Georeferenced elevation model (DEM), milestone 9. The raster's heights are in
+/// Georeferenced elevation model (DEM). The raster's heights are in
 /// the plane frame's height unit (ellipsoidal metres for a georeferenced chunk,
 /// chunk-local units when unreferenced); `crs` records which coordinate system
 /// that grid is expressed in (the local engineering CRS when the chunk is
@@ -253,10 +253,10 @@ struct DepthMapSetInfo {
 /// dem.tif") plus an <elevation> element in doc.xml; exposed to Python as
 /// Chunk.elevation (see python/bindings/module.cpp).
 ///
-/// `epsg` is the pre-M12 field. It is kept as a compatibility accessor pair
+/// `epsg` is the legacy field. It is kept as a compatibility accessor pair
 /// (`epsg`/`set_epsg`) over `crs`, so a reader of an EPSG-only project and the
 /// Python `elevation.epsg` property both keep working; the grid's identity is
-/// `crs` (WP-12.8, M12 §4.9).
+/// `crs`.
 struct Elevation {
     GeoRaster<float> raster;   ///< heights; single channel
     /// Optional out-of-core backing. When set, `raster.data` is empty and the
@@ -344,7 +344,7 @@ struct Elevation {
     bool operator==(const Elevation& other) const;
 };
 
-/// Orthomosaic (true orthophoto), milestone 9. The raster holds four channels
+/// Orthomosaic (true orthophoto). The raster holds four channels
 /// (RGBA); alpha 255 marks a cell that at least one camera observed, alpha 0 is
 /// nodata. `labels` records, per cell, the id of the source camera in
 /// `Chunk::cameras()` (the seamline labelling), or -1 where no camera covers the
@@ -550,7 +550,7 @@ public:
     Mesh& model();
     const Mesh& model() const;
 
-    /// Texture pages for the ACTIVE model (milestone 8). Page 0 only for now:
+    /// Texture pages for the ACTIVE model. Page 0 only for now:
     /// the mesh's uv_faces index the single page baked by the texturing stage,
     /// so every UV in [0,1]^2 addresses model_textures()[0]. Declared as a
     /// vector so multi-page atlases need no format migration later.
@@ -585,7 +585,7 @@ public:
     Orthomosaic& orthomosaic();
     const Orthomosaic& orthomosaic() const;
 
-    // -- M11 multi-instance containers (in memory; persisted in WP-11.3) ----
+    // -- multi-instance containers (in memory; persisted on disk) ----
     // Each is kept sorted by id with unique ids; ids come from allocate_id().
     std::vector<Marker>& markers() { return markers_; }
     const std::vector<Marker>& markers() const { return markers_; }
@@ -657,7 +657,7 @@ public:
     Transform& transform() { return transform_; }
     const Transform& transform() const { return transform_; }
 
-    /// Chunk-level observation accuracies used by georeferencing (WP-13.1).
+    /// Chunk-level observation accuracies used by georeferencing.
     /// Plain data on the chunk; edits go through the undoable command when a
     /// stack entry is wanted.
     ReferenceSettings reference_settings() const { return reference_settings_; }
@@ -673,16 +673,16 @@ public:
     /// project); the DTO accessors below never throw.
     crs::CoordinateSystem coordinate_system() const;
     /// Replace the CRS from the engine type. Does NOT transform any data:
-    /// assignment only relabels the chunk (M12 §4.7).
+    /// assignment only relabels the chunk.
     void set_coordinate_system(const crs::CoordinateSystem& cs);
 
     /// The project-format DTO (doc.xml `<crs epsg= wkt=/>`). Kept for the
     /// readers/writers and for code that only inspects the identifiers; new
-    /// code should use coordinate_system(). Deprecated in M13.
+    /// code should use coordinate_system(). Deprecated.
     CRS& crs() { return crs_; }
     const CRS& crs() const { return crs_; }
 
-    // -- per-object CRS slots (M12 §4.4, CRS-04) ---------------------------
+    // -- per-object CRS slots ---------------------------------------------
     //
     // Three independent slots say which CRS an object's numbers are expressed
     // in. `camera_crs` applies to camera references (position and rotation),
@@ -694,7 +694,7 @@ public:
     //
     // Setting a slot never transforms anything: it relabels which CRS the
     // numbers are read in. Converting the data to a new CRS is a separate,
-    // explicit step (WP-12.7).
+    // explicit step.
 
     /// The explicitly set camera-reference CRS, if any.
     const std::optional<CRS>& explicit_camera_crs() const { return camera_crs_; }
@@ -783,7 +783,7 @@ private:
     Meta meta_;
     ReferenceSettings reference_settings_;
     CRS crs_;
-    /// Per-object CRS slots (CRS-04). Nullopt = follow `crs_`; only an
+    /// Per-object CRS slots. Nullopt = follow `crs_`; only an
     /// explicitly set slot is persisted.
     std::optional<CRS> camera_crs_;
     std::optional<CRS> marker_crs_;

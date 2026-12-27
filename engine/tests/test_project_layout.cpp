@@ -1,4 +1,4 @@
-// WP-11.9: project layouts — .psz, relative frame paths, cache and writer lock.
+// Project layouts — .psz, relative frame paths, cache and writer lock.
 
 #include <algorithm>
 #include <chrono>

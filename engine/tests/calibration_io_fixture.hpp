@@ -1,6 +1,6 @@
 #pragma once
 
-// Shared scratch-file fixture for the CalibrationIO test suite (WP-13.16).
+// Shared scratch-file fixture for the CalibrationIO test suite.
 //
 // The suite spans two translation units: the file-format tests and the
 // OptimizeCameras master-sharing test. gtest requires every test in one suite

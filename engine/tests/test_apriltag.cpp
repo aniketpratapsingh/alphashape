@@ -1,4 +1,4 @@
-// Tests for WP-13.7 AprilTag decoding: the seven published family tables, the
+// Tests for AprilTag decoding: the seven published family tables, the
 // stated minimum Hamming distances, decoding of rendered tags through
 // detect_quads -> decode_tag, centre accuracy, foreign-shape rejection and the
 // distance boundary. Synthetic tags come from make_apriltag.hpp.

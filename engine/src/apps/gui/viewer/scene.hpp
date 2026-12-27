@@ -42,7 +42,7 @@ struct SceneStyle {
     Eigen::Vector3f point_cloud = Eigen::Vector3f(0.73F, 0.78F, 0.82F);
     Eigen::Vector3f point_highlight = Eigen::Vector3f(1.0F, 1.0F, 1.0F);
     Eigen::Vector3f selection = Eigen::Vector3f(0.21F, 0.74F, 0.69F);
-    /// The region box and its gizmo handles (WP-14.15).
+    /// The region box and its gizmo handles.
     Eigen::Vector3f region = Eigen::Vector3f(0.95F, 0.62F, 0.25F);
     /// The three axis directions (X red, Y green, Z blue).
     Eigen::Vector3f axis_x = Eigen::Vector3f(0.85F, 0.35F, 0.32F);
@@ -98,7 +98,7 @@ enum class LineKind : std::uint8_t {
     Axis,
     BoundingBox,
     Camera,
-    /// The editable region box and its gizmo (WP-14.15).
+    /// The editable region box and its gizmo.
     Region,
 };
 
@@ -153,7 +153,7 @@ struct Scene {
 
 /// Knobs the viewport sets from its own state; the defaults are what the tests use.
 struct BuildOptions {
-    /// More points than this are stride-sampled (Phase 1 keeps the upload bounded).
+    /// More points than this are stride-sampled (to keep the upload bounded).
     std::size_t max_dense_points = 2000000;
     std::size_t max_tie_points = 1000000;
     bool grid = true;

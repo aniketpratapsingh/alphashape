@@ -1,6 +1,6 @@
 #pragma once
 
-// Shapes: vector annotation features overlaid on a chunk (WP-11.1, M11 §4.1).
+// Shapes: vector annotation features overlaid on a chunk.
 // Points, polylines and polygons, with user attributes and a layer name used
 // for styling/export grouping.
 

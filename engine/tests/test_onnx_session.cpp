@@ -1,4 +1,4 @@
-// WP-15.6: the ONNX Runtime loader and session wrapper. ONNX Runtime is opened at
+// The ONNX Runtime loader and session wrapper. ONNX Runtime is opened at
 // run time, so these tests build everywhere; the ones that need the library skip
 // when it is absent (CI points ALPHASHAPE_ORT_LIB at a pinned download on one lane).
 

@@ -67,7 +67,7 @@ constexpr std::uint32_t kNoIteration = 0xFFFFFFFFU;
 /// seeded from the CPU and the depth/normal/cost fields are read back every
 /// call, so on a discrete GPU the staging hops would run for the whole grid in
 /// both directions; the kernel itself is the same either way. This is the
-/// pre-decided fallback from the M10 plan.
+/// pre-decided fallback.
 /// The memory kind PatchMatch uses for its working set.
 g::MemoryKind working_memory() {
     return patch_match_gpu_prefers_host_memory() ? g::MemoryKind::HostVisible
@@ -106,7 +106,7 @@ struct PmParams {
     /// Q2 adaptive min+margin width on the selected cost's interval; 0 = the
     /// plain mean of the best k (bit-identical to the pre-Q2 kernel).
     float cost_margin;
-    /// Bit 0: the reference carries a mask (WP-15.3); 0 = an unmasked run.
+    /// Bit 0: the reference carries a mask; 0 = an unmasked run.
     std::uint32_t mask_flags;
 };
 
@@ -263,7 +263,7 @@ void validate_inputs(const PMView& reference, const std::vector<PMView>& neighbo
 /// another whole-image buffer per view, which would take the kernel from 14
 /// storage-buffer bindings to 16 and put pm_init/pm_refine over the binding
 /// budget the Vulkan layer guarantees (the spec's own risk note leaves the
-/// decision to WP-17.15). Recomputing the descriptor inline instead would mean
+/// decision open). Recomputing the descriptor inline instead would mean
 /// 16 extra image loads per window sample per neighbour -- a multiple of the
 /// cost core's work, on shaders that must stay at -O0 to agree with the CPU.
 /// Both are worse than running census on the CPU, so the GPU declines and the
@@ -402,7 +402,7 @@ PatchMatchResult run_gpu_level(const std::shared_ptr<g::Context>& context, const
     std::vector<std::uint32_t> view_ints(static_cast<std::size_t>(n_neighbours) * kViewIntStride, 0);
     std::vector<float> neighbour_images;
     std::vector<float> image_scratch;
-    // Exclusion flags (WP-15.3), one byte per pixel: the reference's first when
+    // Exclusion flags, one byte per pixel: the reference's first when
     // it has any, then each masked neighbour's at the base its view record holds.
     std::vector<std::uint8_t> mask_bytes;
     const bool reference_masked = reference.masked != nullptr;

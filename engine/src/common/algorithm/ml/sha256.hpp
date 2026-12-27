@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file sha256.hpp
-/// @brief SHA-256 (FIPS 180-4) for model integrity checks (WP-15.7).
+/// @brief SHA-256 (FIPS 180-4) for model integrity checks.
 ///
 /// A small streaming implementation written from the standard's description.
 /// It is used to verify downloaded model files, so correctness matters more

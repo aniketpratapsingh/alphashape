@@ -1,4 +1,4 @@
-// Tests for WP-13.14 chessboard detection: complete synthetic boards across
+// Tests for chessboard detection: complete synthetic boards across
 // tilts, canonical corner ordering, partial views, clutter rejection, blur and
 // noise robustness, option validation and a single-frame timing case.
 

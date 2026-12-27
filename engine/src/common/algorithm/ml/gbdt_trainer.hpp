@@ -1,7 +1,7 @@
 #pragma once
 
-// A small gradient-boosted decision tree trainer for the point classifier
-// (WP-15.14). Multiclass softmax boosting over histogram-binned features with
+// A small gradient-boosted decision tree trainer for the point classifier.
+// Multiclass softmax boosting over histogram-binned features with
 // leaf-wise tree growth (the scheme of Ke et al. 2017, "LightGBM: A Highly
 // Efficient Gradient Boosting Decision Tree"), written from the published
 // algorithm. The result is a LightGbmModel, so it is written in LightGBM's text

@@ -1,4 +1,4 @@
-// Tests for WP-13.18b: the film-normalised frame that the pipeline runs in.
+// Tests for the film-normalised frame that the pipeline runs in.
 //
 // Each scanned film is resampled once into a metric pixel grid, so every later
 // stage sees an ordinary image and an ordinary pixel calibration. These tests

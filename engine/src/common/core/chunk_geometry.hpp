@@ -2,7 +2,7 @@
 
 // ChunkGeometry: the part of a chunk that a similarity rewrite replaces.
 //
-// AlignChunks (M11 §4.8, WP-11.7) moves a chunk into another chunk's frame:
+// AlignChunks moves a chunk into another chunk's frame:
 // camera poses, triangulated tie points, marker positions, the region, the
 // chunk transform and every geometry asset follow one similarity. The edit has
 // to be undoable through the command layer (§4.7), and core must not depend on

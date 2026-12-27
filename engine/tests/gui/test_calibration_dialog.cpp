@@ -1,4 +1,4 @@
-// CalibrationDialog.*: the camera calibration dialog (WP-14.22a) driven
+// CalibrationDialog.*: the camera calibration dialog driven
 // offscreen. The sensor is built directly in the engine with a known
 // calibration and covariance so the Adjusted tab is analytic.
 

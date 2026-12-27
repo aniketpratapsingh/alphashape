@@ -1,4 +1,4 @@
-// test_export.cpp -- tests for the ExportModel / ExportPointCloud tasks (milestone 7).
+// test_export.cpp -- tests for the ExportModel / ExportPointCloud tasks.
 //
 // The tasks are thin adapters over model/mesh/ply.hpp. What these tests pin:
 //
@@ -251,7 +251,7 @@ TEST_F(ExportTempDir, ModelWithNoMeshFails) {
 }
 
 // ---------------------------------------------------------------------------
-// ExportModel: OBJ + companion PNG texture (milestone 8)
+// ExportModel: OBJ + companion PNG texture
 // ---------------------------------------------------------------------------
 
 namespace {

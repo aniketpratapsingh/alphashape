@@ -142,7 +142,7 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
     options.bigtiff = params.get_bool("bigtiff");
     const bool alpha = params.get_bool("alpha");
     const bool world_file = params.get_bool("world_file");
-    // The export CRS request (WP-12.9): an unset request writes the raster as
+    // The export CRS request: an unset request writes the raster as
     // stored; a target CRS reprojects it, nearest-sampled, and the file declares
     // the target.
     const elevation::ExportCrs target =

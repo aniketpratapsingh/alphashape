@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Multi-instance assets (M11) through the Python front end.
+"""Multi-instance assets through the Python front end.
 
 What this file pins:
 
@@ -156,7 +156,7 @@ class TestExportByAssetId(unittest.TestCase):
 
 
 class TestExportReprojection(unittest.TestCase):
-    """WP-12.9: an export can reproject and restyle the file on the fly."""
+    """An export can reproject and restyle the file on the fly."""
 
     @classmethod
     def setUpClass(cls):

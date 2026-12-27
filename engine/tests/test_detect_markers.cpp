@@ -1,4 +1,4 @@
-// WP-13.8: cross targets, non-coded targets and the DetectMarkers task.
+// Cross targets, non-coded targets and the DetectMarkers task.
 
 #include <algorithm>
 #include <array>

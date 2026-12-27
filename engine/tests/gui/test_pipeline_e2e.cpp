@@ -1,4 +1,4 @@
-// GuiPipelineEndToEnd.*: the Phase 1 exit check.
+// GuiPipelineEndToEnd.*: the end-to-end exit check.
 //
 // One offscreen GUI window, one real project, the whole pipeline driven the way a user drives
 // it: Add photos, then the Workflow menu top to bottom, each action going through its parameter
@@ -10,7 +10,7 @@
 // images tools/sample/make_sample.py renders; they are copied into this test's scratch directory
 // first, so the project references them the way a downloaded sample would.
 //
-// The assertions are the Phase 1 exit criteria: every stage's asset really exists, the 3-D view
+// The assertions are the exit criteria: every stage's asset really exists, the 3-D view
 // has cameras, points and a mesh, and the project still holds all of it after a save and reopen.
 //
 // The test gets a binary and a timeout of its own (see CMakeLists.txt) and is listed in the

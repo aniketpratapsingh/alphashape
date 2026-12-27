@@ -2,12 +2,12 @@
 
 /// @file calibrate_reflectance_task.hpp
 /// @brief CalibrateReflectance: per-camera, per-channel reflectance gain from
-/// a located panel (WP-15.13, CAL-06). The model is in reflectance.hpp.
+/// a located panel. The model is in reflectance.hpp.
 ///
 /// Params: `panels` (StringList; each entry is the name of a panel stored in
 /// the chunk meta as `reflectance/panel/<name>`, or the path of a panel CSV,
 /// which is loaded and stored under its file stem), `sun_sensor` (bool, false;
-/// true is refused: it needs M23) and `black_level` (DN, default 0).
+/// true is refused) and `black_level` (DN, default 0).
 ///
 /// Only cameras that LocateReflectancePanels filed under one of the given
 /// panels receive a gain, written to `calibrate/reflectance_gain` as

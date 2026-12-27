@@ -1,4 +1,4 @@
-// PreferencesTest.* and Translations.*: the Preferences dialog (WP-14.20), the settings it
+// PreferencesTest.* and Translations.*: the Preferences dialog, the settings it
 // stores, what GuiApp does with them, and the translation mechanism. Offscreen, no modal dialogs.
 
 #include <gtest/gtest.h>

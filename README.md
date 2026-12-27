@@ -26,12 +26,12 @@ Qt 6.
 > APIs and results still change between versions. Not yet suitable for production
 > surveys. Known gaps are listed in [`engine/LIMITATIONS.md`](engine/LIMITATIONS.md).
 >
-> **Coordinate systems (M12): done.** CRS definitions from EPSG, WKT or a PROJ
+> **Coordinate systems: done.** CRS definitions from EPSG, WKT or a PROJ
 > string, datum transformations with offline grids, geoids and vertical datums,
 > local frames, GeoTIFF GeoKeys, and raster reprojection are implemented. See
 > [`engine/docs/crs-guide.md`](engine/docs/crs-guide.md).
 >
-> **Multi-instance containers and project format v2 (M11): done.** Markers,
+> **Multi-instance containers and project format v2: done.** Markers,
 > masks, camera groups, shapes, trajectories and tiled models are persisted;
 > a chunk holds every asset of every kind, with multi-chunk operations, `.psz`
 > and directory project layouts, an undoable command layer, a job database,

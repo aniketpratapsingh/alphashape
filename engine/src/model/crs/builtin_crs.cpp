@@ -13,13 +13,13 @@
 namespace alphashape::crs {
 namespace {
 
-/// The curated list of M12 §4.6 (CRS-07). Codes only: names and kinds come from
+/// The curated built-in list. Codes only: names and kinds come from
 /// PROJ (`proj_get_name`, `proj_get_type`), never from a hard-coded table, so a
 /// PROJ data update renames a CRS instead of leaving the engine disagreeing
 /// with `projinfo`.
 ///
-/// The list is exactly 48 entries (§4.2 acceptance). §4.6's prose enumerates
-/// 56 codes, an arithmetic slip in the plan; this list keeps every named
+/// The list is exactly 48 entries. An earlier draft enumerated
+/// 56 codes (an arithmetic slip); this list keeps every named
 /// category and trims eight codes: the NAD83 / UTM range 11N–19N is represented
 /// by its endpoints and middle (26911, 26914, 26919) rather than all nine, and
 /// Tokyo (4301) and Pulkovo 1942 (4284) are reachable through `from_epsg` only.
@@ -48,7 +48,7 @@ constexpr std::array<int, 48> kBuiltinCodes{
     4674, 31983,
     // CGCS2000 (China) and its 3-degree Gauss-Kruger CM 117E.
     4490, 4548,
-    // Web Mercator — the raster-tiling default (M20).
+    // Web Mercator — the raster-tiling default.
     3857,
     // ED50 (European legacy datum, still in many archives).
     4230,

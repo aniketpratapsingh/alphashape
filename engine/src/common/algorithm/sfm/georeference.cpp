@@ -248,7 +248,7 @@ void apply_similarity_to_chunk(Chunk& chunk, const Similarity& t_sim,
     chunk.crs().epsg = 4326;
     // The GNSS references this fit consumed are lon/lat/alt in that CRS, and the
     // chunk's local frame is now metric ENU expressible in it, so the camera and
-    // world slots name it explicitly (M12 §4.4, WP-12.6). The slots only label
+    // world slots name it explicitly. The slots only label
     // the numbers; nothing below converts them. A projected camera slot keeps
     // its own label, because its numbers are still eastings and northings and
     // relabelling them as degrees would make the next read misinterpret them.
@@ -359,7 +359,7 @@ GeoreferenceReport georeference_chunk(Chunk& chunk) {
     // lies for the current pose and targets the centre that puts the antenna on
     // the measured reference. The prediction needs the fit's own rotation, so
     // it is iterated to convergence. Without antenna data only the plain fit
-    // runs, exactly as before WP-13.19.
+    // runs, exactly as before.
     bool any_antenna = false;
     for (const Camera* camera : candidates) {
         any_antenna = any_antenna || antenna_mount(chunk, *camera) != nullptr;
@@ -489,7 +489,7 @@ GeoreferenceReport update_transform(Chunk& chunk) {
     // target is the reference shifted back by the mounted lever arm; the fit
     // itself supplies the rotation that turns the camera-frame offset into the
     // ENU frame (iterated below). Without a mount the shift is zero and the
-    // sample is exactly `centre <-> reference`, the pre-WP-13.19 behaviour.
+    // sample is exactly `centre <-> reference`, the previous behaviour.
     //
     // The references are read through the geodetic helpers, which return
     // lon/lat/ellipsoidal height whatever CRS the slots name: a projected survey

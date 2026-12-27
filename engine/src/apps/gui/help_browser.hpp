@@ -1,6 +1,6 @@
 #pragma once
 
-// Help > Contents: the bundled documentation in a window of its own (GUI-44).
+// Help > Contents: the bundled documentation in a window of its own.
 //
 // Search order for the contents page:
 //   1. a folder named by ALPHASHAPE_DOCS_DIR (index.html or README.md in it)

@@ -318,7 +318,7 @@ std::uint64_t depth_map_fingerprint(const Camera& camera, const Sensor& sensor, 
     // a different map.
     fold_calibration(h, sensor.calibration);
     h = fold_int(h, downscale);
-    // Scanned film (WP-13.18b): the map is built from the resampled NORMALISED
+    // Scanned film: the map is built from the resampled NORMALISED
     // image, so the per-scan film transform and the frame geometry decide which
     // pixels enter the search. Re-fitting fiducials changes them without moving
     // the pose or the intrinsics, and must invalidate the map. Only folded when

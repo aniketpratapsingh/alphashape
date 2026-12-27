@@ -1,4 +1,4 @@
-// WP-13.1: chunk reference settings, check points, capture distance and the
+// Chunk reference settings, check points, capture distance and the
 // reference table.
 //
 // Every table assertion uses hand-computed synthetic geometry: an unreferenced

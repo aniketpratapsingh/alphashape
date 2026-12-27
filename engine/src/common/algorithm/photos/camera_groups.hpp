@@ -1,6 +1,6 @@
 #pragma once
 
-// Camera grouping (WP-11.8): rebuild a chunk's camera groups from the capture
+// Camera grouping: rebuild a chunk's camera groups from the capture
 // station or the source folder, or clear the grouping. The bulk edit is exposed
 // as an undoable command so the GUI and Python share one implementation.
 

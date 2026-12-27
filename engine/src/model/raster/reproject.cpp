@@ -1,4 +1,4 @@
-// Raster reprojection implementation (M12 §4.10, WP-12.9). See reproject.hpp
+// Raster reprojection implementation. See reproject.hpp
 // for the design: inverse mapping from the target grid, a coarse lattice of
 // exact transforms with bilinear interpolation and a midpoint error probe, and
 // nodata-aware bilinear (float) / nearest (u8) resampling.

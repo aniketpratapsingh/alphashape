@@ -1,4 +1,4 @@
-// WP-13.15b: STMap generation and TIFF export tests.
+// STMap generation and TIFF export tests.
 //
 // The map is a backward resampling map: sampling it at an output pixel gives
 // the source pixel, normalised with a bottom-left origin. The tests invert that

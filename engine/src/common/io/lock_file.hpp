@@ -1,6 +1,6 @@
 #pragma once
 
-// Writer lock for a project container (WP-11.9).
+// Writer lock for a project container.
 //
 // Opening a project for writing takes `<base>.files/lock` for the directory
 // form, and `<project>.psz.lock` beside a single-file `.psz` (a .psz does not

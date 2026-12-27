@@ -1,6 +1,6 @@
 #pragma once
 
-// Plain TCP sockets (WP-15.7): the small piece of the operating system the HTTP
+// Plain TCP sockets: the small piece of the operating system the HTTP
 // client in utils/http needs, plus a loopback listener so tests can run a real
 // server without leaving the machine. Blocking calls with explicit timeouts; no
 // TLS (a https URL is the HTTP client's business to refuse).

@@ -10,14 +10,14 @@
 //
 // The magics are version independent: a v1 and a v2 document point at the same
 // encodings, only the entry path differs (v1 uses the legacy flat names, v2
-// uses chunks/<chunk_id>/...). New in M11:
+// uses chunks/<chunk_id>/...). New in format v2:
 //
 //   "AMK1"  per-camera masks, u8 bitmap run-length encoded
-//   "ASH1"  shapes (features + groups), M11 §4.6
+//   "ASH1"  shapes (features + groups)
 //   "ATJ1"  one trajectory (timed poses)
 //   "AFR1"  chunk frames
 //   "ATC1"  per-track posterior covariance, optional companion to "ATR2"
-//           (WP-13.13b): u32 track count, then per track a u8 flag and, when 1,
+//           u32 track count, then per track a u8 flag and, when 1,
 //           six f32 (xx xy xz yy yz zz).
 //
 // The validators at the bottom are the single source of truth for the container
@@ -93,7 +93,7 @@ private:
 constexpr char kKptMagic[4] = {'A', 'K', 'P', '1'};
 constexpr char kMatchesMagic[4] = {'A', 'M', 'T', '1'};
 constexpr char kTracksMagic[4] = {'A', 'T', 'R', '2'};
-/// Per-track posterior covariance (WP-13.13b), written only when at least one
+/// Per-track posterior covariance, written only when at least one
 /// track carries one. Absent, every track reads as "covariance unknown".
 constexpr char kTrackCovarianceMagic[4] = {'A', 'T', 'C', '1'};
 constexpr char kDepthMapsMagic[4] = {'A', 'D', 'M', '1'};   // legacy, read-only
@@ -122,7 +122,7 @@ constexpr char kMasksMagic[4] = {'A', 'M', 'K', '1'};
 constexpr char kShapesMagic[4] = {'A', 'S', 'H', '1'};
 constexpr char kTrajectoryMagic[4] = {'A', 'T', 'J', '1'};
 constexpr char kFramesMagic[4] = {'A', 'F', 'R', '1'};
-/// Tiled-model payloads are opaque until M21 builds them; the entry is still
+/// Tiled-model payloads are opaque until a builder exists; the entry is still
 /// magic-tagged so every binary sidecar in the archive is self-describing.
 constexpr char kTiledModelMagic[4] = {'A', 'T', 'M', '1'};
 
@@ -191,7 +191,7 @@ Mesh decode_mesh_file(const std::string& path);
 
 /// GeoTIFF is a file-based codec, so these four write a scratch file and read
 /// it back. `scratch_dir` names the project cache directory when one is
-/// available; empty means the platform temporary directory (WP-11.9).
+/// available; empty means the platform temporary directory.
 std::vector<std::uint8_t> encode_elevation(const Elevation& elevation,
                                            const std::string& scratch_dir = std::string());
 Elevation decode_elevation(const std::vector<std::uint8_t>& bytes,
@@ -308,7 +308,7 @@ std::vector<std::uint8_t> encode_elevation_support(const std::vector<std::uint8_
 std::vector<std::uint8_t> decode_elevation_support(const std::vector<std::uint8_t>& in,
                                                    int width, int height);
 
-// -- M11 containers ---------------------------------------------------------
+// -- multi-instance containers ---------------------------------------------------------
 
 std::vector<std::uint8_t> encode_mask(const Mask& mask);
 Mask decode_mask(const std::vector<std::uint8_t>& in);
@@ -335,7 +335,7 @@ void validate_model_textures(const Chunk& chunk);
 void validate_texture_maps(const Chunk& chunk);
 void validate_products(const Chunk& chunk);
 
-/// Structural invariants of the M11 containers (masks, shapes, trajectories,
+/// Structural invariants of the multi-instance containers (masks, shapes, trajectories,
 /// frames, markers, groups, scalebars, panoramas, tiled models). The v2 writer
 /// runs it before emitting; the reader runs it after assembling the chunk.
 void validate_m11_containers(const Chunk& chunk);

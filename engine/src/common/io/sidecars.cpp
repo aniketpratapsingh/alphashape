@@ -2037,7 +2037,7 @@ Mask decode_mask(const std::vector<std::uint8_t>& in) {
 }
 
 // ---------------------------------------------------------------------------
-// Shapes: "ASH1" (M11 §4.6). u32 feature count; per feature i32 id, u8 type,
+// Shapes: "ASH1". u32 feature count; per feature i32 id, u8 type,
 // u8 flags (bit 0 closed, bit 1 has_altitude), a length-prefixed label and
 // layer, u32 vertex count, that many 3 f64, a u32 attribute count and that
 // many key/value strings; then a u32 group count and per group i32 id, a
@@ -2835,7 +2835,7 @@ void validate_m11_containers(const Chunk& chunk) {
 
 // ---------------------------------------------------------------------------
 // Tiled model: "ATM1" followed by the opaque payload verbatim. The builder and
-// the SLPK/3D-tiles writer land in M21; until then the bytes ride through
+// the SLPK/3D-tiles writer are not implemented yet; until then the bytes ride through
 // unchanged, but the entry stays self-describing like every other sidecar.
 // ---------------------------------------------------------------------------
 std::vector<std::uint8_t> encode_tiled_model(const TiledModel& model) {

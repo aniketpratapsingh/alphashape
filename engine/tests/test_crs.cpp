@@ -1,4 +1,4 @@
-// WP-12.2: the CoordinateSystem value type and the 48-entry built-in list.
+// The CoordinateSystem value type and the 48-entry built-in list.
 //
 // Two things are deliberately kept apart. Semantic checks (equivalence,
 // round-trip) go through PROJ, because WKT2 text is not a stable identity: the
@@ -405,7 +405,7 @@ TEST(Crs, WktDialectsAndProj4) {
 
 TEST(Crs, VerticalComponent) {
     // §4.2/§4.5: the vertical component is carried by the value type; applying
-    // a geoid shift is WP-12.5, not here.
+    // a geoid shift is applied elsewhere, not here.
     const CoordinateSystem horizontal = CoordinateSystem::from_epsg(32633);
     EXPECT_FALSE(horizontal.vertical().has_value());
 
@@ -439,7 +439,7 @@ TEST(Crs, VerticalComponent) {
 }
 
 TEST(Crs, ChunkAndDocumentStoreCoordinateSystem) {
-    // WP-12.2 stores the engine type on Chunk/Document while doc.xml keeps the
+    // The engine type is stored on Chunk/Document while doc.xml keeps the
     // DTO. Assignment is a relabel: no data is transformed (§4.7).
     Document document;
     Chunk& chunk = document.workspace().add_chunk("c");

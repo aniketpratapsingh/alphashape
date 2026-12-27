@@ -1,6 +1,6 @@
 #pragma once
 
-// Per-camera pixel masks (WP-11.1, M11 §4.6). A mask marks pixels that must be
+// Per-camera pixel masks. A mask marks pixels that must be
 // ignored by feature detection and dense matching — sky, moving objects,
 // water, lens obstructions. Stored as a single-channel u8 raster of the same
 // resolution as the camera image.
@@ -55,7 +55,7 @@ struct Mask {
     int height = 0;
     bool invert = false;
     std::vector<std::uint8_t> data;
-    /// Provenance (M15 §4.1). Defaults keep old projects loading unchanged.
+    /// Provenance. Defaults keep old projects loading unchanged.
     MaskKind kind = MaskKind::Generated;
     /// "alpha" | "file" | "background" | "model" | "ai:<model>" | "" (unknown).
     std::string source;

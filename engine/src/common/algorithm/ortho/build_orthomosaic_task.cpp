@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <limits>
 #include <list>
@@ -49,7 +51,9 @@
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
+#include "common/core/memory_budget.hpp"
 #include "common/core/out_of_core_policy.hpp"
+#include "common/tasks/checkpoint.hpp"
 #include "image/io/image_io.hpp"
 
 namespace alphashape {
@@ -790,7 +794,7 @@ struct ResolvedOptions {
     ColourMode colour = ColourMode::None;
     double resolution = 0.0;  ///< 0 = automatic
     int projection = 0;
-    /// The requested output CRS (M12 §4.9), as the DTO the parameter produced.
+    /// The requested output CRS, as the DTO the parameter produced.
     /// Unset = the DEM's own CRS.
     CRS crs;
     /// Internal A/B switch for the label-first path (see the block loop). True
@@ -830,9 +834,15 @@ struct ResolvedOptions {
     /// "auto" | "off" | "on": keep the assembled RGBA in an on-disk tiled store
     /// instead of one grid-sized buffer. See BuildOrthomosaicTask.
     std::string out_of_core = "auto";
-    /// The block side (cells, a multiple of 64) an out_of_core run falls back to
-    /// when the memory plan alone would process the grid in one piece.
-    int band_rows = 256;
+    /// The block side (cells) a store-backed run uses when the memory plan
+    /// alone would process the grid in one piece: 0 picks the largest
+    /// power-of-two side that fits (up to one block over the grid), an explicit
+    /// multiple of 64 in [64, 4096] forces that side.
+    int band_rows = 0;
+    /// resume: keep an out-of-core run's store, its seam labels and a progress file in a
+    /// resumable folder (see Checkpoint). Ignored when the run is not store-backed.
+    bool resume = false;
+    std::uint64_t params_hash = 0;
 };
 
 /// Parse the `color_correction` choice. The parameter used to be a Bool; a
@@ -912,8 +922,7 @@ ResolvedOptions resolve_options(const Params& params) {
     }
     // `projection` (Int EPSG, retained) and `crs` (String, new) must agree when
     // both are set. An unset request builds in the DEM's CRS; a DIFFERENT one
-    // reprojects the surface once and builds the mosaic in the requested CRS
-    // (WP-12.9).
+    // reprojects the surface once and builds the mosaic in the requested CRS.
     const std::string crs_text = params.get_string("crs");
     if (!crs_text.empty()) {
         options.crs = elevation::parse_crs_param(crs_text);
@@ -987,10 +996,13 @@ ResolvedOptions resolve_options(const Params& params) {
                          options.out_of_core + "\")");
     }
     const std::int64_t band_rows = params.get_int("band_rows");
-    if (band_rows < 64 || band_rows > 4096 || band_rows % 64 != 0) {
-        throw ValueError("BuildOrthomosaic: band_rows must be a multiple of 64 within [64, 4096]");
+    if (band_rows != 0 && (band_rows < 64 || band_rows > 4096 || band_rows % 64 != 0)) {
+        throw ValueError(
+            "BuildOrthomosaic: band_rows must be 0 or a multiple of 64 within [64, 4096]");
     }
     options.band_rows = static_cast<int>(band_rows);
+    options.resume = params.get_bool("resume");
+    options.params_hash = params_fingerprint(params);
     return options;
 }
 
@@ -1248,7 +1260,7 @@ struct CameraEntry {
     Eigen::Vector3d t = Eigen::Vector3d::Zero();
     Eigen::Vector3d centre_local = Eigen::Vector3d::Zero();
     std::string image_path;  ///< resolved absolute path to the photograph
-    /// Film geometry (WP-13.18b), so the decode can resample a scanned film.
+    /// Film geometry, so the decode can resample a scanned film.
     FilmSettings film;
     std::optional<Eigen::Matrix3d> film_transform;
     /// The stored sample the DISPLAY image is decoded from, or -1 for the
@@ -1530,6 +1542,48 @@ constexpr int kMaxBlockCells = 4096;
 constexpr int kMinBlockCells = 512;
 /// The smallest block side a store-backed run considers (see plan_ortho_blocks).
 constexpr int kMinStoreBlockCells = 256;
+
+/// The store tile side for a block side: the largest multiple of 16 up to 512
+/// that divides it, so each block's origin and extent are tile aligned. A side
+/// with no such divisor (an odd forced block_size) keeps the 512-cell tile,
+/// which is always a valid store geometry; its writes become read-modify-write.
+int store_tile_size_for_block(int block_cells) {
+    if (block_cells > 0) {
+        for (int candidate = 512; candidate >= 16; candidate -= 16) {
+            if (block_cells % candidate == 0) {
+                return candidate;
+            }
+        }
+    }
+    return 512;
+}
+
+/// The checkpoint record of the layout a resumable run builds with: the block
+/// side and store tile size, separated by a space.
+std::string encode_store_layout(int block_cells, int tile_size) {
+    return std::to_string(block_cells) + " " + std::to_string(tile_size);
+}
+
+/// Decode encode_store_layout(). False when the text is missing, malformed or
+/// outside the ranges the store and the block planner accept.
+bool decode_store_layout(const std::string& text, int& block_cells, int& tile_size) {
+    std::istringstream in(text);
+    int side = 0;
+    int tile = 0;
+    if (!(in >> side >> tile)) {
+        return false;
+    }
+    std::string extra;
+    if (in >> extra) {
+        return false;
+    }
+    if (side <= 0 || tile < 16 || tile > 4096 || tile % 16 != 0) {
+        return false;
+    }
+    block_cells = side;
+    tile_size = tile;
+    return true;
+}
 /// Extra margin cells beyond the blend pyramid's support. The pyramid's edge
 /// blurs clamp at the window border, so a cell exactly at the support distance
 /// still sees a slightly different neighbourhood; a small slack takes the
@@ -2052,7 +2106,7 @@ std::vector<std::array<double, 3>> estimate_camera_gains(
     tiles.reserve(cameras.size());
     for (std::size_t k = 0; k < cameras.size(); ++k) {
         if (progress.is_cancelled()) {
-            throw Error("BuildOrthomosaic cancelled");
+            throw CancelledError("BuildOrthomosaic cancelled");
         }
         const CameraEntry& entry = cameras[k];
         Image scratch;
@@ -2310,7 +2364,7 @@ std::vector<ortho::CameraColour> estimate_camera_colours(
     std::size_t point_count = 0;
     for (std::uint64_t y = 0; y < rows; ++y) {
         if (progress.is_cancelled()) {
-            throw Error("BuildOrthomosaic cancelled");
+            throw CancelledError("BuildOrthomosaic cancelled");
         }
         for (std::uint64_t x = 0; x < columns; ++x) {
             const int col = static_cast<int>(x) * dem_stride;
@@ -2374,7 +2428,7 @@ std::vector<ortho::CameraColour> estimate_camera_colours(
     std::vector<std::vector<std::array<float, 3>>> colour(camera_count);
     for (std::size_t k = 0; k < camera_count; ++k) {
         if (progress.is_cancelled()) {
-            throw Error("BuildOrthomosaic cancelled");
+            throw CancelledError("BuildOrthomosaic cancelled");
         }
         if (points_by_camera[k].empty()) {
             continue;
@@ -2782,21 +2836,18 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
         // The fixed part: one window's stages plus the assembled raster, and the
         // assembled-grid fill_holes that runs after the last block. Whichever is
         // larger is the block's own peak; the cache comes on top of the larger.
-        // A store-backed run charges every camera that reaches the busiest window
-        // with its working planes (see kStoreBytesPerCameraWindowCell), using the
-        // TRUE maximum camera count over the blocks, from the footprints.
+        // A store-backed run charges the cameras' working planes beyond the
+        // window model by the area they actually rectify in the busiest window
+        // (the summed camera footprints clipped to the window, already computed
+        // above as `window_footprint`), not by camera_count * full window cells:
+        // a sparse or high-overlap flight has many small footprints reaching one
+        // window, and charging each the whole window made the plan pick a needlessly
+        // tiny block (4x more blocks and decodes) while peak memory stayed flat.
+        // When footprints cover the window this equals the calibrated
+        // cameras * window_cells charge exactly.
         double per_camera_window_bytes = 0.0;
         if (input.store_backed_output) {
-            int cameras_here = std::max(1, input.camera_count);
-            if (!input.camera_boxes.empty()) {
-                cameras_here = std::max(
-                    1, max_window_cameras(static_cast<int>(width), static_cast<int>(height), side,
-                                          out.margin_cells, out.columns, out.rows,
-                                          input.camera_boxes));
-            }
-            per_camera_window_bytes = static_cast<double>(window_cells) *
-                                      static_cast<double>(cameras_here) *
-                                      kStoreBytesPerCameraWindowCell;
+            per_camera_window_bytes = window_footprint * kStoreBytesPerCameraWindowCell;
         }
         const double staged =
             estimate_peak_bytes(window_cells, window_footprint, input.has_node_map,
@@ -3078,11 +3129,139 @@ std::mutex g_block_stats_mutex;
 OrthoBlockRunStats g_block_stats;
 }  // namespace
 
-void record_block_run_stats(std::size_t total, std::size_t reused) {
+namespace {
+
+/// The seam labels of a resumable run, saved beside the progress file: the number of
+/// blocks complete when it was taken, the grid size, then each row as runs of
+/// (end column, camera id). Everything is little-endian 32-bit.
+constexpr char kLabelSnapshotMagic[4] = {'A', 'L', 'B', '1'};
+
+void put_u32(std::ostream& out, std::uint32_t value) {
+    char bytes[4];
+    for (int i = 0; i < 4; ++i) {
+        bytes[i] = static_cast<char>((value >> (8 * i)) & 0xFFU);
+    }
+    out.write(bytes, 4);
+}
+
+/// Write `labels` (taken after `blocks_complete` blocks) to `file`, replacing it only
+/// once the new copy is complete.
+void save_label_snapshot(const fs::path& file, int blocks_complete,
+                         const RunLengthLabels& labels) {
+    fs::path temporary = file;
+    temporary += ".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            throw Error("BuildOrthomosaic: cannot write '" + temporary.string() + "'");
+        }
+        out.write(kLabelSnapshotMagic, 4);
+        put_u32(out, static_cast<std::uint32_t>(blocks_complete));
+        put_u32(out, static_cast<std::uint32_t>(labels.width()));
+        put_u32(out, static_cast<std::uint32_t>(labels.height()));
+        std::vector<std::int32_t> row(static_cast<std::size_t>(labels.width()));
+        std::vector<std::pair<std::uint32_t, std::int32_t>> runs;
+        for (int y = 0; y < labels.height(); ++y) {
+            labels.read_row(y, 0, labels.width(), row.data());
+            runs.clear();
+            for (int x = 0; x < labels.width(); ++x) {
+                if (!runs.empty() && runs.back().second == row[static_cast<std::size_t>(x)]) {
+                    runs.back().first = static_cast<std::uint32_t>(x + 1);
+                } else {
+                    runs.emplace_back(static_cast<std::uint32_t>(x + 1),
+                                      row[static_cast<std::size_t>(x)]);
+                }
+            }
+            put_u32(out, static_cast<std::uint32_t>(runs.size()));
+            for (const auto& run : runs) {
+                put_u32(out, run.first);
+                put_u32(out, static_cast<std::uint32_t>(run.second));
+            }
+        }
+        out.flush();
+        if (!out) {
+            throw Error("BuildOrthomosaic: cannot write '" + temporary.string() + "'");
+        }
+    }
+    std::error_code ec;
+    fs::rename(temporary, file, ec);
+    if (ec) {
+        throw Error("BuildOrthomosaic: cannot replace '" + file.string() + "': " + ec.message());
+    }
+}
+
+/// Read a snapshot written for a `width` x `height` grid into `labels`. Returns the
+/// number of blocks it was taken after, or -1 when the file is missing, damaged or for
+/// another grid (`labels` is then left empty).
+int load_label_snapshot(const fs::path& file, int width, int height, RunLengthLabels& labels) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        return -1;
+    }
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(in)),
+                                  std::istreambuf_iterator<char>());
+    std::size_t at = 0;
+    const auto get_u32 = [&](std::uint32_t& value) {
+        if (at + 4 > bytes.size()) {
+            return false;
+        }
+        value = 0;
+        for (int i = 0; i < 4; ++i) {
+            value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[at + static_cast<std::size_t>(i)]))
+                     << (8 * i);
+        }
+        at += 4;
+        return true;
+    };
+    if (bytes.size() < 16 || std::memcmp(bytes.data(), kLabelSnapshotMagic, 4) != 0) {
+        return -1;
+    }
+    at = 4;
+    std::uint32_t blocks = 0;
+    std::uint32_t file_width = 0;
+    std::uint32_t file_height = 0;
+    if (!get_u32(blocks) || !get_u32(file_width) || !get_u32(file_height) ||
+        static_cast<int>(file_width) != width || static_cast<int>(file_height) != height) {
+        return -1;
+    }
+    RunLengthLabels restored(width, height, -1);
+    std::vector<std::int32_t> row(static_cast<std::size_t>(width));
+    for (int y = 0; y < height; ++y) {
+        std::uint32_t run_count = 0;
+        if (!get_u32(run_count) || run_count == 0 || run_count > static_cast<std::uint32_t>(width)) {
+            return -1;
+        }
+        std::uint32_t start = 0;
+        for (std::uint32_t r = 0; r < run_count; ++r) {
+            std::uint32_t end = 0;
+            std::uint32_t label = 0;
+            if (!get_u32(end) || !get_u32(label) || end <= start ||
+                end > static_cast<std::uint32_t>(width)) {
+                return -1;
+            }
+            std::fill(row.begin() + static_cast<std::ptrdiff_t>(start),
+                      row.begin() + static_cast<std::ptrdiff_t>(end),
+                      static_cast<std::int32_t>(label));
+            start = end;
+        }
+        if (start != static_cast<std::uint32_t>(width)) {
+            return -1;
+        }
+        restored.write_row(y, 0, width, row.data());
+    }
+    labels = std::move(restored);
+    return static_cast<int>(blocks);
+}
+
+}  // namespace
+
+void record_block_run_stats(std::size_t total, std::size_t reused, std::size_t resumed) {
     const std::lock_guard<std::mutex> lock(g_block_stats_mutex);
+    const std::size_t all_reused = reused + resumed;
     g_block_stats.blocks_total = total;
-    g_block_stats.blocks_reused = reused;
-    g_block_stats.blocks_processed = total >= reused ? total - reused : 0;
+    g_block_stats.blocks_reused = all_reused;
+    g_block_stats.blocks_resumed = resumed;
+    g_block_stats.blocks_processed = total >= all_reused ? total - all_reused : 0;
 }
 
 OrthoBlockRunStats last_orthomosaic_block_stats() {
@@ -3220,15 +3399,25 @@ void BuildOrthomosaicTask::declare_params(Params& params) const {
         "(\"on\" refuses them, \"auto\" stays in memory)."};
     out_of_core.choices = {"auto", "off", "on"};
     params.declare(out_of_core);
-    ParamSpec band_rows{"band_rows", ParamType::Int, std::int64_t{256},
-                        "out_of_core: the block side in cells (a multiple of 64 in "
-                        "[64, 4096]) used when the memory plan alone would process the "
-                        "grid in one piece. When the budget already forces blocks, the "
-                        "planned size is used. Each block is processed with a margin that "
-                        "covers the blend pyramid's support, so a smaller side costs "
+    ParamSpec band_rows{"band_rows", ParamType::Int, std::int64_t{0},
+                        "out_of_core: block side in cells when the whole grid fits the "
+                        "memory budget (0 chooses the largest power-of-two side that fits, "
+                        "up to one block over the grid; an explicit multiple of 64 in "
+                        "[64, 4096] forces that side). Each block is processed with a margin "
+                        "that covers the blend pyramid's support, so a smaller side costs "
                         "time, not quality."};
-    band_rows.minimum = std::int64_t{64};
+    band_rows.minimum = std::int64_t{0};
     params.declare(band_rows);
+    params.declare({"resume", ParamType::Bool, false,
+                    "Make an interrupted out-of-core build resumable. The output store, the "
+                    "seam labels (saved every 32 blocks and when the run is cancelled) and a "
+                    "progress file live in a scratch folder named after the project, the task "
+                    "and these settings; a cancelled or killed run leaves the folder and a "
+                    "later run with resume on continues at the first unfinished block, "
+                    "producing the same bytes as an uninterrupted run. A kill inside the "
+                    "final hole fill or while a block is being written restarts the build. "
+                    "A run that is not out of core does not resume. A successful run leaves "
+                    "no progress file. Off by default."});
 
     params.declare({"seamlines_layer", ParamType::String, std::string{},
                     "Name of a shape layer (normally \"seamlines\") whose hand-drawn shapes "
@@ -3415,7 +3604,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     }
     progress.update("initialize", 0.5);
 
-    // The plane frame (M12 §4.9, §4.10): the DEM's when it records a CRS,
+    // The plane frame: the DEM's when it records a CRS,
     // unless the run requests a DIFFERENT one — then the DEM surface is
     // reprojected into that CRS once up front and the mosaic is built there
     // directly, so the photographs are sampled in the requested projection
@@ -3489,14 +3678,14 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // The surface reprojection holds the DEM AND its result at once. Check
         // that pair against the budget before either exists, so an impossible
         // request fails with an explanation instead of a bare bad_alloc.
-        const std::uint64_t budget = platform::memory_budget_bytes();
+        const std::uint64_t budget = core::default_limit_bytes();
         const double needed = 2.0 * static_cast<double>(dem.full_raster().data.size()) *
                               static_cast<double>(sizeof(float));
         if (budget != 0 && needed > static_cast<double>(budget)) {
             throw ValueError(
                 "BuildOrthomosaic: not enough memory to reproject the surface (needs ~" +
                 platform::format_gb(needed) + " for the source DEM and its reprojected copy, " +
-                platform::describe_memory_budget() +
+                core::describe_memory_limit() +
                 "); build the DEM directly in the requested CRS (BuildDem projection) or "
                 "free memory.");
         }
@@ -3748,7 +3937,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         }
     }
 
-    const std::uint64_t budget = platform::memory_budget_bytes();
+    // Honor ALPHASHAPE_MEMORY_LIMIT_MB like the other tasks (and the platform
+    // ALPHASHAPE_MEMORY_BUDGET_MB / physical memory when it is unset).
+    const std::uint64_t budget = core::default_limit_bytes();
     const double photo_cells = largest_photograph_cells(cameras);
     HeightRange heights;
     if (streamed_surface) {
@@ -3901,8 +4092,42 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         }
         OrthoBlockPlan planned = plan_ortho_blocks(input);
         if (store_output && planned.block_cells == 0) {
-            input.forced_block_cells = options.band_rows;
-            planned = plan_ortho_blocks(input);
+            // The whole-grid estimate fit, so plan_ortho_blocks returned the
+            // single-piece layout. A store-backed run must stay blocked (the
+            // single-piece path assembles a dense label grid). An explicit
+            // band_rows side is used as before; the default 0 picks the largest
+            // power-of-two side that fits, which is one block over the grid when
+            // that fits, instead of the old unconditional 256-cell default that
+            // turned every fitting out-of-core run into many tiny blocks.
+            bool picked = false;
+            if (options.band_rows > 0) {
+                input.forced_block_cells = options.band_rows;
+                planned = plan_ortho_blocks(input);
+                picked = true;
+            } else {
+                for (int side = kMaxBlockCells; side >= kMinStoreBlockCells; side /= 2) {
+                    OrthoBlockPlanInput candidate_input = input;
+                    candidate_input.forced_block_cells = side;
+                    OrthoBlockPlan candidate = plan_ortho_blocks(candidate_input);
+                    if (candidate.estimated_peak_bytes <=
+                        static_cast<double>(candidate_input.budget_bytes)) {
+                        planned = candidate;
+                        picked = true;
+                        break;
+                    }
+                }
+            }
+            if (!picked) {
+                input.forced_block_cells = kMinStoreBlockCells;
+                planned = plan_ortho_blocks(input);
+                // The smallest store block did not fit the planner's budget
+                // either: flag it as over budget so the resolution guard below
+                // coarsens (or refuses) instead of running over the limit.
+                if (planned.estimated_peak_bytes >
+                    static_cast<double>(input.budget_bytes)) {
+                    planned.coarsened = true;
+                }
+            }
         }
         return planned;
     };
@@ -3948,7 +4173,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 " m even in " + std::to_string(kMinBlockCells) + "-cell blocks; this machine has " +
                 platform::format_gb(static_cast<double>(
                     platform::total_physical_memory_bytes())) +
-                " and " + platform::describe_memory_budget() +
+                " and " + core::describe_memory_limit() +
                 ". Set a coarser resolution (e.g. " +
                 format_number(round_sig3(resolution * 4.0)) + " m).");
         }
@@ -3986,7 +4211,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         if (!(fits > 0.0)) {
             throw ValueError(
                 "BuildOrthomosaic cannot fit even the smallest ortho in this machine's " +
-                platform::describe_memory_budget() +
+                core::describe_memory_limit() +
                 " (the decoded photographs alone need more). Close other applications "
                 "first, or free memory and retry.");
         }
@@ -4016,7 +4241,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         if (!fits_after_rounding) {
             throw ValueError(
                 "BuildOrthomosaic could not settle on a resolution that fits this " +
-                platform::describe_memory_budget() +
+                core::describe_memory_limit() +
                 ". Set a resolution explicitly, or close other applications and retry.");
         }
         grid = grid_at(chosen);
@@ -4028,7 +4253,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                                        : default_resolution)
             << " m but a " << format_number(default_resolution)
             << " m ortho needs ~" << platform::format_gb(default_peak) << " ("
-            << platform::describe_memory_budget() << "); building at "
+            << core::describe_memory_limit() << "); building at "
             << format_number(resolution)
             << " m instead. Set resolution explicitly to override (needs more memory) "
                "or free memory.";
@@ -4077,16 +4302,6 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                             "written to an on-disk store"
                                           : "in-memory output")
                             << " (out_of_core=" << options.out_of_core << ")";
-    }
-    if (plan.block_cells > 0) {
-        log(LogLevel::Info) << "BuildOrthomosaic: processing in " << plan.columns << "x"
-                            << plan.rows << " blocks of " << plan.block_cells << " (+"
-                            << plan.margin_cells << " margin, mosaic levels " << plan.levels
-                            << "), predicted peak ~"
-                            << platform::format_gb(plan.estimated_peak_bytes)
-                            << " (predicted_peak_bytes="
-                            << static_cast<std::uint64_t>(plan.estimated_peak_bytes) << "); "
-                            << platform::describe_memory_budget();
     }
 
     // The plane->local fallback height is a whole-DEM median: scanned once here
@@ -4148,10 +4363,93 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // under a scratch tree the finished orthomosaic owns.
     std::shared_ptr<ScratchDir> output_scratch;
     std::shared_ptr<TiledRasterStore<std::uint8_t>> output_store;
+    // A resumable run keeps the store in a folder of its own, with a progress file and
+    // the seam labels; its store is created over the tiles an interrupted run left.
+    std::optional<Checkpoint> checkpoint;
+    fs::path labels_snapshot_file;
+    const bool resumable = use_store && options.resume;
+    if (options.resume && !use_store) {
+        log(LogLevel::Info) << "BuildOrthomosaic: resume applies to the out-of-core path; this "
+                               "run builds in memory and starts from the beginning";
+    }
     if (use_store) {
-        output_scratch = std::make_shared<ScratchDir>(document.path(), "ortho-out-of-core");
+        int store_tile_override = 0;
+        if (resumable) {
+            output_scratch = std::make_shared<ScratchDir>(
+                open_resume_scratch(document.path(), "BuildOrthomosaic", options.params_hash,
+                                    chunk->id()));
+            std::vector<std::string> shape_layers;
+            if (!options.seamlines_layer.empty()) {
+                shape_layers.push_back(options.seamlines_layer);
+            }
+            checkpoint.emplace(output_scratch->path(), "BuildOrthomosaic", options.params_hash,
+                               chunk_input_hash(*chunk, shape_layers));
+            labels_snapshot_file = output_scratch->path() / "labels.bin";
+            // A run that died while a block was being written, or inside the final hole
+            // fill, left tiles that cannot be trusted: nothing short of a clean start works.
+            if (checkpoint->resumed() &&
+                (checkpoint->done(checkpoint->unit_key("block_open")) ||
+                 checkpoint->done(checkpoint->unit_key("tail_open")))) {
+                log(LogLevel::Warn) << "BuildOrthomosaic: the interrupted run died while writing; "
+                                       "starting from the first block";
+                checkpoint->reset();
+            }
+            // The store already holds tiles from the interrupted run, so a resume
+            // must stay on the block side and store tile size they were written
+            // with: the memory limit (and so the freshly planned block side) can
+            // differ from the cancelled run's. Reuse the recorded layout when it
+            // matches what this run can build; reject an incompatible or missing
+            // record and start clean instead of mixing two layouts in one store.
+            int resumed_tile_size = 0;
+            if (checkpoint->resumed()) {
+                int recorded_side = 0;
+                int recorded_tile = 0;
+                if (!decode_store_layout(checkpoint->output(checkpoint->unit_key("plan")),
+                                         recorded_side, recorded_tile)) {
+                    log(LogLevel::Warn)
+                        << "BuildOrthomosaic: the checkpoint has no usable block layout; "
+                           "starting from the first block";
+                    checkpoint->reset();
+                } else {
+                    if (recorded_side != plan.block_cells) {
+                        OrthoBlockPlanInput resumed_input = plan_input;
+                        resumed_input.forced_block_cells = recorded_side;
+                        bool resumed_store = false;
+                        const OrthoBlockPlan resumed_plan =
+                            plan_with_output(resumed_input, resumed_store);
+                        if (!resumed_store || resumed_plan.block_cells != recorded_side) {
+                            log(LogLevel::Warn)
+                                << "BuildOrthomosaic: the checkpoint's block layout no longer "
+                                   "applies; starting from the first block";
+                            checkpoint->reset();
+                        } else {
+                            plan = resumed_plan;
+                            log(LogLevel::Info)
+                                << "BuildOrthomosaic: resuming with the recorded "
+                                << recorded_side << "-cell blocks";
+                        }
+                    }
+                    if (checkpoint->resumed()) {
+                        resumed_tile_size = recorded_tile;
+                    }
+                }
+            }
+            if (resumed_tile_size > 0) {
+                store_tile_override = resumed_tile_size;
+            }
+        } else {
+            output_scratch = std::make_shared<ScratchDir>(document.path(), "ortho-out-of-core");
+        }
         TiledRasterOptions<std::uint8_t> store_options;
-        store_options.tile_size = 512;
+        // Match the store tile to the block side so each block writes whole tiles
+        // aligned to its own origin. A fixed 512-cell tile under a smaller block
+        // (the store plan's 256-cell minimum, or a forced 192-cell band) turned
+        // every block write into a read-modify-write of the same tile: up to one
+        // full encode, write and decode per quadrant. The largest multiple-of-16
+        // divisor of the side up to 512 keeps blocks and tiles aligned.
+        store_options.tile_size = store_tile_override > 0
+                                      ? store_tile_override
+                                      : store_tile_size_for_block(plan.block_cells);
         store_options.channels = 4;
         store_options.grid = grid;
         store_options.root = output_scratch->file("ortho");
@@ -4160,6 +4458,24 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         store_options.source = "BuildOrthomosaic out-of-core";
         output_store = std::make_shared<TiledRasterStore<std::uint8_t>>(
             TiledRasterStore<std::uint8_t>::create(store_options));
+        if (checkpoint) {
+            // Record the layout before any block writes, so a later resume (even
+            // under a different memory limit) continues on the same blocks and
+            // store tiles.
+            checkpoint->mark(checkpoint->unit_key("plan"),
+                             encode_store_layout(plan.block_cells, store_options.tile_size));
+            checkpoint->flush();
+        }
+    }
+    if (plan.block_cells > 0) {
+        log(LogLevel::Info) << "BuildOrthomosaic: processing in " << plan.columns << "x"
+                            << plan.rows << " blocks of " << plan.block_cells << " (+"
+                            << plan.margin_cells << " margin, mosaic levels " << plan.levels
+                            << "), predicted peak ~"
+                            << platform::format_gb(plan.estimated_peak_bytes)
+                            << " (predicted_peak_bytes="
+                            << static_cast<std::uint64_t>(plan.estimated_peak_bytes) << "); "
+                            << core::describe_memory_limit();
     }
 
     // Opt-in multiband: the assembled 16-bit band planes, one per band, on the
@@ -4639,10 +4955,60 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const auto visit_index_of = [columns](int br, int bc) {
         return br * columns + ((br % 2 == 0) ? bc : (columns - 1 - bc));
     };
-    for (int visit = 0; visit < total_blocks; ++visit, ++block_index) {
+    // -- resume: where the interrupted run stopped ---------------------------
+    // The block loop's only state that outlives a block is the seam label field (the
+    // seam pinning reads it) and the output store; both are on disk, so the loop restarts
+    // at the first block the snapshot does not cover.
+    int resume_visit = 0;
+    int completed_blocks = 0;  // blocks fully done when the current iteration began
+    int last_snapshot_blocks = 0;
+    const std::string k_block_open = checkpoint ? checkpoint->unit_key("block_open") : std::string();
+    const std::string k_blocks = checkpoint ? checkpoint->unit_key("blocks") : std::string();
+    if (checkpoint && checkpoint->resumed()) {
+        RunLengthLabels restored;
+        const int blocks =
+            load_label_snapshot(labels_snapshot_file, grid.width, grid.height, restored);
+        if (blocks > 0 && blocks <= total_blocks) {
+            result.labels = std::move(restored);
+            resume_visit = blocks;
+            log(LogLevel::Info) << "BuildOrthomosaic: resuming at block " << blocks << " of "
+                                << total_blocks;
+        }
+    }
+    completed_blocks = resume_visit;
+    last_snapshot_blocks = resume_visit;
+    block_index = resume_visit;
+    // Save the labels and record the finished blocks, so a cancel or a crash after this
+    // point resumes here.
+    const auto snapshot = [&](int blocks_complete) {
+        if (!checkpoint) {
+            return;
+        }
+        if (blocks_complete > 0 && !result.labels.empty()) {
+            save_label_snapshot(labels_snapshot_file, blocks_complete, result.labels);
+        }
+        for (int v = last_snapshot_blocks; v < blocks_complete; ++v) {
+            checkpoint->mark(checkpoint->unit_key("block:" + std::to_string(v)));
+        }
+        checkpoint->mark(k_blocks, std::to_string(blocks_complete));
+        checkpoint->forget(k_block_open);
+        checkpoint->flush();
+        last_snapshot_blocks = blocks_complete;
+    };
+    try {
+    for (int visit = resume_visit; visit < total_blocks; ++visit, ++block_index) {
+        completed_blocks = visit;
         const auto [br, bc] = block_at(visit);
         if (progress.is_cancelled()) {
-            throw Error("BuildOrthomosaic cancelled");
+            throw CancelledError("BuildOrthomosaic cancelled");
+        }
+        if (checkpoint) {
+            if (visit - last_snapshot_blocks >= static_cast<int>(Checkpoint::kFlushInterval)) {
+                snapshot(visit);
+            }
+            // On disk before the block writes anything: a crash inside it is detected.
+            checkpoint->mark(k_block_open, std::to_string(visit));
+            checkpoint->flush();
         }
         const int side = plan.block_cells > 0 ? plan.block_cells : std::max(grid.width, grid.height);
         const int bx0 = bc * side;
@@ -5037,7 +5403,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             std::vector<ortho::OrthoTile> coarse_tiles(block_cameras.size());
             for (const std::size_t k : fetch_order) {
                 if (progress.is_cancelled()) {
-                    throw Error("BuildOrthomosaic cancelled");
+                    throw CancelledError("BuildOrthomosaic cancelled");
                 }
                 const CameraEntry& entry = cameras[block_cameras[k]];
                 ortho::OrthoCamera camera;
@@ -5119,35 +5485,72 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 coarse.width, coarse.height, coarse_tiles, coarse_options,
                 coarse_frozen.empty() ? nullptr : &coarse_seed,
                 coarse_frozen.empty() ? nullptr : &coarse_frozen);
-            coarse_labels_fine = upsample_labels(coarse_labels, coarse.width, coarse.height,
-                                                 window.width, window.height, label_first_stride);
-            // The fine region of each camera: its coarse label region (upsampled)
-            // union its frozen cells, dilated by the blend's reach.
+            // A coarse cell only samples one fine cell of its SxS group, so a
+            // camera that sees a thin sliver of the window at fine resolution can
+            // leave the coarse tiles entirely empty. The coarse pass then names
+            // no camera anywhere and would rectify nothing at fine, dropping the
+            // coverage the exhaustive path would have coloured. When it finds no
+            // coverage at all, fall back to rectifying every reaching camera over
+            // the whole window: that path is the reference the coarse one exists
+            // to approximate, and an all-empty coarse answer has nothing to
+            // approximate.
             //
-            // The reach is the depth blend() will actually apply, which is
-            // plan.levels when the plan pins one (every blocked run) and the
-            // window's own level_count() otherwise (the single-piece run, where
-            // plan.levels is -1). Using plan.levels directly would give the
-            // single-piece run a reach of 0 and a smaller region than the same
-            // grid run as one forced block, so the two would not agree.
-            const int blend_levels = plan.levels >= 0
-                                         ? plan.levels
-                                         : ortho::pyramid_level_count(window.width, window.height);
-            const int dilation = 2 * ortho::pyramid_support_cells(blend_levels) + 16 +
-                                 2 * label_first_stride;
-            for (std::size_t k = 0; k < block_cameras.size(); ++k) {
-                fine_regions[k] = fine_region_for(
-                    static_cast<int>(k), cameras[block_cameras[k]].camera_id, coarse_labels_fine,
-                    seed, frozen, window.width, window.height, dilation);
+            // The fallback is per BLOCK: label_first_used is re-initialised for
+            // every block, so only the block(s) whose coarse pass labels nothing
+            // take the whole-window fine path; blocks whose coarse pass carried
+            // coverage keep their label-first regions. Memory: this path is the
+            // exhaustive path the block plan already charges -- every fine tile
+            // is cropped to its camera footprint within the window, and the
+            // plan's window model (max_window_footprint_cells / estimate_peak_bytes)
+            // counts the summed camera footprints clipped to the busiest window,
+            // exactly this allocation (plus the coarse fraction and the store
+            // reserve), so the fallback stays within the plan's estimated peak.
+            bool coarse_covered = false;
+            for (const std::int32_t label : coarse_labels) {
+                if (label >= 0) {
+                    coarse_covered = true;
+                    break;
+                }
             }
-            label_first_used = true;
+            if (!coarse_covered) {
+                if (Log::enabled(LogLevel::Info)) {
+                    log(LogLevel::Info)
+                        << "BuildOrthomosaic: block " << block_index
+                        << " coarse seam pass covered no cell; rectifying all "
+                        << block_cameras.size() << " reaching camera(s) at fine";
+                }
+            } else {
+                coarse_labels_fine = upsample_labels(coarse_labels, coarse.width, coarse.height,
+                                                     window.width, window.height,
+                                                     label_first_stride);
+                // The fine region of each camera: its coarse label region (upsampled)
+                // union its frozen cells, dilated by the blend's reach.
+                //
+                // The reach is the depth blend() will actually apply, which is
+                // plan.levels when the plan pins one (every blocked run) and the
+                // window's own level_count() otherwise (the single-piece run, where
+                // plan.levels is -1). Using plan.levels directly would give the
+                // single-piece run a reach of 0 and a smaller region than the same
+                // grid run as one forced block, so the two would not agree.
+                const int blend_levels =
+                    plan.levels >= 0 ? plan.levels
+                                     : ortho::pyramid_level_count(window.width, window.height);
+                const int dilation = 2 * ortho::pyramid_support_cells(blend_levels) + 16 +
+                                     2 * label_first_stride;
+                for (std::size_t k = 0; k < block_cameras.size(); ++k) {
+                    fine_regions[k] = fine_region_for(
+                        static_cast<int>(k), cameras[block_cameras[k]].camera_id,
+                        coarse_labels_fine, seed, frozen, window.width, window.height, dilation);
+                }
+                label_first_used = true;
+            }
         }
 
         std::vector<ortho::OrthoTile> tiles(block_cameras.size());
         std::size_t rectified = 0;
         for (const std::size_t k : fetch_order) {
             if (progress.is_cancelled()) {
-                throw Error("BuildOrthomosaic cancelled");
+                throw CancelledError("BuildOrthomosaic cancelled");
             }
             // Label-first: a camera needed nowhere at fine is not rectified at
             // all; its tile stays empty, so blend and seams skip it.
@@ -5663,6 +6066,27 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         }
     }
 
+    } catch (const CancelledError&) {
+        // Between blocks (or inside one, before it wrote anything) the labels and the
+        // store agree: keep the blocks finished so far.
+        if (checkpoint) {
+            try {
+                snapshot(completed_blocks);
+            } catch (const Error& e) {
+                log(LogLevel::Warn) << "BuildOrthomosaic: could not save the resume point: "
+                                    << e.what();
+            }
+        }
+        throw;
+    }
+    if (checkpoint) {
+        // Every block is done. The hole fill below rewrites the store in place, so mark
+        // the point of no return first.
+        snapshot(total_blocks);
+        checkpoint->mark(checkpoint->unit_key("tail_open"), "1");
+        checkpoint->flush();
+    }
+
     // The single-piece path assembled a dense label vector; convert it to the
     // run container now that the one block is done, then release the dense copy
     // so the fill stage's peak matches the planner's run-length allowance.
@@ -5696,7 +6120,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                             << " deviant camera-cell(s) and removed "
                             << ghost_speckles_removed << " speckle component(s)";
     }
-    record_block_run_stats(static_cast<std::size_t>(total_blocks), edit_reused_blocks);
+    record_block_run_stats(static_cast<std::size_t>(total_blocks), edit_reused_blocks,
+                           static_cast<std::size_t>(resume_visit));
     if (!options.seamlines_layer.empty() && Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildOrthomosaic: seam constraints from layer \""
                             << options.seamlines_layer << "\": " << edit_constraints.size()
@@ -5861,6 +6286,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         output_store->flush();
         result.store = output_store;
         result.store_scratch = output_scratch;
+        if (checkpoint) {
+            // Done: the folder is the product's own scratch from here on.
+            checkpoint->finish();
+            std::error_code remove_ec;
+            fs::remove(labels_snapshot_file, remove_ec);
+            output_scratch->unkeep();
+        }
     }
     // Each run APPENDS a new orthomosaic asset and makes it active, so an
     // earlier orthomosaic is never overwritten.

@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file write_formats.hpp
-/// @brief Encoders for the output formats ConvertImages offers (WP-15.12):
+/// @brief Encoders for the output formats ConvertImages offers:
 /// TIFF, PNG, JPEG, BMP and TGA, all 8-bit.
 ///
 /// One entry point, write_image_file(), takes an Image (1 or 3 channels) plus
@@ -10,7 +10,7 @@
 /// stores it the same way). JPEG has no alpha channel; asking for one is a
 /// ValueError rather than a silently dropped plane.
 ///
-/// OpenEXR is not built (it arrives with the M19 dependency set), so `exr` is
+/// OpenEXR is not built (it is not in the dependency set), so `exr` is
 /// not a member of OutputFormat; parse_output_format() reports it with a clear
 /// message through output_format_error().
 

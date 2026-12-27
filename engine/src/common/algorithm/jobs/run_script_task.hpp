@@ -1,6 +1,6 @@
 #pragma once
 
-// RunScript (M11 §4.9, WP-11.10): run a user Python script against the open
+// RunScript: run a user Python script against the open
 // project.
 //
 // The command is `python3 <path> --project <absolute project path> <args...>`

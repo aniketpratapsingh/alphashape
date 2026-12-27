@@ -7,9 +7,9 @@
 /// the engine needs is expressed in terms of strings and paths, and the only
 /// PROJ type that crosses the boundary is the opaque context handle declared
 /// below. Translation units that actually call PROJ include <proj.h> themselves
-/// (implementation, and later milestones' transform engine).
+/// (implementation, and the transform engine).
 ///
-/// Data-directory resolution order (M12 §4.1):
+/// Data-directory resolution order:
 ///   1. ALPHASHAPE_PROJ_DATA, if set and valid.
 ///   2. <exe_dir>/share/proj, then <exe_dir>/../share/proj (packaged builds:
 ///      a bundle keeps data beside the binary, an install keeps share/ beside

@@ -1,5 +1,64 @@
 # Known limitations
 
+## Resuming interrupted builds (`resume`)
+
+`BuildDepthMaps`, `BuildModel`, `BuildDem` and `BuildOrthomosaic` take a `resume`
+parameter (default off). With it on, the task keeps its progress in a folder under
+the project's scratch directory (the system temporary directory for an unsaved
+project) named `resume-<task>-c<chunk id>-<settings hash>` (an unsaved project's
+folder also carries the process id, so only that session finds it; save the project
+to resume it after a restart), with a `progress.json` listing the finished units. A
+cancelled run flushes the file and keeps the folder; a run killed outright keeps
+what the last write recorded. A later run with the same settings on the same inputs
+picks the folder up, also after the application was restarted, and skips the
+finished units. Different settings select a different folder; the old folder stays
+until the stale-scratch sweep removes it. If the inputs (camera poses, sensors, the
+input files, the assets the task reads, shapes in the layer the task uses) changed
+or the file is damaged, the checkpoint is rejected with a logged warning and the
+run starts clean in that folder. A successful run removes the progress file and,
+for `BuildDepthMaps` and `BuildModel`, the folder; a DEM's or orthomosaic's folder
+stays as the product's own store, without the file. With `resume` off nothing is
+written and nothing is polled: output and timing are as before. Resumed output is
+byte-identical to an uninterrupted run (tested for every task below).
+
+Granularity per task:
+
+- **`BuildDepthMaps`: one camera.** It reuses the mechanism that already kept the
+  finished maps after a cancel (the partial depth-map set in the chunk, matched by
+  each map's fingerprint); `resume` forces `reuse_depth` on and records every finished
+  camera in the progress file. A resumed run searches only the cameras that were not
+  finished. The finished maps live in the chunk, so the project has to be saved to
+  carry them across an application restart.
+- **`BuildModel`, out-of-core path: one phase, then one block of 32 sweeps.** The
+  histogram volume and the solver-state volume are kept on disk until the surface is
+  extracted. A resumed run skips the histogram if it finished, skips the initial field
+  if it finished, and continues the sweeps from the last recorded count (a cancel
+  stops between two sweeps, so the count is exact). A process killed inside a sweep
+  leaves the state half updated; the progress file notes that and the sweeps restart
+  from the kept histogram. Extraction and decimation are not resumable (they repeat).
+  The histogram volume is kept while the sweeps run, so a resumable run uses more
+  scratch space than a plain one. The in-memory path starts over.
+- **`BuildDem`, out-of-core path: one tile of the aggregation and of the hole fill.**
+  The samples are gathered again; aggregation of the tiles still to be filled is repeated
+  from them, and filled tiles are read from the stores. The wide-hole fill and the
+  smoothing rewrite the stores in place and run to the end once begun: a cancel is taken
+  between tiles of the first two passes and not after, and a process killed inside the
+  later passes restarts the build from the first tile. The in-memory path starts over.
+- **`BuildOrthomosaic`, out-of-core path: one block.** The seam labels are saved
+  every 32 blocks and when the run is cancelled; the output store keeps the blocks
+  already written. A run killed while a block was being written, or inside the final
+  hole fill, restarts from the first block. A cancel also now ends such a job as
+  Cancelled rather than Failed. The in-memory path starts over.
+
+The folder of an interrupted run is exempt from the startup sweep of stale scratch
+while its progress file is younger than seven days; after that it is removed like any
+other stale tree. "Clear scratch" in the preferences ignores the seven-day keep time
+and removes such a folder with the other stale trees.
+
+In the Queue dock a cancelled job whose task takes `resume` shows **Resume** when its
+checkpoint folder exists, which queues it again with the same settings and `resume`
+on. A failed job keeps **Retry** and is not resumed.
+
 ## Out-of-core DEM build (`BuildDem` `out_of_core`)
 
 `BuildDem` can build a DEM larger than the memory budget by writing tiles to a
@@ -28,14 +87,20 @@ by a tiled one:
   grid.
 - **Hole filling runs per tile with a halo, then a coarse pass for large holes.**
   A hole near a tile border sees the data across it through a halo of
-  min(tile, 128) cells. A hole wider than the tile plus that halo has no valid
-  cell inside any one window, so it is
-  filled on a downsampled copy of the whole grid (a 2x box downsample per level,
-  nodata-aware) and the result is upsampled back into the still-nodata cells.
-  That coarse fill is a close approximation of the in-memory whole-grid fill, not
-  identical: a very large gap is filled from the coarse grid's nearest data
-  rather than the fine grid's, so its surface can differ by about 2% of the
-  height range at worst (measured worst 2.0%, 99th percentile 1.4%).
+  min(tile, 128) cells. Each tile's window uses only MEASURED cells as data:
+  the distance transform and interpolation ignore values an earlier tile wrote
+  into the halo. A filled cell whose nearest measured cell inside its
+  window is farther than that halo is left for the coarse pass rather than
+  filled from a partial rim, so a hole wider than the tile plus the halo goes
+  entirely to the coarse pass. That pass builds a coarse copy of the whole grid
+  from the MEASURED cells alone, averaging at least 2x2 fine cells per coarse
+  cell (more on very large grids, keeping the coarse grid at most 512x512
+  cells), fills the remaining holes there and upsamples the result into the
+  still-nodata fine cells. It is a close approximation of the in-memory
+  whole-grid fill, not identical: a very large gap is filled from the coarse
+  grid's nearest data rather than the fine grid's, so its surface can differ by
+  about 2% of the height range at worst (measured worst 1.03% on the
+  large-hole test scene).
 - **`refine_edges` needs the whole grid.** The step-edge pass region-grows
   aligned gradient evidence and fits one line per segment across the whole grid,
   so it cannot run per tile without breaking segments at tile borders. Under
@@ -45,7 +110,9 @@ by a tiled one:
   materialising the grid for that one pass, then dropping the buffer.
 
 A DEM that fits in memory is unaffected: `out_of_core = "auto"` keeps the
-in-memory path, whose output is byte-identical to before.
+in-memory path, whose output is byte-identical to before. Loading a saved DEM
+whose height payload is at least the project stream threshold (256 MiB by
+default) streams it into a store too; a smaller one loads into memory.
 
 ## Out-of-core orthomosaic (`BuildOrthomosaic` `out_of_core`)
 
@@ -53,9 +120,13 @@ in-memory path, whose output is byte-identical to before.
 the memory budget) keeps the assembled RGBA in an on-disk tiled store. The block
 loop, seam pinning and blend are the existing blocked build; only the sink
 changes. The store-backed product is byte-identical to the in-memory blocked
-build at the same block size (asserted in `OrthoTiled.TiledMatchesWhole`), and
-`band_rows` is the block side used when the memory plan alone would not split the
-grid.
+build at the same block size (asserted in `OrthoTiled.TiledMatchesWhole`). When
+the grid fits the budget and the plan would run one piece, a store-backed run
+uses the largest power-of-two block side that fits its estimate (up to 4096,
+which is one block over the grid and equals the whole-grid output) unless
+`band_rows` is set explicitly to a non-zero side. The output store's tile edge is
+chosen as the largest multiple-of-16 divisor of the block side up to 512, so a
+block writes whole tiles without a tile read-modify-write.
 
 - **Mosaic blending with more than one block differs from a single whole-grid
   blend.** This is a property of the existing blocked path, not of the store.
@@ -64,20 +135,26 @@ grid.
   whole-grid run, and the worst difference is 6 levels. One block over the grid
   and the `average` blend are byte-identical to the whole grid.
 - **Memory.** A store-backed run plans against the normal budget share. Beyond
-  the per-stage window model it charges every camera that reaches the busiest
-  window with about 30 B per window cell (`kStoreBytesPerCameraWindowCell`) and
-  a fixed 112 MiB for the store cache and staging, and plans to 90% of the
-  budget (the model's measured run-to-run error is about 5%). The 24 B is a calibration:
-  on the 8200x8200, 16-camera build (window reached by up to 6 cameras) the
+  the per-stage window model it charges the cameras' summed footprints clipped
+  to the busiest window with about 30 B per footprint cell
+  (`kStoreBytesPerCameraWindowCell`) and a fixed 112 MiB for the store cache and
+  staging, and plans to 90% of the budget (the model's measured run-to-run error
+  is about 5%). Using the clipped footprint area rather than every reaching
+  camera times the whole window is the same charge when the cameras cover the
+  window (the calibration scene) and avoids forcing a sparse/high-overlap
+  flight (many small footprints in one window) into needlessly tiny blocks. The
+  30 B is a calibration:
+  on the 8200x8200, 16-camera build (window reached by up to 6 cameras, their
+  footprints covering the window) the
   window model alone ran 1.3-1.5x low. Measured on macOS CI with the plan it now picks (256-cell blocks, predicted
   423 MB): growth 384, 486 and 510 MB across identical runs (the spread is the
   runner's, not the model's), 373 MB on the same flight at 4100x4100. Earlier
   512-cell plans grew 505-520 MB. The spread tracks the OpenMP worker count (each worker keeps its own
   allocator cache), so `MemoryBounded` pins two workers and asserts the
   measured peak is within 1.25x of the plan's prediction; about 350 MB is a window-independent term
-  that is not accounted for byte by byte. The term scales with the camera count of
-  the busiest window and the window size, not with the output size. 256-cell
-  blocks are allowed for a store-backed run.
+  that is not accounted for byte by byte. The term scales with the total tile
+  footprint in the busiest window, not with the output size. 256-cell blocks
+  are allowed for a store-backed run.
 - **The hole fill runs window by window from the store.** A hole deeper than a
   window's reach is completed from a coarse level capped at about 1 M cells
   (the in-memory fill allows 16 M), so such a hole is filled from a coarser
@@ -89,11 +166,12 @@ grid.
   `"auto"` stays in memory.
 - **Consumers that need every pixel materialise the grid** (with a logged
   warning): colourisation from the orthomosaic, pansharpening, raster
-  transforms and non-GeoTIFF or reprojected exports, the Python `data` and
+  transforms, COG, reprojected or non-GeoTIFF exports, the Python `data` and
   `pixels()` accessors, the GUI preview and raster calculator. `ExportOrthomosaic`
-  to a plain GeoTIFF and project save stream from the store; loading a saved
-  orthomosaic whose RGBA payload is at least the project stream threshold (256 MiB
-  by default) streams it into a store too, and a smaller one loads into memory.
+  to a plain GeoTIFF (its own CRS, strip layout) and project save stream from the
+  store; loading a saved orthomosaic whose RGBA payload is at least the project
+  stream threshold (256 MiB by default) streams it into a store too, and a
+  smaller one loads into memory.
 - **A store-backed DEM is read window by window, with exceptions.** The build
   streams the store for the height range, the 99th-percentile height and the
   median height, measures the automatic cell through a 16 MiB tile cache, and
@@ -107,11 +185,13 @@ grid.
   grids are shifted onto the window origin, so a sample's cell coordinates can
   differ from the whole raster's in the last bit of a double; the test scene
   (dyadic cell and origin) is byte-identical, and a real DEM can only differ where
-  a colour sits within about 1e-12 pixels of a rounding boundary. These still
-  materialise the DEM (once, with the logged warning): reprojecting it into
-  another CRS, `surface_data` of `model` or `point_cloud`, `color_correction` of
-  `gain` or `affine` (the estimators rectify the whole grid at a coarse step),
-  `roof_edge_interpolation` and `seam_roof_edges`.
+  a colour sits within about 1e-12 pixels of a rounding boundary. Outside this
+  build, the consumers that need the whole grid under *Store-backed DEM
+  consumers* still materialise the DEM (with the logged warning); within the
+  build those are reprojecting the DEM into another CRS, `surface_data` of
+  `model` or `point_cloud`, `color_correction` of `gain` or `affine` (the
+  estimators rectify the whole grid at a coarse step), `roof_edge_interpolation`
+  and `seam_roof_edges`.
 
 ## Out-of-core point cloud (`BuildPointCloud` `out_of_core`)
 
@@ -209,10 +289,32 @@ A bake that fits keeps the in-memory, byte-identical path.
 
 ## Store-backed DEM consumers
 
-A store-backed DEM keeps its heights on disk. Consumers that need the whole grid
-materialise it on demand (`Elevation::full_raster()` / `materialise()`), which
-logs a warning with the size and defeats the out-of-core saving for that call.
-The windowed accessor `Elevation::read_window()` avoids this where a window
-suffices. A DEM edit materialises the DEM into memory first
-(`Elevation::ensure_in_memory()`), so an edit on a store-backed DEM loads the
-whole grid.
+A store-backed DEM keeps its heights on disk and exposes
+`Elevation::read_window()` for windowed reads. `BuildOrthomosaic` reads it window
+by window (see above), project save streams it tile by tile, and loading a saved
+DEM whose height payload is at least the project stream threshold streams it into
+a store. Other consumers that need the whole grid materialise it on demand
+(`Elevation::full_raster()` / `materialise()`), which logs a warning with the
+size and defeats the out-of-core saving for that call: these are `ExportDem`
+(including its palette and reprojection paths), the whole-grid DEM queries
+(`slope_aspect`, `pick_point`, `volume`, `statistics`) and palette render,
+`TransformRaster`, reprojecting the DEM into another CRS, `surface_data`
+of `model` or `point_cloud`, `color_correction` of `gain` or `affine`, and
+`roof_edge_interpolation` / `seam_roof_edges`. The point height query
+(`elevation::altitude()`, used by the Python `Elevation.height_at()` and
+`profile()`) reads only the 2x2 window around the point through the store, and
+the Python `Elevation.data` and `heights()` read the full extent through the
+store into the returned array (with the same logged warning, without keeping a
+cache). A DEM edit materialises the DEM
+into memory first (`Elevation::ensure_in_memory()`), so an edit on a store-backed
+DEM loads the whole grid, and comparing two DEMs where either is store-backed
+materialises both.
+
+
+## Scale validation
+
+The out-of-core pipeline is exercised by a dataset-gated scale run on a
+524-photograph, 18 MP block; the harness, budgets and workflow are in
+`engine/docs/scale-validation.md`. Measured stage peaks:
+<!-- scale numbers: pending re-run --> Scale-run numbers will be added after the
+full re-run.

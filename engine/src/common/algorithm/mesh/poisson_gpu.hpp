@@ -1,6 +1,6 @@
 #pragma once
 
-// GPU port of the screened-Poisson linear solve (M10).
+// GPU port of the screened-Poisson linear solve.
 //
 // screened_poisson() assembles the discretised system exactly as before and then
 // calls poisson_solve_with_fallback(), which runs the Jacobi-preconditioned

@@ -1,6 +1,6 @@
 #pragma once
 
-// Chunk operations: duplicate, merge and append with id remapping (M11 §4.8).
+// Chunk operations: duplicate, merge and append with id remapping.
 //
 // A chunk owns several id namespaces: camera ids, frame ids (both independent
 // counters) and the shared chunk-local id counter behind markers, groups,

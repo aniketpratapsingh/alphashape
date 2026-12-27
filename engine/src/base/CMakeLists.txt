@@ -2,7 +2,7 @@
 # No photogrammetry concepts here: utils, zip IO, the platform layer.
 
 # The platform layer is a separate target so a grep for POSIX/Win32 headers has
-# exactly one directory to look in (WP-29.1 acceptance).
+# exactly one directory to look in (acceptance).
 add_subdirectory(platform)
 
 add_library(alphashape_base STATIC

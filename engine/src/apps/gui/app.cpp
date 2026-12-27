@@ -270,7 +270,7 @@ void GuiApp::open_document(const std::string& path) {
         read_only = true;
         Log::write(LogLevel::Warn, "opening '" + path + "' read-only: " + error.what());
     }
-    // A failed load releases the lock with the temporary (WP-11.9).
+    // A failed load releases the lock with the temporary.
     std::shared_ptr<Document> loaded = ProjectIO::load(path);
     // Sweep this project's scratch trees from processes that are gone. The
     // parent is not created here, so a project without scratch stays untouched.

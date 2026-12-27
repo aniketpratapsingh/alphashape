@@ -1,4 +1,4 @@
-# Windows install layout and the NSIS installer (M29 WP-29.7).
+# Windows install layout and the NSIS installer.
 #
 # Included from engine/CMakeLists.txt only when ALPHASHAPE_BUILD_INSTALLER=ON,
 # which the packaging step turns on in a build tree that is already compiled, so

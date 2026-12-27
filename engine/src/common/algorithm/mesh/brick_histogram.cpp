@@ -230,6 +230,9 @@ BrickHistogramResult accumulate_brick_histograms(OutOfCoreVolume& volume,
     };
 
     for (std::size_t c = 0; c < cameras.size(); ++c) {
+        if (progress.is_cancelled()) {
+            throw CancelledError("brick histogram: cancelled");
+        }
         const BrickCamera& camera = cameras[c];
         const MapView view(reader, camera.camera_id);
         check_map(*view, camera);

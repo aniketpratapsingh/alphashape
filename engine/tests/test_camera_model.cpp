@@ -397,7 +397,7 @@ TEST(CameraModelScaled, NonPowerOfTwoThrows) {
     EXPECT_THROW(scaled_calibration(full, -2), ValueError);
 }
 
-// -- p3 / p4 (WP-13.0) -------------------------------------------------------
+// -- p3 / p4 -------------------------------------------------------
 
 /// A tiny forward-mode autodiff scalar over the 13 calibration parameters, so
 /// the templated forward model can be differentiated without pulling Ceres into

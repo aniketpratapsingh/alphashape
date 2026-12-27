@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manual marker placement and marker import/export (WP-13.4).
+"""Manual marker placement and marker import/export.
 
 What this file pins:
 
@@ -221,7 +221,7 @@ class TestTrackMarkers(unittest.TestCase):
 
 
 class TestMarkerSurfaceExtensions(unittest.TestCase):
-    """The WP-13.20 additions to the marker surface."""
+    """The additions to the marker surface."""
 
     def test_add_marker_generates_a_label(self):
         _, chunk = document_with_photos()

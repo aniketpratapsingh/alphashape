@@ -182,29 +182,29 @@ void register_builtin_tasks(TaskRegistry& registry) {
     registry.register_task(std::make_shared<AppendProjectTask>());
     registry.register_task(std::make_shared<AlignChunksTask>());
     registry.register_task(std::make_shared<RunScriptTask>());
-    // WP-13.4: marker projection import/export needs no CRS, so the tasks are
+    // Marker projection import/export needs no CRS, so the tasks are
     // always registered (their sources are compiled unconditionally).
     registry.register_task(std::make_shared<ImportMarkersTask>());
     registry.register_task(std::make_shared<ExportMarkersTask>());
     registry.register_task(std::make_shared<DetectMarkersTask>());
     registry.register_task(std::make_shared<RefineMarkersTask>());
     registry.register_task(std::make_shared<TrackMarkersTask>());
-    // WP-15.1: in-place mask edits.
+    // In-place mask edits.
     registry.register_task(std::make_shared<GenerateMasksTask>());
     registry.register_task(std::make_shared<InvertMasksTask>());
     registry.register_task(std::make_shared<ResetMasksTask>());
     registry.register_task(std::make_shared<ExportMasksTask>());
-    // WP-15.7: model download, always built (no ONNX Runtime needed).
+    // Model download, always built (no ONNX Runtime needed).
     registry.register_task(std::make_shared<DownloadModelsTask>());
 #if defined(ALPHASHAPE_USE_PROJ)
-    // WP-13.2: reference import/export depends on the CRS engine, so the tasks
+    // Reference import/export depends on the CRS engine, so the tasks
     // exist only in a PROJ build (the sources are compiled in the same guard).
     registry.register_task(std::make_shared<ImportReferenceTask>());
     registry.register_task(std::make_shared<ExportReferenceTask>());
     // LAS / LAZ point-cloud import (the codec reads CRS records through the CRS engine).
     registry.register_task(std::make_shared<ImportPointCloudTask>());
 #endif
-    // Later milestones append here: ...
+    // New tasks are appended here: ...
 }
 
 TaskRegistry& builtin_registry() {

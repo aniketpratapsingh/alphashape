@@ -21,7 +21,7 @@ void main() {
         n = vec3(0.0, 0.0, 0.0);
     }
     if ((pc.mask_flags & 1u) != 0u && mask_byte_set_at(0u, pixel)) {
-        // Masked reference pixel: depth -1, cost 2.0 (WP-15.3).
+        // Masked reference pixel: depth -1, cost 2.0.
         depth = -1.0;
         n = vec3(0.0, 0.0, 0.0);
         cost = 2.0;

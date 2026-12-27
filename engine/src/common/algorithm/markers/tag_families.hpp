@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file tag_families.hpp
-/// @brief Published AprilTag family tables (WP-13.7).
+/// @brief Published AprilTag family tables.
 ///
 /// The seven families supported here are interoperability data: users print
 /// the standard tags, so these tables must equal the published ones exactly.

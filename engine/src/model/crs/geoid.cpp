@@ -785,7 +785,7 @@ namespace {
 
 /// Id of a built-in geoid: the PROJ grid's stem with the authority prefix
 /// stripped, e.g. "us_nga_egm96_15" -> "EGM96", "us_nga_egm08_25" -> "EGM2008".
-/// The ids are the ones M12 §4.5 names in its API sketch.
+/// The ids match the built-in geoid list.
 std::string proj_data_id(const std::string& grid_name) {
     if (grid_name == "us_nga_egm96_15.tif") {
         return "EGM96";

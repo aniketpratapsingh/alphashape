@@ -2,7 +2,7 @@
 
 /// @file calibrate_fiducials_task.hpp
 /// @brief CalibrateFiducials: derive a sensor's fiducial coordinates from one
-/// scan (WP-13.18a).
+/// scan.
 ///
 /// A reference scan with every listed fiducial measured fixes the film layout.
 /// The layout centre is the centre of the measured marks' bounding box and

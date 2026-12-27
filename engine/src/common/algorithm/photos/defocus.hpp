@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file defocus.hpp
-/// @brief Defocus detection (WP-15.9, M15 §4.6).
+/// @brief Defocus detection.
 ///
 /// A pixel is defocused when its local fine-scale energy is small compared with
 /// the contrast around it.

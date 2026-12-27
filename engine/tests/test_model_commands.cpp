@@ -1,4 +1,4 @@
-// Tests for the model command layer (WP-11.5b): chunk, marker, scale-bar,
+// Tests for the model command layer: chunk, marker, scale-bar,
 // group and camera commands.
 //
 // Every case drives the same invariant helper: apply changes the document,
@@ -1281,7 +1281,7 @@ TEST(Undo, EveryFactoryRejectsAMissingChunk) {
     EXPECT_TRUE(document.workspace().chunks()[0]->validate().empty());
 }
 
-// --- sensor commands (WP-13.16) -------------------------------------------
+// --- sensor commands -------------------------------------------
 
 TEST(Commands, SetSensorCalibrationUndoes) {
     Document document;

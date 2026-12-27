@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""DEM and orthomosaic views, tasks, exports, and project persistence (M9).
+"""DEM and orthomosaic views, tasks, exports, and project persistence.
 
-Milestone 9 added the BuildDem / BuildOrthomosaic tasks and their Export*
+The BuildDem / BuildOrthomosaic tasks and their Export*
 counterparts, plus the GeoTIFF side files that persist both products in the
 project. What this file pins:
 
@@ -17,7 +17,7 @@ project. What this file pins:
 
 The pipeline uses the synthetic 4x3 nadir block (data/aerial_r*c*.jpg) whose
 EXIF carries exact GPS, so AlignCameras georeferences the chunk itself; the
-DEM then lands in UTM zone 32N, exactly like the C++ milestone-9 tests. Depth
+DEM then lands in UTM zone 32N, exactly like the C++ tests. Depth
 maps run at downscale 8 (60x45) to keep the whole file a few seconds.
 
 Run with plain unittest, no pytest.
@@ -72,6 +72,22 @@ def built_document(fill="enabled"):
     # product now that affine correction is the default.
     chunk.buildOrthomosaic(refine_seamlines=False, fill_holes=False,
                            color_correction="none")
+    return doc, chunk
+
+
+def built_store_document():
+    """A georeferenced chunk whose DEM was built through the out-of-core path
+    (`out_of_core="on"` with a 16-cell tile, so the grid spans several tiles).
+    The heights live in the on-disk store and the in-memory raster is empty."""
+    doc = alphashape.Document()
+    chunk = doc.add_chunk("Chunk 1")
+    doc.active_chunk = chunk
+    doc.run_task("AddPhotos", filenames=list(AERIAL))
+    doc.run_task("MatchPhotos", keypoint_limit_per_mpx=10000)
+    doc.run_task("AlignCameras")
+    doc.run_task("BuildDepthMaps", downscale=DOWNSCALE, filter_mode="mild")
+    chunk.buildDem(interpolation="enabled", smoothing="none",
+                   out_of_core="on", out_of_core_tile=16)
     return doc, chunk
 
 
@@ -471,6 +487,80 @@ class TestProjectPersistence(unittest.TestCase):
                     self.assertIsNone(after)
                 else:
                     self.assertAlmostEqual(after, before, places=5)
+
+
+class TestStoreBackedElevationView(unittest.TestCase):
+    """A store-backed DEM (out_of_core="on") answers its Python views exactly
+    like the same grid in memory.
+
+    The project save streams the store to the DEM sidecar; reloading this small
+    saved DEM puts it back in memory (the project stream threshold is 256 MiB),
+    giving the exact reference values the store-backed views must match.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.doc, cls.chunk = built_store_document()
+        cls.dem = cls.chunk.elevation
+        cls.assert_metadata(cls.dem)
+        cls.store_data = cls.dem.data
+        cls.store_heights = cls.dem.heights()
+        ox, oy = cls.dem.origin
+        rx, ry = cls.dem.resolution
+        cls.probes = []
+        # Cell centres exercise the containing cell's own value; the fractional
+        # points between centres exercise the bilinear weights.
+        for row in range(0, cls.dem.height, max(1, cls.dem.height // 7)):
+            for col in range(0, cls.dem.width, max(1, cls.dem.width // 9)):
+                cls.probes.append((ox + (col + 0.5) * rx, oy - (row + 0.5) * ry))
+        for col, row in ((cls.dem.width // 2, cls.dem.height // 2),
+                         (cls.dem.width // 3, cls.dem.height // 4),
+                         (cls.dem.width // 4, cls.dem.height // 3)):
+            cls.probes.append((ox + (col + 0.65) * rx, oy - (row + 0.35) * ry))
+        cls.store_height_values = [cls.dem.height_at(x, y) for x, y in cls.probes]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "project.psx")
+            cls.doc.save(path)
+            reloaded = alphashape.load_project(path)
+            loaded = reloaded.chunk(reloaded.active_chunk.id)
+            cls.memory_dem = loaded.elevation
+        cls.memory_data = cls.memory_dem.data
+        cls.memory_heights = cls.memory_dem.heights()
+        cls.memory_height_values = [cls.memory_dem.height_at(x, y)
+                                    for x, y in cls.probes]
+        cls.far = (ox - 10.0 * rx, oy, ox, oy + 10.0 * ry)
+        cls.store_far = (cls.dem.height_at(cls.far[0], cls.far[1]),
+                         cls.dem.height_at(cls.far[2], cls.far[3]))
+        cls.memory_far = (cls.memory_dem.height_at(cls.far[0], cls.far[1]),
+                          cls.memory_dem.height_at(cls.far[2], cls.far[3]))
+
+    @staticmethod
+    def assert_metadata(dem):
+        if dem is None:
+            raise AssertionError("the out-of-core build left no active elevation")
+        if dem.width <= 0 or dem.height <= 0:
+            raise AssertionError("the store-backed DEM has an empty grid")
+
+    def test_data_matches_the_in_memory_dem_exactly(self):
+        dem = self.dem
+        expected = dem.width * dem.height * 4
+        self.assertEqual(len(self.memory_data), expected)
+        self.assertEqual(len(self.store_data), expected)
+        self.assertEqual(self.store_data, self.memory_data)
+
+    def test_heights_matches_the_in_memory_dem_exactly(self):
+        dem = self.dem
+        self.assertEqual(len(self.memory_heights), dem.height)
+        self.assertEqual(len(self.store_heights), dem.height)
+        self.assertEqual(self.store_heights, self.memory_heights)
+
+    def test_height_at_matches_the_in_memory_dem_exactly(self):
+        self.assertEqual(len(self.store_height_values), len(self.probes))
+        for stored, expected in zip(self.store_height_values, self.memory_height_values):
+            self.assertEqual(stored, expected)
+        self.assertEqual(self.store_far, self.memory_far)
+        self.assertEqual(self.store_far, (None, None))
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 #pragma once
 
-// BuildOrthomosaic: build the chunk's true orthophoto (milestone 9).
+// BuildOrthomosaic: build the chunk's true orthophoto.
 //
 // The task adapter over the ortho core (orthorectify.hpp, seamlines.hpp,
 // blend.hpp). Every enabled camera is rectified onto one north-up grid in the
@@ -292,10 +292,11 @@ double estimate_colour_pass_peak_bytes(int camera_count);
 
 /// Choose the block layout for a run. One block when the whole grid fits the
 /// budget (identical behaviour for small rasters); otherwise the LARGEST block
-/// side from 4096 down to 512 whose estimate fits the budget. The budget
-/// (platform::memory_budget_bytes) already reserves headroom for the rest of the
-/// process, so there is no second fraction on top: a machine with the RAM does
-/// fewer, bigger blocks, which shrinks the margin overhead quadratically.
+/// side from 4096 down to 512 (256 for a store-backed run) whose estimate fits
+/// the budget. The budget (the effective memory limit, core::default_limit_bytes)
+/// already reserves headroom for the rest of the process, so there is no second
+/// fraction on top: a machine with the RAM does fewer, bigger blocks, which
+/// shrinks the margin overhead quadratically.
 OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input);
 
 /// The largest per-window rectified-tile footprint, in cells, over every block
@@ -358,6 +359,9 @@ struct OrthoBlockRunStats {
     std::size_t blocks_total = 0;
     std::size_t blocks_processed = 0;
     std::size_t blocks_reused = 0;
+    /// Of `blocks_reused`, the blocks an interrupted run had already finished
+    /// and this resumed run skipped.
+    std::size_t blocks_resumed = 0;
 };
 
 /// The stats of the last BuildOrthomosaic run to finish in this process (all
@@ -365,6 +369,7 @@ struct OrthoBlockRunStats {
 OrthoBlockRunStats last_orthomosaic_block_stats();
 
 /// Record the stats of a finished run (called by the task itself).
-void record_block_run_stats(std::size_t total, std::size_t reused);
+void record_block_run_stats(std::size_t total, std::size_t reused,
+                            std::size_t resumed = 0);
 
 }  // namespace alphashape

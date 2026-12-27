@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Camera reference attitude exposed to Python (WP-13.21).
+"""Camera reference attitude exposed to Python.
 
 The stored yaw/pitch/roll triple and its optional per-axis accuracy are read
 through ``Camera.reference_orientation`` and

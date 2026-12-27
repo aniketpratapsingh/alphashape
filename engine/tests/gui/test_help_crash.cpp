@@ -1,4 +1,4 @@
-// HelpCrash.*: Help window, About box, crash log and dialog, Run Script dialog (WP-14.20).
+// HelpCrash.*: Help window, About box, crash log and dialog, Run Script dialog.
 
 #include <gtest/gtest.h>
 

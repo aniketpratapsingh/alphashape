@@ -1,6 +1,6 @@
 #pragma once
 
-// aerial_fixture.hpp -- the shared harness for the milestone-9 aerial tests
+// aerial_fixture.hpp -- the shared harness for the aerial tests
 // (DEMs + orthomosaics; test_aerial_fixture.cpp).
 //
 // The scene is analytic (data/make_aerial_fixture.py): a gentle slope plus a
@@ -11,7 +11,7 @@
 // and the EXIF GPS; the DEM is the top surface on a 0.25 m cell grid.
 //
 // The helper layout mirrors tests/dense_fixture.hpp (balanced-bracket JSON
-// parsing, AddPhotos + set truth poses), which the milestone-6/7 tests use.
+// parsing, AddPhotos + set truth poses), which the dense and mesh tests use.
 
 #include <algorithm>
 #include <cmath>

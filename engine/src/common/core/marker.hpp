@@ -2,7 +2,7 @@
 
 // Markers: user-placed or imported points that are measurable in images and
 // (optionally) carry a geodetic reference. They are the input to georeferencing
-// optimisation and the anchors for scale bars (WP-11.1, M11 §4.1).
+// optimisation and the anchors for scale bars.
 //
 // Every marker belongs to a chunk and carries a chunk-local id allocated by
 // `Chunk::allocate_id()`. Ids are never reused.
@@ -59,7 +59,7 @@ struct Marker {
     bool valid = false;     ///< has enough projections / passed filtering
     bool internal = false;  ///< created by the engine, not the user
 
-    /// Free-form marker properties. WP-13.1 stores the reference role under the
+    /// Free-form marker properties. The reference role is stored under the
     /// key "type": "gcp" (control point) or "check_point" (held out of the
     /// adjustment). Absent means "gcp" when a reference exists.
     Meta meta;

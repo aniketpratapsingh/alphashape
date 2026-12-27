@@ -13,7 +13,7 @@
 // what keeps the undo stack meaningful: only cheap, bounded document edits sit
 // on it, never a half-hour rebuild.
 //
-// Memory policy (M11 §4.7): a reverted command that replaced an asset keeps the
+// Memory policy: a reverted command that replaced an asset keeps the
 // replaced payload. Payloads above kUndoAssetSpillBytes spill to the cache
 // directory on apply and are reloaded on revert. A command that can neither
 // keep nor spill its payload reports is_memory_bounded() == false, and
@@ -85,7 +85,7 @@ public:
 /// apply() is validate -> stage -> commit, with the staged pre-state restored
 /// if commit() throws; revert() re-applies the staged pre-state. Subclasses
 /// therefore keep the "a failing apply leaves the document untouched"
-/// invariant (WP-11.5a) without each one re-implementing the rollback.
+/// invariant without each one re-implementing the rollback.
 class StagedMutation : public AbstractCommand {
 public:
     void apply(Document& document) final {
@@ -203,7 +203,7 @@ public:
 
     /// Point the stack at a document. Unless a cache directory was set
     /// explicitly, it picks up the document's `cache_dir()` so undo spill uses
-    /// the project cache (WP-11.9). Defined in undo_stack.cpp.
+    /// the project cache. Defined in undo_stack.cpp.
     void bind(Document* document);
 
     /// Directory handed to commands for spilling (see UndoContext).

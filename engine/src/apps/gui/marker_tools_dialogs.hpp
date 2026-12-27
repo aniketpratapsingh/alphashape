@@ -1,6 +1,6 @@
 #pragma once
 
-// Marker tool dialogs (WP-14.22b): Detect Markers with a live target preview,
+// Marker tool dialogs: Detect Markers with a live target preview,
 // and the marker-sheet printer. Detect Fiducials uses the plain TaskDialog.
 //
 // DetectMarkersDialog is a TaskDialog with a preview of the selected target

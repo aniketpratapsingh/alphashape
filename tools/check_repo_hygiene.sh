@@ -1,5 +1,5 @@
 #!/bin/sh
-# Repository hygiene check (WP-11.0). Exit 0 when clean.
+# Repository hygiene check. Exit 0 when clean.
 # 1. No tracked file under build trees, datasets, SDKs or project files.
 # 2. Working tree clean (run after build + ctest: nothing generated in-tree).
 set -u

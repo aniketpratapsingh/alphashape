@@ -1,9 +1,9 @@
-// test_surface_frame.cpp -- SurfaceFrame over the CRS engine (M12 §4.9,
-// WP-12.8).
+// test_surface_frame.cpp -- SurfaceFrame over the CRS engine.
+//
 //
 // The retired test_projection.cpp covered the hand-written Transverse Mercator
 // series (TransverseMercator.*) and the geo::Projection selector; both are gone
-// (WP-12.8) and their accuracy claims now live in the Crs.* suites
+// Their accuracy claims now live in the Crs.* suites
 // (test_crs_transform.cpp, test_local_frame.cpp). What remains here is the
 // SurfaceFrame contract the DEM/ortho code depends on:
 //
@@ -208,7 +208,7 @@ TEST(SurfaceFrame, UnreferencedIsIdentity) {
 }
 
 TEST(SurfaceFrame, InvalidEpsgRejected) {
-    // M12 WP-12.8: an EPSG code PROJ does not know is a ValueError, not a
+    // An EPSG code PROJ does not know is a ValueError, not a
     // silently ignored request.
     const geo::Geodetic origin{9.2, 48.7, 300.0};
     const Chunk chunk = georeferenced_chunk(origin);

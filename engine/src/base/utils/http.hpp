@@ -1,6 +1,6 @@
 #pragma once
 
-// Minimal HTTP GET with Range support (WP-15.7).
+// Minimal HTTP GET with Range support.
 //
 // What the model manager needs and no more: plain http:// over a TCP socket,
 // file:// for local mirrors and tests, a Range request so an interrupted

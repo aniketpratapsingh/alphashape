@@ -1,4 +1,4 @@
-// Z-buffer rasterisation of the mesh into a camera (texturing milestone).
+// Z-buffer rasterisation of the mesh into a camera (texturing).
 //
 // Design notes
 // ------------

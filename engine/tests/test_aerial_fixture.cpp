@@ -1,4 +1,4 @@
-// test_aerial_fixture.cpp -- milestone-9 aerial scene sanity tests.
+// test_aerial_fixture.cpp -- aerial scene sanity tests.
 //
 // These prove the fixture itself (data/make_aerial_fixture.py + the products it
 // writes) is self-consistent: the truth poses project the scene the way the

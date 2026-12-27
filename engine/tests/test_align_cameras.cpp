@@ -531,7 +531,7 @@ TEST(AlignCamerasReset, ResetRealigns) {
     // (MatchPhotos is currently NOT bit-deterministic across runs under OpenMP:
     // on the sequence fixtures two fresh documents occasionally store a
     // different inlier set for a pair, which then changes the tracks. That is
-    // upstream of this task, in match/*, and outside this milestone's scope; a
+    // upstream of this task, in match/*, and outside this task's scope; a
     // fresh-document comparison would therefore be flaky for reasons unrelated
     // to the alignment. Reporting it here so it is not lost.)
     Document document = aligned_document(seq_files());
@@ -613,6 +613,10 @@ TEST(AlignCamerasRegion, RegionCoversPoints) {
 // ---------------------------------------------------------------------------
 
 TEST(AlignCamerasMeta, RecordsParamInMeta) {
+    const Params defaults = make_params(builtin_registry().require("AlignCameras"));
+    EXPECT_FALSE(defaults.get_bool("bridge_registration"))
+        << "bridge registration must stay opt-in";
+
     Document document = aligned_document(seq_files());
     const Meta& meta = document.active_chunk()->meta();
     EXPECT_NE(meta.find("AlignCameras/reset_alignment"), nullptr);
@@ -781,6 +785,31 @@ TEST(AlignCamerasSelfCalibration, RefinesAndWritesBackTheLens) {
     // f and k1 are free (the full set releases at 15), so this asserts the
     // write-back and the direction of the focal correction, not a tight fit.
     EXPECT_FALSE(cal.same_model(seed)) << "the sensor must carry the refined lens";
+    EXPECT_GT(cal.f, 480.0) << "f = " << cal.f << " (seed 475, truth 500)";
+    EXPECT_LT(cal.f, 520.0) << "f = " << cal.f << " (seed 475, truth 500)";
+}
+
+// A sensor whose focal came from the AddPhotos fallback is refined by default:
+// the marker in chunk meta is what AddPhotos writes for such a sensor.
+TEST(AlignCamerasSelfCalibration, EstimatedFocalSensorIsRefinedByDefault) {
+    Document document = make_document(calgrid_files());
+    run_match_photos(document);
+    for (Camera& camera : document.active_chunk()->cameras()) {
+        camera.meta.set("image/focal_estimated", "1");
+    }
+    const Calibration seed = document.active_chunk()->sensors()[0].calibration;
+    ASSERT_NEAR(seed.f, 475.0, 1e-9) << "the fixture's EXIF must start f at 475";
+
+    Params params = make_params(builtin_registry().require("AlignCameras"));
+    ASSERT_FALSE(params.get_bool("fit_intrinsics"));
+    run_task(builtin_registry(), document, "AlignCameras", params);
+    const Chunk& chunk = *document.active_chunk();
+    ASSERT_EQ(chunk.cameras().size(), 12U);
+    for (const Camera& camera : chunk.cameras()) {
+        ASSERT_TRUE(camera.enabled) << "camera " << camera.id << " not aligned";
+    }
+    const Calibration& cal = chunk.sensors()[0].calibration;
+    EXPECT_FALSE(cal.same_model(seed)) << "an estimated seed lens must be refined";
     EXPECT_GT(cal.f, 480.0) << "f = " << cal.f << " (seed 475, truth 500)";
     EXPECT_LT(cal.f, 520.0) << "f = " << cal.f << " (seed 475, truth 500)";
 }

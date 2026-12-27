@@ -1,4 +1,4 @@
-// WP-15.14: the point classifier -- training, the booster file, classify_cloud and
+// The point classifier -- training, the booster file, classify_cloud and
 // assign_class.
 
 #include <cmath>

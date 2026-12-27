@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file antenna.hpp
-/// @brief GNSS antenna mounting relative to a camera (WP-13.19).
+/// @brief GNSS antenna mounting relative to a camera.
 ///
 /// A camera's GNSS reference records the position of the *antenna phase
 /// centre*, not the camera's projection centre. The rigid offset between the

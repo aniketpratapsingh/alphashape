@@ -1,6 +1,6 @@
 #pragma once
 
-// CalibrationDialog: camera calibration for one sensor (WP-14.22a). Sensor
+// CalibrationDialog: camera calibration for one sensor. Sensor
 // list on the left, Initial / Adjusted / GNSS-INS tabs on the right. Every
 // edit is one undoable command from the model command layer, so the dialog
 // never writes a sensor directly.

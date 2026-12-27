@@ -1,6 +1,6 @@
 #pragma once
 
-// ReferenceSettingsDialog: the chunk's reference settings (WP-14.22a). CRS
+// ReferenceSettingsDialog: the chunk's reference settings. CRS
 // pickers for the camera, marker and world slots; the default accuracies; the
 // control-point toggle. OK applies every change as one undoable macro. Only
 // fields the engine actually has are shown.

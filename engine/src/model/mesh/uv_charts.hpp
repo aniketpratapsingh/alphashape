@@ -10,7 +10,7 @@
 // overlapping itself.
 //
 // This header declares the interface only. build_charts() is a stub until the
-// texturing milestone lands its implementation.
+// build_charts() is a stub until the texturing implementation lands.
 
 #include <cstddef>
 #include <vector>

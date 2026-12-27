@@ -466,7 +466,7 @@ void require_ellipsoidal(const std::optional<VerticalCrs>& vertical, const char*
     if (vertical && vertical->is_set()) {
         throw ValueError(std::string("vertical datum \"") + vertical->name + "\" on the " + role +
                          " CRS is not supported by the transform engine yet; geoid shifts are "
-                         "applied by the geoid engine (WP-12.5)");
+                         "applied by the geoid engine");
     }
 }
 

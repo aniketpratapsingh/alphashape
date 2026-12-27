@@ -11,7 +11,7 @@
 // Properties pane already share, so selecting a photo updates the property sheet. Selecting a
 // camera in the tree selects its row here in turn.
 //
-// Masks mode (WP-15.15): a toggle that draws every thumbnail with the hatched overlay of its
+// Masks mode: a toggle that draws every thumbnail with the hatched overlay of its
 // mask and a coverage badge ("37%", the fraction of pixels the mask keeps). The sort box orders
 // the list by mask coverage or by AnalyzeImages quality (lowest first), and "Low quality only"
 // keeps the photos ranked below the 25th percentile. The context menu offers Generate masks,
@@ -19,7 +19,7 @@
 // two (and export_masks_requested) ask the window to open the task dialog (generate_masks_requested /
 // import_masks_requested).
 //
-// Deferred (not in this work package): persisting thumbnails into the project
+// Deferred (not yet implemented): persisting thumbnails into the project
 // (thumbnails.zip), rotating photos and the depth / normal display modes.
 //
 // Jobs: while a job is active the document belongs to the worker. The pane never reads it,

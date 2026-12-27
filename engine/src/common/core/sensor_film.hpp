@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file sensor_film.hpp
-/// @brief Enforce the film-normalised sensor invariant (WP-13.18b).
+/// @brief Enforce the film-normalised sensor invariant.
 ///
 /// When a sensor's film geometry is complete the pipeline runs in
 /// film-NORMALISED pixels: the sensor's width/height and calibration geometry

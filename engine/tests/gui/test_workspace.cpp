@@ -1,4 +1,4 @@
-// WorkspaceTree.*: the Workspace tree model and pane (WP-14.6) and the Properties pane (WP-14.9),
+// WorkspaceTree.*: the Workspace tree model and pane and the Properties pane,
 // driven through the offscreen harness against engine Documents built in the tests.
 
 #include <gtest/gtest.h>

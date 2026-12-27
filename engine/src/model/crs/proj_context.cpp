@@ -315,6 +315,15 @@ void configure_context(PJ_CONTEXT* ctx) {
     // missing grid must be an error, never a download.
     proj_context_set_enable_network(ctx, 0);
     proj_grid_cache_set_enable(ctx, 0);
+    // Listing the candidate datum operations of a pair instantiates every one
+    // of them, including grid-based operations a curated proj-data package does
+    // not ship (for WGS 84 / GDA2020 it tries au_icsm_GDA94_GDA2020_conformal_
+    // and_distortion.tif, which is not needed by the operations PROJ selects).
+    // PROJ's default logger prints those expected misses to stderr as
+    // "hgridshift: could not find required grid(s)" / "Bad step definition".
+    // The engine diagnoses missing grids itself with an actionable error, so
+    // silence PROJ's default stderr chatter on its contexts.
+    proj_log_level(ctx, PJ_LOG_NONE);
 }
 
 struct ThreadContext {

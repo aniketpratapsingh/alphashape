@@ -1,4 +1,4 @@
-// WP-13.2: reference import/export.
+// Reference import/export.
 //
 // Each case writes a real fixture into the platform temporary directory and
 // runs ImportReference/ExportReference through the task registry, so the

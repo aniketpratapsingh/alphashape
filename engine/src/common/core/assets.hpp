@@ -1,6 +1,6 @@
 #pragma once
 
-// Asset containers (WP-11.1, M11 §4.1): the multi-instance form of every
+// Asset containers: the multi-instance form of every
 // derived product. A chunk may hold any number of point clouds, depth-map
 // sets, elevations, orthomosaics, tiled models, panoramas and models, each
 // with its own label, group and free-form metadata.
@@ -107,8 +107,8 @@ const Slot* find_asset(const std::vector<Slot>& slots, std::int32_t id) {
     return nullptr;
 }
 
-/// Opaque tiled-model payload. The builder and the SLPK/3D-tiles writer land
-/// in milestone 21; until then the asset carries bytes through unchanged.
+/// Opaque tiled-model payload. The builder and the SLPK/3D-tiles writer are
+/// not implemented yet; until then the asset carries bytes through unchanged.
 struct TiledModel {
     std::vector<std::uint8_t> payload;
 

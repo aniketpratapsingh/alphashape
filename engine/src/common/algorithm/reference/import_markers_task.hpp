@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file import_markers_task.hpp
-/// @brief ImportMarkers: load marker projections from CSV or XML (WP-13.4).
+/// @brief ImportMarkers: load marker projections from CSV or XML.
 ///
 /// CSV rows name a marker and a camera by exact label (`marker,camera,u,v`).
 /// The XML form nests `<projection camera= u= v=/>` elements inside

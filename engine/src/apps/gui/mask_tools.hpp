@@ -1,6 +1,6 @@
 #pragma once
 
-// Mask editing primitives for the Photo view's mask tools (WP-15.15, M15 section 4.10).
+// Mask editing primitives for the Photo view's mask tools.
 //
 // Nothing here knows about Qt widgets or the document. A MaskEditSession holds the working copy
 // of ONE camera's mask at the camera's full resolution, and the tools (rectangle, intelligent

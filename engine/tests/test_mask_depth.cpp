@@ -1,4 +1,4 @@
-// WP-15.3: masks in the dense stage. A masked reference pixel carries no depth
+// Masks in the dense stage. A masked reference pixel carries no depth
 // (depth -1, cost 2.0), masked window samples leave the ZNCC sums and the sums
 // are normalised by the samples that remain, the GPU kernels follow the CPU's
 // sentinel path, and `mask::depth_mask_removal` is the meshing hook.

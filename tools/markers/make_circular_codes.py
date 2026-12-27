@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the checked-in circular-target code tables (WP-13.6).
+"""Generate the checked-in circular-target code tables.
 
 This is the reference implementation of the greedy lexicode documented in
 engine/src/common/algorithm/markers/target_patterns.hpp. Rings are `bits` wide;

@@ -1,12 +1,12 @@
 #pragma once
 
 /// @file convert_reference.hpp
-/// @brief Convert camera/marker reference data into a target CRS (WP-12.7, MK-17).
+/// @brief Convert camera/marker reference data into a target CRS.
 ///
 /// A chunk stores reference values (a camera's GNSS position and accuracy, a
 /// marker's surveyed position and accuracy) in whichever CRS the slot named by
 /// `camera_crs()`/`marker_crs()` describes. This module rewrites those values
-/// into a different CRS -- the explicit step WP-12.6 left to a separate call --
+/// into a different CRS -- the explicit step left to a separate call --
 /// and relabels the slot. It converts only reference data: camera poses, tie
 /// points and assets stay in `world_crs` and are untouched.
 ///
@@ -57,7 +57,7 @@
 ///   The engine's default camera mount is the nadir one, B =
 ///   `body_to_camera_nadir()`, so a camera-to-world rotation is
 ///   `R_wc = R_wb * B.transpose()`. An antenna boresight, when the sensor has
-///   one, replaces B (see WP-13.19); the rule is the same with that mount.
+///   one, replaces B; the rule is the same with that mount.
 ///
 ///   `convert_orientation` re-expresses an orientation in the target's axes;
 ///   see its own comment for the exact rule. `convert_reference` applies it to

@@ -72,7 +72,7 @@ public:
     void set_path(std::string path);
 
     /// Scratch directory for this project, `<base>.files/cache`, or "" when the
-    /// document has no on-disk location yet (WP-11.9). Derived from path(),
+    /// document has no on-disk location yet. Derived from path(),
     /// never stored in doc.xml. The directory is not created here; callers that
     /// write into it create it. It is removed when the last Document sharing
     /// this project's path is destroyed.
@@ -103,20 +103,20 @@ public:
     /// Write this document to `path` with only the chunks named in `chunk_ids`
     /// (empty = every chunk). Chunk ids, their chunk-local id counters and
     /// `next_chunk_id()` are written unchanged, so the file can be appended to
-    /// another project without an id collision (M11 §4.8, PRJ-06). Throws
+    /// another project without an id collision. Throws
     /// ValueError for an id the document does not hold. Defined in
     /// common/io/project_io.cpp next to the writer it wraps.
     /// `absolute_paths` stores frame paths absolutely instead of relative to
-    /// the project file (WP-11.9).
+    /// the project file.
     void save(const std::string& path,
               const std::vector<std::int32_t>& chunk_ids = {},
               bool absolute_paths = false) const;
 
-    /// Document-level CRS used for display and export defaults (M12 §4.6).
+    /// Document-level CRS used for display and export defaults.
     crs::CoordinateSystem global_coordinate_system() const;
     void set_global_coordinate_system(const crs::CoordinateSystem& cs);
 
-    /// Project-format DTO; see Chunk::crs(). Deprecated in M13.
+    /// Project-format DTO; see Chunk::crs(). Deprecated.
     CRS& global_crs() { return global_crs_; }
     const CRS& global_crs() const { return global_crs_; }
 
@@ -124,7 +124,7 @@ public:
     const Meta& meta() const { return meta_; }
 
     /// Format version written into doc.xml. Bumping this is how a future
-    /// reader detects an older file. Version 2 is the M11 layout (every
+    /// reader detects an older file. Version 2 is the multi-instance layout (every
     /// container, all assets, per-chunk archive paths); version 1 files are
     /// still read exactly as before (see common/io/doc_xml.cpp).
     ///

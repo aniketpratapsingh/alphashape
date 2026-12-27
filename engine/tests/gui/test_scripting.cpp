@@ -1,4 +1,4 @@
-// Scripting.*: the embedded Python host behind the console and `-r` / `--gui` (WP-14.19).
+// Scripting.*: the embedded Python host behind the console and `-r` / `--gui`.
 // A build without Python skips the interpreter tests; the stub's contract is covered by
 // Console.DisabledWithoutPythonSaysWhy.
 

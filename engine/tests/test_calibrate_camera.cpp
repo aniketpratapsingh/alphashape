@@ -1,4 +1,4 @@
-// WP-13.15a: chessboard camera calibration solver tests.
+// Chessboard camera calibration solver tests.
 //
 // Synthetic corner observations are produced by projecting a 9 x 6 board
 // through a known Calibration from random poses, then perturbed by 0.1 px of

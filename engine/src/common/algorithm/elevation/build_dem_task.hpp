@@ -1,6 +1,6 @@
 #pragma once
 
-// BuildDem: build the chunk's georeferenced elevation model (milestone 9).
+// BuildDem: build the chunk's georeferenced elevation model.
 //
 // The task adapter over elevation::build_dem(): resolve and validate the
 // parameters, run the builder against the chunk, and commit the result as a NEW

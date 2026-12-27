@@ -10,7 +10,7 @@ namespace alphashape {
 namespace {
 
 /// Suffix appended to undo_label() at the oldest retained entry once the depth
-/// cap has dropped history (§4.7 / WP-11.5a).
+/// cap has dropped history (§4.7).
 constexpr const char* kTruncatedSuffix = " (older steps dropped)";
 
 }  // namespace

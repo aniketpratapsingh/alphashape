@@ -1,4 +1,4 @@
-// WP-12.4: datum transformations and grid shifts.
+// Datum transformations and grid shifts.
 //
 // Two layers are tested.
 //
@@ -715,7 +715,7 @@ TEST(Crs, IdenticalCrsHasNoDatumShift) {
 // The automatic (unpinned) transform is PROJ's per-point choice
 //
 // The oracle is a bare PROJ pipeline for the same pair: exactly the call the
-// engine built before WP-12.4 touched operation selection. Comparing against it
+// engine built before touched operation selection. Comparing against it
 // is the "unchanged from main for every pair" guard, and unlike a literal it
 // holds on every platform and PROJ data release, because both sides ask the
 // same PROJ the same question.

@@ -1,4 +1,4 @@
-// GPU TV-L1 fusion tests (M10). Every device test skips with a reason when the
+// GPU TV-L1 fusion tests. Every device test skips with a reason when the
 // layer is unavailable, so the suite runs unchanged on a machine without a
 // Vulkan device.
 //
@@ -421,7 +421,7 @@ double surface_distance_voxels(const Mesh& a, const Mesh& b, double voxel) {
     return nearest[nearest.size() / 2];
 }
 
-// Test 3 of the milestone brief: the zero-crossing surface itself, as marching
+// Test 3: the zero-crossing surface itself, as marching
 // tetrahedra extracts it (shared with BuildModel), not just the vertex sets.
 // The CPU and GPU fields cross between the same voxels when they agree, so the
 // two surfaces must coincide to well under a voxel.

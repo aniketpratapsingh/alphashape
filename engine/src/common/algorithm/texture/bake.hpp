@@ -10,7 +10,7 @@
 // writes the colour.
 //
 // This header declares the interface only. bake_texture() is a stub until the
-// texturing milestone lands its implementation.
+// bake_texture() is a stub until the texturing implementation lands.
 
 #include <array>
 #include <string>

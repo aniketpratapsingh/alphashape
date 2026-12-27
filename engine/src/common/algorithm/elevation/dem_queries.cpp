@@ -79,26 +79,38 @@ bool point_in_polygon(const DemPolygon& polygon, double x, double y) {
 }
 
 std::optional<double> altitude(const Elevation& dem, double x, double y) {
-    const RasterGrid& grid = dem.full_raster().grid;
-    if (dem.full_raster().data.empty() || !std::isfinite(x) || !std::isfinite(y)) {
+    // A point query reads the 2x2 cell window around it through the DEM's own
+    // backing, in memory or store-backed. Reading a window keeps a store-backed
+    // DEM on disk instead of materialising the whole grid for one sample.
+    const RasterGrid& grid = dem.raster.grid;
+    if (dem.empty() || !std::isfinite(x) || !std::isfinite(y)) {
         return std::nullopt;
     }
     const Eigen::Vector2d c = grid.to_pixel(x, y);
     const double cf = c.x() - 0.5;
     const double rf = c.y() - 0.5;
+    if (!std::isfinite(cf) || !std::isfinite(rf) || cf <= -1.0 || rf <= -1.0 ||
+        cf >= static_cast<double>(grid.width) || rf >= static_cast<double>(grid.height)) {
+        return std::nullopt;
+    }
     const int c0 = static_cast<int>(std::floor(cf));
     const int r0 = static_cast<int>(std::floor(rf));
     const double fx = cf - static_cast<double>(c0);
     const double fy = rf - static_cast<double>(r0);
+    float window[4] = {dem.nodata, dem.nodata, dem.nodata, dem.nodata};
+    dem.read_window(c0, r0, 2, 2, window);
     double sum = 0.0;
     double weight = 0.0;
     for (int dr = 0; dr <= 1; ++dr) {
         for (int dc = 0; dc <= 1; ++dc) {
-            if (!dem_cell_valid(dem, c0 + dc, r0 + dr)) {
+            const int col = c0 + dc;
+            const int row = r0 + dr;
+            const float value = window[dr * 2 + dc];
+            if (!grid.contains_pixel(col, row) || !value_valid(dem, value)) {
                 continue;
             }
             const double w = (dc == 0 ? 1.0 - fx : fx) * (dr == 0 ? 1.0 - fy : fy);
-            sum += w * static_cast<double>(dem.full_raster().at(c0 + dc, r0 + dr));
+            sum += w * static_cast<double>(value);
             weight += w;
         }
     }

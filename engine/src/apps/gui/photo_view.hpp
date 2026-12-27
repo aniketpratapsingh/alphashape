@@ -20,10 +20,10 @@
 // are cut from the frame inside read_document() on a worker thread, so no full-resolution copy
 // ever lives in the GUI. The mask overlay is likewise built into a bounded image.
 //
-// Display rotation (PH-09) turns the picture by 0/90/180/270 degrees; the scene stays in
+// Display rotation turns the picture by 0/90/180/270 degrees; the scene stays in
 // unrotated full-resolution pixels, so a marker's stored pixel is unaffected by the rotation.
 //
-// Picking (PH-20). pickPoint() returns the full-resolution pixel under a viewport position and
+// Picking. pickPoint() returns the full-resolution pixel under a viewport position and
 // the 3-D point it reprojects to: the marker's estimated position when the click is on a flag,
 // else the ray through the pixel intersected with the chunk's surface (the DEM height, or the
 // marker plane). The result is what a caller needs to place a point in the model.
@@ -35,7 +35,7 @@
 // The public add/place/move/remove methods are what the context menu and the drag handler call,
 // so a test can exercise the whole edit path without synthesising mouse events.
 //
-// Mask tools (WP-15.15). A tool selected with set_mask_tool() turns the left mouse button into an
+// Mask tools. A tool selected with set_mask_tool() turns the left mouse button into an
 // editor of the camera's mask: rectangle (drag), intelligent scissors (click chain, double click
 // closes), paint brush (drag) and magic wand (click). Add (Shift, the default) grows the masked
 // region and Subtract (Alt) shrinks it. Every gesture edits a working copy of the mask at the
@@ -44,7 +44,7 @@
 // what the mouse handlers call, so a test drives the same path without synthesising events.
 // The masked region is shown as a hatched red overlay (set_mask_overlay_visible()).
 //
-// Brightness and contrast (RS-06). Two sliders in the tools panel adjust how the photo is
+// Brightness and contrast. Two sliders in the tools panel adjust how the photo is
 // DISPLAYED; the pipeline never sees them. The values live in the camera's meta
 // ("display/brightness" in 8-bit grey levels, -255..255, and "display/contrast", a gain around
 // mid-grey, 0..4) so they survive a save, and a pixel p in [0, 1] is shown as
@@ -235,7 +235,7 @@ public:
     /// Esc: drop the pending scissors chain, rubber band and stroke preview.
     void cancel_pending_shape();
 
-    // --- Display adjustment (RS-06) ----------------------------------------------------------
+    // --- Display adjustment ----------------------------------------------------------
 
     /// Brightness (-255..255 grey levels) and contrast (0..4, 1 = unchanged) of the displayed
     /// photo. Stored in the camera's meta; display only. False when no camera is open or a job

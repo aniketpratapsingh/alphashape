@@ -46,6 +46,7 @@
 #include "app_backend.hpp"
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "common/algorithm/calibration/calibration_io.hpp"
 #include "common/algorithm/elevation/dem_queries.hpp"
 #include "common/algorithm/elevation/palette.hpp"
@@ -479,41 +480,23 @@ py::dict depth_map_entry(const alphashape::DepthMap& map) {
     return entry;
 }
 
-/// Bilinear, nodata-aware height sample on a DEM (the orthorectifier's rule).
-/// Returns false when the point is off the grid or no valid cell contributes.
-bool sample_height(const alphashape::GeoRaster<float>& raster, float nodata, double x, double y,
-                   double& out) {
-    const alphashape::RasterGrid& grid = raster.grid;
-    const Eigen::Vector2d c = grid.to_pixel(x, y);
-    const double cf = c.x() - 0.5;
-    const double rf = c.y() - 0.5;
-    const int c0 = static_cast<int>(std::floor(cf));
-    const int r0 = static_cast<int>(std::floor(rf));
-    const double fx = cf - static_cast<double>(c0);
-    const double fy = rf - static_cast<double>(r0);
-    double sum = 0.0;
-    double weight = 0.0;
-    for (int dr = 0; dr <= 1; ++dr) {
-        for (int dc = 0; dc <= 1; ++dc) {
-            const int col = c0 + dc;
-            const int row = r0 + dr;
-            if (!grid.contains_pixel(col, row)) {
-                continue;
-            }
-            const float h = raster.at(col, row);
-            if (h == nodata || std::isnan(h)) {
-                continue;
-            }
-            const double w = (dc == 0 ? 1.0 - fx : fx) * (dr == 0 ? 1.0 - fy : fy);
-            sum += w * static_cast<double>(h);
-            weight += w;
-        }
+/// The whole grid of a store-backed DEM, read through its store in one
+/// full-extent window. Logs the same warning materialise() does, since this
+/// still asks for every cell; callers use `raster.data` directly when in memory.
+std::vector<float> store_elevation_samples(const alphashape::Elevation& elevation) {
+    const int width = elevation.raster.grid.width;
+    const int height = elevation.raster.grid.height;
+    const std::size_t count =
+        static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
+    if (alphashape::Log::enabled(alphashape::LogLevel::Warn)) {
+        alphashape::log(alphashape::LogLevel::Warn)
+            << "Elevation: materialising a store-backed DEM of " << width << "x" << height
+            << " cells (" << count * sizeof(float)
+            << " bytes) into memory; a windowed read would avoid this";
     }
-    if (!(weight > 0.0)) {
-        return false;
-    }
-    out = sum / weight;
-    return true;
+    std::vector<float> samples(count);
+    elevation.read_window(0, 0, width, height, samples.data());
+    return samples;
 }
 
 /// C++-side state attached to a Python Document under `_undo_stack`.
@@ -662,7 +645,7 @@ py::dict texture_page_dict(const alphashape::Image& page) {
     return out;
 }
 
-/// The DEM view (milestone 9). Holds the chunk's shared_ptr so the raster it
+    /// The DEM view. Holds the chunk's shared_ptr so the raster it
 /// points into cannot be freed while Python still reads it. A copy would double
 /// memory on a real DEM; a raw pointer would dangle after `del chunk`.
 struct ElevationView {
@@ -1207,9 +1190,9 @@ std::vector<py::object> chunk_argument_items(py::object chunks) {
     return items;
 }
 
-/// A snapshot of one camera's mask (WP-15.5). Holds a copy so the view stays
+/// A snapshot of one camera's mask. Holds a copy so the view stays
 /// valid across chunk edits; `data` is the raw u8 plane, one byte per pixel,
-/// handed out as `bytes` (the M9 fast path) with no numpy dependency.
+        /// handed out as `bytes` (the fast path) with no numpy dependency.
 struct MaskView {
     alphashape::Mask mask;
 };
@@ -1604,7 +1587,7 @@ void alphashape_python_bind_module(py::module_& m) {
     py::register_exception_translator(&translate_alphashape);
 
     // -- ModelManager --------------------------------------------------------
-    // The model store of WP-15.7: the bundled index (or a caller-supplied one),
+    // The model store: the bundled index (or a caller-supplied one),
     // status, licence gate, download and removal. Works without a GUI.
     py::class_<alphashape::ml::ModelManager>(
         m, "ModelManager",
@@ -1792,7 +1775,7 @@ void alphashape_python_bind_module(py::module_& m) {
     m.attr("app") = py::cast(ApplicationHandle{});
 
 #if defined(ALPHASHAPE_USE_PROJ)
-    // -- CoordinateSystem (WP-12.11) -----------------------------------------
+    // -- CoordinateSystem -----------------------------------------
     // A thin value wrapper over crs::CoordinateSystem. Copies are cheap (the
     // pimpl strings are shared), so pybind returns it BY VALUE; `__eq__` is
     // PROJ equivalence, not string identity, which is what a script comparing
@@ -1933,7 +1916,7 @@ void alphashape_python_bind_module(py::module_& m) {
     coordinate_system_class.attr("__hash__") = py::none();
 #endif  // ALPHASHAPE_USE_PROJ
 
-    // -- DEM and orthomosaic views (milestone 9) -----------------------------
+    // -- DEM and orthomosaic views -----------------------------
     // Both are views onto the chunk's own raster, not copies: the chunk is held
     // by shared_ptr so the product stays alive exactly as long as Python needs
     // it. `pixels()` / `heights()` return plain Python lists (the module does
@@ -1955,7 +1938,7 @@ void alphashape_python_bind_module(py::module_& m) {
             return py::make_tuple(v.elevation->raster.grid.origin_x,
                                   v.elevation->raster.grid.origin_y);
         })
-        // Compatibility accessor over `crs` (M12 §4.9, WP-12.8).
+        // Compatibility accessor over `crs`.
         .def_property_readonly("epsg",
                                [](const ElevationView& v) { return v.elevation->epsg(); })
         .def_property_readonly("nodata", [](const ElevationView& v) {
@@ -1967,8 +1950,14 @@ void alphashape_python_bind_module(py::module_& m) {
         // bytes. The companion of `heights()` for callers that want numpy
         // without the per-value boxing.
         .def_property_readonly("data", [](const ElevationView& v) {
-            return py::bytes(reinterpret_cast<const char*>(v.elevation->raster.data.data()),
-                             v.elevation->raster.data.size() * sizeof(float));
+            if (!v.elevation->store_backed()) {
+                const std::vector<float>& samples = v.elevation->raster.data;
+                return py::bytes(reinterpret_cast<const char*>(samples.data()),
+                                 samples.size() * sizeof(float));
+            }
+            const std::vector<float> samples = store_elevation_samples(*v.elevation);
+            return py::bytes(reinterpret_cast<const char*>(samples.data()),
+                             samples.size() * sizeof(float));
         })
         // -- raster tools (part 1): edit state and palettes ---------------------
         // The per-cell EDITED mask the asset stores (1 = written by a DEM edit),
@@ -2002,7 +1991,13 @@ void alphashape_python_bind_module(py::module_& m) {
         // they are (the sentinel, not None), so a caller can test
         // `value == dem.nodata` without a second pass over the grid.
         .def("heights", [](const ElevationView& v) {
-            return reshape_scalar(v.elevation->raster.data, v.elevation->raster.grid.height,
+            if (!v.elevation->store_backed()) {
+                return reshape_scalar(v.elevation->raster.data,
+                                      v.elevation->raster.grid.height,
+                                      v.elevation->raster.grid.width);
+            }
+            const std::vector<float> samples = store_elevation_samples(*v.elevation);
+            return reshape_scalar(samples, v.elevation->raster.grid.height,
                                   v.elevation->raster.grid.width);
         })
         // Bilinear height at a world (x, y) in the grid's plane frame, or None
@@ -2010,11 +2005,12 @@ void alphashape_python_bind_module(py::module_& m) {
         .def(
             "height_at",
             [](const ElevationView& v, double x, double y) -> py::object {
-                double h = 0.0;
-                if (!sample_height(v.elevation->raster, v.elevation->nodata, x, y, h)) {
+                const std::optional<double> height =
+                    alphashape::elevation::altitude(*v.elevation, x, y);
+                if (!height) {
                     return py::none();
                 }
-                return py::float_(h);
+                return py::float_(*height);
             },
             py::arg("x"), py::arg("y"))
         // (height, slope in degrees, aspect in degrees clockwise from north) of
@@ -2344,7 +2340,7 @@ void alphashape_python_bind_module(py::module_& m) {
             return py::make_tuple(v.orthomosaic->raster.grid.origin_x,
                                   v.orthomosaic->raster.grid.origin_y);
         })
-        // Compatibility accessor over `crs` (M12 §4.9, WP-12.8).
+        // Compatibility accessor over `crs`.
         .def_property_readonly("epsg",
                                [](const OrthomosaicView& v) { return v.orthomosaic->epsg(); })
         .def_property_readonly("surface",
@@ -2632,10 +2628,10 @@ void alphashape_python_bind_module(py::module_& m) {
                                [](const alphashape::Sensor& s) { return s.fixed_params; })
         // Index of the master sensor whose calibration this one shares, or -1.
         .def_readonly("master", &alphashape::Sensor::master_sensor_id)
-        // Film fiducial layout (WP-13.18a).
+        // Film fiducial layout.
         .def_property_readonly("film_enabled",
                                [](const alphashape::Sensor& s) { return s.film.enabled; })
-        // Normalised film frame (WP-13.18b): millimetres per pixel, 0 when
+        // Normalised film frame: millimetres per pixel, 0 when
         // CalibrateFiducials has not run yet.
         .def_property_readonly("film_resolution_mm_per_px",
                                [](const alphashape::Sensor& s) {
@@ -2738,7 +2734,7 @@ void alphashape_python_bind_module(py::module_& m) {
         .def_property_readonly("height", &alphashape::Frame::height)
         .def_property_readonly("camera_id", &alphashape::Frame::camera_id);
 
-    // The mapping protocol the pre-WP-11.11 proxy dicts exposed, shared by the
+    // The mapping protocol the previous proxy dicts exposed, shared by the
     // classes that implement keys() and __getitem__. dict(proxy) works too,
     // because Python uses keys() + __getitem__ for that.
     // (Defined as a free function: pybind11 treats a py::object first
@@ -2763,7 +2759,7 @@ void alphashape_python_bind_module(py::module_& m) {
         return py::iter(self.attr("keys")());
     };
 
-    // The mask view (WP-15.5): a value snapshot of one camera's mask.
+    // The mask view: a value snapshot of one camera's mask.
     py::class_<MaskView>(m, "MaskView")
         .def_property_readonly("camera_id", [](const MaskView& v) { return v.mask.camera_id; })
         .def_property_readonly("width", [](const MaskView& v) { return v.mask.width; })
@@ -2970,7 +2966,7 @@ void alphashape_python_bind_module(py::module_& m) {
             return nested_matrix(r.get().rotation_covariance);
         })
         // Film millimetres -> scan pixels, 3x3 nested lists, or None when the
-        // marks were not ordered (WP-13.18a).
+        // marks were not ordered.
         .def_property_readonly("film_transform", [](const CameraRef& r) -> py::object {
             const alphashape::Camera& c = r.get();
             if (!c.film_transform.has_value()) {
@@ -3179,7 +3175,7 @@ void alphashape_python_bind_module(py::module_& m) {
         .def_property_readonly("enabled", [](const MarkerProjectionRef& r) {
             return r.get().enabled;
         })
-        // The pre-WP-13.20 dict protocol, so scripts that read
+        // The previous dict protocol, so scripts that read
         // marker.projections[i]["camera_id"] keep working.
         .def("__getitem__",
              [](const MarkerProjectionRef& r, const std::string& key)
@@ -3306,7 +3302,7 @@ void alphashape_python_bind_module(py::module_& m) {
         .def_property_readonly("active", [](const AssetRef& r) {
             return r.id == r.active_id();
         })
-        // The pre-WP-11.11 asset lists were dicts; keep that protocol.
+        // The previous asset lists were dicts; keep that protocol.
         .def("__getitem__",
              [](const AssetRef& r, const std::string& key) -> py::object {
                  const AssetSlotBase fields = r.fields();
@@ -3715,7 +3711,7 @@ void alphashape_python_bind_module(py::module_& m) {
                     return out;
                 },
                 py::is_method(m)))
-        // Camera groups (WP-11.8): the same shape the group commands edit.
+        // Camera groups: the same shape the group commands edit.
         .def_property_readonly("camera_groups", [](const Chunk& c) {
             py::list out;
             for (const alphashape::CameraGroup& group : c.camera_groups()) {
@@ -3865,7 +3861,7 @@ void alphashape_python_bind_module(py::module_& m) {
                 },
                 py::is_method(m)))
 #if defined(ALPHASHAPE_USE_PROJ)
-        // The chunk CRS as a value (WP-12.11). Assignment goes through the
+        // The chunk CRS as a value. Assignment goes through the
         // "Set Chunk CRS" command on the document's undo stack. It only
         // RELABELS the chunk: no reference, pose, tie point or asset is
         // transformed. Assigning CoordinateSystem() clears to LOCAL.
@@ -3885,13 +3881,13 @@ void alphashape_python_bind_module(py::module_& m) {
             "The chunk coordinate system. Assigning one relabels the chunk "
             "only; data are not transformed.")
 #endif  // ALPHASHAPE_USE_PROJ
-        // The effective camera-reference CRS (WP-12.6/WP-12.7): the explicit
+        // The effective camera-reference CRS: the explicit
         // slot when set, else the chunk CRS. 0 = unset.
         .def_property_readonly("camera_crs_epsg",
                                [](const Chunk& c) { return c.camera_crs().epsg; })
         .def_property_readonly("marker_crs_epsg",
                                [](const Chunk& c) { return c.marker_crs().epsg; })
-        // Reference settings (WP-13.1). The names are the public Python API
+        // Reference settings. The names are the public Python API
         // spellings so scripts that set them keep working. Each assignment goes
         // through the undoable "Set Reference Settings" command on the
         // document's stack, as with `crs`.
@@ -3994,7 +3990,7 @@ void alphashape_python_bind_module(py::module_& m) {
                         alphashape::make_set_reference_settings_command(id, settings));
                 },
                 py::is_method(m)))
-        // The reference table (WP-13.1): one dict per camera and per marker
+        // The reference table: one dict per camera and per marker
         // with its measured and adjusted positions in `display_crs` (the
         // chunk's own CRS when omitted), the signed error, the sigma and the
         // capture distance. An unreferenced chunk reports chunk-local units.
@@ -4039,7 +4035,7 @@ void alphashape_python_bind_module(py::module_& m) {
             },
             py::arg("display_crs") = py::none())
 #endif  // ALPHASHAPE_USE_PROJ
-        // Markers (M11 §4.1 / WP-11.7). Each entry is a dict with `id`, `label`,
+        // Markers. Each entry is a dict with `id`, `label`,
         // `position` (a chunk-local (x, y, z) tuple, or None while unestimated)
         // and `reference` (a (lon, lat, alt) tuple, or None). AlignChunks pairs
         // markers by exact `label`, so two chunks need matching labels, not
@@ -4279,7 +4275,7 @@ void alphashape_python_bind_module(py::module_& m) {
             entry[py::str("size")] = py::make_tuple(size.x(), size.y(), size.z());
             return entry;
         })
-        // Manual marker placement (WP-13.4). Each edit goes through the same
+        // Manual marker placement. Each edit goes through the same
         // undoable model command the GUI uses and is recorded on the
         // document's undo stack.
         .def(
@@ -4528,8 +4524,8 @@ void alphashape_python_bind_module(py::module_& m) {
             "Remove one marker (by id or exact label) as an undoable step.")
         // Place or move a marker: sets `position` on the marker with `label`,
         // creating the marker (and allocating its id) when the chunk has none
-        // with that label. This is the manual placement path WP-11.1 ships
-        // (detection is M13); AlignChunks is its first consumer.
+        // with that label. This is the manual placement path.
+        // Detection comes later; AlignChunks is its first consumer.
         .def(
             "set_marker_position",
             [](py::object self, const std::string& label, double x, double y,
@@ -4671,7 +4667,7 @@ void alphashape_python_bind_module(py::module_& m) {
             },
             py::arg("sensor_index"), py::arg("master_index"),
             "Share a sensor's calibration with a master sensor, or detach with -1.")
-        // Replace a sensor's film/fiducial layout (WP-13.18a) through the
+        // Replace a sensor's film/fiducial layout through the
         // undoable "Set Sensor Film" command.
         .def(
             "set_sensor_film",
@@ -4795,7 +4791,7 @@ void alphashape_python_bind_module(py::module_& m) {
             "Names of the calibration coefficients held fixed during "
             "OptimizeCameras: any subset of f, cx, cy, b1, b2, k1, k2, k3, k4, "
             "p1, p2, p3, p4. An empty list releases every coefficient.")
-        // -- dense products (milestone 6) --------------------------------------
+        // -- dense products --------------------------------------
         // BuildDepthMaps fills `depth_maps`; BuildPointCloud fuses them into
         // `point_cloud`. Both are read-only views onto the chunk's containers.
         //
@@ -4819,7 +4815,7 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             return out;
         })
-        // The ACTIVE set's maps, the pre-WP-11.11 meaning of `depth_maps`,
+        // The ACTIVE set's maps, the previous meaning of `depth_maps`,
         // kept under its own name for scripts that relied on it. The entries
         // are identical to the corresponding `depth_maps` entries.
         .def_property_readonly("active_depth_maps", [](const Chunk& c) {
@@ -4950,7 +4946,7 @@ void alphashape_python_bind_module(py::module_& m) {
             out[py::str("point_count")] = py::int_(n);
             return out;
         })
-        // The reconstructed mesh (milestone 7, BuildModel). vertices is Nx3
+        // The reconstructed mesh (BuildModel). vertices is Nx3
         // float64; faces is Fx3 int triples indexing into vertices; colours
         // (Nx3 uint8) and confidence (N) are None when the task did not store
         // them. vertex_count / face_count mirror the list lengths, so an empty
@@ -4974,7 +4970,7 @@ void alphashape_python_bind_module(py::module_& m) {
             for (float value : mesh.confidence) {
                 confidence.append(py::float_(static_cast<double>(value)));
             }
-            // Milestone 8: the UV layout. uvs is the coordinate pool (list of
+            // The UV layout. uvs is the coordinate pool (list of
             // (u, v)); uv_faces is one index triple per face, in the same corner
             // order as faces. Both are None together when the model has no UV
             // layout (BuildUV has not run).
@@ -5012,7 +5008,7 @@ void alphashape_python_bind_module(py::module_& m) {
             out[py::str("statistics")] = std::move(stat_out);
             return out;
         })
-        // The baked texture page (milestone 8, BuildTexture), or None. Page 0
+        // The baked texture page (BuildTexture), or None. Page 0
         // only for now: the mesh's uv_faces address that single page, so the
         // dict carries the raw RGB bytes plus the dimensions needed to index
         // them.
@@ -5101,7 +5097,7 @@ void alphashape_python_bind_module(py::module_& m) {
             out[py::str("degenerate_faces")] = py::int_(stats.degenerate_faces);
             return out;
         }, py::arg("texture_size") = 0)
-        // The DEM (milestone 9, BuildDem), or None. The view holds the chunk's
+        // The DEM (BuildDem), or None. The view holds the chunk's
         // shared_ptr plus a pointer into the ACTIVE elevation asset, so it
         // outlives `del chunk`; a later buildDem() makes a NEW asset active and
         // this view keeps showing the DEM it was obtained for.
@@ -5114,7 +5110,7 @@ void alphashape_python_bind_module(py::module_& m) {
             view.elevation = &c->elevation();
             return py::cast(std::move(view));
         })
-        // The orthomosaic (milestone 9, BuildOrthomosaic), or None.
+        // The orthomosaic (BuildOrthomosaic), or None.
         .def_property_readonly("orthomosaic",
                                [](py::object self) -> py::object {
                                    auto c = self.cast<std::shared_ptr<Chunk>>();
@@ -5127,7 +5123,7 @@ void alphashape_python_bind_module(py::module_& m) {
                                    view.document = owning_document_object(self);
                                    return py::cast(std::move(view));
                                })
-        // -- multi-instance assets (milestone 11) ------------------------------
+        // -- multi-instance assets ------------------------------
         // One asset view per asset of each kind, in id order. The scalar
         // properties above (elevation, orthomosaic, model, point_cloud,
         // model_texture) are views onto the ACTIVE asset, which is the one the
@@ -5179,7 +5175,7 @@ void alphashape_python_bind_module(py::module_& m) {
                     c, owning_document_object(self),
                     alphashape::AssetKind::Panorama, c->panorama()->id});
             }, py::is_method(m)))
-        // -- milestone 9 task shortcuts ----------------------------------------
+        // -- task shortcuts ----------------------------------------
         // Metashape-style convenience wrappers over run_task, so
         // `chunk.buildDem(interpolation="extrapolated")` and
         // `doc.run_task("BuildDem", interpolation="extrapolated")` are the same
@@ -5375,7 +5371,7 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("generate_prescription_map", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "GeneratePrescriptionMap", std::move(kwargs));
         })
-        // Reference import/export (WP-13.2). The public Python API spellings;
+        // Reference import/export. The public Python API spellings;
         // each is the same run_task call as the task names. In a build without
         // PROJ the tasks are not registered and the call raises
         // UnsupportedTaskError, which is the honest answer: there is no CRS to
@@ -5398,7 +5394,7 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "ExportReference", std::move(kwargs));
         })
-        // Marker projection import/export (WP-13.4), the same run_task calls.
+        // Marker projection import/export, the same run_task calls.
         .def("importMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ImportMarkers", std::move(kwargs));
         })
@@ -5419,7 +5415,7 @@ void alphashape_python_bind_module(py::module_& m) {
             }
             run_chunk_task(self, "ExportPointCloud", std::move(kwargs));
         })
-        // Masks (WP-15.5): the same run_task calls. `progress` is accepted for
+        // Masks: the same run_task calls. `progress` is accepted for
         // Metashape compatibility and ignored (tasks run with an empty Progress).
         .def("generateMasks", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {
@@ -5443,22 +5439,22 @@ void alphashape_python_bind_module(py::module_& m) {
             normalise_mask_cameras(kwargs);
             run_chunk_task(self, "ResetMasks", std::move(kwargs));
         })
-        // Image quality estimation (WP-15.10); cameras=None means all.
+        // Image quality estimation; cameras=None means all.
         .def("analyzeImages", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("cameras") && kwargs["cameras"].is_none()) {
                 kwargs.attr("pop")(py::str("cameras"));
             }
             run_chunk_task(self, "AnalyzeImages", std::move(kwargs));
         })
-        // Automatic target detection (WP-13.8), the same run_task call.
+        // Automatic target detection, the same run_task call.
         .def("detectMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "DetectMarkers", std::move(kwargs));
         })
-        // Chessboard calibration per sensor (WP-13.15a), the same run_task call.
+        // Chessboard calibration per sensor, the same run_task call.
         .def("calibrateCamera", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "CalibrateCamera", std::move(kwargs));
         })
-        // Film fiducial detection (WP-13.18a): detect marks on every film
+        // Film fiducial detection: detect marks on every film
         // camera and fit each scan's film-mm -> pixel transform. The public
         // spelling `fiducial_type` is mapped onto the task's `detector`.
         .def("detectFiducials", [](py::object self, py::kwargs kwargs) {
@@ -5480,7 +5476,7 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("calibrateFiducials", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "CalibrateFiducials", std::move(kwargs));
         })
-        // Backward STMap export for a calibrated sensor (WP-13.15b). Both
+        // Backward STMap export for a calibrated sensor. Both
         // spellings reach the same task; `exportSTMap` is the documented one.
         .def("exportSTMap", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ExportSTMap", std::move(kwargs));
@@ -5488,11 +5484,11 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("exportStmap", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ExportSTMap", std::move(kwargs));
         })
-        // Lens falloff estimation (WP-15.11), the same run_task call.
+        // Lens falloff estimation, the same run_task call.
         .def("estimateVignetting", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "EstimateVignetting", std::move(kwargs));
         })
-        // Undistorted / colour-corrected image copies (WP-15.12).
+        // Undistorted / colour-corrected image copies.
         .def("convertImages", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "ConvertImages", std::move(kwargs));
         })
@@ -5765,7 +5761,7 @@ void alphashape_python_bind_module(py::module_& m) {
                 clear_document_history(self.attr("_document"));
             }
         })
-        // Reflectance panels (WP-15.13): the same run_task calls. calibrateReflectance
+        // Reflectance panels: the same run_task calls. calibrateReflectance
         // raises ValueError when no panel is given.
         .def("locateReflectancePanels", [](py::object self, py::kwargs kwargs) {
             normalise_mask_cameras(kwargs);
@@ -5774,7 +5770,7 @@ void alphashape_python_bind_module(py::module_& m) {
         .def("calibrateReflectance", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "CalibrateReflectance", std::move(kwargs));
         })
-        // Point classes (WP-15.14). `points` is None (every point), a list of bool (one
+        // Point classes. `points` is None (every point), a list of bool (one
         // per point) or a list of point indices; `class_value` is a PointClass index
         // (0..17; 1 is Unclassified). Direct edits, so the undo history is dropped.
         .def(
@@ -5809,8 +5805,8 @@ void alphashape_python_bind_module(py::module_& m) {
             },
             py::arg("points") = py::none(),
             "Set the selected points (default all) back to Created (class 0, never "
-            "classified), as M18's reset (AssignClass class_value=0) does.")
-        // ClassifyPoints (WP-18.7). Keyword form: source, target, confidence,
+            "classified), as the AssignClass task with class_value=0 does.")
+        // ClassifyPoints. Keyword form: source, target, confidence,
         // path_to_model (the ClassifyPoints task, an undoable edit). The older
         // direct form classifyPoints(model_path, min_confidence) -- positional or by
         // those two keywords -- classifies every point with the winning class, or
@@ -5864,7 +5860,7 @@ void alphashape_python_bind_module(py::module_& m) {
                 clear_document_history(self.attr("_document"));
             }
         })
-        // Mark the points more than one camera sees as OverlapPoints (WP-18.7).
+        // Mark the points more than one camera sees as OverlapPoints.
         .def("classifyOverlapPoints", [](py::object self, py::kwargs kwargs) {
             if (kwargs.contains("progress")) {
                 kwargs.attr("pop")(py::str("progress"));
@@ -5872,20 +5868,20 @@ void alphashape_python_bind_module(py::module_& m) {
             normalise_mask_cameras(kwargs);
             run_chunk_task(self, "ClassifyOverlapPoints", std::move(kwargs));
         })
-        // Multi-view consensus refinement (WP-13.9), the same run_task call.
+        // Multi-view consensus refinement, the same run_task call.
         .def("refineMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "RefineMarkers", std::move(kwargs));
         })
-        // Pyramidal projection tracking (WP-13.10), the same run_task call.
+        // Pyramidal projection tracking, the same run_task call.
         .def("trackMarkers", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "TrackMarkers", std::move(kwargs));
         })
         // Weighted similarity update from references and control points
-        // (WP-13.12): the same run_task call as the UpdateTransform task.
+        // the same run_task call as the UpdateTransform task.
         .def("updateTransform", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "UpdateTransform", std::move(kwargs));
         })
-        // Self-calibrating bundle adjustment (WP-13.13). `use_gcps` is not a
+        // Self-calibrating bundle adjustment. `use_gcps` is not a
         // task parameter: it selects whether control points constrain the
         // adjustment. Passing it overrides the chunk's ReferenceSettings for
         // this call only (default None uses the chunk's value); the previous
@@ -5903,13 +5899,13 @@ void alphashape_python_bind_module(py::module_& m) {
             const ReferenceUseGcpOverride guard(chunk, *use_gcps);
             run_chunk_task(self, "OptimizeCameras", std::move(kwargs));
         })
-        // Exterior orientation from navigation metadata (WP-13.21): place the
+        // Exterior orientation from navigation metadata: place the
         // selected cameras from their reference position and attitude.
         .def("alignFromReference", [](py::object self, py::kwargs kwargs) {
             run_chunk_task(self, "AlignFromReference", std::move(kwargs));
         })
         // Tie points from the stored matches with the current poses held
-        // (WP-13.21): the same run_task call as the task.
+        // the same run_task call as the task.
         // `max_error` and `min_image` are the public spellings of
         // `max_reprojection_error_px` and `min_views`.
         .def("triangulateTiePoints", [](py::object self, py::kwargs kwargs) {
@@ -6104,7 +6100,7 @@ void alphashape_python_bind_module(py::module_& m) {
         })
 #if defined(ALPHASHAPE_USE_PROJ)
         // Convert the camera/marker reference positions into another CRS
-        // (WP-12.7). `target` is an EPSG code; `kind` is "cameras", "markers"
+        // `target` is an EPSG code; `kind` is "cameras", "markers"
         // or "both". The slots are relabelled, poses and assets are untouched.
         // No geoid store is reachable from a bare Chunk, so a vertical datum
         // that is not an EPSG vertical CRS is refused by name (the disks this

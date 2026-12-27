@@ -49,6 +49,7 @@
 #include "common/algorithm/mesh/volume_sweep.hpp"
 #include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/core/memory_budget.hpp"
+#include "common/tasks/checkpoint.hpp"
 #include "common/tasks/task.hpp"
 #include "model/mesh/mesh.hpp"
 
@@ -158,7 +159,23 @@ struct OocFusionOptions {
     SweepOptions sweep;
     /// Where the scratch bricks go (empty: the system temporary directory).
     std::filesystem::path project_path;
+    /// Resume support. When `checkpoint` is set, the run is resumable at phase
+    /// granularity: the histogram volume and the solver-state volume live in
+    /// `histogram/` and `state/` under `resume_root` (a directory the checkpoint
+    /// owns) and stay there, with the checkpoint recording which phases finished
+    /// and how many sweeps ran, until the surface is extracted. A later call with
+    /// a checkpoint that loaded the same progress skips the finished phases and
+    /// continues the sweeps from the last recorded block. The sweeps run in blocks
+    /// of `kSweepBlock` iterations; a block interrupted by a crash (not by a
+    /// cancel, which stops between sweeps) leaves the state inconsistent, and the
+    /// run then restarts the sweeps from the persisted histogram. On success the
+    /// two volumes are removed. Null (the default) keeps the run as it was.
+    Checkpoint* checkpoint = nullptr;
+    std::filesystem::path resume_root;
 };
+
+/// Sweeps between two checkpoint writes of a resumable run.
+constexpr int kSweepBlock = 32;
 
 /// The whole out-of-core TV-L1 pipeline from depth maps to a raw surface. The
 /// depth maps are read through `reader` one camera at a time, so a store-backed

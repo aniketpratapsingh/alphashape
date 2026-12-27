@@ -1,4 +1,4 @@
-// Tests for the film-normalised sensor invariant (WP-13.18b) and the stages
+// Tests for the film-normalised sensor invariant and the stages
 // that must consume it: the set-sensor-film command, CalibrateFiducials,
 // MatchPhotos' epipolar geometry, OptimizeCameras' marker seeding, the
 // depth-map fingerprint and doc.xml load normalisation.

@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file stmap.hpp
-/// @brief STMap generation and TIFF export (WP-13.15b).
+/// @brief STMap generation and TIFF export.
 ///
 /// An STMap is a backward resampling map: for every output pixel it stores the
 /// source pixel the compositor must sample. Two conventions are load-bearing.

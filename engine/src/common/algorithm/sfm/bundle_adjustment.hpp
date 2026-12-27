@@ -1,6 +1,6 @@
 #pragma once
 
-// Milestone 4: bundle adjustment over a fixed set of calibrated cameras.
+// Bundle adjustment over a fixed set of calibrated cameras.
 //
 // The problem is the standard one — minimise the sum of squared reprojection
 // errors of 3-D points seen by pinhole / fisheye cameras — solved with Ceres
@@ -61,7 +61,7 @@ struct BACentrePrior {
     /// forward), in the problem's local units, already rotated by the sensor's
     /// body->camera boresight. The prior constrains the antenna position
     /// `C + R^T * lever_arm`, not the projection centre `C`; zero means the
-    /// reference measures the projection centre (the pre-WP-13.19 behaviour).
+    /// reference measures the projection centre (the previous behaviour).
     Eigen::Vector3d lever_arm = Eigen::Vector3d::Zero();
 };
 
@@ -88,7 +88,7 @@ struct BARigConstraint {
 Eigen::Vector3d predicted_antenna_position(const BAPose& pose,
                                            const Eigen::Vector3d& lever_arm);
 
-/// A stochastic prior on one camera's attitude, in the problem frame (WP-13.21).
+/// A stochastic prior on one camera's attitude, in the problem frame.
 ///
 /// With `R` the pose's world->camera rotation and `R_meas` the measured
 /// world->camera rotation, camera-to-world is the transpose, so the rotation
@@ -137,7 +137,7 @@ Eigen::Vector3d predicted_rotation_residual(const BAPose& pose,
                                             const BARotationPrior& prior);
 
 /// The bundle-adjustment problem, in place. Intrinsics are held fixed in this
-/// milestone, so `calibrations` is read-only during the solve.
+/// fixed, so `calibrations` is read-only during the solve.
 ///
 /// Gauge. The objective is invariant under a global similarity: an arbitrary
 /// rotation, translation and uniform scale applied to (poses, points) leaves

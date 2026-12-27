@@ -20,7 +20,7 @@ void CalibrateReflectanceTask::declare_params(Params& params) const {
                     "Panels to calibrate with: names stored in the chunk or paths of panel "
                     "CSV files. Required."});
     params.declare({"sun_sensor", ParamType::Bool, false,
-                    "Compensate with sun-sensor irradiance (not available; needs M23)."});
+                    "Compensate with sun-sensor irradiance (not available yet)."});
     params.declare({"black_level", ParamType::Float, 0.0,
                     "Sensor black level in DN, subtracted before the gain."});
 }
@@ -32,7 +32,7 @@ std::vector<Stage> CalibrateReflectanceTask::stages() const {
 void CalibrateReflectanceTask::apply(Document& document, Params& params,
                                      const Progress& progress) {
     if (params.get_bool("sun_sensor")) {
-        throw ValueError("sun sensor compensation requires M23");
+        throw ValueError("sun sensor compensation is not available yet");
     }
     const std::vector<std::string> entries = params.get_string_list("panels");
     if (entries.empty()) {

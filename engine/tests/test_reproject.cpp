@@ -1,5 +1,5 @@
-// test_reproject.cpp -- inverse-mapped raster reprojection (M12 §4.10,
-// WP-12.9).
+// test_reproject.cpp -- inverse-mapped raster reprojection.
+//
 //
 // What these tests pin:
 //

@@ -1,4 +1,4 @@
-// ReferenceSettings.*: the reference settings dialog (WP-14.22a). PROJ build
+// ReferenceSettings.*: the reference settings dialog. PROJ build
 // only, because the dialog hosts the CRS pickers.
 
 #include <cstdint>

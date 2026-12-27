@@ -1,6 +1,6 @@
 #pragma once
 
-// BuildTexture: bake the model's photographs into a texture page (milestone 8).
+// BuildTexture: bake the model's photographs into a texture page.
 //
 // The task is the adapter between the chunk's data model and the two stages that
 // produce the texture:

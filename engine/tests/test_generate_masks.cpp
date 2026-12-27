@@ -1,4 +1,4 @@
-// WP-15.4: GenerateMasks (alpha / file / background / model), the alpha-preserving
+// GenerateMasks (alpha / file / background / model), the alpha-preserving
 // decode and the perspective z-buffer behind the model mode.
 
 #include <algorithm>
@@ -654,7 +654,7 @@ TEST(Masks, OperationSemantics) {
     EXPECT_EQ(at(*chunk.find_mask(0), 7, 7), 255);
 }
 
-// -- defocus and ai modes (WP-15.9) -------------------------------------------
+// -- defocus and ai modes -------------------------------------------
 
 TEST(Masks, DefocusOnBlurredSet) {
     // Twelve synthetic photographs; four have a known out-of-focus rectangle. The

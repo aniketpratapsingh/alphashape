@@ -1,7 +1,7 @@
 #pragma once
 
 // reference_orientation.hpp -- measured world->camera rotation of a referenced
-// camera in the chunk's internal frame (WP-13.21).
+// camera in the chunk's internal frame.
 //
 // A reference record holds the antenna (phase-centre) ECEF position and, when
 // the source carries an attitude log, a body orientation triple in degrees.

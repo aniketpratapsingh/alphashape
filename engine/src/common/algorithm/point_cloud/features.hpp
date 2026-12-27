@@ -1,6 +1,6 @@
 #pragma once
 
-// Multi-scale geometric point features (WP-15.14, PC-10).
+// Multi-scale geometric point features.
 //
 // Per point and per scale r the neighbourhood covariance has eigenvalues
 // l1 >= l2 >= l3 >= 0 and the unit eigenvector n of l3 (the local normal):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Calibration surface through the Python front end (WP-13.15/13.16/13.20).
+"""Calibration surface through the Python front end.
 
 What this file pins:
 

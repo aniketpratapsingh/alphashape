@@ -9,9 +9,9 @@
 //                             value formatting, calibration/meta/CRS helpers
 //   sidecars.{hpp,cpp}        every magic-tagged binary codec and the container
 //                             validators shared by both readers
-//   doc_xml_v1.cpp            the pre-M11 reader (flat entry names, one asset
-//                             per kind, no M11 containers)
-//   doc_xml_v2.cpp            the M11 writer and its reader (§4.4-4.6)
+//   doc_xml_v1.cpp            the v1 reader (flat entry names, one asset
+//                             per kind, no multi-instance containers)
+//   doc_xml_v2.cpp            the v2 writer and its reader
 //
 // WRITTEN FORMAT (v2). Root <document version="2" next_id active_id> with
 // global_crs, meta and <chunks>/<chunk>. A chunk carries the full container set

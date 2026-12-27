@@ -1,11 +1,11 @@
 #pragma once
 
-// A static 3-D k-d tree (WP-15.14): median split on the widest axis, leaves of at
+// A static 3-D k-d tree: median split on the widest axis, leaves of at
 // most 16 points. Built once, queried many times; every query is const and touches
 // no shared mutable state, so concurrent queries from several threads are safe.
 //
-// This is the engine's one k-d tree. Feature extraction (M15), ground
-// classification and view-selection prefiltering (M16, M18) all use it.
+// This is the engine's one k-d tree. Feature extraction, ground
+// classification and view-selection prefiltering all use it.
 
 #include <cstddef>
 #include <cstdint>

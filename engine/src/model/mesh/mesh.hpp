@@ -1,11 +1,11 @@
 #pragma once
 
-// Indexed triangle mesh — the milestone-7 surface product.
+// Indexed triangle mesh — the surface product.
 //
 // Library layering: `alphashape_model` sits below `alphashape_core` and must
 // not include anything from common/. The struct therefore lives here, and
 // common/core/chunk.hpp includes this header rather than declaring Mesh itself
-// (it used to, up to milestone 6).
+// (it used to declare Mesh itself).
 
 #include <cstdint>
 #include <vector>
@@ -30,7 +30,7 @@ struct Mesh {
     /// Triangle indices into `vertices`; CCW seen from outside.
     std::vector<Eigen::Vector3i> faces;
 
-    // -- texture coordinates (milestone 8) ---------------------------------
+    // -- texture coordinates ---------------------------------
     //
     // UV CONVENTION. u grows to the right, v grows DOWN; (0, 0) is the
     // top-left corner of the texture image and (1, 1) is the bottom-right.

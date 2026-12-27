@@ -135,6 +135,41 @@ ScratchDir::ScratchDir(fs::path project_path, std::string job_id) {
     }
 }
 
+ScratchDir::ScratchDir(KeptTag, fs::path root) : root_(std::move(root)), keep_(true) {}
+
+ScratchDir ScratchDir::persistent(fs::path project_path, const std::string& name) {
+    const fs::path parent = project_path.empty() ? system_scratch_parent()
+                                                 : project_scratch_parent(project_path);
+    fs::path root = parent / sanitise_component(name);
+    std::error_code ec;
+    fs::create_directories(root, ec);
+    if (ec) {
+        throw Error("scratch: cannot create '" + platform::path_to_utf8(root) +
+                    "': " + ec.message());
+    }
+    // The pid file records the latest owner; an old one is simply replaced.
+    std::ofstream pid_file(root / "pid", std::ios::trunc);
+    if (pid_file) {
+        pid_file << platform::process_id() << '\n';
+    }
+    return ScratchDir(KeptTag{0}, std::move(root));
+}
+
+ScratchDir ScratchDir::adopt(fs::path directory) {
+    std::error_code ec;
+    fs::create_directories(directory, ec);
+    if (ec) {
+        throw Error("scratch: cannot create '" + platform::path_to_utf8(directory) +
+                    "': " + ec.message());
+    }
+    return ScratchDir(KeptTag{0}, std::move(directory));
+}
+
+void ScratchDir::discard() noexcept {
+    remove_tree();
+    keep_ = true;
+}
+
 ScratchDir::~ScratchDir() {
     if (!keep_) {
         remove_tree();
@@ -236,13 +271,16 @@ void ScratchDir::remove_tree() noexcept {
     }
 }
 
-std::size_t purge_stale_scratch(const fs::path& scratch_parent, std::chrono::seconds min_age) {
+std::size_t purge_stale_scratch(const fs::path& scratch_parent, std::chrono::seconds min_age,
+                                std::chrono::seconds resume_keep) {
     std::error_code ec;
     if (!fs::is_directory(scratch_parent, ec)) {
         return 0;
     }
     const fs::file_time_type cutoff =
         fs::file_time_type::clock::now() - min_age;
+    const fs::file_time_type resume_cutoff =
+        fs::file_time_type::clock::now() - resume_keep;
     std::size_t removed = 0;
     for (fs::directory_iterator it(scratch_parent, ec), end; it != end; it.increment(ec)) {
         if (ec) {
@@ -261,6 +299,19 @@ std::size_t purge_stale_scratch(const fs::path& scratch_parent, std::chrono::sec
         const long long pid = read_pid_file(it->path());
         if (pid != 0 && platform::process_is_alive(pid)) {
             continue;
+        }
+        // A resumable job's tree: its progress file says an interrupted run can
+        // still continue from here, so it outlives its owner for a while.
+        if (resume_keep.count() > 0) {
+            std::error_code progress_ec;
+            const fs::path progress_file = it->path() / "progress.json";
+            if (fs::is_regular_file(progress_file, progress_ec) && !progress_ec) {
+                const fs::file_time_type progress_time =
+                    fs::last_write_time(progress_file, progress_ec);
+                if (!progress_ec && progress_time >= resume_cutoff) {
+                    continue;
+                }
+            }
         }
         std::error_code remove_ec;
         fs::remove_all(it->path(), remove_ec);

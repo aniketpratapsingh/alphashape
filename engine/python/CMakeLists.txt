@@ -96,14 +96,14 @@ alphashape_add_python_test(python_dense ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_d
 # the same three-view scene.
 alphashape_add_python_test(python_mesh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mesh.py)
 
-# WP-12.7: Chunk.convertReference on the aerial block's EXIF references.
+# Chunk.convertReference on the aerial block's EXIF references.
 add_test(
     NAME python_reference_convert
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_convert.py)
 set_tests_properties(python_reference_convert PROPERTIES
     ENVIRONMENT "PYTHONPATH=${ALPHASHAPE_PYTHON_DIR}")
 
-# WP-13.1: the six reference accuracy properties on Chunk.
+# The six reference accuracy properties on Chunk.
 add_test(
     NAME python_reference_settings
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_settings.py)
@@ -111,12 +111,12 @@ set_tests_properties(python_reference_settings PROPERTIES
     ENVIRONMENT "PYTHONPATH=${ALPHASHAPE_PYTHON_DIR}")
 
 # The DEM / orthomosaic views (Chunk.elevation, Chunk.orthomosaic), the four
-# milestone-9 tasks through the Chunk shortcuts, and project persistence of
+# the DEM/ortho tasks through the Chunk shortcuts, and project persistence of
 # both products, on the georeferenced aerial block.
 alphashape_add_python_test(python_dem_ortho ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_dem_ortho.py
     TIMEOUT 600)
 
-# The M11 multi-instance asset lists (Chunk.elevations and friends), the
+# The multi-instance asset lists (Chunk.elevations and friends), the
 # "builds append, last build is active" rule, the `label` parameters and
 # ExportDem's `asset_id` selection, on the georeferenced aerial block.
 alphashape_add_python_test(python_assets ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_assets.py
@@ -147,24 +147,24 @@ alphashape_add_python_test(python_raster_tools_ndvi
 alphashape_add_python_test(python_model_groups ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_model_groups.py
     TIMEOUT 300)
 
-# The chunk operations (WP-11.6): Document.duplicate_chunk / merge_chunks /
+# The chunk operations: Document.duplicate_chunk / merge_chunks /
 # append_project and the chunk-subset form of Document.save.
 alphashape_add_python_test(python_chunk_ops ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_chunk_ops.py
     TIMEOUT 600)
 
-# WP-11.11: the completed data model. Every container, the Marker / MarkerGroup
+# The completed data model. Every container, the Marker / MarkerGroup
 # / Scalebar / Asset views, command-backed setters with Document.undo/redo,
 # chunk add/remove/copy/merge/append and the project round trips.
 alphashape_add_python_test(python_data_model
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_data_model.py
     TIMEOUT 600)
 
-# WP-15.5: the mask surface (Chunk.masks / Camera.mask views, generateMasks,
+# The mask surface (Chunk.masks / Camera.mask views, generateMasks,
 # invertMasks, resetMasks) and the invert-twice save/load digest round trip.
 alphashape_add_python_test(python_masks ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_masks.py
     TIMEOUT 600)
 
-# WP-15.16: the machine-learning surface: ModelManager / Application.models (a
+# The machine-learning surface: ModelManager / Application.models (a
 # local file:// mirror, no network), classifyPoints / assignClass /
 # resetClassification with a hand-written LightGBM model, and the reflectance
 # panel wiring. The AI-mask case needs ONNX Runtime plus the verified u2net
@@ -173,13 +173,13 @@ alphashape_add_python_test(python_masks ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_m
 alphashape_add_python_test(python_ml ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ml.py
     TIMEOUT 600)
 
-# WP-13.18b: the film-normalised geometry properties on Sensor.
+# The film-normalised geometry properties on Sensor.
 alphashape_add_python_test(python_film ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_film.py)
 
-# WP-11.8: Chunk.group_cameras and Chunk.frame_stats.
+# Chunk.group_cameras and Chunk.frame_stats.
 alphashape_add_python_test(python_frames ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frames.py)
 
-# Marker-based chunk alignment (WP-11.7): Document.align_chunks, the marker
+# Marker-based chunk alignment: Document.align_chunks, the marker
 # surface, and the recorded similarity.
 alphashape_add_python_test(python_align_chunks ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_align_chunks.py
     TIMEOUT 600)
@@ -189,12 +189,12 @@ alphashape_add_python_test(python_align_chunks ${CMAKE_CURRENT_SOURCE_DIR}/tests
 alphashape_add_python_test(python_alignment ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_alignment.py
     TIMEOUT 900)
 
-# WP-13.4: manual marker placement (addMarker / setMarkerProjection /
+# Manual marker placement (addMarker / setMarkerProjection /
 # removeMarkerProjection) and marker import/export.
 alphashape_add_python_test(python_markers ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_markers.py
     TIMEOUT 600)
 
-# WP-13.12: Chunk.updateTransform (the UpdateTransform task) and its refusal
+# Chunk.updateTransform (the UpdateTransform task) and its refusal
 # contract (applied=0 plus a reason, geometry untouched).
 alphashape_add_python_test(python_update_transform
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_update_transform.py
@@ -205,29 +205,29 @@ alphashape_add_python_test(python_tiepoint_ops
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tiepoint_ops.py
     TIMEOUT 600)
 
-# WP-12.11: the Python CoordinateSystem surface, the undoable Chunk.crs setter,
+# The Python CoordinateSystem surface, the undoable Chunk.crs setter,
 # the geoid registry and BuildDem's `projection` parameter. Skips itself when
 # the module was built without PROJ (the binding does not exist then).
 alphashape_add_python_test(python_crs ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_crs.py
     TIMEOUT 600)
 
-# WP-13.16: Calibration JSON save/load through the Python surface.
+# Calibration JSON save/load through the Python surface.
 alphashape_add_python_test(python_calibration_io
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_calibration_io.py)
 
-# WP-13.20: the calibration surface (Sensor.calibration/fixed_params,
+# The calibration surface (Sensor.calibration/fixed_params,
 # Calibration p3/p4/covariance and save/load, makeMaster, calibrateCamera,
 # exportSTMap and detectFiducials).
 alphashape_add_python_test(python_calibration
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_calibration.py
     TIMEOUT 600)
 
-# WP-13.20: reference CSV import/export and the ground_control view.
+# Reference CSV import/export and the ground_control view.
 alphashape_add_python_test(python_reference
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference.py
     TIMEOUT 600)
 
-# WP-13.20: the synthetic GCP validation scenarios. The script aligns the
+# The synthetic GCP validation scenarios. The script aligns the
 # 12-image fixture five times (no noise, reference noise only, projection noise
 # only, consumer-GNSS only, and both noises), triangulates the markers and runs
 # UpdateTransform + a bundle adjustment. It exits non-zero when the exact and
@@ -250,18 +250,18 @@ add_test(
 set_tests_properties(python_gcp_validation PROPERTIES TIMEOUT 900
     LABELS "light")
 
-# WP-13.20: the event-mark and capture-timing parsers the real-block GCP
+# The event-mark and capture-timing parsers the real-block GCP
 # protocol's timing diagnostics use. Parsing only; the script's top-level
 # `import alphashape` is satisfied by the module this configuration builds.
 alphashape_add_python_test(python_gcp_timing
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gcp_timing.py)
 
-# WP-13.20: the block-doming diagnostics' least-squares fit, convex-hull area
+# The block-doming diagnostics' least-squares fit, convex-hull area
 # and variant option translation. Pure helpers; no chunk is built.
 alphashape_add_python_test(python_gcp_diagnostics
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gcp_diagnostics.py)
 
-# WP-13.20: the real-block protocol's reference-frame test. The translation and
+# The real-block protocol's reference-frame test. The translation and
 # 7-parameter Helmert between adjusted camera centres and stored RTK positions,
 # the sign of the empirical correction, and the GPS-week capture epoch are pure
 # helpers. The published ETRS89 <-> ITRF2014 check needs pyproj and skips when
@@ -269,11 +269,11 @@ alphashape_add_python_test(python_gcp_diagnostics
 alphashape_add_python_test(python_gcp_frame
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gcp_frame.py)
 
-# WP-13.21: the camera reference attitude properties through Python.
+# The camera reference attitude properties through Python.
 alphashape_add_python_test(python_attitude_prior
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_attitude_prior.py)
 
-# WP-13.17: printable marker and chessboard sheets (PDF/PNG by extension).
+# Printable marker and chessboard sheets (PDF/PNG by extension).
 alphashape_add_python_test(python_marker_sheet
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_marker_sheet.py)
 

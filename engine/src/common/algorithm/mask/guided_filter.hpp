@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file guided_filter.hpp
-/// @brief Guided image filter and mask edge refinement (WP-15.9).
+/// @brief Guided image filter and mask edge refinement.
 ///
 /// He, Sun and Tang, "Guided Image Filtering", ECCV 2010 (extended in IEEE TPAMI
 /// 35(6), 2013). In a window of radius r around each pixel the output is a

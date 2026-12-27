@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file reflectance.hpp
-/// @brief Reflectance panel detection and the linear DN -> reflectance model
-/// (WP-15.13, CAL-06/07/08).
+/// @brief Reflectance panel detection and the linear DN -> reflectance model.
+///
 ///
 /// ## Sheet layout assumed by the detector
 ///
@@ -31,7 +31,7 @@
 ///
 /// Channel wavelengths (nm): 1 channel 550; 3 channels R 610, G 540, B 460;
 /// a 4th channel is 550. Sun-sensor irradiance compensation is not
-/// implemented (it needs the sun position and an irradiance model, M23).
+/// implemented (it needs the sun position and an irradiance model).
 
 #include <array>
 #include <optional>

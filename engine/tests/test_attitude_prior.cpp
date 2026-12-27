@@ -1,4 +1,4 @@
-// test_attitude_prior.cpp -- measured camera attitude priors (WP-13.21).
+// test_attitude_prior.cpp -- measured camera attitude priors.
 //
 // A CameraReference may carry an orientation (yaw/pitch/roll) and its 1-sigma
 // accuracy. OptimizeCameras turns it into a soft SO(3) prior in bundle
@@ -409,7 +409,7 @@ TEST(AttitudePrior, NoPriorWithoutOrientation) {
     EXPECT_TRUE(a.sensors() == b.sensors());
     EXPECT_EQ((a.transform() - b.transform()).cwiseAbs().maxCoeff(), 0.0);
     EXPECT_EQ(a.meta().find("optimize_cameras.0.attitude_error_deg"), nullptr);
-    // Orientation-free projects keep their pre-WP-13.21 metadata exactly.
+    // Orientation-free projects keep their metadata exactly.
     EXPECT_EQ(a.meta().find("optimize_cameras.attitude_rms_deg"), nullptr);
 }
 

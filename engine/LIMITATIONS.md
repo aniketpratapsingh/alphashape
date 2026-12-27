@@ -1,8 +1,8 @@
 # Known limitations
 
-Running list, one section per milestone. Each entry says what is missing or
+Running list, one section per area. Each entry says what is missing or
 approximate and, where known, what would fix it. Update it at the close of every
-milestone (and whenever a review turns up a new limitation).
+area (and whenever a review turns up a new limitation).
 
 ## v0.1.0 — what the first release does not do
 
@@ -195,17 +195,15 @@ sections below give the engineering detail behind each item.
   multiband TIFFs are rejected by the reader. Colour correction and the ghosting
   filter apply only to the display mosaic, not to the bands.
 
-## M6 — Dense stereo
+## Dense stereo
 
 - Every scene run end to end has no lens distortion, so speed on a real distorted
   lens is unmeasured.
 - Python returns depth maps as nested lists; slow for large images.
-- View selection is all-pairs over tracks; projects with thousands of photos need
-  a spatial pre-filter.
 - Re-aligning cameras does not invalidate existing depth maps.
-- *(Fixed in M9.)* The multi-view cost counted neighbours that could not see a pixel as failed matches, which erased most pixels on low-overlap (nadir grid) blocks. Per-camera coverage on the aerial block rose from 26–54% to 74–95%.
+- *(Fixed.)* The multi-view cost counted neighbours that could not see a pixel as failed matches, which erased most pixels on low-overlap (nadir grid) blocks. Per-camera coverage on the aerial block rose from 26–54% to 74–95%.
 - Ground seen by only one camera gets no depth: there is no single-view or shape-from-shading fallback.
-- **Census matching cost is built** (WP-17.13, opt-in with
+- **Census matching cost is built** (opt-in with
   `cost_type="census"`): a 16-bit wide census descriptor (Zabih & Woodfill 1994;
   the four-arm form of Mei et al. 2011, four arms of `window_radius`
   comparisons, radius capped at 4 by the 16-bit word) read as values in [0, 1]
@@ -219,7 +217,7 @@ sections below give the engineering detail behind each item.
   what keep that out of the map); and its `max_cost` default of 0.6 is set from
   our own measurements (the descriptor's correct-match cost runs slightly above
   the intensity cost's), not transferred from a benchmark.
-- **Coarse-to-fine (multi-resolution) PatchMatch is built** (WP-17.14): the
+- **Coarse-to-fine (multi-resolution) PatchMatch is built**: the
   search runs at up to `pyramid_levels` reduced resolutions and each finer
   level starts from the plane the level beneath found. It is on by default
   (`pyramid_levels = 0`, automatic to a 256 px shortest side); 1 restores the
@@ -230,17 +228,19 @@ sections below give the engineering detail behind each item.
   adjustment (see "Alignment close-out" at the end) tightened the arc, but a
   short baseline stays the dominant error source.
 
-## M7 — Meshing
+## Meshing
 
 - Point-cloud (Poisson) meshing needs the cloud filtered by confidence first; an
   unfiltered cloud produces floating blobs from weakly supported points.
 - Depth maps can live on disk (`depth_storage`). The in-memory TV-L1 meshing reads a stored set back under a memory reservation and refuses with a clear error when it does not fit; `out_of_core` "auto" (the BuildModel default) takes the brick-streamed path instead when the in-memory volume plus the stored maps would exceed a quarter of the memory budget, and that path reads the maps one camera at a time. The cross-view filter reads neighbours pixel by pixel from the store but holds the reference map being filtered whole (the speckle pass labels connected regions); only `filter_mode` "disabled" runs strip by strip. A tiled search runs on the CPU (the GPU path searches whole maps) and covers frame cameras only; fisheye and spherical cameras are searched whole.
-- The in-memory TV-L1 fusion volume is held in one piece. The automatic
-  `volume_resolution` picks about eight depth-map pixel footprints per voxel
-  (at least 128 voxels on the longest side, at most 1024) and backs off to keep
-  the grid near 1.5 GB; an explicit `volume_resolution` (up to 512) with
-  `out_of_core` on goes finer. Automatic height-field
-  cells are capped at 4 million, which coarsens the cell on very large blocks.
+- The in-memory TV-L1 fusion volume is held in one piece; `out_of_core = "auto"`
+  (the BuildModel default) switches to the brick-streamed path (the next bullet)
+  when the in-memory estimate exceeds a quarter of the memory budget. The
+  automatic `volume_resolution` picks about eight depth-map pixel footprints per
+  voxel (at least 128 voxels on the longest side, at most 1024) and backs off to
+  keep the grid near 1.5 GB; an explicit `volume_resolution` (up to 512) with
+  `out_of_core` on goes finer. Automatic height-field cells are capped at 4
+  million, which coarsens the cell on very large blocks.
 - The out-of-core sweep holds a slab as wide as the whole lattice cross-section
   and one brick layer tall, so a large lattice needs thin bricks under a small
   budget: BuildModel picks a brick edge of 32, 16 or 8 voxels so that the slab
@@ -271,26 +271,31 @@ sections below give the engineering detail behind each item.
 - Poisson at 128 voxels takes ~7 s; a multigrid solver would speed it up.
 - Python returns mesh arrays as plain lists.
 
-## M8 — Texturing
+## Texturing
 
 - Not built: multi-band ("natural") blending, ghosting filter, de-lighting,
   multi-page atlases, orthophoto/spherical/camera mapping modes.
 - `ghosting_filter` is accepted but does nothing (logs a warning).
-- Baking is single-pass on the CPU; a 4096 px texture on a large mesh is slow
-  until it is tiled or moved to the GPU.
+- Tiled baking (`out_of_core`, default `auto`) splits diffuse pages into an
+  on-disk page store, but natural blending, multispectral textures, geometry
+  maps, texture transfer and `ImportTexture` still work in memory; the tiled
+  path uses the CPU (the GPU bake needs the whole page); face-view selection
+  still builds the whole per-face assignment in memory before writing the
+  table; and consumers that read `Chunk::model_textures()` compose every
+  disk-backed page into memory (see `../LIMITATIONS.md`).
 
-## M9 — DEM and orthomosaic
+## DEM and orthomosaic
 
 - **Projections:** only three coordinate systems are supported: local, WGS84 geographic (EPSG:4326) and WGS84 UTM (EPSG:326xx/327xx). There is no general coordinate-system engine and no datum transformations; any other EPSG code is rejected. The UTM series is truncated at order n³ (sub-millimetre within a zone).
 - UTM zone selection ignores the Norway/Svalbard exceptions; the auto zone is the standard 6° zone of the chunk origin.
-- **GeoTIFF:** no overview pyramids and no Cloud-Optimized GeoTIFF layout. Float rasters are single-band only; 8-bit rasters can be grey, RGB or RGBA. The coordinate system is carried in the GeoKeys: an authority-coded horizontal CRS as its EPSG code plus a name citation, and a custom CRS (or a code above 65535) as user-defined 32767 plus its full WKT2 in the citation. The reader also accepts citation WKT from `GTCitationGeoKey` and an `ESRI PE String = ` prefix. Limits: a vertical, geocentric or compound CRS has no GeoTIFF model type, so it is written as user-defined in the geographic key with its full WKT2 citation — a reader that trusts the geographic model type still sees only the horizontal part of a compound CRS, and the CRS engine does not expose the horizontal sub-CRS; the decomposed GeoTIFF projection keys (3075 and above: false easting/northing, scale, projection parameters) are not written or interpreted — only the single type code is. The switch to BigTIFF for files over 3.5 GB has not been tested at that size.
+- **GeoTIFF:** the writer supports the Cloud-Optimized layout, BigTIFF (forced or automatic above a classic-TIFF size), overview pyramids (tiled in memory or strip-wise when streaming) and none/deflate/LZW/PackBits/JPEG compression; the export options are opt-in and their defaults keep the historical bytes. JPEG needs an 8-bit grey or RGB raster in a tiled or 16-aligned strip layout and is not accepted by the strip-and-overview writer. Float rasters are single-band only; 8-bit rasters can be grey, RGB or RGBA. The coordinate system is carried in the GeoKeys: an authority-coded horizontal CRS as its EPSG code plus a name citation, and a custom CRS (or a code above 65535) as user-defined 32767 plus its full WKT2 in the citation. The reader also accepts citation WKT from `GTCitationGeoKey` and an `ESRI PE String = ` prefix. Limits: a vertical, geocentric or compound CRS has no GeoTIFF model type, so it is written as user-defined in the geographic key with its full WKT2 citation — a reader that trusts the geographic model type still sees only the horizontal part of a compound CRS, and the CRS engine does not expose the horizontal sub-CRS; the decomposed GeoTIFF projection keys (3075 and above: false easting/northing, scale, projection parameters) are not written or interpreted — only the single type code is. The switch to BigTIFF for files over 3.5 GB has not been tested at that size.
 - **Persistence:** the DEM and orthomosaic are saved inside the project zip as GeoTIFF side files (`elevation/dem.tif` float32, `orthomosaic/ortho.tif` RGBA u8) with an `AOL1` seam-label sidecar (`orthomosaic/labels.bin`) and an `<elevation>` / `<orthomosaic>` element in doc.xml carrying the grid, EPSG, nodata and source/surface metadata. Older projects load unchanged (a missing element means an empty product). Both are written only when non-empty, so an earlier project keeps its exact bytes. Limitations:
-  - The GeoTIFF codec is file-based, so saving writes each raster to a temporary file and reads it back — an extra full copy of the product on disk (and in memory) during save/load. A streaming encoder would remove it.
+  - Each GeoTIFF sidecar is encoded to a scratch file and streamed into the zip, and extracted back to a scratch file on load, so a full encoded copy exists on disk during save/load; the raster itself is not copied into memory. A store-backed DEM or orthomosaic streams tile by tile to and from that file, and one whose payload reaches the project stream threshold (256 MiB by default) loads into a store; an in-memory product is written from its in-memory raster.
   - Tiled (256 px) + deflate on save; the user's Export* options are not preserved in the project file.
   - Corrupt, missing or doc.xml/TIFF-mismatched side files are a hard `ProjectIOError`; there is no repair path.
   - Seam labels are stored as raw int32 per cell. On the aerial block that is 640 KB raw, larger than the ortho itself (327 KB) and left to the zip's deflate. A run-length or 16-bit encoding would shrink it.
 - **Python access:** `chunk.elevation` / `chunk.orthomosaic` return views (`None` before the task runs) with the grid metadata, `heights()` / `pixels()` / `labels()` as nested lists, and `data` as raw bytes. `chunk.buildDem(...)`, `chunk.buildOrthomosaic(...)`, `chunk.exportDem(...)`, `chunk.exportOrthomosaic(...)` are thin wrappers over `run_task` (same schema, same meta recording). The module does not depend on numpy, so the nested-list accessors are slow and memory-hungry on a real product (a 4k×4k ortho is ~67M Python ints); prefer `data` for bulk transfer.
-- **TGV DEM smoothing:** plain Chambolle–Pock with fixed steps, no preconditioning or multigrid. It does not reach its tolerance in the default 500 iterations; energy is still ~1.7% above the converged value. About 0.4 s for a 128² grid, so a 4k² DEM needs tiling or a GPU port. There is no tiled or multi-GPU solver. The whole grid is held in memory in one piece.
+- **TGV DEM smoothing:** plain Chambolle–Pock with fixed steps, no preconditioning or multigrid. It does not reach its tolerance in the default 500 iterations; energy is still ~1.7% above the converged value. About 0.4 s for a 128² grid; `tgv_tiled` solves overlapping tiles with a coarse warm start, and the out-of-core build smooths through on-disk stores, so a 4k² DEM no longer needs the whole grid in memory (the tiled solve differs from the whole-grid solve at its seams; see the out-of-core notes in `../LIMITATIONS.md`). There is no multi-GPU solver and no GPU TGV path.
 - **TGV near cliffs:** an outlier spike right at a height discontinuity (building edge) can survive. In tests, up to 6.9 units on a +10 spike sitting on a 14–18-unit step, against ≤ 0.33 everywhere else. The L2 data term barely helps with outliers (RMSE 1.44 → 1.21); use L1.
 - **Hole filling (natural neighbour):** in Build DEM, a hole bordered by at most `sibson_exact_max_sites` data cells (off by default; e.g. 20 000 enables it) is filled with exact Sibson interpolation on the Delaunay triangulation of those cells, which reproduces planes exactly. Larger holes, cells outside the convex hull of their bordering cells, and the orthomosaic's colour hole fill still use the grid-based approximation (Park et al. 2006): the ring of filled cells right next to the data gets few samples, so a small step can appear there (up to ~3× the local slope × one cell, about 1.5% of range on the test plane), and its cost grows with the area of the largest hole (r²). The exact pass runs after the approximation and costs one extra byte per cell. IDW's neighbour set can slightly exceed the requested k.
   - **Filled cells degrade with distance to measurement.** On the aerial-nadir benchmark (run 40877081029 against the unfilled control 40891206988), bounded by distance to the nearest measured cell, NMAD / p95 / bias:
@@ -307,7 +312,7 @@ sections below give the engineering detail behind each item.
   - Per-cell aggregation is the median (point cloud and depth maps) or the max (mesh); there is no point-class filtering.
   - TGV uses DEM-specific weights (α1 = 0.2, α0 = 0.4) and treats interpolated cells as unit-weight data. On the aerial scene it gives no measurable gain over no smoothing (p90 0.0293 vs 0.0296 m); the generic defaults smeared metre-scale steps.
 - **Orthomosaic core:** the output is processed in memory-bounded blocks. A grid whose whole-run estimate fits the machine's budget is built as one piece (byte-identical to the pre-blocking code); a larger one is split into square blocks with a margin, each block rectifying only the cameras that reach it and copying only its interior into the assembled RGBA output. Two consequences remain:
-  - The assembled output (`rgb+alpha` 4 B/cell plus the seam-label field 4 B/cell, 8 B/cell of the FULL grid) is still resident as one piece; only the per-block windows are bounded. At the owner's 28 M-cell case that is ~0.22 GB, and a site large enough for that alone to matter (gigapixels) still wants a streamed/tiled final raster.
+  - The in-memory path keeps the assembled output (`rgb+alpha` 4 B/cell plus the seam-label field 4 B/cell, 8 B/cell of the FULL grid) resident as one piece; only the per-block windows are bounded. With `out_of_core = "auto"` (the default), a build whose whole-grid working set exceeds a quarter of the memory budget keeps the assembled RGBA in an on-disk tiled store instead, and saves and exports it streaming (see the out-of-core orthomosaic notes in `../LIMITATIONS.md` for the remaining materialising consumers and the differences: blocked mosaic blending, the window-wise hole fill, and the unsupported multiband/texture-hole-fill combinations).
   - The seam labeller in a block sees only block+margin, not the whole grid, so a blocked labelling is not bit-identical to a whole-grid one. Continuity is enforced by pinning, in raster order, the overlap an earlier block already decided, out to the blend pyramid's reach; cells nearer the border stay free, so the optimiser keeps a full window of context instead of inheriting whatever its neighbour's window edge chose. A seam that would have been optimal by crossing two full blocks away cannot be found. Mosaic blending is a local operator up to its pyramid support, and the block margin covers that support twice (once for the pyramid read, once for the colour grown into each tile's invalid cells) plus a 64-cell alignment slack. A window truncated at the OUTPUT border is edge-padded to the size the whole grid's pyramid depth needs, so every block applies the same depth and an edge block cannot blend with a shallower operator. The blocked bundle is nonetheless not bit-identical: the masks and the Gaussian/Laplacian levels are edge-clamped blurs, so near a validity edge a block's value can differ from the whole grid's by a grey level or two. Measured on the aerial fixture at 0.125 m (950x722, 3x2 blocks of 464):
 
   * **seam refinement off** (the render is a pure function of the per-cell argmax, so the two labellings cannot differ): coverage identical to the pixel and all but a fraction of a percent of pixels within one grey level, worst case a handful of levels. This is the case the colour-equivalence test pins.
@@ -331,14 +336,14 @@ sections below give the engineering detail behind each item.
   - Peak memory is estimated per stage (rectify, seams, blend, finalize; the peak is the largest, not the sum) from the cell count, the summed camera footprint, the plane→local node map and one decoded photograph; the seam stage's push-relabel graph is included at the 2× pyramid level that alpha-expansion actually solves, and a ghosting run counts its full-resolution graph (bounded to the marked cells' neighbourhood, costed at the whole-grid worst case) plus the mask and speckle scratch planes. A run whose estimate exceeds 60% of physical RAM (or `ALPHASHAPE_MEMORY_BUDGET_MB`) is handled two ways:
     - **With the default (automatic) resolution**, the cell is **coarsened automatically** to the finest value that fits (three significant figures), the run completes, and a Warning names the measured GSD, the estimated requirement, the budget and the chosen cell, with how to override it. This is what makes an 8 GB laptop build a small block without a manual setting.
     - **With an explicit resolution**, the run is refused with a message naming a coarser resolution, because an explicit cell is the user's decision and must not be silently changed.
-  - Block-wise processing bounds the per-block windows, but the assembled output raster is still one piece (see the Orthomosaic core entry above), so a low-memory machine can still be limited by it. When even a 512-cell block cannot fit, the automatic cell is coarsened (with a Warning) or an explicit cell is refused.
+  - Block-wise processing bounds the per-block windows; on the out-of-core path (`out_of_core = "auto"`, the default when the whole-grid working set exceeds a quarter of the budget) the assembled RGBA lives in an on-disk tiled store, while `out_of_core = "off"` keeps the in-memory assembled raster as one piece (see the Orthomosaic core entry above), so a low-memory machine can still be limited by it. When even a 512-cell block cannot fit, the automatic cell is coarsened (with a Warning) or an explicit cell is refused.
   - Ortho from a mesh surface is less complete (91% coverage, error 15 vs 10–11 grey levels) because the DSM is rasterised from the mesh at ortho resolution.
 - **Validation scene:** the aerial test scene is synthetic: 12 photos with no lighting or shadows, no lens distortion, and exact GPS. Its outer edges (about 1 m at y = ±45) are not seen by any camera. Accuracy on real imagery is not yet measured.
 - Heights are ellipsoidal (WGS84). No geoid model, so DEM heights are not orthometric ("above sea level").
 
-## M10 — GPU layer
+## GPU layer
 
-- **Scope:** this milestone lands the backend-neutral compute core
+- **Scope:** this layer provides the backend-neutral compute core
   (`src/gpu`): device discovery, buffers, sampled images/samplers, SPIR-V
   kernels, dispatches, validation and CPU fallback, plus the first two
   algorithm ports, GPU PatchMatch (below) and the GPU Poisson solve (below).
@@ -431,7 +436,7 @@ sections below give the engineering detail behind each item.
   declines software devices and takes the CPU path (the kernel stays
   hardware-only until that driver limitation changes). lavapipe is the same
   gallium driver, so the same decline applies on Windows.
-- **Submission model (WP-10.3, extended by WP-31):** `run_async` + `Ticket`/`wait`
+- **Submission model:** `run_async` + `Ticket`/`wait`
   replace the single synchronous path; `run` is `run_async` + `wait`. The ring is
   two command pools with one fence per slot and a hard cap of
   `kMaxInFlight = 4` un-waited submissions per context (the 5th throws
@@ -461,7 +466,7 @@ sections below give the engineering detail behind each item.
     grid-sized staged transfers per call for no gain. Poisson's large vectors
     are DeviceLocal.
 
-- **Images and samplers (WP-10.2):** `gpu::Image2D` and `gpu::Sampler` exist
+- **Images and samplers:** `gpu::Image2D` and `gpu::Sampler` exist
   with `Format{R8Unorm, R8G8B8A8Unorm, R32Float}`, `Filter{Nearest, Linear}`
   and `AddressMode{ClampToEdge, Repeat, MirroredRepeat}`. Bindings are typed
   from SPIR-V reflection (`OpTypeSampledImage` over a 2D `OpTypeImage` ->
@@ -655,7 +660,7 @@ solvers see the same operator, right-hand side, preconditioner and iso level.
 
 - **Platforms:** the engine builds and passes its suite on macOS arm64 (clang), Ubuntu 24.04 x86-64 (g++ 13; 763/763, ~45 min on a 4-core VM) and Windows 11 x86-64 (clang-cl 19.1.5 / MSVC ABI; see the Windows section below).
 - **Portable random numbers:** `<random>` distributions differ between standard libraries, so the RANSAC and test-scene generators now use our own `portable_rng`. The same seed gives the same samples on every platform. This changed the fixed random draws, and some accuracy bounds turned out to have been tuned to one lucky draw. They were widened after a multi-seed check:
-  - `BundleAdjustment.ConvergesOnSingleSidedArc`: 0.02 → 0.05. Across 7 seeds the error ranges 0.024–0.098, so even 0.05 holds only for the pinned seed. The single-sided arc stays genuinely weak, as noted in M5.
+  - `BundleAdjustment.ConvergesOnSingleSidedArc`: 0.02 → 0.05. Across 7 seeds the error ranges 0.024–0.098, so even 0.05 holds only for the pinned seed. The single-sided arc stays genuinely weak.
   - `BundleAdjustment.FisheyeCameras`: 0.6 → 0.65 (seed spread 0.579–0.615).
   - `AlignCamerasSequence`: camera-centre chord error 0.5% → 0.8% (measured 0.691%); rotation 1.5° → 2.5° (measured 1.93°). Alignment on the 8-image arc is about 40% worse on this draw than the old bounds implied.
 - **`-ffp-contract=off`** is set globally so CPU results match across compilers. The CPU no longer fuses multiply-adds, which costs a little speed in tight float loops. GPU kernels may still fuse, so GPU-vs-CPU checks use relative (ulp-scale) tolerances.
@@ -677,28 +682,28 @@ solvers see the same operator, right-hand side, preconditioner and iso level.
   - The GeoTIFF stripped writer let libtiff's in-place predictor corrupt the caller's raster.
 - **TV-L1 GPU declines software devices:** `tv_l1_fusion_gpu_supported()` is false on a CPU rasteriser (llvmpipe, lavapipe, SwiftShader, softpipe, swrast) even though the layer itself is available. The dual kernel packs the Chambolle–Pock dual field as fp16 (`packHalf2x16`), and Mesa's LLVM backend *aborts the process* compiling that pattern ("Cannot select: ... anyext from i16") rather than returning a `VkResult`, so `with_fallback` cannot catch it. The decline therefore happens before any tvl1 buffer, kernel or pipeline exists: `gpu::failure_count()` is untouched and the CPU solver returns its own field bit for bit. `tvl1_dual.comp` needs no 16-bit storage extension (`packHalf2x16` is core GLSL) and all accumulations stay fp32; the packing only halves the dual stream. `tv_l1_fusion_gpu_fp16_available(Context&)` exposes the per-context capability, and `TvFusionGpu.HardwareDeclaresFp16` probes it.
 - **Test exclusions: none.** `PoissonGpu.*` and `TvFusionGpu.*` are both registered. `TvFusionGpu.*` runs everywhere: the arithmetic/agreement cases take the CPU-fallback path on a software device, and the throughput, fp16 and device-accuracy cases skip there.
-- **TV-L1 GPU field drift (WP-10.1b), fixed.** The first hardware run on M1 measured a mean field difference against the CPU solver of **0.0505** against the 0.02 bound (200 iterations). Cause: a "frozen voxel" culling optimisation skipped whole x-blocks whose voxels were unmeasured with a constant 3x3x3 neighbourhood, on the claim that such a voxel is a fixed point. It is only a fixed point while its neighbours stay constant — a change two voxels away reaches it within a few iterations, and a culled voxel then never moved, so the GPU field drifted from the CPU's in the unmeasured region. The fix dispatches every x-block and asserts nothing about individual voxels.
+- **TV-L1 GPU field drift, fixed.** The first hardware run on M1 measured a mean field difference against the CPU solver of **0.0505** against the 0.02 bound (200 iterations). Cause: a "frozen voxel" culling optimisation skipped whole x-blocks whose voxels were unmeasured with a constant 3x3x3 neighbourhood, on the claim that such a voxel is a fixed point. It is only a fixed point while its neighbours stay constant — a change two voxels away reaches it within a few iterations, and a culled voxel then never moved, so the GPU field drifted from the CPU's in the unmeasured region. The fix dispatches every x-block and asserts nothing about individual voxels.
   - After the fix, M1: field mean |diff| **6.3e-05**, max **1.3e-03**, every accuracy test passing.
   - After the fix, Apple M5 (`TvFusionGpu.*`, 11/11 pass): `[tv gpu agreement]` field mean |diff| **6.152e-05**, max **1.333e-03**; sphere level set median **0.055** / p95 **0.214** voxel on both paths (362/400 rays supported); end-to-end `BuildModel` sphere mesh median 0.157 / p90 0.415 voxels with identical faces and boundary-edge count to the CPU.
   - Throughput with every block resident: 96^3, 8 bins, 300 iterations — GPU **0.100 s** vs CPU **0.496 s** (**4.96x**); 128^3, 16 bins — GPU **0.306 s** vs CPU **1.555 s** (**5.08x**); the end-to-end 192^3 fusion runs in 0.30 s against the CPU's 0.94 s. The kernels are memory-bound and the culled blocks were a small share of the working set, so removing the culling cost little.
   - A related indexing defect surfaced on the same run: the block list stored flattened `row * x_blocks + block` ids while both kernels read the entry as a row index (`index = row * nx + x`). The two agree only when `x_blocks == 1` (`nx <= 128`), which is why every sphere/unit case passed; the 192^3 end-to-end grid has `x_blocks == 2` and the kernel read/wrote past the buffer, so Metal raised a GPU address fault and the device was lost. With nothing culled any more the list is the identity over rows.
 
-## M29 — Windows build and installer
+## Windows build and installer
 
-### Windows build (M29 WP-29.1 first run)
+### Windows build (first run)
 
 Built natively on the owner's Windows 11 machine (Ryzen 5 5500U, 6C/12T, 8 GB)
 with **clang-cl 19.1.5 from the Visual Studio 2022 17.14 LLVM component + LLVM
 libomp, MSVC ABI**, Ninja, `-j4`, `ALPHASHAPE_WARNINGS_AS_ERRORS=ON`. Full
-toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
+toolchain versions are those listed in this section.
 
 - **Build: zero warnings, zero errors.** The full warning set (`-Wall -Wextra
   -Wpedantic -Wshadow -Wold-style-cast -Wconversion -Wsign-conversion
   -Wdouble-promotion -Wformat=2`, as `-Werror`) compiles every in-tree target.
 - **Suite: 710 passed, 50 skipped, 1 disabled, 0 failed in 12.9 minutes** (single
   process, `OMP_NUM_THREADS=4`). The 50 skips are exactly the GPU suites —
-  `ALPHASHAPE_GPU=OFF` in this WP, because `alphashape_vulkan.cmake` has no
-  Windows `glslc.exe` branch yet (WP-29.2). `PatchMatchGpu.*`, `PoissonGpu.*`
+  `ALPHASHAPE_GPU=OFF` for this lane, because `alphashape_vulkan.cmake` has no
+  Windows `glslc.exe` branch yet. `PatchMatchGpu.*`, `PoissonGpu.*`
   and `TvFusionGpu.*` skip with "GPU support disabled at build time". The one
   disabled test is `BuildDemPipeline.DISABLED_DepthMapDiagnostic`, which is
   disabled on every platform by design.
@@ -716,7 +721,7 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
      `StructureBuilder.*`, `AlignCameras*`, `OptimizeCameras*` and
      `FullPipelineDenseNoWorseThanSfm` failed that way. Fixed by installing
      `ceres[eigensparse]` (which turns `EIGENSPARSE` on and pulls METIS). The
-     manifest in WP-29.2 must carry that feature explicitly — the default port
+     manifest must carry that feature explicitly — the default port
      does not.
   2. **Two tests removed files while still holding an `ifstream`.**
      `ExportDem.WorldFileTextWhenEnabled` and `ExportOrthomosaic.WritesGeoTiff`
@@ -736,7 +741,7 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   source). `_USE_MATH_DEFINES` is defined for the UCRT's hidden `M_PI`.
 - **`-ffp-contract=off` is in effect**, verified with `clang-cl -###` (the flag
   appears in the cc1 command line). The MSVC `/fp:precise /fp:no-contract`
-  fallback from M29 §4.1 was **not** needed: clang-cl + libomp configured,
+  fallback was **not** needed: clang-cl + libomp configured,
   built and passed the suite on the first lane.
 - **The Vulkan loader keeps its `DynamicLibrary` for the process lifetime.**
   The first version of the port released the module at the end of candidate
@@ -746,13 +751,13 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   function table; it is now held in `detail::Loader` and closed by RAII at exit.
 - **The Windows lane is `ALPHASHAPE_GPU=OFF` and `ALPHASHAPE_BUILD_PYTHON=OFF`.**
   The GPU branch (`vulkan-1.dll` via `DynamicLibrary`, no baked ICD, `glslc.exe`
-  from the SDK) and the `.pyd` build are WP-29.2.
+  from the SDK) and the `.pyd` build are not part of this lane.
 - **Not yet exercised on Windows:** the GUI (not in this tree), the Python
   module, GPU parity (numbers above come from the M1 and the Linux VM), and the
-  installer. `WP-29.3` owns numeric parity: the 710 passing tests include every
+  installer. Numeric parity: the 710 passing tests include every
   accuracy bound unchanged — **no bound was widened for Windows**.
 
-### Windows installer (M29 WP-29.7)
+### Windows installer
 
 - **Unsigned.** There is no code-signing certificate, so SmartScreen shows its
   "unrecognised app" warning on first run of the installer and of
@@ -775,11 +780,11 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   version, the packaging job fails if the configured version differs from the
   interpreter it was pointed at, and the smoke job installs that same minor
   before importing. A bundled standalone interpreter (so the module works with
-  no Python installed at all) is a later improvement and is not in this WP.
+  no Python installed at all) is a later improvement and is not covered here.
 - **No server or worker component.** The installer ships the GUI, the CLI and
-  the Python module; the distributed worker is Phase 14.
+  the Python module; the distributed worker is not implemented yet.
 - **No GPU path in the Windows build**, so the installer ships no Vulkan loader
-  or ICD (WP-29.2).
+  or ICD.
 - **Component selection is coarse:** deselecting the desktop app still installs
   the shared runtime, PROJ data and licences (the required `core` component),
   and no per-component record is kept, so a later installer cannot remember the
@@ -792,13 +797,13 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   first, and the configure says which case it took. `ALPHASHAPE_PROJ_DATA` can be
   pointed at a full `proj-data` directory to supply them.
 
-## M11 — Multi-instance containers and project format v2 (WP-11.1 – 11.4)
+## Multi-instance containers and project format v2
 
-- **Every container is now persisted (WP-11.3).** Markers, marker groups, scale
+- **Every container is now persisted.** Markers, marker groups, scale
   bars, camera groups, masks, shapes (features, layers, attributes, groups),
   trajectories, the panorama and tiled models are written to `doc.xml` v2 and
   read back; `ProjectV2.RoundTripsAllContainers` compares the reloaded chunk to
-  the original with `Chunk::operator==`. WP-11.11 bound them to Python, so the
+  the original with `Chunk::operator==`. They are bound to Python, so the
   containers and their views are available; the derived-product asset lists
   (`elevations`, `orthomosaics`, `models`, `point_clouds`, `depth_maps_sets`)
   keep their id/label view. Point-cloud and model groups remain the exception
@@ -807,7 +812,7 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   writer emits only v3: `<document version="3">` with every chunk container, all
   assets of every kind, and bulk entries under `chunks/<chunk_id>/...`.
   `doc_xml.cpp` is a thin dispatcher: `version == 1` goes to `doc_xml_v1.cpp`
-  (the pre-M11 layout, flat entry names, exactly as it read before the split),
+  (the older layout, flat entry names, exactly as it read before the split),
   `version == 2` or `3` to `doc_xml_v2.cpp` (v3 changed only the depth-map
   sidecar's encoding, ADM1 -> ADM2, so the XML vocabulary is v2's and the codec
   keys off its own magic), and `> 3` or a missing version raises
@@ -832,14 +837,14 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   catches writer/reader drift); unknown *attributes* are ignored, per §4.4. The
   same strictness applies to a v2 and a v3 document alike, since they share the
   reader.
-- **`ReadReport` is the reader's diagnostic channel (WP-11.4).**
+- **`ReadReport` is the reader's diagnostic channel.**
   `read_document(archive, ReadReport* = nullptr)` reports the version it read and
   the conditions it tolerated: an unknown attribute (every element's list is
   enumerated explicitly), a root-level element from a newer revision (inside
   `<chunk>` the same thing is an error), a `<frames>` element with no
   `frames.bin`, a `<panorama>` with no image, and an **absolute** frame path
   that no longer exists. Relative frame paths are not resolved here — that is
-  `resolve_frame_paths` in WP-11.9, and doing it twice would duplicate the
+  `resolve_frame_paths`, and doing it twice would duplicate the
   warning. Warnings cap at 256 entries so a pathologically repetitive document
   cannot grow the report without bound. `read_document` normalizes every
   non-`ProjectIOError` failure (a duplicate chunk id, an allocation failure) into
@@ -849,16 +854,17 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   `Document::kFormatVersion` raises rather than silently upgrading. v1 and v2
   are read-only formats.
 - **v1 compatibility is verified against the writer that shipped.** The
-  pre-M11 writer lives on in `tests/v1_writer.hpp` (test-only), and
+  the v1 writer lives on in `tests/v1_writer.hpp` (test-only), and
   `tests/fixtures/v1_project.zip` (10 KB) is generated by
   `tests/make_v1_fixture.cpp`. `ProjectV2.V1FixtureBytesMatchTheGenerator`
   regenerates it in memory and compares byte for byte, so the checked-in file
   cannot drift from the builder; `LoadsV1Fixture` reads it, and
   `LoadsV1RichProject` does the same on a document this build produces. A
-  v1 **M9** project (`LoadsV1M9Project`) is built from `data/aerial_truth_dem`;
-  it writes the DEM and the depth maps directly rather than running the stereo
-  pipeline, which takes minutes per image on the CI VM.
-- **Fuzzing covers the archive, the XML and every sidecar (WP-11.4).**
+  v1 project with elevation and orthomosaic (`LoadsV1ProjectWithElevation`) is
+  built from `data/aerial_truth_dem`; it writes the DEM and the depth maps
+  directly rather than running the stereo pipeline, which takes minutes per
+  image on the CI VM.
+- **Fuzzing covers the archive, the XML and every sidecar.**
   `ProjectV2.FuzzCorruptArchives` runs 10 000 deterministic cases (seed
   `0x5eed`, 2 000 under `ALPHASHAPE_SANITIZED_BUILD`) across six mutation
   families — truncation, `doc.xml` bit flips, random attribute values, a renamed
@@ -882,7 +888,7 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
     4 GiB, and the declared geometry must be plausible for the file's size.
   * A duplicate chunk id reached the caller as `ValueError`; it is a malformed
     project, so `read_document` now reports `ProjectIOError`.
-- **Single slots are now the ACTIVE asset (WP-11.2).** `point_cloud()`,
+- **Single slots are now the ACTIVE asset.** `point_cloud()`,
   `model()`, `model_textures()`, `elevation()`, `orthomosaic()` and
   `depth_maps()` keep their signatures and return the *active* asset of their
   kind. The non-const overloads lazily create and activate the first asset when
@@ -890,7 +896,7 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   task (BuildDepthMaps, BuildPointCloud, BuildModel, BuildDem,
   BuildOrthomosaic) now **appends** a new labelled asset instead of
   overwriting, and BuildTexture bakes into the active model's `textures`.
-- **Multi-asset on disk (WP-11.3).** Every asset of every kind is written, each
+- **Multi-asset on disk.** Every asset of every kind is written, each
   with its id, label, group, enabled flag and metadata, and exactly one carries
   `active="true"` per kind. Saving a chunk that holds several assets no longer
   drops the non-active ones. A v1 project, which stored only the active asset,
@@ -905,18 +911,18 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   reader runs the same set after assembling a chunk. `Chunk::validate()` itself
   remains the broader advisory check (it also enforces `id < next_id()`).
 - **`TiledModel` is opaque bytes.** The tiled-model builder and its SLPK/3D
-  Tiles writer land in M21; until then the asset only carries a payload
+  Tiles writer are not implemented yet; until then the asset only carries a payload
   through unchanged.
 - **A Chunk copy deep-clones asset payloads.** `AssetSlot::data` is a
   `shared_ptr`, so the implicit copy would alias payloads; `Chunk`'s copy
   constructor and assignment operator clone every asset (and the panorama
   image) instead. Undo snapshots and chunk duplication can therefore copy a
   chunk and mutate the copy freely. The cost is a full payload copy per
-  snapshot — the same as the pre-M11 value-type members.
+  snapshot — the same as the earlier value-type members.
 
-### Command layer (WP-11.5a)
+### Command layer
 
-- **The base layer and every command factory ship (WP-11.5a/b/c).**
+- **The base layer and every command factory ship.**
   `AbstractCommand`, `StagedMutation`, `CommandTransaction`, `SpillBuffer`, the
   reworked `UndoStack` (macros, depth cap, memory policy) and all the chunk,
   marker, scale-bar, group, camera, asset and CRS factories in
@@ -950,10 +956,10 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   the panorama id and goes through the same `SlotHolder` spill policy as the
   vector kinds.
 - **`make_set_chunk_crs_command` takes `CRS`, not `crs::CoordinateSystem`.**
-  The plan's §4.7 signature is written against `crs::CoordinateSystem`, which
-  does not exist until M12 WP-12.11. The command, the undo wiring and the
+  The intended signature is written against `crs::CoordinateSystem`, which
+  does not exist yet. The command, the undo wiring and the
   `Chunk::crs()` round-trip ship now over the existing `CRS` descriptor (WKT +
-  EPSG); M12 only has to widen the argument type and re-point the factory.
+  EPSG); widening the argument type and re-pointing the factory comes later.
   `validate` refuses a CRS with neither WKT nor a non-negative EPSG code.
 - **Staging is container-scoped, not a whole-chunk copy.** A `Chunk` copy
   deep-clones every asset payload, so a marker edit would copy every DEM and
@@ -972,22 +978,22 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   and `Chunk::validate()` assume at least one).
 - **Group commands cover marker and camera groups only.** `GroupKind` declares
   `PointCloud` and `Model`, but `Chunk` has no `point_cloud_groups()` /
-  `model_groups()` container (the plan's §4.2 aliases exist, the storage does
+  `model_groups()` container (the aliases exist, the storage does
   not), so those two kinds throw `ValueError`. The containers never landed, so
   there are no `addPointCloudGroup`/`addModelGroup` bindings either.
-- **`Camera::selected` is persisted, but only when true.** WP-11.8 writes the
+- **`Camera::selected` is persisted, but only when true.** The writer sets the
   flag as the optional `selected` attribute on a `<camera>` element (absent
   means false, so an unselected camera adds no bytes) and the reader restores
-  it. The other two WP-11.5b camera fields remain unsaved: `group` is a
+  it. The other two camera fields remain unsaved: `group` is a
   camera-group membership that no container stores on the camera, and
-  `mask_id` belongs to the mask milestone.
+  `mask_id` belongs to the mask model.
 - **`AppendDocument` copies the chunks and drops the source path.** Chunk ids
   are offset by the target's `next_chunk_id()` and chunk-local ids are
   preserved (§4.8), but the `source_path` argument is currently only used in
-  error messages and command labels. Recording it in `Workspace::meta` (as the
-  plan sketches) is not implemented; `AppendProject` (WP-11.6) does not record
+  error messages and command labels. Recording it in `Workspace::meta` is
+  not implemented; `AppendProject` does not record
   it either.
-- **`DuplicateChunk` now REMAPS ids (WP-11.6 replaced the verbatim copy).**
+- **`DuplicateChunk` now REMAPS ids (replaced the verbatim copy).**
   The 11.5b command used to keep the source's chunk-local ids and `next_id()`;
   it now routes through `core/chunk_ops.hpp`'s `duplicate_chunk`, so a copy can
   be merged with its source without an id collision and every internal reference
@@ -1017,7 +1023,7 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   prompt and no "cannot undo further" dialog — the stack simply has nothing
   beneath it.
 - **`dump_undo_stack` is a text aid, not a serializer.** `command_json.*` is
-  debug-only (tests and crash reports); the name follows the plan's vocabulary
+  debug-only (tests and crash reports); the name is descriptive
   but the output is the human-readable form, not JSON, and nothing parses it
   back.
 - **Undo/redo is refused while a macro is open.** `begin_macro` applies its
@@ -1034,7 +1040,7 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   before rethrowing.
 
 
-### Chunk operations (WP-11.6)
+### Chunk operations
 
 - **`chunk_ops` lives in core, not algorithms.** The undo command layer needs
   the same id remapping, and core must not depend on algorithms, so
@@ -1051,13 +1057,13 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   throws when a camera references a sensor the source does not have *and* the
   source has sensors at all. A sensor-less chunk (a bare test fixture, or an
   import that never resolved EXIF) has nothing to translate, so the field is
-  carried through exactly as a `Chunk` copy would; otherwise the WP-11.5b
+  carried through exactly as a `Chunk` copy would; otherwise the
   `Undo.DuplicateChunk` fixture, which builds cameras without sensors, broke.
 - **Sensor dedup is exact-identity only.** `(type, width, height,
   pixel_size_um, focal_length_mm, make, model, serial, calibration)`; `label`
   and `fixed_params` are presentation and are deliberately excluded. Two
   sensors that differ only in their fixed-parameter set therefore stay two
-  sensors, which is the conservative direction the plan's risk note asks for.
+  sensors, which is the conservative direction.
 - **Merged regions are the union of the sources' boxes; everything else comes
   from the first source.** CRS, transform and metadata are the first source's;
   camera poses are copied untouched, so a camera centre is preserved to
@@ -1080,13 +1086,13 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   refuses fewer than two chunks; a single-chunk "merge" is an error, not a
   copy, so a mis-bound parameter is never silent.
 
-### Chunk alignment (WP-11.7, `AlignChunks`)
+### Chunk alignment (`AlignChunks`)
 
 - **Marker-based and reference-based only.** `method="markers"` matches markers
   by exact `label` and needs each one's *estimated* `position` in its own chunk;
   `method="reference"` requires both chunks to be georeferenced in the same CRS
-  and records the identity placement. Point-cloud-based alignment (AL-16 in
-  full) is covered by `method="points"` on tie points; there is no ICP or
+  and records the identity placement. Point-cloud-based alignment in
+  full is covered by `method="points"` on tie points; there is no ICP or
   dense nearest-neighbour path here.
 - **The similarity is Umeyama, reused not re-implemented.**
   `sfm::estimate_similarity_ransac(src, dst, threshold, 0x5eed)` from
@@ -1138,8 +1144,8 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
 - **`Document.align_chunks` has no Python undo entry.** It runs the task
   directly, and like every other task it discards the undo history rather than
   pushing one; `Document.undo`/`redo` cover the command-backed setters
-  (WP-11.11). The undo entry exists on the C++ side only.
-## M11 — Project layouts: .psz, relative paths, cache, lock (WP-11.9)
+  The undo entry exists on the C++ side only.
+## Project layouts: .psz, relative paths, cache, lock
 
 - **A `.psz` is read fully into memory.** It is one zip with the same entries
   `project.zip` carries; there is no streaming reader, so the peak cost is the
@@ -1161,9 +1167,9 @@ toolchain versions and commands are in `docs/plan/WINDOWS_TOOLCHAIN.md`.
   stale once it is older than 24 h (configurable), because its pid cannot be
   checked locally; a lock on this host whose pid is gone is broken at once.
 
-### M11 — close-out
+### Close-out
 
-M11 is complete and green; the following are the knowingly partial parts.
+This area is complete and tested; the following are the knowingly partial parts.
 
 - **The project archive is streamed, not held whole.** The writer streams each
   entry straight to disk and the reader parses only the central directory and
@@ -1181,8 +1187,8 @@ M11 is complete and green; the following are the knowingly partial parts.
 - **Shapes are stored in our own container, not a GIS file.** Features, layers
   and groups live in the chunk sidecar with the other containers; there is no
   GeoPackage export yet, so vector data cannot be handed to GIS tools without
-  an exporter in a later milestone.
-- **Tiled-model payloads are still opaque bytes** (see above): M11 persists
+  an exporter in a later release.
+- **Tiled-model payloads are still opaque bytes** (see above): the format persists
   them, but the builder and a scene-format writer are later work.
 - **Multiframe camera layouts are absent.** A `Camera` references one sensor and
   a `Frame` names one camera, so a rig that produces several frames per camera
@@ -1203,25 +1209,25 @@ M11 is complete and green; the following are the knowingly partial parts.
   every map from every set; the only test that exercises it has a single set,
   so the two-or-more-set case is not covered.
 
-## M12 — Coordinate systems (PROJ)
+## Coordinate systems (PROJ)
 
-M12 is complete. WP-12.1 added PROJ discovery and the data layout, WP-12.2
-`crs::CoordinateSystem` and the 48-entry built-in list, WP-12.3
+This layer provides PROJ discovery and the data layout,
+`crs::CoordinateSystem` and the 48-entry built-in list,
 `crs::CrsTransform` (axis-normalised, ballpark refused by default, per-thread
-pipelines), WP-12.4 datum-transformation selection and pinning
+pipelines), datum-transformation selection and pinning
 (`available_transformations()`, `with_transformation()`, and a named "install
-proj-data" error for a missing grid), WP-12.5 geoids and vertical datums,
-WP-12.6 ECEF-anchored local frames, then reference conversion, the CRS
+proj-data" error for a missing grid), geoids and vertical datums,
+ECEF-anchored local frames, then reference conversion, the CRS
 migration of surface frames, DEM and ortho output (the legacy `geo::Projection`
-was deleted), raster reprojection (WP-12.9), GeoTIFF GeoKeys (WP-12.10), the
-Python `CoordinateSystem`/`chunk.crs` surface (WP-12.11), and this documentation
-close-out (WP-12.12). The engine guide is
+was deleted), raster reprojection, GeoTIFF GeoKeys, the
+Python `CoordinateSystem`/`chunk.crs` surface, and this documentation
+documentation. The engine guide is
 [`docs/crs-guide.md`](docs/crs-guide.md).
 
-### WP-12.2 — `CoordinateSystem` and the built-in list
+### `CoordinateSystem` and the built-in list
 
-- **The built-in list is 48 codes, and §4.6's prose enumerates 56.** The plan's
-  own acceptance is "exactly 48", so the list is exactly 48 and keeps every
+- **The built-in list is 48 codes, while an earlier draft enumerated 56.** This
+  list stays at exactly 48 and keeps every
   named category, trimming the NAD83 / UTM 11N–19N range to its endpoints and
   middle (26911, 26914, 26919) and leaving Tokyo (4301) and Pulkovo 1942
   (4284) to `from_epsg`. Nothing is unreachable: `from_epsg` is not limited to
@@ -1240,7 +1246,7 @@ close-out (WP-12.12). The engine guide is
 - **A stored WKT is re-parsed on every operation.** `CoordinateSystem` holds no
   `PJ*`: each `to_wkt`/`to_proj4`/`is_equivalent_to` builds one on the calling
   thread's context and destroys it. That keeps copies thread-safe and cheap, at
-  one `proj_create` parse (~10 µs) per call. `CrsTransform` (WP-12.3) is where
+  one `proj_create` parse (~10 µs) per call. `CrsTransform` is where
   a long-lived object is the right shape: it parses the two CRSs once per
   thread and keeps the resulting pipeline.
 - **WKT2:2019 output is informational between PROJ releases, not stable.** The
@@ -1251,9 +1257,9 @@ close-out (WP-12.12). The engine guide is
   another therefore lands on the same CRS, not the same bytes.
 - **`CRS` is still the project DTO.** `Chunk::crs()`/`Document::global_crs()`
   keep returning the deprecated `{wkt, epsg}` pair so the doc.xml readers and
-  writers did not have to change in this WP; `Chunk::coordinate_system()` and
+  writers did not have to change here; `Chunk::coordinate_system()` and
   `Document::global_coordinate_system()` are the engine view, and setting one
-  keeps the other in step. M13 removes the DTO. The conversions are declared
+  keeps the other in step. The conversions are declared
   unconditionally and throw in a `-DALPHASHAPE_USE_PROJ=OFF` build rather than
   being hidden behind a macro, because a class whose member set depended on a
   compile definition would be a different type per translation unit.
@@ -1319,7 +1325,7 @@ close-out (WP-12.12). The engine guide is
   legacy stub and the `Crs.*` tests are not compiled at all (rather than
   skipped), so a fallback build reports a smaller test count by design.
 
-### WP-12.3 — the transform engine
+### The transform engine
 
 - **A `CrsTransform` holds no `PJ*`; each thread caches its own pipeline in a
   thread-local registry.** PROJ operations are bound to the `PJ_CONTEXT` that
@@ -1359,7 +1365,7 @@ close-out (WP-12.12). The engine guide is
   note below.) With `allow_ballpark` a true-ballpark transform reports
   `is_ballpark()` and an accuracy of -1 (PROJ states none).
 - **A pair between aligned datums is no longer refused as a ballpark.** This
-  *is* a change from before WP-12.4, and a deliberate one. Before, the pipeline
+  *is* a change from before, and a deliberate one. Before, the pipeline
   was built with `AUTHORITY=<the first candidate's authority>`, so for WGS 84 ↔
   ETRS89, NZGD2000, GDA2020, SIRGAS 2000, NAD83(2011), OSGB36 or NTF PROJ built
   a `+proj=noop` and called it a ballpark, which `create()` then refused: the
@@ -1400,9 +1406,9 @@ close-out (WP-12.12). The engine guide is
   `nullopt`.
 - **Vertical components are rejected by `create()`,** not silently ignored.
   `TransformOptions::src_vertical`/`dst_vertical` accept only the ellipsoidal
-  kind until WP-12.5 can apply a geoid; a set geoid throws `ValueError`. The
+  kind until the geoid store can apply a geoid; a set geoid throws `ValueError`. The
   local engineering frame is likewise rejected with a pointer to `LocalFrame`
-  (CRS-05, WP-12.6): a local frame is an origin plus rotation, not a CRS pair.
+  (a local frame is an origin plus rotation, not a CRS pair).
 - **The `cs2cs` fixture is generated, not built.** `Crs.MatchesCs2cs` compares
   20 000 points against `tests/fixtures/crs/cs2cs_reference.csv`, generated by
   `tests/make_cs2cs_reference.sh` (PROJ CLI, `-f %.9f`). The file pins the PROJ
@@ -1410,7 +1416,7 @@ close-out (WP-12.12). The engine guide is
   constant moves those last digits, and regenerating the fixture is the
   deliberate act that acknowledges it. CI needs no PROJ command-line tools.
 
-### WP-12.4 — datum transformations and grid shifts
+### Datum transformations and grid shifts
 
 - **The grids are not bundled and are not downloaded.** `crs::CoordinateSystem::available_transformations()`
   lists every operation PROJ knows, including the ones whose grids are absent,
@@ -1420,7 +1426,7 @@ close-out (WP-12.12). The engine guide is
   throws `Error("transformation needs grid <name>; install proj-data")`, naming
   the grid PROJ wants and the package that carries it. Nothing is fetched from
   `cdn.proj.org`: the thread context has network access and the grid cache
-  disabled (WP-12.1). A user who needs a national grid must install `proj-data`
+  disabled. A user who needs a national grid must install `proj-data`
   (Ubuntu), the Homebrew `proj` data, or point `ALPHASHAPE_PROJ_DATA` at a
   directory containing it. The packaged macOS/Windows builds ship a large but
   curated subset, so some operations work out of the box and some do not; the
@@ -1431,7 +1437,7 @@ close-out (WP-12.12). The engine guide is
   carries the `@` into the short name `proj_coordoperation_get_grid_used()`
   reports. That marker is stripped from `DatumTransformation::grids` and the
   grid is never added to `missing_grids`, so a CRS built with
-  `+nadgrids=@name` transforms as it did before WP-12.4 instead of failing with
+  `+nadgrids=@name` transforms as it did before instead of failing with
   `transformation needs grid @name; install proj-data`. A *required* grid
   (`+grids=name`) is still diagnosed by name.
 - **An absent grid does not make the automatic transform fail.** An unpinned
@@ -1517,7 +1523,7 @@ close-out (WP-12.12). The engine guide is
   is what the user's PROJ sees.
 
 
-### WP-12.5 — geoid store and vertical datums
+### Geoid store and vertical datums
 
 - **Bicubic and PROJ agree at grid nodes, not everywhere.** `GeoidGrid::undulation()`
   prefers PROJ's `+proj=vgridshift`, which is the same code `cs2cs EPSG:4979
@@ -1630,9 +1636,9 @@ close-out (WP-12.12). The engine guide is
   datums are set through the engine/Python API and recorded in the project; the
   desktop dialogs cannot add, choose or edit one.
 
-## M13 — markers
+## Markers
 
-- **Circle21h7 is table-only.** WP-13.7 imports and verifies its published code
+- **Circle21h7 is table-only.** The module imports and verifies its published code
   table like the other six families, but its published tags are circular, so
   `detect_quads` cannot produce a candidate square. `decode_tag` therefore does
   not claim to decode this family; a circular-aware candidate detector is the
@@ -1714,9 +1720,9 @@ close-out (WP-12.12). The engine guide is
   area, and focal length and the vertical principal point are almost fully
   correlated (r = −0.96). For a survey that needs vertical accuracy, use the GCPs
   without camera RTK priors. See the real-block section of
-  `docs/m13-validation.md`.
+  `docs/gcp-validation.md`.
 
-## M15 — vignetting (WP-15.11)
+## Vignetting
 
 - **Only ConvertImages applies vignetting so far.** `ConvertImages` with
   `calibrate_colors` multiplies the photo by the gain; texture baking does not
@@ -1730,7 +1736,7 @@ close-out (WP-12.12). The engine guide is
   brighter (the sun at the same side in every frame) is read as vignetting. A
   uniform surface or an overcast sky gives the most reliable result.
 
-## M15 — Mask core (WP-15.1)
+## Mask core
 
 - **One "set" rule.** A mask byte is set when it is >= 128 (`mask_byte_set`);
   coverage, the algebra, `point_is_masked` and DetectMarkers' `filter_mask` all
@@ -1747,7 +1753,7 @@ close-out (WP-12.12). The engine guide is
   `coverage` attribute existed loads with `kind` generated, no source,
   revision 0 and coverage recomputed from the pixels (not left at 0).
 
-## M14 — Python console (WP-14.19)
+## Python console
 
 - **Packaged builds ship a private Python 3.12 runtime** (python-build-standalone 3.12.16,
   pinned in `packaging/python-runtime/fetch.sh`), which the console and `-r` / `--gui` use, so
@@ -1768,14 +1774,14 @@ close-out (WP-12.12). The engine guide is
   makes directly on the document clear the undo history, and panes refresh only on the next
   task or document event.
 
-## M15 — ConvertImages (WP-15.12)
+## ConvertImages
 
 - **`exr` output is refused.** The build has no OpenEXR; `image_format` accepts
   tif, png, jpg, bmp and tga, all 8-bit. 16-bit and float output, and the other
-  formats listed under EF-01, are later work.
+  formats are later work.
 - **JPEG cannot carry the mask.** `save_alpha` with `jpg` is an error.
 
-## M15 — close-out (WP-15.16)
+## Close-out
 
 - **Packages bundle ONNX Runtime 1.18.1 (CPU only).** The engine finds the copy shipped next
   to the program. A build from source finds ONNX Runtime through `ALPHASHAPE_ORT_LIB` or the
@@ -1799,17 +1805,17 @@ close-out (WP-12.12). The engine guide is
 - **The point classifier is trained on ISPRS Vaihingen only.** Classes with no training
   examples (wires, bridge deck, cars in aerial data) are weak. `Chunk.classifyPoints` takes a
   model path; no trained model is distributed yet. `resetClassification` sets points to
-  Created (class 0), matching M18's reset.
+  Created (class 0), matching `resetClassification`.
 - **Point-class edits from Python bypass the undo history.** `assignClass`,
   `resetClassification` and `classifyPoints` edit the active point cloud in place and clear
-  the document's history. The undoable `AssignClass` task belongs to M18.
-- **Sun-sensor reflectance compensation is not implemented.** It needs the sun position (M23);
+  the document's history.
+- **Sun-sensor reflectance compensation is not implemented.** It needs the sun position;
   `CalibrateReflectance(sun_sensor=True)` is refused.
 - **Intelligent scissors runs on a downscaled pyramid level,** so its edge is not pixel-exact.
 - **EstimateVignetting has no menu item.** Run it from the Python console or
   `alphashape-cli`; ConvertImages then applies the estimated gain.
 - **Mask application to texture, orthomosaic and panorama is a flag plus helper only.** The
-  consumers land with their milestones.
+  consumers are not implemented yet.
 - **`apply_masks` does not edit an existing tie-point set.** Already detected keypoints are not
   masked in place; re-run `MatchPhotos` to apply masks.
 
@@ -1855,7 +1861,7 @@ close-out (WP-12.12). The engine guide is
   full Labatut-style visibility graph, so thin occluders between cameras may be
   missed.
 
-## M18 — point clouds and models
+## Point clouds and models
 
 - **Point-cloud sidecar revision APC2.** A point cloud that carries classes, a
   selection or per-point source cameras is stored as `APC2`; a cloud with none of
@@ -1883,7 +1889,7 @@ close-out (WP-12.12). The engine guide is
   `removeSelection` and `invertSelection` take the selection as an argument; the
   model view has no `selected` list (point clouds do).
 
-## M18 — RefineModel
+## RefineModel
 
 - **Face batches are not streamed under `MemoryBudget`.** Refinement runs
   `select_face_views` over the whole mesh once per iteration, so its occlusion
@@ -1949,3 +1955,12 @@ close-out (WP-12.12). The engine guide is
   `AddPhotos(primary_channel=...)` recorded (0 when unset); changing it after
   import means re-importing the photos.
 
+
+
+## Out-of-core and scale
+
+- The out-of-core paths (depth maps, fusion volume, texture bake, DEM,
+  orthomosaic, point cloud) and their remaining gaps are described in
+  `../LIMITATIONS.md`; scale validation is in `docs/scale-validation.md`.
+- Measured stage peaks: <!-- scale numbers: pending re-run --> Scale-run
+  numbers will be added after the full re-run.

@@ -1,4 +1,4 @@
-// WP-13.4: manual marker placement, the projection API and marker import/export.
+// Manual marker placement, the projection API and marker import/export.
 //
 // The command cases drive the same invariant the model-command suite uses:
 // apply changes the chunk, revert restores the exact pre-state (including the

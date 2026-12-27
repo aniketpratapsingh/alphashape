@@ -1,5 +1,5 @@
-// Tests for the camera-group, camera-selection and frame-statistics surfaces
-// (WP-11.8).
+// Tests for the camera-group, camera-selection and frame-statistics surfaces.
+//
 
 #include <algorithm>
 #include <cmath>

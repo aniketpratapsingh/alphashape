@@ -18,7 +18,7 @@ suite against distribution packages (g++ 13.3, CMake 3.28, Ninja, Eigen, Ceres,
 libtiff/png/jpeg-turbo, GTest, pybind11, Vulkan loader + `glslc`) and Mesa's
 llvmpipe software Vulkan driver — no hardware GPU.
 
-M12 adds the CRS engine: **PROJ ≥ 9.3** (MIT, dynamically linked) and its data
+The CRS engine uses **PROJ ≥ 9.3** (MIT, dynamically linked) and its data
 package. Install it before configuring:
 
 ```
@@ -184,9 +184,78 @@ lanes**, **macOS: 2015 tests across 3 lanes**, and **Windows: 1997 tests across
 
 The per-lane test counts sum to 2014; the coverage job counts 2015 tests in the
 generated list, so one entry is not attributed to a lane above. Both numbers
-come from the same run.
+come from the same run. The table is a historical snapshot; the live lane
+definitions are `.github/ci/test-lanes.json`.
 
-### M11 suites
+### Test labels and heavy lanes
+
+`build.yml`'s `plan` job turns `.github/ci/test-lanes.json` into the test
+matrix. Every test not named in `heavy` is a light test spread over
+`light_shards` stride shards per OS (Linux 4, Windows 4, macOS 2). Each `heavy`
+entry is one job of multi-minute tests: heavy lanes run on `main`, nightly and
+release, and on pull requests only for the OSes in `heavy_on_pr` (macOS merges
+all heavy tests into one lane). Add a lane by its `ctest -R` test names in
+`test-lanes.json`; a test belongs in exactly one lane and duplicate lane names
+fail the plan job.
+
+Out-of-core and scale validation added these heavy lanes:
+
+| Lane | Tests | What it bounds |
+|---|---|---|
+| `dem-tiled` | `DemTiled.MemoryBounded4k`, `DemTiled.SavesStreaming` | 4k² out-of-core DEM under its budget and streaming save |
+| `depth-tiles` | `DepthTiles.MatchesWhole`, `DepthTiles.PrefilterTilePruning`, `DepthTiles.TwentyMegapixelBounded` | tiled vs whole depth maps, tile pruning, 20 MP working set |
+| `depth-store-stream` | `DepthReaders.StoreSaveLoadStreams` | streaming save/load of a depth-map store |
+| `ortho-tiled` | `OrthoTiled.MemoryBounded`, `OrthoTiled.MemoryByBlockSize`, `OrthoTiled.MemoryByOutputSize`, `OrthoTiled.StoreFillMatchesInMemoryFill`, `OrthoTiled.LargeOrthoLoadsAsStore` | out-of-core orthomosaic memory and store-backed load |
+| `ooc-volume` | `OocVolume.CreationBounded` | 512³ brick-volume creation under budget |
+| `ooc-sweep` | `OocSweep.MemoryBounded` | streaming primal-dual sweeps over a 512³ volume |
+| `ooc-mesh` | `OocMesh.MatchesInMemory`, `OocMesh.MemoryBounded` | brick-wise extraction agreement and memory |
+| `cloud-store` | `PointCloudStore.MemoryBounded` | out-of-core point-cloud fusion memory |
+| `tiled-bake` | `TiledBake.MemoryBounded` | 8192² tiled texture page memory |
+| `geotiff-overviews` | `GeoTiff.StreamingWriterMemory`, `Overviews.ExternalValidator` | streaming GeoTIFF memory and `gdalinfo`/`tiffinfo` validation (this lane installs `gdal-bin` and `libtiff-tools`) |
+| `zip-stream-large` | `ZipStream.Zip64LargeEntry`, `ZipStream.StreamingSaveBounded` | 4.5 GiB Zip64 entry and bounded streaming project save |
+| `resume` | `Checkpoint.ResumedEqualsFresh`, `Checkpoint.NoScratchLeak`, `Checkpoint.OverheadSmall` | resume equivalence, scratch cleanup and overhead |
+
+The `real` label selects the dataset-gated tests (`Sfm.Eth3d*`,
+`Sfm.TanksAndTemples`, `Sfm.HierarchicalThousand`,
+`ClassifyPoints.VaihingenHoldout`). They skip themselves unless their
+`ALPHASHAPE_*_DIR` variables are set, so the label selects rather than enables
+them.
+
+### Scale label
+
+The `scale` label selects the three `Scale.*` tests in
+`engine/tests/scale/test_scale.cpp` (registered in `engine/tests/CMakeLists.txt`).
+They do not run the pipeline; they judge the results CSV a full pipeline run
+leaves behind:
+
+- `Scale.StagesWithinBudget` — every stage row exited 0 and its sampled peak
+  resident memory is within `tools/scale/budgets.csv` (including the overall
+  budget).
+- `Scale.NoScratchLeak` — no bytes or files left in scratch after any stage.
+- `Scale.DeterministicAcrossRuns` — with a second run's CSV in
+  `ALPHASHAPE_SCALE_DATA_B`, each stage's point, face, DEM-cell and camera
+  counts match.
+
+Run them with:
+
+```
+ctest --test-dir build-linux -L scale --output-on-failure
+ALPHASHAPE_SCALE_DATA=/path/to/results.csv \
+ALPHASHAPE_SCALE_DATA_B=/path/to/results-b.csv \
+    ctest --test-dir build-linux -L scale --output-on-failure
+```
+
+They are not part of the normal suite: every test skips when
+`ALPHASHAPE_SCALE_DATA` is unset, and `DeterministicAcrossRuns` also skips
+without `ALPHASHAPE_SCALE_DATA_B`. A results CSV is produced by
+`tools/scale_run.sh` per stage or by the dispatch-only `scale.yml` workflow
+(`gh workflow run scale.yml --ref <branch>`); `tools/measure_rss.sh` is the
+RSS sampler. `engine/docs/scale-validation.md` documents the 524-photograph
+block, the per-stage budgets, the CSV columns and the workflow; the workflow's
+`tools/scale/check_results.py` applies the same budgets without the test
+binary.
+
+### Project and data-model suites
 
 - `tests/test_project_layout.cpp` — `ProjectLayout.*`: `.psz` and directory
   round trips, relative and absolute frame paths, missing photos, cache cleanup,
@@ -209,7 +278,7 @@ come from the same run.
   parameter must appear in `doc.xml` with its recorded meta keys, and unknown
   tasks, parameters and wrong value types must be refused.
 
-## Coordinate-system tests (M12)
+## Coordinate-system tests
 
 The C++ suites live in `engine/tests/` and are listed in the
 `if(ALPHASHAPE_USE_PROJ)` block of `engine/tests/CMakeLists.txt`:
@@ -283,7 +352,7 @@ performs network access for the EGM96 source and the NGS service; the test
 suite itself does not. Review the generated diffs before committing them,
 because the fixtures intentionally record a PROJ data version.
 
-## Markers, GCP and calibration tests (M13)
+## Markers, GCP and calibration tests
 
 The marker/GCP/calibration surface is covered by these Python suites, all
 registered in `engine/python/CMakeLists.txt` and run by `ctest`:
@@ -305,7 +374,7 @@ reference noise only; projection noise only; consumer-GNSS only; and both
 noises) and fits each from 9 control points. The exact and GNSS-only scenarios
 must stay within 2 mm 3D total RMS (pipeline exactness), the 1 cm reference
 scenario must keep the 3 held-out check points within 2 cm 3D total RMS (the
-milestone's own scenario), and the two noisy-image scenarios must stay within
+scenario's own bound), and the two noisy-image scenarios must stay within
 1.5x the first-order covariance prediction propagated through the true
 geometry. The same script has a `--real <dir> --gcp <csv>` mode for a real
 aerial block. It runs five alignments of the light fixture; no network access

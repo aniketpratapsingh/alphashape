@@ -41,7 +41,12 @@ QueuePane::QueuePane(GuiApp& app, QWidget* parent) : QWidget(parent), app_(app) 
     retry_->setObjectName(QStringLiteral("queue.retry"));
     retry_->setToolTip(tr("Open the task's settings with out-of-core processing switched on, "
                           "for a job that ran out of memory."));
+    resume_ = new QPushButton(tr("Resume"), this);
+    resume_->setObjectName(QStringLiteral("queue.resume"));
+    resume_->setToolTip(tr("Continue a cancelled job from the work it had finished, with the "
+                           "same settings."));
     buttons->addWidget(cancel_);
+    buttons->addWidget(resume_);
     buttons->addWidget(retry_);
     buttons->addStretch(1);
     layout->addLayout(buttons);
@@ -57,6 +62,7 @@ QueuePane::QueuePane(GuiApp& app, QWidget* parent) : QWidget(parent), app_(app) 
         }
     });
     connect(retry_, &QPushButton::clicked, this, [this]() { retry_selected(); });
+    connect(resume_, &QPushButton::clicked, this, [this]() { resume_selected(); });
     update_buttons();
 }
 
@@ -87,6 +93,14 @@ bool QueuePane::retry_selected() {
     return true;
 }
 
+quint64 QueuePane::resume_selected() {
+    const quint64 id = selected_job();
+    if (id == 0) {
+        return 0;
+    }
+    return app_.jobs().resume(id);
+}
+
 void QueuePane::update_buttons() {
     const quint64 id = selected_job();
     const std::optional<JobManager::Job> job =
@@ -95,6 +109,7 @@ void QueuePane::update_buttons() {
                                 job->state == JobManager::State::Running);
     cancel_->setEnabled(active);
     retry_->setEnabled(job && job->budget_exceeded);
+    resume_->setEnabled(id != 0 && app_.jobs().can_resume(id));
 }
 
 }  // namespace alphashape::gui

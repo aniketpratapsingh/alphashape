@@ -2,7 +2,7 @@
 
 /// @file mask_application.hpp
 /// @brief Which pipeline stages honour the masks, and the matching-stage mask
-/// helpers (WP-15.2, M15 §4.1).
+/// helpers.
 ///
 /// The per-stage switches live in chunk meta as `masks/apply/<stage>` ("1" or
 /// "0") so scripts, the GUI and a saved project agree. A stage with no entry
@@ -18,11 +18,11 @@
 namespace alphashape {
 
 struct MaskApplication {
-    bool matching = true;    // AL-11
-    bool depth_maps = true;  // DP-13
-    bool mesh = false;       // MS-12 (consumed in M18)
-    bool texture = true;     // out-of-focus coupling, read by M19
-    bool ortho = true;       // read by M20
+    bool matching = true;
+    bool depth_maps = true;
+    bool mesh = false;
+    bool texture = true;     // out-of-focus coupling
+    bool ortho = true;
 
     bool operator==(const MaskApplication&) const = default;
 };

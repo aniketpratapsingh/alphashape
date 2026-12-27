@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Chunk reference settings through the Python front end (WP-13.1).
+"""Chunk reference settings through the Python front end.
 
 Pins the six per-chunk accuracy properties: each is the public Python API
 spelling, reads back the value assigned, and refuses a non-positive value.

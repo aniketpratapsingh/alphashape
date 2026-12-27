@@ -1,4 +1,4 @@
-// test_antenna.cpp -- GNSS antenna lever arm and boresight (WP-13.19).
+// test_antenna.cpp -- GNSS antenna lever arm and boresight.
 //
 // A camera reference records the antenna phase centre, not the projection
 // centre. These tests pin the frame conventions of Antenna, the centre-prior

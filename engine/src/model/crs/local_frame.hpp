@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file local_frame.hpp
-/// @brief An ECEF-anchored local tangent (ENU) frame (M12 §4.4, WP-12.6).
+/// @brief An ECEF-anchored local tangent (ENU) frame.
 ///
 /// A `LocalFrame` is the bridge between the chunk's internal Cartesian
 /// coordinates (metres, right-handed, arbitrary orientation before

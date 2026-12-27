@@ -144,6 +144,11 @@ std::uint64_t memory_limit_override_bytes();
 /// so tests can set and clear the variable; exposed for that reason.
 std::uint64_t default_limit_bytes();
 
+/// A human-readable description of the effective task memory limit: the
+/// ALPHASHAPE_MEMORY_LIMIT_MB override when set, otherwise the platform's budget
+/// description (which reports ALPHASHAPE_MEMORY_BUDGET_MB when that is set).
+std::string describe_memory_limit();
+
 /// The budget published to the current thread by the task runner, or nullptr
 /// outside a run_task() call.
 MemoryBudget* current_budget();

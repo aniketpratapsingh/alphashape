@@ -11,6 +11,7 @@
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
+#include "common/tasks/checkpoint.hpp"
 
 namespace alphashape {
 namespace {
@@ -137,6 +138,8 @@ DemOptions resolve_options(const Params& params) {
         throw ValueError("BuildDem: out_of_core_tile must be a multiple of 16 within [16, 4096]");
     }
     options.out_of_core_tile = static_cast<int>(out_of_core_tile);
+    options.resume = params.get_bool("resume");
+    options.params_hash = params_fingerprint(params);
     return options;
 }
 
@@ -274,6 +277,17 @@ void BuildDemTask::declare_params(Params& params) const {
     params.declare({"out_of_core_tile", ParamType::Int, std::int64_t{512},
                     "out_of_core: tile edge in cells (a multiple of 16 in [16, 4096])."});
 
+    params.declare({"resume", ParamType::Bool, false,
+                    "Make an interrupted out-of-core build resumable. The tile stores live in a "
+                    "scratch folder named after the project, the task and these settings, with "
+                    "a progress file recording the aggregated tiles and the hole-filled tiles; "
+                    "a cancelled or killed run leaves the folder, and a later run with resume "
+                    "on continues from the finished tiles. Cancel is taken between tiles of "
+                    "those two passes; the wide-hole fill and the smoothing run to the end "
+                    "once begun (a kill inside them restarts the build). The in-memory path "
+                    "does not resume. A successful run leaves no progress file. Off by "
+                    "default."});
+
     params.declare({"label", ParamType::String, std::string{},
                     "Label for the new elevation asset. Empty selects \"Elevation <n>\", "
                     "with the smallest unused n. Each run creates a new asset."});
@@ -297,6 +311,10 @@ void BuildDemTask::apply(Document& document, Params& params, const Progress& pro
     progress.update("build_dem", 0.0);
     DemOptions resolved = options;
     resolved.project_path = document.path();
+    if (resolved.resume) {
+        // Only a resumable build polls for a cancel, so a default run behaves as before.
+        resolved.cancelled = [&progress]() { return progress.is_cancelled(); };
+    }
     Elevation elevation = elevation::build_dem(
         *chunk, resolved, [&](double fraction) { progress.update("build_dem", fraction); });
     progress.update("build_dem", 1.0);

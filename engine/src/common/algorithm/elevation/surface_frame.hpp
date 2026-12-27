@@ -1,7 +1,7 @@
 #pragma once
 
 // SurfaceFrame -- the bridge between a chunk's local coordinate frame and the
-// CRS a DEM or orthomosaic is written in (M12 §4.9, WP-12.8).
+// CRS a DEM or orthomosaic is written in.
 //
 // A georeferenced chunk carries a local -> ECEF transform (Chunk::transform()).
 // SurfaceFrame composes that with the CRS engine so a chunk-local point can be
@@ -87,7 +87,7 @@ private:
     std::shared_ptr<const Impl> impl_;
 };
 
-/// Parse a build task's `crs` parameter (M12 §4.9, WP-12.8): "EPSG:<n>", a bare
+/// Parse a build task's `crs` parameter: "EPSG:<n>", a bare
 /// integer code, a PROJ string ("+proj=utm +zone=33 +datum=WGS84") or WKT. An
 /// empty string yields the unset DTO (the local frame). Throws ValueError for
 /// text PROJ cannot read, and ValueError in a build without the CRS engine

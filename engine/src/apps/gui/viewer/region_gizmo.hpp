@@ -1,6 +1,6 @@
 #pragma once
 
-// RegionGizmo: the pure interaction core for the region box (WP-14.15, GUI-19).
+// RegionGizmo: the pure interaction core for the region box.
 //
 // Qt-free and renderer-free: a ray in chunk-local space drives every mode, so the hit tests
 // and the drag math are unit-tested without a graphics context. ViewportWidget holds the thin

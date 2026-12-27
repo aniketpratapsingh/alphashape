@@ -1,5 +1,5 @@
 // Estimates.*: the cold model, measured throughput history, persistence and
-// the RAM warning rule (WP-14.18).
+// the RAM warning rule.
 
 #include <chrono>
 #include <cmath>

@@ -1,4 +1,4 @@
-// MASK-14: ExportMasks writes the effective mask bytes as lossless images that
+// ExportMasks writes the effective mask bytes as lossless images that
 // GenerateMasks' file mode reads back unchanged.
 
 #include <cstddef>

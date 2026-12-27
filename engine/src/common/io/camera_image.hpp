@@ -4,7 +4,7 @@
 /// @brief Load a camera's frame in the pixel frame the pipeline runs in.
 ///
 /// A digital camera's frame is decoded as-is. A scanned-film camera
-/// (WP-13.18b) is resampled once into the canonical film-normalised frame
+/// is resampled once into the canonical film-normalised frame
 /// described in model/camera/film_geometry.hpp, so every later stage can use
 /// an ordinary Image and pixel Calibration. The raw scan stays available to
 /// DetectFiducials and CalibrateFiducials, which must measure scan pixels.
@@ -28,7 +28,7 @@ std::filesystem::path resolve_frame_path(const Document& document,
                                          const std::string& path);
 
 /// The sensor whose film settings and calibration govern this camera: the
-/// camera's sensor, or that sensor's master when it is a slave (WP-13.16).
+/// camera's sensor, or that sensor's master when it is a slave.
 /// Returns null when the camera has no usable sensor, which a digital-only
 /// pipeline may legitimately allow; throws ValueError when the index exists
 /// but the master link is broken.

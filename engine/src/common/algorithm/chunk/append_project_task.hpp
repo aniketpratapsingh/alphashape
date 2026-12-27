@@ -1,7 +1,7 @@
 #pragma once
 
 // AppendProject: append another project's chunks to this document, remapping
-// incoming chunk ids by offset (M11 §4.8).
+// incoming chunk ids by offset.
 //
 // The other project may live on disk (`path`) or be an in-memory Document
 // (`append_doc = false` leaves the path unused and expects an already-loaded

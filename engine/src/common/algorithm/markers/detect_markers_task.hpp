@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file detect_markers_task.hpp
-/// @brief DetectMarkers: automatic circular, cross and AprilTag detection
-/// (WP-13.8).
+/// @brief DetectMarkers: automatic circular, cross and AprilTag detection.
+///
 ///
 /// The task detects printed targets in each selected camera, resolves them to
 /// markers and builds ONE CommandTransaction("Detect Markers"). Like

@@ -1,4 +1,4 @@
-// ReferencePane.*: the Reference dock (WP-14.11) driven offscreen through the
+// ReferencePane.*: the Reference dock driven offscreen through the
 // harness. Every document is built directly in the engine, the way the Photos
 // suite builds cameras; the known per-row offsets make the RMSE analytic.
 

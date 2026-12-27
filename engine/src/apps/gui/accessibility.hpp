@@ -1,6 +1,6 @@
 #pragma once
 
-// AccessibilityController: the window's accessibility baseline (M14 section 4.12).
+// AccessibilityController: the window's accessibility baseline.
 //
 //   * Names. Every dock, pane, tab bar, table/tree/list, button, text field and the viewport gets
 //     an accessible name, and the viewport reports the Canvas role. A widget whose name Qt

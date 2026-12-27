@@ -1,7 +1,7 @@
 #pragma once
 
-// Export-time CRS handling for the DEM and orthomosaic writers (M12 §4.10,
-// WP-12.9).
+// Export-time CRS handling for the DEM and orthomosaic writers.
+//
 //
 // An export writes the raster as stored unless `projection`/`crs` names a
 // different coordinate system, in which case the raster is reprojected on the
@@ -60,7 +60,7 @@ ExportCrs parse_export_crs(std::int64_t projection, const std::string& crs_text,
 ///
 /// @throws ValueError when a reprojection is requested but the raster has no
 ///         CRS to reproject FROM, or when the target CRS has no EPSG code (a
-///         custom WKT target is written once WP-12.10 adds WKT GeoKeys), when
+///         custom WKT target is written once WKT GeoKeys exist), when
 ///         `resolution` looks like metres handed to a geographic target, and
 ///         when the request would leave a grid smaller than 2x2 cells.
 GeoRaster<float> reproject_for_export(const GeoRaster<float>& raster, const CRS& raster_crs,

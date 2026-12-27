@@ -1,4 +1,4 @@
-// Tests for stereo view selection (Milestone 6): per-camera neighbour
+// Tests for stereo view selection: per-camera neighbour
 // selection plus the observed depth band, built on synthetic chunks.
 #include "common/algorithm/stereo/view_selection.hpp"
 

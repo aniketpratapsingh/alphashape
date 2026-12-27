@@ -1,6 +1,6 @@
 #pragma once
 
-// One loaded ONNX model and the calls to run it (WP-15.6).
+// One loaded ONNX model and the calls to run it.
 //
 // A session is created from the model's bytes (no file path), with every graph
 // optimisation enabled and the intra-op thread count clamped to [1, 4]. Every

@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file reproject.hpp
-/// @brief Inverse-mapped raster reprojection between two coordinate systems
-/// (M12 §4.10, WP-12.9).
+/// @brief Inverse-mapped raster reprojection between two coordinate systems.
+///
 ///
 /// The mapping is driven from the TARGET grid, never from the source: for every
 /// target pixel centre the source coordinate is found by an inverse CRS

@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file calibrate_camera_task.hpp
-/// @brief CalibrateCamera: chessboard calibration per sensor (WP-13.15a).
+/// @brief CalibrateCamera: chessboard calibration per sensor.
 ///
 /// For every sensor in the active chunk, each camera's frame is decoded, a
 /// chessboard is detected in it, and one shared interior orientation is solved

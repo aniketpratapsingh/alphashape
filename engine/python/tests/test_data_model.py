@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The completed data model through the Python front end (WP-11.11).
+"""The completed data model through the Python front end.
 
 The public scripting names are exercised directly: Document.chunks /
 addChunk / remove / append / save / merge_chunks / undo / redo, every Chunk

@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file calibrate.hpp
-/// @brief Camera calibration from chessboard views (WP-13.15a).
+/// @brief Camera calibration from chessboard views.
 ///
 /// Closed-form initialisation (normalised DLT homographies plus Zhang's
 /// constraints with the principal point fixed at the image centre), followed by

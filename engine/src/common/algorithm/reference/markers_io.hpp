@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file markers_io.hpp
-/// @brief CSV and XML codecs for marker projections (WP-13.4).
+/// @brief CSV and XML codecs for marker projections.
 ///
 /// The CSV form is one row per projection:
 ///
@@ -19,7 +19,7 @@
 ///
 /// Neither codec resolves camera labels or touches a chunk; that is the
 /// importer's/exporters' job. Numbers use the same locale-independent
-/// conversion as the reference import/export (WP-13.2), and the writer emits
+/// conversion as the reference import/export, and the writer emits
 /// enough digits for an exact double round-trip.
 
 #include <cstddef>

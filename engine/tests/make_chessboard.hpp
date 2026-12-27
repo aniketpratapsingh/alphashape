@@ -1,6 +1,6 @@
 #pragma once
 
-// Synthetic chessboard renderer for the WP-13.14 detector tests.
+// Synthetic chessboard renderer for the detector tests.
 //
 // A planar chessboard of (cols + 1) x (rows + 1) squares is rendered through a
 // pinhole camera with a known rotation, translation, focal length and radial

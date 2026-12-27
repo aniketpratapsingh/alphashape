@@ -1,4 +1,4 @@
-// WP-15.14: multi-scale eigenvalue features of a point cloud.
+// Multi-scale eigenvalue features of a point cloud.
 
 #include <cmath>
 #include <cstddef>

@@ -1,11 +1,11 @@
-// doc.xml format v1: the pre-M11 layout, read verbatim.
+// doc.xml format v1: the v1 layout, read verbatim.
 //
 // v1 stores exactly one asset per kind (the active one) and has no container
 // for markers, scale bars, camera groups, masks, shapes, trajectories,
 // panoramas or tiled models. Its sidecar entry names are flat
 // ("tie_points/...", "depth_maps/...", ...) rather than the v2 per-chunk paths.
 //
-// This reader exists so every project written before M11 keeps loading exactly
+// This reader exists so every project written in the original format keeps loading exactly
 // as it did. It is not a writer: anything saved from now on is v2. The sidecar
 // *decoders* are shared with v2 (they are version independent, see
 // sidecars.hpp); only the document structure and the entry names differ.
@@ -40,7 +40,7 @@ std::vector<std::uint8_t> require_entry(const ZipSource& source,
     return source.read(path);
 }
 
-/// The label a stored asset element carries; empty when it predates M11, in
+/// The label a stored asset element carries; empty when it predates the v2 format, in
 /// which case the caller's add_<kind>() picks the kind's default label.
 std::string stored_asset_label(const XmlNode& e) {
     const std::string* label = find_attr(e, "asset_label");
@@ -52,7 +52,7 @@ std::string stored_asset_label(const XmlNode& e) {
 ///
 /// Format v1 stores at most one asset per kind, and the chunk it is read into
 /// is freshly restored, so the slot is the only entry: assigning the stored id
-/// can never break the vector's sort order. A pre-M11 element carries no id, in
+/// can never break the vector's sort order. A v1 element carries no id, in
 /// which case the freshly allocated one stands and is already active.
 template <class Slot>
 std::int32_t restore_asset_id(const XmlNode& e, std::vector<Slot>& slots) {
@@ -280,7 +280,7 @@ void read_assets(const XmlNode& node, Chunk& chunk, const ZipSource& source,
             }
         }
     }
-    // Milestone 9: the DEM and orthomosaic side files. An absent element means
+    // the DEM and orthomosaic side files. An absent element means
     // the product is empty, so every earlier project still loads. A named entry
     // that is missing from the zip, or whose grid/metadata disagrees with
     // doc.xml, is a corrupt project.

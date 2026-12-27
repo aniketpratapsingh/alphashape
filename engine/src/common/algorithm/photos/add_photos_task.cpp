@@ -18,6 +18,7 @@
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/photos/camera_groups.hpp"
+#include "common/algorithm/photos/focal_prior.hpp"
 #include "common/algorithm/reference/xmp_reference.hpp"
 #include "common/core/frame.hpp"
 #include "image/io/exif.hpp"
@@ -32,10 +33,6 @@ namespace alphashape {
 namespace {
 
 namespace fs = std::filesystem;
-
-/// The focal length in pixels that an unknown lens is assumed to have, as a
-/// multiple of the frame's long edge (see the header for why 1.2).
-constexpr double kDefaultFocalFactor = 1.2;
 
 /// The identity of a sensor: everything that must match for two photos to be
 /// considered shots through the same imaging device. focal_length_mm is
@@ -67,7 +64,7 @@ SensorKey key_of(const Sensor& sensor) {
 }
 
 /// True when a photo belongs to `sensor`. A film sensor's stored width/height
-/// are the NORMALISED frame (WP-13.18b), not any scan's size, so matching it on
+/// are the NORMALISED frame, not any scan's size, so matching it on
 /// dimensions would split every newly imported scan into a new sensor. The
 /// physical identity (make/model/focal) is what groups a film camera's scans.
 bool matches_sensor(const Sensor& sensor, const SensorKey& key) {
@@ -128,53 +125,6 @@ void warn_calibration_disagrees() {
     });
 }
 
-/// Derive the pixel pitch in micrometres, corrected for a JPEG that was scaled
-/// after the EXIF was written.
-///
-/// FocalPlaneXResolution is "the number of pixels in the image width (X)
-/// direction per FocalPlaneResolutionUnit". That sentence is about the image
-/// the tag was written for, whose width is PixelXDimension (0xA002). If a
-/// downstream tool resized the file, the tag still describes the ORIGINAL
-/// grid: the pitch it implies is the original pixel pitch. The pitch that
-/// belongs to the pixels we actually have is that value scaled by
-/// original_width / actual_width — a smaller resized image has larger pixels,
-/// so the pitch grows. Comparing the two widths is exactly the check for
-/// "was this file resized".
-std::optional<double> corrected_pixel_size_um(const ExifData& exif, int width) {
-    std::optional<double> size_um = exif.pixel_size_um();
-    if (!size_um.has_value()) {
-        return std::nullopt;
-    }
-    if (exif.pixel_x_dimension.has_value() && width > 0 &&
-        *exif.pixel_x_dimension != width) {
-        *size_um *= static_cast<double>(*exif.pixel_x_dimension) /
-                    static_cast<double>(width);
-    }
-    return size_um;
-}
-
-/// The three-route focal length, documented in the header.
-double initial_focal_pixels(const ExifData& exif, int width, int height,
-                            const std::optional<double>& pixel_size_um) {
-    const bool have_focal_mm =
-        exif.focal_length_mm.has_value() && *exif.focal_length_mm > 0.0;
-    if (have_focal_mm && pixel_size_um.has_value() && *pixel_size_um > 0.0) {
-        return *exif.focal_length_mm * 1000.0 / *pixel_size_um;
-    }
-    const bool have_focal_35mm =
-        exif.focal_length_35mm.has_value() && *exif.focal_length_35mm > 0.0;
-    if (have_focal_35mm) {
-        const double w = static_cast<double>(width);
-        const double h = static_cast<double>(height);
-        // The 35mm tag is the focal length that would give the same field of
-        // view on a 36x24 frame, so the diagonal ratio converts it to pixels:
-        // the field of view is 2*atan(half_frame_diagonal / f), and equal field
-        // of view means f_px / frame_diagonal_px == f35 / 36x24 diagonal.
-        return *exif.focal_length_35mm * std::hypot(w, h) / std::hypot(36.0, 24.0);
-    }
-    return kDefaultFocalFactor * static_cast<double>(std::max(width, height));
-}
-
 /// Map a DJI `DewarpData` coefficient list to the engine's Calibration.
 ///
 /// The engine's forward model (calibration.hpp) is
@@ -207,16 +157,31 @@ std::optional<Calibration> calibration_from_dewarp(const XmpDewarpCalibration& d
     return calibration;
 }
 
+/// True when an XMP optical-centre coordinate is an actual position inside the
+/// image. Some firmware writes the DJI calibration fields with 0.0 placeholders
+/// next to a real CalibratedFocalLength (an Autel XT705 packet has
+/// CalibratedOpticalCenterX/Y = 0.0): reading 0 as an absolute pixel coordinate
+/// put the principal point at the top-left corner (cx = -width/2), which
+/// breaks matching over the whole block. Such a value is treated as unset, so
+/// the principal point stays at the frame centre.
+bool valid_optical_center(double value, int extent) {
+    return std::isfinite(value) && value > 0.0 && value < static_cast<double>(extent);
+}
+
 /// A zero-distortion calibration from a focal length in pixels and the
-/// principal point, given as absolute image coordinates when available.
+/// principal point, given as absolute image coordinates when available. An
+/// optical-centre coordinate outside the image is ignored (see
+/// valid_optical_center) and that axis stays centred.
 Calibration calibration_from_focal(double focal_pixels, const XmpReference& xmp, int width,
                                    int height) {
     Calibration calibration =
         Calibration::initial(CameraType::Frame, width, height, focal_pixels);
-    if (xmp.calibrated_optical_center_x.has_value()) {
+    if (xmp.calibrated_optical_center_x.has_value() &&
+        valid_optical_center(*xmp.calibrated_optical_center_x, width)) {
         calibration.cx = *xmp.calibrated_optical_center_x - static_cast<double>(width) / 2.0;
     }
-    if (xmp.calibrated_optical_center_y.has_value()) {
+    if (xmp.calibrated_optical_center_y.has_value() &&
+        valid_optical_center(*xmp.calibrated_optical_center_y, height)) {
         calibration.cy = *xmp.calibrated_optical_center_y - static_cast<double>(height) / 2.0;
     }
     return calibration;
@@ -321,6 +286,9 @@ struct PendingCamera {
     /// The XMP lens calibration this photo asks for, when load_xmp_calibration
     /// is on and the packet carries one. Applied to the sensor once, below.
     std::optional<Calibration> xmp_calibration;
+    /// True when the sensor's focal came from the unknown-lens fallback rather
+    /// than EXIF/XMP metric data.
+    bool focal_from_fallback = false;
 };
 
 std::int32_t next_camera_id(const Chunk& chunk) {
@@ -606,8 +574,10 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
                 want_xmp && exif.xmp_packet.has_value() ? parse_xmp_reference(*exif.xmp_packet)
                                                         : XmpReference{};
 
-            const std::optional<double> pixel_size_um = corrected_pixel_size_um(exif, info.width);
-            const double focal_pixels = initial_focal_pixels(exif, info.width, info.height, pixel_size_um);
+            const FocalPrior prior = initial_focal_prior(exif, info.width, info.height);
+            const double focal_pixels = prior.focal_pixels;
+            const double pixel_size_um = prior.pixel_size_um;
+            item.focal_from_fallback = prior.estimated();
 
             item.key = SensorKey{or_default(exif.make), or_default(exif.model),
                                  exif.focal_length_mm.value_or(0.0), info.width, info.height};
@@ -638,7 +608,7 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
                 item.sensor.type = CameraType::Frame;
                 item.sensor.width = info.width;
                 item.sensor.height = info.height;
-                item.sensor.pixel_size_um = pixel_size_um.value_or(0.0);
+                item.sensor.pixel_size_um = pixel_size_um;
                 item.sensor.focal_length_mm = item.key.focal_length_mm;
                 item.sensor.make = item.key.make;
                 item.sensor.model = item.key.model;
@@ -768,14 +738,28 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
         }
     }
 
+    // Sensors seeded from the unknown-lens fallback are marked on their cameras
+    // so alignment can refine the lens and verify pairs without assuming it.
+    std::vector<std::uint8_t> sensor_estimated(known_keys.size(), 0);
+    for (const Camera& camera : chunk->cameras()) {
+        if (camera.sensor_id >= 0 &&
+            static_cast<std::size_t>(camera.sensor_id) < sensor_estimated.size()) {
+            const std::string* flagged = camera.meta.find(kMetaFocalEstimated);
+            if (flagged != nullptr && *flagged == "1") {
+                sensor_estimated[static_cast<std::size_t>(camera.sensor_id)] = 1;
+            }
+        }
+    }
     for (PendingCamera& item : pending) {
         if (item.needs_sensor) {
+            bool estimated = item.focal_from_fallback;
             // A sensor created by this call takes the first XMP lens
             // calibration its photos carried, when the option is on. The
             // EXIF-seeded calibration stays otherwise.
             if (const std::optional<Calibration>& xmp_calibration =
                     sensor_xmp_calibration[item.sensor_index]) {
                 item.sensor.calibration = *xmp_calibration;
+                estimated = false;
                 // Keep the reported pixel pitch consistent with the applied
                 // focal: when EXIF gave a focal length in mm but no pitch, the
                 // calibrated focal in pixels recovers it. A pitch EXIF already
@@ -786,11 +770,17 @@ void AddPhotosTask::apply(Document& document, Params& params, const Progress& pr
                         item.sensor.focal_length_mm * 1000.0 / xmp_calibration->f;
                 }
             }
+            if (estimated) {
+                sensor_estimated[item.sensor_index] = 1;
+            }
             chunk->sensors().push_back(std::move(item.sensor));
         } else if (chunk->sensors()[item.sensor_index].serial != item.serial) {
             chunk->sensors()[item.sensor_index].serial.clear();  // mixed bodies
         }
         item.camera.sensor_id = static_cast<std::int32_t>(item.sensor_index);
+        if (sensor_estimated[item.sensor_index] != 0) {
+            item.camera.meta.set(kMetaFocalEstimated, "1");
+        }
         chunk->cameras().push_back(std::move(item.camera));
         chunk->frames().push_back(std::move(item.frame));
     }

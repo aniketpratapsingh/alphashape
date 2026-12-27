@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The mask surface through the Python front end (WP-15.5).
+"""The mask surface through the Python front end.
 
 Chunk.masks / Camera.mask return MaskView snapshots (width, height, coverage,
 source, data as bytes, image() as bytes or nested lists); Chunk.generateMasks,

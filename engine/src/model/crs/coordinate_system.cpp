@@ -13,7 +13,7 @@ namespace alphashape::crs {
 
 /// The data behind a CoordinateSystem: identifying strings only. No PJ* lives
 /// here. PROJ is asked for a fresh object whenever an operation needs one, on
-/// the calling thread's context (WP-12.1: one context per thread), so a value
+/// the calling thread's context (one context per thread), so a value
 /// can be copied across threads and used in both without locking.
 struct detail::CoordinateSystemImpl {
     bool local = true;      ///< the "LOCAL" engineering frame
@@ -93,7 +93,7 @@ CrsKind kind_from_proj(PJ* pj) {
         case PJ_TYPE_ENGINEERING_CRS:
             return CrsKind::Local;
         case PJ_TYPE_BOUND_CRS: {
-            // A CRS pinned to a datum by an explicit transformation (WP-12.4):
+            // A CRS pinned to a datum by an explicit transformation:
             // it is the source CRS plus the shift, so its kind is the source's.
             PJ_CONTEXT* ctx = thread_context();
             PjPtr source{proj_get_source_crs(ctx, pj)};

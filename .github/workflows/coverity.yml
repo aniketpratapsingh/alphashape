@@ -15,6 +15,8 @@ permissions:
 
 env:
   COVERITY_PROJECT: aniketpratapsingh/alphashape
+  # Numeric id of the project above; the build upload API addresses projects by id.
+  COVERITY_PROJECT_ID: "33337"
   VMA_TAG: v3.1.0
 
 jobs:
@@ -83,7 +85,7 @@ jobs:
           cov-build --dir cov-int cmake --build build --parallel 4
 
       - name: Package the capture
-        run: tar -czf alphashape-cov.tgz cov-int
+        run: tar -cJf alphashape-cov.txz cov-int
 
       - name: Upload to Coverity Scan
         env:
@@ -92,16 +94,41 @@ jobs:
         run: |
           set -euo pipefail
           version="${GITHUB_SHA::8}"
-          # --silent keeps the token out of the log; the response body is printed on failure.
-          code=$(curl -sS -o upload-response.txt -w '%{http_code}' \
+          base="https://scan.coverity.com/projects/${COVERITY_PROJECT_ID}/builds"
+
+          # Initiate the build; the response carries the signed upload URL and build id.
+          init_code=$(curl -sS -o init-response.json -w '%{http_code}' \
             --form "token=${COVERITY_SCAN_TOKEN}" \
             --form "email=${COVERITY_SCAN_EMAIL}" \
-            --form "file=@alphashape-cov.tgz" \
+            --form "file_name=alphashape-cov.txz" \
             --form "version=${version}" \
             --form "description=alphashape ${version} (weekly scan)" \
-            "https://scan.coverity.com/builds?project=aniketpratapsingh%2Falphashape")
+            "${base}/init")
+          # The response holds a signed upload URL (a short-lived credential): never print it.
+          [ "$init_code" = "200" ] || [ "$init_code" = "201" ] || { echo "::error::Coverity build init failed (HTTP $init_code)"; exit 1; }
+
+          upload_url=$(python3 -c 'import json; print(json.load(open("init-response.json"))["url"])')
+          build_id=$(python3 -c 'import json; print(json.load(open("init-response.json"))["build_id"])')
+          if [ -z "$upload_url" ] || [ -z "$build_id" ]; then
+            echo "::error::Coverity init response is missing url or build_id"
+            exit 1
+          fi
+          echo "Coverity build id: $build_id"
+
+          # Upload the tarball to the signed URL.
+          put_code=$(curl -sS -o upload-response.txt -w '%{http_code}' -X PUT \
+            --header 'Content-Type: application/json' \
+            --upload-file alphashape-cov.txz \
+            "$upload_url")
           cat upload-response.txt
-          [ "$code" = "200" ] || [ "$code" = "201" ] || { echo "::error::Coverity upload failed (HTTP $code)"; exit 1; }
+          [ "$put_code" = "200" ] || [ "$put_code" = "201" ] || { echo "::error::Coverity file upload failed (HTTP $put_code)"; exit 1; }
+
+          # Queue the uploaded build for analysis.
+          enqueue_code=$(curl -sS -o enqueue-response.txt -w '%{http_code}' -X PUT \
+            --form "token=${COVERITY_SCAN_TOKEN}" \
+            "${base}/${build_id}/enqueue")
+          cat enqueue-response.txt
+          [ "$enqueue_code" = "200" ] || [ "$enqueue_code" = "201" ] || { echo "::error::Coverity enqueue failed (HTTP $enqueue_code)"; exit 1; }
 
       - name: Keep the build log on failure
         if: failure()

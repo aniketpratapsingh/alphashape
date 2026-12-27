@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file undistort_map.hpp
-/// @brief The backward map that turns a photo into its undistorted copy
-/// (WP-15.12, PH-14).
+/// @brief The backward map that turns a photo into its undistorted copy.
+///
 ///
 /// ## Convention
 ///

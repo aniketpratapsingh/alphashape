@@ -1,6 +1,6 @@
 #pragma once
 
-// Job database (M11 §4.9, WP-11.10).
+// Job database.
 //
 // One table: jobs(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, payload
 // TEXT, state TEXT, created TEXT, updated TEXT). Timestamps are ISO-8601 UTC.

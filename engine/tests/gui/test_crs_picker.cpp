@@ -1,4 +1,4 @@
-// CrsPicker.*: the CRS search widget (WP-14.22a). Built only with the
+// CrsPicker.*: the CRS search widget. Built only with the
 // PROJ-backed coordinate engine, like the reference pane it serves.
 
 #include <string>

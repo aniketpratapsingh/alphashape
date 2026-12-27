@@ -1,6 +1,6 @@
-# M13 validation — markers, GCP and calibration
+# Validation — markers, GCP and calibration
 
-The M13 close-out is validated by five reproducible synthetic scenarios and a
+The validation covers five reproducible synthetic scenarios and a
 real-block procedure. The script is `engine/tests/run_gcp_validation.py`; it
 prints one JSON object per scenario on stdout and exits non-zero when any gate
 fails.
@@ -79,7 +79,7 @@ The three gates exist for different reasons.
   interaction: with exact control and exact projections a correctly weighted
   adjustment is governed by the control. A failure here is a defect to fix, not
   a bound to loosen.
-* **Gate A — the milestone scenario (scenario 2).** The milestone asks for 12
+* **Gate A — the reference scenario (scenario 2).** It asks for 12
   GCPs with 1 cm noise to hold the check-point RMS at or below 2 cm. Scenario 2
   is that scenario with exact marker projections, so the 2 cm value is the
   spec's own and is not changed.

@@ -1,6 +1,6 @@
 #pragma once
 
-// ExportDem: write the chunk's elevation model as a float GeoTIFF (milestone 9).
+// ExportDem: write the chunk's elevation model as a float GeoTIFF.
 //
 // The file-output adapter on top of model/raster/geotiff.hpp's write_geotiff().
 // Read-only w.r.t. the chunk: the raster, its grid and the EPSG recorded on the

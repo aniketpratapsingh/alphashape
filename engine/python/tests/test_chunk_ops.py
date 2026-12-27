@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Python surface for the chunk operations (M11 WP-11.6).
+"""Python surface for the chunk operations.
 
 Document.duplicate_chunk / merge_chunks / append_project and the chunk-subset
 form of Document.save. Plain unittest, like the other Python tests.
@@ -112,7 +112,7 @@ class TestAppendProjectAndSubsetSave(unittest.TestCase):
 
 
 class TestProjectLayout(unittest.TestCase):
-    """WP-11.9: save(archive=...) and Document.cache_dir."""
+    """Save(archive=...) and Document.cache_dir."""
 
     def test_archive_true_forces_psz(self):
         with tempfile.TemporaryDirectory() as tmp:

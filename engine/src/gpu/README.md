@@ -36,7 +36,7 @@ names and dispatches.
   and must match the kernel's reflected interface; every image binding needs
   exactly one sampler at the same index. All of those checks run before any
   Vulkan call (see "Images and samplers" below).
-- `Image2D` + `Sampler` (WP-10.2) — `Format{R8Unorm, R8G8B8A8Unorm,
+- `Image2D` + `Sampler` — `Format{R8Unorm, R8G8B8A8Unorm,
   R32Float}`, `Filter{Nearest, Linear}`, `AddressMode{ClampToEdge, Repeat,
   MirroredRepeat}`.
   `Image2D::create(context, w, h, format, pixels = nullptr)` allocates a
@@ -160,7 +160,7 @@ Once the device is lost, every path refuses to touch it:
   counter buffers stay `HostVisible` so their per-batch readbacks never touch
   the ring.
 - PatchMatch (`patch_match_gpu.cpp`): every working buffer stays
-  `HostVisible` — the pre-decided fallback from the M10 plan, observable via
+  `HostVisible` — the pre-decided fallback, observable via
   `patch_match_gpu_prefers_host_memory()`. The whole grid is seeded from the
   host and read back each call, so DeviceLocal staging would add two grid-sized
   round trips per call without changing what the kernels compute.

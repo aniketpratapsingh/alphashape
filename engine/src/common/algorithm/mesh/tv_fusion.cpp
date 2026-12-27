@@ -199,7 +199,7 @@ TvFusionSetup tv_l1_fusion_setup(const std::vector<FusionView>& views,
         measured[v] = 1U;
         // The histogram is normalised to a probability distribution, so a voxel
         // seen once weighs the same as one seen ten times. This is deliberate:
-        // measured on the seq truth-pose scene (milestone 7), raw counts give 31
+        // measured on the seq truth-pose scene, raw counts give 31
         // components / 4.2% floaters against 2 / 0.3% for the normalised form at
         // equal median accuracy, i.e. one lucky outlier view would otherwise
         // outweigh ten agreeing views.

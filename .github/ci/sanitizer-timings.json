@@ -2014,7 +2014,7 @@
 "ProjectV2.FuzzCorruptArchives": 9.4,
 "ProjectV2.LoadsV1Fixture": 0.8,
 "ProjectV2.LoadsV1FixtureThroughLazyReader": 1.1,
-"ProjectV2.LoadsV1M9Project": 0.6,
+"ProjectV2.LoadsV1ProjectWithElevation": 0.6,
 "ProjectV2.LoadsV1RichProject": 0.7,
 "ProjectV2.MigratesV1ToV2": 0.4,
 "ProjectV2.OrientedRegionRoundTrip": 1.6,

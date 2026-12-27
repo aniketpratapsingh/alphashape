@@ -1,4 +1,4 @@
-// WP-15.10: image quality measure, rank normalisation and the AnalyzeImages task.
+// Image quality measure, rank normalisation and the AnalyzeImages task.
 
 #include <algorithm>
 #include <cmath>

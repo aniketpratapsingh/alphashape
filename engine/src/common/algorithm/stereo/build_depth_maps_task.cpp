@@ -79,6 +79,7 @@
 #include "common/core/frame.hpp"
 #include "common/core/memory_budget.hpp"
 #include "common/core/out_of_core_policy.hpp"
+#include "common/tasks/checkpoint.hpp"
 #include "common/io/camera_image.hpp"
 #include "gpu/gpu.hpp"
 #include "image/image.hpp"
@@ -421,7 +422,15 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
                     "instead of adding a new set. With no active set a new one is added. "
                     "Other sets are never touched."});
 
-    // Coarse-to-fine search (WP-17.14). Automatic is the default because it is
+    params.declare({"resume", ParamType::Bool, false,
+                    "Make an interrupted run resumable. A progress file in a scratch folder "
+                    "named after the project, the task and these settings records every "
+                    "finished camera; a cancelled run keeps the folder and the maps it "
+                    "finished, and a later run with resume on continues from them (it "
+                    "implies reuse_depth). A successful run removes the folder. Off by "
+                    "default."});
+
+    // Coarse-to-fine search. Automatic is the default because it is
     // what makes the stage faster: the coarse levels decide the basin at a
     // quarter of the pixels each, and the reference-resolution level only has to
     // refine. 1 restores the pre-pyramid search exactly.
@@ -440,7 +449,7 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
     pyramid_min_size.maximum = std::int64_t{8192};
     params.declare(pyramid_min_size);
 
-    // Photometric cost (DP-03). Census is opt-in because it costs one extra
+    // Photometric cost. Census is opt-in because it costs one extra
     // transform per view; it is the more robust of the two on real photo sets
     // (exposure / white-balance differences, low texture), which is where depth
     // map holes come from. "zncc" is the original intensity cost.
@@ -521,7 +530,7 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
     min_texture_stddev.maximum = 1.0;
     params.declare(min_texture_stddev);
 
-    // Masks (DP-13). On by default: a chunk without masks is unaffected, and one
+    // Masks. On by default: a chunk without masks is unaffected, and one
     // with masks should honour them.
     params.declare({"apply_masks", ParamType::Bool, true,
                     "Honour the cameras' masks: a masked pixel gets no depth (depth -1, cost "
@@ -541,8 +550,10 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
                         "so memory no longer grows with image size, at the cost of searching a "
                         "border around every tile; its result agrees with the untiled search to "
                         "within the search's own noise. A map is searched in tiles when it is "
-                        "larger than one and the depth maps go to disk, or when this value is set "
-                        "explicitly; 0 always searches whole maps."};
+                        "larger than one and either this value is set explicitly or its whole-map "
+                        "working set does not fit its share of the memory budget; otherwise it is "
+                        "searched whole in memory (and, on disk, written to the store tile by "
+                        "tile). 0 always searches whole maps."};
     tile_size.minimum = std::int64_t{0};
     tile_size.maximum = kMaxTileSize;
     params.declare(tile_size);
@@ -567,7 +578,10 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     const std::int64_t downscale_value = params.get_int("downscale");
     const std::string filter_mode_text = params.get_string("filter_mode");
     const std::int64_t max_neighbors = params.get_int("max_neighbors");
-    const bool reuse_depth = params.get_bool("reuse_depth");
+    const bool resume = params.get_bool("resume");
+    // A resumed run continues from the maps the interrupted run kept, so it always
+    // reuses them, whatever reuse_depth says.
+    const bool reuse_depth = params.get_bool("reuse_depth") || resume;
     const bool replace_active = params.get_bool("replace_active");
     const std::int64_t pyramid_levels_value = params.get_int("pyramid_levels");
     const std::int64_t pyramid_min_size = params.get_int("pyramid_min_size");
@@ -751,6 +765,14 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         return {size.first / downscale, size.second / downscale};
     };
 
+    // The PatchMatch options every map of this run is searched with. Fixed here
+    // rather than inline so the fingerprint stamps exactly what ran.
+    const int kWindowRadius = stereo::PatchMatchOptions{}.window_radius;
+    const int kWindowStep = stereo::PatchMatchOptions{}.window_step;
+    const int kIterations = stereo::PatchMatchOptions{}.iterations;
+    const int kPyramidLevels = static_cast<int>(pyramid_levels_value);
+    const int kPyramidMinSize = static_cast<int>(pyramid_min_size);
+
     // Storage. The finished set is estimated at 21 bytes per pixel (depth,
     // normals, confidence, provenance); when that would take more than a quarter
     // of the memory limit (and the limit is enforced at all) the maps are written
@@ -766,14 +788,34 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     const bool use_disk =
         storage_text == "disk" ||
         (storage_text == "auto" && core::exceeds_quarter_budget(estimated_bytes, memory_limit));
-    // A search is tiled when tiles were asked for (they are by default on disk,
-    // where they bound memory; in memory only when tile_size is set explicitly,
-    // since a whole-map search is faster and what small projects have always
-    // had), the map is larger than one tile, and the camera is a frame camera.
+
+    // BuildDepthMaps searches one camera at a time, so one search owns the whole
+    // budget; divide the budget by the camera concurrency if that ever changes.
+    constexpr std::uint64_t kConcurrentSearches = 1;
+
+    // The number of pyramid levels a search at this size runs, from the same
+    // plan the search itself uses. The working-set estimate needs it because a
+    // multi-level search also holds the warm-start hypotheses.
+    const auto search_pyramid_levels = [&](int width, int height) {
+        stereo::PatchMatchOptions estimate_options;
+        estimate_options.pyramid_levels = kPyramidLevels;
+        estimate_options.pyramid_min_size = kPyramidMinSize;
+        estimate_options.iterations = kIterations;
+        estimate_options.window_radius = kWindowRadius;
+        return static_cast<int>(
+            stereo::patch_match_iteration_plan(width, height, estimate_options).size());
+    };
+
+    // A search is tiled when the map is larger than one tile, it is a frame
+    // camera, and either `tile_size` was set explicitly or the whole-map working
+    // set (reference + neighbour images and the search's hypothesis buffers) does
+    // not fit this search's share of the memory budget. Storage alone no longer
+    // forces tiling: a map whose whole search fits is searched whole and, on the
+    // disk path, written to the store tile by tile.
     const int tile_px = static_cast<int>(tile_size_value);
-    const bool tiles_wanted = tile_px > 0 && (use_disk || params.is_set("tile_size"));
+    const bool tile_size_explicit = params.is_set("tile_size");
     const auto tiled_search = [&](std::int32_t camera_id) {
-        if (!tiles_wanted) {
+        if (tile_px <= 0) {
             return false;
         }
         const std::pair<int, int> size = working_size(camera_id);
@@ -781,21 +823,26 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             return false;
         }
         const Sensor* sensor = find_effective_sensor(*chunk, *camera_by_id.at(camera_id));
-        return sensor != nullptr &&
-               sensor_pipeline_calibration(*sensor).type == CameraType::Frame;
+        if (sensor == nullptr ||
+            sensor_pipeline_calibration(*sensor).type != CameraType::Frame) {
+            return false;
+        }
+        if (tile_size_explicit) {
+            return true;
+        }
+        const auto hood_it = hood_of.find(camera_id);
+        const int neighbour_count =
+            hood_it == hood_of.end() ? 0 : static_cast<int>(hood_it->second->neighbours.size());
+        const int levels = search_pyramid_levels(size.first, size.second);
+        const std::uint64_t working_set = core::depth_search_working_set_bytes(
+            size.first, size.second, neighbour_count, kWindowRadius, kWindowStep, levels,
+            cost_type == stereo::CostType::Census);
+        return !core::fits_budget_share(working_set, memory_limit, kConcurrentSearches);
     };
     const int store_tile = tile_px > 0 ? tile_px : kDefaultStoreTile;
     // Keeps a replaced store alive until this run is over: the reuse reader may
     // read from it until the new set is committed.
     const std::shared_ptr<const DepthMapStore> previous_store = chunk->depth_map_store();
-
-    // The PatchMatch options every map of this run is searched with. Fixed here
-    // rather than inline so the fingerprint stamps exactly what ran.
-    const int kWindowRadius = stereo::PatchMatchOptions{}.window_radius;
-    const int kWindowStep = stereo::PatchMatchOptions{}.window_step;
-    const int kIterations = stereo::PatchMatchOptions{}.iterations;
-    const int kPyramidLevels = static_cast<int>(pyramid_levels_value);
-    const int kPyramidMinSize = static_cast<int>(pyramid_min_size);
 
     // The geometry AND neighbourhood a depth map for this camera at this
     // downscale must have been built from to be reusable. Computed once per
@@ -919,7 +966,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             fingerprint = depth_map_fingerprint_fold_string(fingerprint, "repair_holes");
             fingerprint = depth_map_fingerprint_fold_int(fingerprint, repair_max_area);
         }
-        // Masks (DP-13) change the map exactly when they are applied and one of
+        // Masks change the map exactly when they are applied and one of
         // the cameras involved has a mask, so the fold is conditional: an
         // unmasked project, and a run with apply_masks off, keep the historic
         // fingerprint and stay reusable.
@@ -1074,6 +1121,31 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             }
         }
     }
+    // Resume bookkeeping: a progress file in the task's own scratch folder lists the
+    // cameras whose maps are finished. The maps themselves live where a cancel
+    // always left them (the chunk's partial set, or the raw store), and reuse above
+    // decides from their fingerprints which are still valid, so there is one
+    // mechanism for skipping a camera; the file records it per camera and ties the
+    // run to its settings.
+    std::optional<ScratchDir> resume_scratch;
+    std::optional<Checkpoint> checkpoint;
+    if (resume) {
+        const std::uint64_t params_hash = params_fingerprint(params);
+        resume_scratch.emplace(open_resume_scratch(document.path(), "BuildDepthMaps",
+                                                   params_hash, chunk->id()));
+        checkpoint.emplace(resume_scratch->path(), "BuildDepthMaps", params_hash,
+                           camera_input_hash(*chunk));
+        if (checkpoint->resumed()) {
+            log(LogLevel::Info) << "BuildDepthMaps: resuming, " << checkpoint->unit_count()
+                                << " camera(s) were finished by the interrupted run";
+        }
+    }
+    const auto note_camera_done = [&](std::int32_t camera_id) {
+        if (checkpoint) {
+            checkpoint->mark(checkpoint->unit_key("camera:" + std::to_string(camera_id) + ":" +
+                                                  hex64(fingerprint_of(camera_id))));
+        }
+    };
     progress.update("initialize", 1.0);
 
     // -- build depth maps (sequential over cameras) --------------------------
@@ -1189,6 +1261,9 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     // from, or into the set this run already wrote, and marks it "partial".
     // Without that, cancelling N times would leave N nearly-identical sets.
     const auto checkpoint_and_throw = [&](const std::string& message) {
+        if (checkpoint) {
+            checkpoint->flush();  // the cameras finished so far survive the cancel
+        }
         if (use_disk) {
             // The raw store already holds every finished map (reused ones were
             // copied in up front); keep it as the chunk's set, marked partial. A
@@ -1298,6 +1373,8 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
 
     progress.update("buildDepthMaps", 0.0);
     std::size_t reused_count = 0;
+    std::size_t searched_whole = 0;
+    std::size_t searched_tiled = 0;
     for (std::size_t i = 0; i < neighbourhoods.size(); ++i) {
         current_index = i;
         const stereo::ViewNeighbourhood& hood = neighbourhoods[i];
@@ -1313,6 +1390,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                     if (!use_disk) {
                         built.push_back(*MapView(*existing_reader, hood.camera_id));
                     }
+                    note_camera_done(hood.camera_id);
                     progress.update("buildDepthMaps",
                                     (static_cast<double>(i) + 1.0) / camera_count);
                     if (progress.is_cancelled()) {
@@ -1366,7 +1444,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             log_device_once();
 
             // Rejects a pixel when at least half of the samples that supported
-            // its plane were masked (DP-13). Needs the views' flags, so it is a
+            // its plane were masked. Needs the views' flags, so it is a
             // no-op for a run in which nothing is masked. Applied to a whole
             // result or to one tile's crop alike.
             const auto mask_filter = [&](const stereo::PMView& view,
@@ -1525,6 +1603,11 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             }
             const double seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+            if (tiled) {
+                ++searched_tiled;
+            } else {
+                ++searched_whole;
+            }
 
             DepthMap map;
             map.camera_id = hood.camera_id;
@@ -1553,6 +1636,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             } else {
                 built.push_back(std::move(map));
             }
+            note_camera_done(hood.camera_id);
         } catch (const CancelledError&) {
             // Keep what finished: those maps are valid and labelled with their
             // downscale and fingerprint, so a re-run skips them.
@@ -1569,6 +1653,13 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         if (!error.empty()) {
             throw Error("BuildDepthMaps: " + error);
         }
+    }
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "BuildDepthMaps: searched " << searched_whole << " whole, "
+                            << searched_tiled << " tiled, " << reused_count << " reused";
+    }
+    if (checkpoint) {
+        checkpoint->flush();  // end of the camera-search stage
     }
     progress.update("buildDepthMaps", 1.0);
 
@@ -1892,6 +1983,11 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         staged.set_depth_map_store(nullptr);
     }
     *chunk = std::move(staged);
+    if (checkpoint) {
+        // Finished: nothing is left to resume, so the folder goes with the file.
+        checkpoint->finish();
+        resume_scratch->discard();
+    }
     progress.update("finalize", 1.0);
 
     if (Log::enabled(LogLevel::Info)) {

@@ -41,6 +41,77 @@ constexpr std::uint64_t texture_bake_working_set_bytes(std::uint64_t texture_siz
     return texture_size * texture_size * kBytesPerBakeTexel;
 }
 
+/// Number of samples in a PatchMatch window for the given radius and step: the
+/// offsets the search builds, i.e. multiples of `window_step` in
+/// [-window_radius, window_radius], always including both endpoints and 0.
+constexpr int depth_search_window_samples(int window_radius, int window_step) {
+    const int radius = window_radius > 0 ? window_radius : 0;
+    const int step = window_step > 0 ? window_step : 1;
+    int axis = 0;
+    bool has_radius = false;
+    bool has_zero = false;
+    for (int v = -radius; v <= radius; v += step) {
+        ++axis;
+        if (v == radius) {
+            has_radius = true;
+        }
+        if (v == 0) {
+            has_zero = true;
+        }
+    }
+    if (!has_radius) {
+        ++axis;
+    }
+    if (!has_zero) {
+        ++axis;
+    }
+    return axis * axis;
+}
+
+/// Working set of one whole-map PatchMatch search at the reference resolution,
+/// in bytes. Counts the reference and neighbour luminance images (4 bytes per
+/// pixel each, plus one mask byte each), the per-pixel search arrays (bearings
+/// 24 bytes, the sampled reference window 4 * n_samples, the result 20 bytes,
+/// the active mask 1), the warm-start hypotheses (16 bytes per pixel when the
+/// search runs more than one pyramid level), the pyramid's reduced reference
+/// levels (4 bytes) and, for the census cost, a descriptor copy of every view
+/// (8 bytes per view pixel).
+constexpr std::uint64_t depth_search_working_set_bytes(int width, int height, int neighbours,
+                                                       int window_radius, int window_step,
+                                                       int pyramid_levels, bool census) {
+    if (width <= 0 || height <= 0) {
+        return 0;
+    }
+    const std::uint64_t pixels =
+        static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
+    const std::uint64_t views =
+        1U + static_cast<std::uint64_t>(neighbours > 0 ? neighbours : 0);
+    const std::uint64_t samples = static_cast<std::uint64_t>(
+        depth_search_window_samples(window_radius, window_step));
+    std::uint64_t per_pixel = 24U + 4U * samples + 20U + 1U;  // search arrays
+    per_pixel += 4U * views + views;                          // images + masks
+    per_pixel += 4U;                                          // reduced reference pyramid
+    if (pyramid_levels > 1) {
+        per_pixel += 16U;  // inherited warm-start hypotheses
+    }
+    if (census) {
+        per_pixel += 8U * views;  // census descriptor copies
+    }
+    return pixels * per_pixel;
+}
+
+/// True when an estimated working set of `bytes` fits one worker's share of
+/// `limit`, with `concurrent` workers each holding a share. A limit of 0 means
+/// "unknown, do not enforce" and always fits.
+constexpr bool fits_budget_share(std::uint64_t bytes, std::uint64_t limit,
+                                 std::uint64_t concurrent) {
+    if (limit == 0) {
+        return true;
+    }
+    const std::uint64_t workers = concurrent > 0 ? concurrent : 1;
+    return bytes <= limit / workers;
+}
+
 /// True when an estimated working set of `bytes` exceeds a quarter of `limit`.
 /// A limit of 0 means "unknown, do not enforce" and never exceeds.
 constexpr bool exceeds_quarter_budget(std::uint64_t bytes, std::uint64_t limit) {

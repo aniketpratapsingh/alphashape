@@ -1,5 +1,5 @@
 // test_reference_alignment.cpp -- exterior orientation from navigation
-// metadata and tie-point triangulation with known poses (WP-13.21b).
+// metadata and tie-point triangulation with known poses.
 //
 // The reference fixture is built in a metric ENU frame: every camera has a true
 // world->camera rotation and centre, from which the antenna-phase-centre ECEF

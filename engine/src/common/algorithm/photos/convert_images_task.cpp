@@ -209,7 +209,7 @@ void ConvertImagesTask::apply(Document& document, Params& params, const Progress
             apply_vignetting(image, sensor->vignetting, calibration);
         }
         if (calibrate_colors) {
-            // Per-channel reflectance gain from CalibrateReflectance (WP-15.13).
+            // Per-channel reflectance gain from CalibrateReflectance.
             const std::string* gain_text = camera->meta.find(kMetaReflectanceGain);
             if (gain_text != nullptr) {
                 const std::vector<double> gains = parse_channel_values(*gain_text);

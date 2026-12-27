@@ -60,7 +60,7 @@ enum class UnsavedChoice { Save, Discard, Cancel };
 
 /// The application window: a viewport in the centre, the Workspace dock on the left, the
 /// Properties dock on the right, the Photos and Log docks (tabbed) along the bottom, a menu
-/// bar and a status strip. The docks hold placeholders until their own work packages land.
+/// bar and a status strip. The docks hold placeholders until their own components land.
 ///
 /// The central area is a two-page stack: the 3-D viewport and the start screen. The start screen
 /// shows while no project is open (on startup without a file argument, and after File > Close);
@@ -155,7 +155,7 @@ public:
     CloudModelTools& cloud_model_tools() { return *cloud_model_tools_; }
     /// The File > Export submenu's controller.
     ExportController& exports() { return *export_controller_; }
-    /// Names, focus order, F6 / Ctrl+Tab and job announcements (WP-14.23).
+    /// Names, focus order, F6 / Ctrl+Tab and job announcements.
     AccessibilityController& accessibility() { return *accessibility_; }
     /// The central-area start screen ("startScreen"), shown while no project is open.
     StartScreen* start_screen() const { return start_screen_; }

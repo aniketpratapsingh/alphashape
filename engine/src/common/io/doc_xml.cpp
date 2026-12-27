@@ -60,7 +60,7 @@ void resolve_frame_paths(Document& document, const std::string& project_dir,
 // doc.xml is a versioned container. This file is only the dispatcher:
 //
 //   write            -> always the current format (Document::kFormatVersion)
-//   read version 1   -> doc_xml_v1.cpp (the pre-M11 layout, read verbatim)
+//   read version 1   -> doc_xml_v1.cpp (the v1 layout, read verbatim)
 //   read version 2   -> doc_xml_v2.cpp
 //   read version 3   -> doc_xml_v2.cpp (v3 changed only the depth-map sidecar,
 //                       ADM1 -> ADM2, which decode_depth_maps dispatches on its

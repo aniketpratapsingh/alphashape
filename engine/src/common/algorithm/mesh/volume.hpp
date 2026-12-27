@@ -1,6 +1,6 @@
 #pragma once
 
-// The shared result type of the milestone-7 volumetric reconstruction stages
+// The shared result type of the volumetric reconstruction stages
 // (TV-L1 fusion, screened Poisson). Both produce a scalar field sampled on a
 // regular grid plus a per-voxel "observed" mask; marching tetrahedra turns that
 // pair into a mesh.

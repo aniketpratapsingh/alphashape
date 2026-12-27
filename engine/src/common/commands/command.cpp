@@ -2,8 +2,8 @@
 
 // One concrete command, so the layer is exercised rather than theoretical:
 // setting a chunk's label. Small, obviously reversible, and a real edit the GUI
-// would make. The algorithm milestones add commands that touch geometry; those
-// come through model_commands.hpp (WP-11.5b/11.5c).
+// would make. Model-level commands that touch geometry are grouped in
+// model_commands.hpp.
 
 #include <utility>
 
@@ -14,7 +14,7 @@ namespace {
 /// Staged form: validate finds the chunk, stage records the old label, commit
 /// writes the new one, restore puts the old one back. Applying to a missing
 /// chunk throws ValueError before anything is captured, so the document is
-/// untouched (WP-11.5a invariant).
+/// untouched (a command-layer invariant).
 class SetChunkLabelCommand : public StagedMutation {
 public:
     SetChunkLabelCommand(std::int32_t chunk_id, std::string new_label)

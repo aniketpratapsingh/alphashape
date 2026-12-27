@@ -1,4 +1,4 @@
-// test_build_dem.cpp -- tests for the BuildDem / ExportDem tasks (milestone 9).
+// test_build_dem.cpp -- tests for the BuildDem / ExportDem tasks.
 //
 // Exact-input tests run on an unreferenced chunk in the local frame:
 //   * the point-cloud source against the analytic truth_height surface,
@@ -1400,7 +1400,7 @@ TEST(DemAutoResolution, GeographicDepthMapCellIsInDegrees) {
     EXPECT_LT(cell_metres, 5.0);
 }
 
-// 8. CRS migration (M12 §4.9, WP-12.8)
+// 8. CRS migration
 // ---------------------------------------------------------------------------
 
 TEST(BuildDem, InvalidEpsgRejected) {
@@ -1570,7 +1570,7 @@ TEST(BuildDem, MatchesTruthInEtrsLaea) {
 
 
 // ---------------------------------------------------------------------------
-// 9. WP-12.9: reprojection at export, and the ≤ 0.5-cell RMS contract
+// 9. Reprojection at export, and the ≤ 0.5-cell RMS contract
 // ---------------------------------------------------------------------------
 
 TEST(ExportDem, ProjectionParamReprojects) {
@@ -1782,7 +1782,7 @@ TEST(BuildDem, ReprojectsToRequestedCrs) {
 }
 
 // ---------------------------------------------------------------------------
-// 11. WP-12.9 review: a same-CRS export is a copy, never a re-snapped grid
+// 11. Same-CRS export is a copy, never a re-snapped grid
 // ---------------------------------------------------------------------------
 
 /// A DEM with a real, non-round georeference: an origin whose easting and
@@ -1875,7 +1875,7 @@ TEST(ExportDem, SameCrsResolutionChangeKeepsTheCorner) {
 }
 
 // ---------------------------------------------------------------------------
-// 12. WP-12.9 review: the `resolution` unit and a usable result grid
+// 12. The `resolution` unit and a usable result grid
 // ---------------------------------------------------------------------------
 
 TEST(ExportDem, GeographicMetreResolutionIsRefused) {

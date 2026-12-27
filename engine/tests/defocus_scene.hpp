@@ -1,6 +1,6 @@
 #pragma once
 
-// Synthetic photographs with a known out-of-focus region (WP-15.9 tests).
+// Synthetic photographs with a known out-of-focus region (tests).
 //
 // A scene is a smooth luminance base (two long sinusoids) plus a random texture
 // of fixed standard deviation, i.e. a sharply focused subject everywhere. The

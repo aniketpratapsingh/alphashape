@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GCP / check-point validation scenarios (WP-13.20).
+"""GCP / check-point validation scenarios.
 
 Two modes:
 
@@ -37,7 +37,7 @@ error must stay at millimetre level), and (5) both noises. Scenarios 2-5 keep
 the realistic consumer-GNSS camera references and take their attitude from the
 alignment, so their differences come from the two noise knobs.
 
-Three gates are applied. Gate A is the milestone's own scenario: scenario 2
+Three gates are applied. Gate A is the reference scenario: scenario 2
 (noisy camera GNSS, 1 cm control references, exact projections) must stay at
 or below 2 cm 3D total. Gate B is estimator efficiency: for scenarios 3 and 5
 the script propagates the injected image noise through the TRUE geometry (a
@@ -1450,7 +1450,7 @@ GPS_UTC_LEAP_SECONDS = 18.0
 # angles, and the RINEX marker file records the same antenna positions, but
 # nothing states where the phase centre sits relative to the lens. The fixed
 # value below is the measured seed from the GCP-only adjustment, which put the
-# camera centres about 0.23 m below the recorded RTK positions (m13-validation).
+# camera centres about 0.23 m below the recorded RTK positions (gcp-validation).
 # In the camera frame +z is forward (down) for a nadir mount, so an antenna
 # above the lens is a NEGATIVE z lever arm.
 ANTENNA_FIXED_OFFSET_M = (0.0, 0.0, -0.23)

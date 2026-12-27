@@ -1,7 +1,7 @@
 #pragma once
 
 // BuildDem: rasterise the chunk's reconstruction into a georeferenced digital
-// elevation model (milestone 9).
+// elevation model.
 //
 // The adapter between the chunk's data model and the elevation primitives
 // (surface_frame.hpp, interpolate.hpp, tgv_denoise.hpp). Depending on
@@ -57,7 +57,7 @@ struct DemOptions {
     /// Cell size in plane units. <= 0 selects an automatic resolution from the
     /// source's sample spacing.
     double resolution = 0.0;
-    /// Requested CRS for the output grid (M12 §4.9), as the project DTO the
+    /// Requested CRS for the output grid, as the project DTO the
     /// task layer produces. Unset = auto UTM for a georeferenced chunk, or the
     /// chunk-local frame when unreferenced.
     CRS crs;
@@ -135,6 +135,26 @@ struct DemOptions {
     /// Project path used to place the store's ScratchDir under the project's
     /// `.files/scratch`; empty uses the system temporary directory.
     std::string project_path;
+    /// Resume support for the store-backed path. When `resume` is set the store
+    /// lives in a folder named after the project, the task and `params_hash`, with
+    /// a progress file that records every aggregated tile and how many hole-fill
+    /// tiles are done; `cancelled` is polled between tiles so a cancel keeps the
+    /// finished ones. The in-memory path ignores both. Off by default, in which
+    /// case no poll is made and no file is written.
+    bool resume = false;
+    /// Optional output for a resumable run: how many times the progress file was
+    /// written, the total bytes written, and the steady-clock seconds spent on
+    /// checkpoint work (the Checkpoint's own constructor, marks, flushes, hashing
+    /// and finish, plus the resume-folder lookup and input hash on the build path),
+    /// recorded at the end of the build. Untouched when `resume` is off.
+    struct CheckpointWork {
+        std::size_t writes = 0;
+        std::uint64_t bytes = 0;
+        double seconds = 0.0;
+    };
+    CheckpointWork* checkpoint_work = nullptr;
+    std::uint64_t params_hash = 0;
+    std::function<bool()> cancelled;
 };
 
 /// The smallest cell size >= `cell` for which a grid covering

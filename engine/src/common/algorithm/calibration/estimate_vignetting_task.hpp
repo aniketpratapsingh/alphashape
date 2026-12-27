@@ -1,8 +1,8 @@
 #pragma once
 
 /// @file estimate_vignetting_task.hpp
-/// @brief EstimateVignetting: fit a sensor's lens falloff from its photos
-/// (WP-15.11, CAL-05).
+/// @brief EstimateVignetting: fit a sensor's lens falloff from its photos.
+///
 ///
 /// The selected cameras are grouped by the sensor whose calibration they use
 /// (a slave contributes to its master). Each group's images are decoded one at

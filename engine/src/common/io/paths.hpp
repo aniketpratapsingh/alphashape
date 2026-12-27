@@ -1,6 +1,6 @@
 #pragma once
 
-// Frame-path storage rules for a project container (WP-11.9).
+// Frame-path storage rules for a project container.
 //
 // doc.xml and frames.bin store each frame's `path`. A project is meant to be
 // moved together with its images, so the default is a path relative to the

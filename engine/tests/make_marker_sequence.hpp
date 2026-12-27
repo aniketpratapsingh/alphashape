@@ -1,6 +1,6 @@
 #pragma once
 
-// Synthetic marker sequence for the TrackMarkers tests (WP-13.10).
+// Synthetic marker sequence for the TrackMarkers tests.
 //
 // A textured ground plane carrying three coded circular targets and one
 // checker cross is inverse-mapped through the plane homography for every

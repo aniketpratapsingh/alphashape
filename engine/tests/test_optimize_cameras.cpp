@@ -877,7 +877,7 @@ TEST(OptimizeCamerasMeta, RecordsAllFitParamsInMeta) {
 }
 
 // ---------------------------------------------------------------------------
-// 9. Higher-order tangential terms p3/p4 are recoverable (WP-13.0)
+// 9. Higher-order tangential terms p3/p4 are recoverable
 // ---------------------------------------------------------------------------
 
 /// A synthetic wide-angle scene: 10 cameras on a ring looking inward and a grid
@@ -1002,7 +1002,7 @@ TEST(Optimize, DistortionTermsFitP3P4) {
 }
 
 // ---------------------------------------------------------------------------
-// Markers and scale bars in OptimizeCameras (WP-13.11b)
+// Markers and scale bars in OptimizeCameras
 // ---------------------------------------------------------------------------
 
 double meta_value(const Chunk& chunk, const std::string& key) {
@@ -1714,7 +1714,7 @@ TEST(OptimizeMarkers, HorizontalOnlyControlKeepsGauge) {
 }
 
 // ---------------------------------------------------------------------------
-// Adaptive camera-model fitting (WP-13.11c)
+// Adaptive camera-model fitting
 // ---------------------------------------------------------------------------
 
 /// Every calibration term allowed, with adaptive fitting switched on or off.
@@ -2065,7 +2065,7 @@ TEST(OptimizeCameras, AdaptiveFittingAutoLeavesAFixedLensFixed) {
 }
 
 // ---------------------------------------------------------------------------
-// Master sensors share one calibration slot (WP-13.16)
+// Master sensors share one calibration slot
 // ---------------------------------------------------------------------------
 
 TEST_F(CalibrationIO, MasterSharesDuringOptimize) {

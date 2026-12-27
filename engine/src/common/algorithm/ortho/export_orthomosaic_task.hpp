@@ -1,7 +1,7 @@
 #pragma once
 
-// ExportOrthomosaic: write the chunk's orthomosaic as an 8-bit GeoTIFF
-// (milestone 9).
+// ExportOrthomosaic: write the chunk's orthomosaic as an 8-bit GeoTIFF.
+//
 //
 // The file-output adapter on top of model/raster/geotiff.hpp's u8 writer.
 // Read-only w.r.t. the chunk: the RGBA raster, its grid and the recorded EPSG

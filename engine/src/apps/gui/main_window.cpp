@@ -631,7 +631,7 @@ void MainWindow::create_actions() {
     connect(print_markers_action_, &QAction::triggered, this,
             &MainWindow::show_print_markers);
 
-    // Region gizmo: one exclusive toggle per mode (GUI-19).
+    // Region gizmo: one exclusive toggle per mode.
     region_mode_group_ = new QActionGroup(this);
     region_mode_group_->setExclusive(true);
     region_move_action_ =
@@ -655,7 +655,7 @@ void MainWindow::create_actions() {
     connect(region_rotate_action_, &QAction::triggered, this,
             [this](bool on) { set_region_mode(on ? RegionGizmoMode::Rotate : RegionGizmoMode::None); });
 
-    // Object transform: numeric dialog plus the Update/Reset actions (GUI-20).
+    // Object transform: numeric dialog plus the Update/Reset actions.
     transform_object_action_ =
         make_action(QStringLiteral("action.tools.transform_object"), tr("Transform &Object..."));
     connect(transform_object_action_, &QAction::triggered, this,

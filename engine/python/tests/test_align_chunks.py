@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Marker-based chunk alignment (M11 WP-11.7) through the Python front end.
+"""Marker-based chunk alignment through the Python front end.
 
 What this file pins:
 

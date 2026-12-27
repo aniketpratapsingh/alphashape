@@ -134,7 +134,7 @@ SurfaceFrame SurfaceFrame::for_chunk(const Chunk& chunk, int epsg) {
 #if defined(ALPHASHAPE_USE_PROJ)
 
 SurfaceFrame SurfaceFrame::for_chunk(const Chunk& chunk, const crs::CoordinateSystem& target) {
-    // An unset target means "the chunk's own CRS" (M12 §4.9); a chunk with no
+    // An unset target means "the chunk's own CRS"; a chunk with no
     // CRS either is the local engineering frame.
     const crs::CoordinateSystem wanted = target.is_set() ? target : chunk.coordinate_system();
     if (!wanted.is_set() || wanted.is_local()) {

@@ -1,4 +1,4 @@
-// test_face_views.cpp -- face-to-view selection (milestone 8 texturing).
+// test_face_views.cpp -- face-to-view selection.
 //
 // The meshes are analytic (a box, a rippled plane, a UV sphere) and the views
 // are synthetic look-at cameras, so the expected assignment follows from the

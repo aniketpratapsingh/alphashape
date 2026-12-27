@@ -118,7 +118,7 @@ if(NOT rc EQUAL 0)
     message(FATAL_ERROR "OptimizeCameras exited ${rc}\nstdout: ${out}\nstderr: ${err}")
 endif()
 
-# 3e. The milestone-9 product chain through the CLI. The aerial block is the
+# 3e. The product chain through the CLI. The aerial block is the
 #     one fixture whose EXIF carries exact GPS, so AlignCameras georeferences
 #     it and the DEM lands in UTM zone 32N (EPSG:32632) -- the georeferenced
 #     path, not the chunk-local fallback. Steps: AddPhotos -> MatchPhotos ->

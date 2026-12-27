@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dense-product views: Chunk.depth_maps and Chunk.point_cloud.
 
-Milestone 6 added the BuildDepthMaps and BuildPointCloud tasks. They are reached
+The BuildDepthMaps and BuildPointCloud tasks are reached
 through the generic run_task surface exactly like DetectFeatures / MatchPhotos;
 what this file pins is the read-only views onto their results:
 

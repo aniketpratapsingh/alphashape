@@ -1,7 +1,7 @@
 #pragma once
 
 /// @file reference_settings.hpp
-/// @brief Chunk-level observation accuracies for georeferencing (WP-13.1, M13).
+/// @brief Chunk-level observation accuracies for georeferencing.
 ///
 /// The settings are weights, not measurements: they say how much to trust each
 /// class of observation in the adjustment and they supply the per-row sigma the

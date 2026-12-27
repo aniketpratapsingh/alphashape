@@ -1,4 +1,4 @@
-// WP-15.13: reflectance panels, panel location and the DN -> reflectance gain.
+// Reflectance panels, panel location and the DN -> reflectance gain.
 
 #include <array>
 #include <cmath>
@@ -224,7 +224,7 @@ TEST(Reflectance, SunSensorUnsupportedIsHonest) {
                                            {"sun_sensor", ParamValue{true}}});
         FAIL() << "sun_sensor must be refused";
     } catch (const ValueError& error) {
-        EXPECT_EQ(std::string(error.what()), "sun sensor compensation requires M23");
+        EXPECT_EQ(std::string(error.what()), "sun sensor compensation is not available yet");
     }
 }
 

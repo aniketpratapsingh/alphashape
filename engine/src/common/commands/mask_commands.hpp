@@ -1,6 +1,6 @@
 #pragma once
 
-// Mask edit command (WP-15.15): one undoable edit of one camera's mask.
+// Mask edit command: one undoable edit of one camera's mask.
 //
 // A mask can be 20 MB at full resolution and the undo stack keeps up to a hundred entries, so a
 // brush stroke does not store two copies of the mask. The command records only the bounding

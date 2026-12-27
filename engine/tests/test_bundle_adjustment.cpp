@@ -1,4 +1,4 @@
-// Milestone 4: bundle adjustment tests (suite BundleAdjustment).
+// Bundle adjustment tests (suite BundleAdjustment).
 
 #include <algorithm>
 #include <array>

@@ -43,6 +43,15 @@ std::uint64_t default_limit_bytes() {
     return platform::memory_budget_bytes();
 }
 
+std::string describe_memory_limit() {
+    const std::uint64_t override_bytes = limit_override_bytes();
+    if (override_bytes != 0) {
+        return "memory limit " + platform::format_gb(static_cast<double>(override_bytes)) +
+               " (ALPHASHAPE_MEMORY_LIMIT_MB override)";
+    }
+    return platform::describe_memory_budget();
+}
+
 MemoryStats process_memory() {
     MemoryStats stats;
     stats.rss_bytes = platform::current_resident_set_bytes();
