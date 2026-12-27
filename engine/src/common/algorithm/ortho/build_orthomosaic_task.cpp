@@ -1600,6 +1600,13 @@ constexpr int kBlockMarginAlignment = 64;
 /// one decode). Half the remainder is the point where the cache stops competing
 /// with the block's own peak and still holds a real flight's worth of frames.
 constexpr double kPhotoCacheBudgetFraction = 0.5;
+/// The photograph cache of a flight too big to keep (the disk-spill regime) only
+/// has to hold what a few blocks in a row read: the crops of the cameras one
+/// window touches, about 3 bytes per window cell each. Half of the busiest
+/// window's crops covers the typical block (the busiest one is far above the
+/// average) and the tiles the next block shares with this one; the rest of the
+/// budget is memory the run would hold without using.
+constexpr double kPhotoCacheWorkingSetFraction = 0.5;
 /// The absolute ceiling on the decoded-photograph cache, whatever the machine's
 /// budget: beyond a couple of gigabytes the reuse stops paying for the bytes.
 constexpr std::uint64_t kPhotoCacheMaxBytes = 2048ULL * 1024ULL * 1024ULL;
@@ -2023,6 +2030,10 @@ public:
     std::uint64_t budget_bytes() const { return cache_.budget_bytes(); }
     /// Tiles the spill read from disk (its cache misses); 0 without the spill.
     std::uint64_t tile_reads() const { return spill_ != nullptr ? spill_->tiles_read() : 0; }
+    /// Bytes the spill's tile cache holds; 0 without the spill.
+    std::uint64_t tile_cache_bytes() const {
+        return spill_ != nullptr ? spill_->cached_bytes() : 0;
+    }
     bool contains(std::size_t slot) const {
         return spill_ != nullptr ? spill_->has(slot) : cache_.contains(slot);
     }
@@ -2885,6 +2896,23 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
         const double share = kPhotoCacheBudgetFraction * remaining;
         std::uint64_t cache = static_cast<std::uint64_t>(
             std::min(share, std::min(flight, static_cast<double>(kPhotoCacheMaxBytes))));
+        // A flight the cache cannot hold is served from the spill, whose tile cache
+        // only has to cover the crops the next few windows read; bytes above that
+        // buy nothing and are resident for the whole run.
+        if (flight > static_cast<double>(cache)) {
+            const int busiest =
+                input.camera_boxes.empty()
+                    ? std::max(1, input.camera_count)
+                    : std::max(1, max_window_cameras(static_cast<int>(width),
+                                                     static_cast<int>(height), side,
+                                                     out.margin_cells, out.columns, out.rows,
+                                                     input.camera_boxes));
+            const double crop_cells =
+                std::min(std::max(1.0, input.photo_cells), static_cast<double>(window_cells));
+            const double working_set =
+                kPhotoCacheWorkingSetFraction * 3.0 * crop_cells * static_cast<double>(busiest);
+            cache = std::min(cache, static_cast<std::uint64_t>(std::ceil(working_set)));
+        }
         cache = std::max(cache, static_cast<std::uint64_t>(std::ceil(photo_bytes)));
         out.photo_cache_bytes = cache;
         out.estimated_peak_bytes = fixed + static_cast<double>(cache);
@@ -6006,6 +6034,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 << " stretched=" << counts.stretched - counts_before.stretched
                 << " march_samples=" << counts.march_samples - counts_before.march_samples
                 << " tile_reads=" << photos_source.tile_reads() - tile_reads_before
+                << " tile_cache_mb=" << photos_source.tile_cache_bytes() / (1024U * 1024U)
                 << " peak_rss_mb=" << platform::peak_resident_set_bytes() / (1024U * 1024U)
                 << " t_setup=" << t_setup << "s t_label_first=" << t_coarse << "s";
             log(LogLevel::Info) << "BuildOrthomosaic: block " << block_index << " pinned="
