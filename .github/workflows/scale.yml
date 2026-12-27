@@ -29,9 +29,14 @@ on:
   workflow_dispatch:
     inputs:
       max_images:
-        description: "Use only the first N photographs (0 = all 524); a small N is a smoke run"
+        description: "Use only N photographs (0 = all 524); a small N is a smoke run"
         type: string
         default: "0"
+      select:
+        description: "How max_images picks photographs: nearest by GPS to the first (compact patch), or first in filename order (one flight line)"
+        type: choice
+        options: [nearest, first]
+        default: nearest
       keypoints:
         description: "MatchPhotos keypoint_limit_per_mpx"
         type: string
@@ -66,10 +71,15 @@ jobs:
       - name: Validate the dispatch inputs
         env:
           MAX_IMAGES: ${{ inputs.max_images }}
+          SELECT: ${{ inputs.select }}
           KEYPOINTS: ${{ inputs.keypoints }}
           MATCH_SETTINGS: ${{ inputs.match_settings }}
           ALIGN_SETTINGS: ${{ inputs.align_settings }}
         run: |
+          case "$SELECT" in
+            nearest|first) ;;
+            *) echo "::error::select must be nearest or first, got '$SELECT'"; exit 1 ;;
+          esac
           [ -z "$MATCH_SETTINGS" ] || printf '%s\n' "$MATCH_SETTINGS" | grep -Eq '^[a-z0-9_= ]+$' || {
             echo "::error::match_settings may hold only lowercase letters, digits, _ = and spaces"; exit 1; }
           [ -z "$ALIGN_SETTINGS" ] || printf '%s\n' "$ALIGN_SETTINGS" | grep -Eq '^[a-z0-9_= ]+$' || {
@@ -144,6 +154,7 @@ jobs:
         with:
           stage: align
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
           keypoints: ${{ inputs.keypoints }}
           match-settings: ${{ inputs.match_settings }}
           align-settings: ${{ inputs.align_settings }}
@@ -168,6 +179,7 @@ jobs:
           depth-settings: "resume=true"
           time-budget: "18900"
           save-on-cancel: "true"
+          selection: ${{ inputs.select }}
           artifact-suffix: "1"
 
   depth2:
@@ -190,6 +202,7 @@ jobs:
           depth-settings: "resume=true"
           time-budget: "18900"
           save-on-cancel: "true"
+          selection: ${{ inputs.select }}
           artifact-suffix: "2"
 
   depth3:
@@ -212,6 +225,7 @@ jobs:
           depth-settings: "resume=true"
           time-budget: "18900"
           save-on-cancel: "true"
+          selection: ${{ inputs.select }}
           artifact-suffix: "3"
 
   depth4:
@@ -234,6 +248,7 @@ jobs:
           depth-settings: "resume=true"
           time-budget: "18900"
           save-on-cancel: "true"
+          selection: ${{ inputs.select }}
           artifact-suffix: "4"
 
   depth5:
@@ -256,6 +271,7 @@ jobs:
           depth-settings: "resume=true"
           time-budget: "18900"
           save-on-cancel: "true"
+          selection: ${{ inputs.select }}
           artifact-suffix: "5"
 
   depth6:
@@ -278,6 +294,7 @@ jobs:
           depth-settings: "resume=true"
           time-budget: "18900"
           save-on-cancel: "true"
+          selection: ${{ inputs.select }}
           artifact-suffix: "6"
 
   cloud:
@@ -317,6 +334,7 @@ jobs:
           stage: cloud
           previous-project: ${{ steps.select.outputs.artifact }}
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
 
   mesh:
     name: Stage mesh
@@ -331,6 +349,7 @@ jobs:
           stage: mesh
           previous-project: scale-project-cloud
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
 
   dem:
     name: Stage DEM
@@ -345,6 +364,7 @@ jobs:
           stage: dem
           previous-project: scale-project-mesh
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
 
   ortho:
     name: Stage orthomosaic
@@ -359,6 +379,7 @@ jobs:
           stage: ortho
           previous-project: scale-project-dem
           max-images: ${{ inputs.max_images }}
+          selection: ${{ inputs.select }}
 
   results:
     name: Results

@@ -10,6 +10,7 @@ add_library(alphashape_algorithms STATIC
     chunk/duplicate_chunk_task.cpp
     chunk/merge_chunks_task.cpp
     photos/add_photos_task.cpp
+    photos/focal_prior.cpp
     photos/camera_groups.cpp
     photos/analyze_images_task.cpp
     photos/image_quality.cpp

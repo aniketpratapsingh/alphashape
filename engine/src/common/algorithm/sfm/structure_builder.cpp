@@ -59,6 +59,7 @@
 #include "base/utils/log.hpp"
 #include "common/algorithm/sfm/bundle_adjustment.hpp"
 #include "common/algorithm/sfm/essential.hpp"
+#include "common/algorithm/sfm/estimated_lens_graph.hpp"
 #include "common/algorithm/sfm/fundamental.hpp"
 #include "common/algorithm/sfm/triangulation.hpp"
 
@@ -133,6 +134,18 @@ struct Scene {
     std::size_t observations_dropped = 0;
     std::size_t tracks_pruned = 0;
     std::size_t tracks_retriangulated = 0;
+    std::size_t filter_dropped_reproj = 0;    ///< cleared by filter_points: reprojection
+    std::size_t filter_dropped_parallax = 0;  ///< cleared by filter_points: low parallax
+    std::size_t resection_fail_logs = 0;      ///< cap on rejected-resection diagnostic lines
+    std::vector<std::uint8_t> track_fail;     ///< diagnostics: last failure code per track
+    /// True when the verified view graph around estimated-lens cameras is
+    /// sparse, by the shared predicate in estimated_lens_graph.hpp: fewer than
+    /// eight verified pair incidences per estimated camera on average (each
+    /// pair touches two cameras). A sparse block cannot tolerate weak
+    /// observations or a guessed lens held until ten cameras: the estimated-lens
+    /// protections apply there, while a dense block keeps the calibrated
+    /// schedule and track policy. MatchPhotos calls the same predicate.
+    bool sparse_graph = false;
 };
 
 // --- helpers (definitions below) ---
@@ -305,6 +318,27 @@ void init_scene(Scene& s, const std::map<std::int32_t, std::size_t>& id_to_index
     s.failed.assign(s.ncams, 0);
     s.pose.assign(s.ncams, AbsolutePose{});
     s.point.assign(s.ntracks, std::nullopt);
+    s.track_fail.assign(s.ntracks, 0);
+    // Sparsity is the same shared predicate MatchPhotos uses: verified pair
+    // incidences on estimated-lens cameras, each pair contributing one per
+    // estimated endpoint.
+    std::vector<std::uint8_t> estimated_camera(s.ncams, 0);
+    std::size_t estimated_cameras = 0;
+    for (std::size_t c = 0; c < s.ncams; ++c) {
+        if (s.cam_sensor[c] < s.sensor_estimated.size() &&
+            s.sensor_estimated[s.cam_sensor[c]] != 0) {
+            estimated_camera[c] = 1;
+            ++estimated_cameras;
+        }
+    }
+    std::size_t estimated_incidences = 0;
+    for (const PairMatches& pair : in.matches) {
+        const std::size_t ia = id_to_index.at(pair.camera_a);
+        const std::size_t ib = id_to_index.at(pair.camera_b);
+        estimated_incidences += estimated_camera[ia] != 0 ? 1U : 0U;
+        estimated_incidences += estimated_camera[ib] != 0 ? 1U : 0U;
+    }
+    s.sparse_graph = estimated_lens_graph_is_sparse(estimated_incidences, estimated_cameras);
     for (std::size_t t = 0; t < s.ntracks; ++t) {
         s.point[t] = in.tracks[t].point;  // initial point if continuing
     }
@@ -386,12 +420,17 @@ void triangulate_track(Scene& s, std::size_t ti) {
         obs_bearings.push_back(s.bearings[cam][kp]);
     }
     if (poses.size() < 2) {
+        s.track_fail[ti] = 7;
         return;
     }
     TriangulationOptions options;
     options.min_parallax_rad = deg2rad(s.opt->triangulation_min_parallax_deg);
     options.max_angle_error_rad = s.opt->max_reprojection_px / f;
-    s.point[ti] = triangulate_multiview(poses, obs_bearings, options);
+    TriangulationFailure failure = TriangulationFailure::None;
+    s.point[ti] = triangulate_multiview(poses, obs_bearings, options, &failure);
+    s.track_fail[ti] = s.point[ti].has_value()
+                           ? std::uint8_t{0}
+                           : static_cast<std::uint8_t>(static_cast<std::uint8_t>(failure) + 1);
 }
 
 /// Triangulate every track with >= 2 registered observations and no point yet.
@@ -409,6 +448,8 @@ void triangulate_new_tracks(Scene& s) {
         }
         if (registered_obs >= 2) {
             triangulate_track(s, ti);
+        } else {
+            s.track_fail[ti] = 7;
         }
     }
 }
@@ -423,7 +464,7 @@ void filter_points(Scene& s) {
             continue;
         }
         const Eigen::Vector3d x = *s.point[ti];
-        bool drop = false;
+        bool bad_reproj = false;
         std::vector<AbsolutePose> poses;
         for (const auto& [cam, kp] : s.track_obs[ti]) {
             if (s.registered[cam] == 0) {
@@ -431,14 +472,18 @@ void filter_points(Scene& s) {
             }
             poses.push_back(s.pose[cam]);
             if (reprojection_error_px(s, cam, kp, x) > s.opt->max_reprojection_px) {
-                drop = true;
+                bad_reproj = true;
             }
         }
-        if (!drop && max_parallax(poses, x) < min_parallax) {
-            drop = true;
-        }
-        if (drop) {
+        const bool bad_parallax = !bad_reproj && max_parallax(poses, x) < min_parallax;
+        if (bad_reproj) {
             s.point[ti] = std::nullopt;
+            s.track_fail[ti] = 5;
+            ++s.filter_dropped_reproj;
+        } else if (bad_parallax) {
+            s.point[ti] = std::nullopt;
+            s.track_fail[ti] = 6;
+            ++s.filter_dropped_parallax;
         }
     }
 }
@@ -475,8 +520,11 @@ std::array<bool, kCalibrationParamCount> intrinsic_free_mask(const Scene& s,
             }
         }
     }
-    if (cameras < s.opt->min_cameras_for_intrinsics ||
-        observations < kMinIntrinsicObservations) {
+    const std::size_t min_cameras =
+        s.sensor_estimated[slot] != 0 && s.sparse_graph
+            ? s.opt->min_cameras_for_intrinsics_estimated
+            : s.opt->min_cameras_for_intrinsics;
+    if (cameras < min_cameras || observations < kMinIntrinsicObservations) {
         return mask;
     }
     // Packed order: f, cx, cy, b1, b2, k1, k2, k3, k4, p1, p2, p3, p4.
@@ -761,6 +809,13 @@ void run_global_ba(Scene& s) {
     }
     if (bearings_refreshed) {
         s.link_pose.clear();
+    }
+    if (Log::enabled(LogLevel::Info) && registered_count(s) <= 15) {
+        log(LogLevel::Info) << "AlignCameras: BA at " << registered_count(s) << " camera(s): RMS "
+                            << rms_before << " -> " << rms_after << " -> "
+                            << reprojection_rms_px(idx.problem) << " px, f "
+                            << s.sensor_cal[s.cam_sensor[s.index_a]].f
+                            << (any_reverted ? " (reverted)" : "");
     }
 }
 
@@ -1109,6 +1164,9 @@ bool choose_initial_pair(Scene& s) {
     std::size_t par_a = kNoIndex, par_b = kNoIndex, any_a = kNoIndex, any_b = kNoIndex;
     std::size_t par_inliers = 0;
     double any_parallax = -1.0;
+    double par_median = 0.0, any_median = 0.0;
+    std::int32_t par_id_a = -1, par_id_b = -1, any_id_a = -1, any_id_b = -1;
+    std::size_t par_matches = 0, any_matches = 0;
     RelativePose par_pose, any_pose;
 
     for (const Candidate& cand : candidates) {
@@ -1159,15 +1217,23 @@ bool choose_initial_pair(Scene& s) {
         if (!have_any_best || median > any_parallax) {
             have_any_best = true;
             any_parallax = median;
+            any_median = median;
             any_a = ca;
             any_b = cb;
+            any_id_a = cand.id_a;
+            any_id_b = cand.id_b;
+            any_matches = cand.match_count;
             any_pose = essential.pose;
         }
         if (median >= min_parallax && (!have_parallax_best || essential.inlier_count > par_inliers)) {
             have_parallax_best = true;
             par_inliers = essential.inlier_count;
+            par_median = median;
             par_a = ca;
             par_b = cb;
+            par_id_a = cand.id_a;
+            par_id_b = cand.id_b;
+            par_matches = cand.match_count;
             par_pose = essential.pose;
         }
     }
@@ -1180,6 +1246,15 @@ bool choose_initial_pair(Scene& s) {
                                                                     : "no pair verified"))
                             << ", median parallax " << (have_any_best ? any_parallax * 180.0 / kPi : 0.0)
                             << " deg (best), inliers " << par_inliers;
+        if (have_parallax_best || have_any_best) {
+            log(LogLevel::Info) << "AlignCameras: initial pair "
+                                << (have_parallax_best ? par_id_a : any_id_a) << " - "
+                                << (have_parallax_best ? par_id_b : any_id_b) << " ("
+                                << (have_parallax_best ? par_matches : any_matches)
+                                << " matches, median parallax "
+                                << (have_parallax_best ? par_median : any_median) * 180.0 / kPi
+                                << " deg)";
+        }
     }
     if (have_parallax_best) {
         s.index_a = par_a;
@@ -1238,6 +1313,7 @@ std::size_t min_resection_points_for(const Scene& s, std::size_t cam) {
 bool resect_camera(Scene& s, std::size_t cam) {
     std::vector<Eigen::Vector3d> world, obs_bearings;
     std::vector<std::uint32_t> obs_keypoints;
+    std::vector<std::size_t> obs_tracks;
     for (std::size_t ti : s.cam_tracks[cam]) {
         if (!s.point[ti].has_value()) {
             continue;
@@ -1250,12 +1326,24 @@ bool resect_camera(Scene& s, std::size_t cam) {
             world.push_back(*s.point[ti]);
             obs_bearings.push_back(s.bearings[cam][kp]);
             obs_keypoints.push_back(kp);
+            obs_tracks.push_back(ti);
         }
     }
     const bool estimated_lens =
         s.cam_sensor[cam] < s.sensor_estimated.size() &&
         s.sensor_estimated[s.cam_sensor[cam]] != 0;
     const std::size_t min_points = min_resection_points_for(s, cam);
+    const auto fail = [&](const char* reason, std::size_t inliers, std::size_t verified,
+                          double rms) {
+        if (s.resection_fail_logs < 12) {
+            ++s.resection_fail_logs;
+            log(LogLevel::Info) << "AlignCameras: resection of camera " << s.camera_id[cam]
+                                << " from " << world.size() << " point(s) rejected: " << reason
+                                << " (inliers " << inliers << ", verified " << verified << ", rms "
+                                << rms << ")";
+        }
+        return false;
+    };
     if (world.size() < min_points) {
         return false;
     }
@@ -1265,7 +1353,7 @@ bool resect_camera(Scene& s, std::size_t cam) {
     const AbsolutePoseResult result =
         estimate_absolute_pose_ransac(world, obs_bearings, options);
     if (!result.success) {
-        return false;
+        return fail("RANSAC found no pose", result.inlier_count, 0, 0.0);
     }
     if (!estimated_lens) {
         s.pose[cam] = result.pose;
@@ -1273,37 +1361,63 @@ bool resect_camera(Scene& s, std::size_t cam) {
         return true;
     }
     if (result.inlier_count < min_points) {
-        return false;
+        return fail("too few inliers", result.inlier_count, 0, 0.0);
     }
     const Calibration& cal = camera_calibration(s, cam);
     std::size_t verified = 0;
     double sum_squared = 0.0;
+    std::vector<std::uint8_t> outlier(world.size(), 0);
     for (std::size_t i = 0; i < world.size(); ++i) {
         if (result.inliers[i] == 0) {
+            outlier[i] = 1;
             continue;
         }
         const Eigen::Vector3d p_cam = result.pose.R * world[i] + result.pose.t;
         // Every inlier must lie in front of the camera (shared convention:
         // positive depth means p_cam . bearing > 0) and project cleanly.
         if (!(p_cam.dot(obs_bearings[i]) > 0.0)) {
-            return false;
+            return fail("inlier behind the camera", result.inlier_count, verified, 0.0);
         }
         Eigen::Vector2d px;
         if (!cal.try_project(p_cam, &px)) {
-            return false;
+            return fail("inlier does not project", result.inlier_count, verified, 0.0);
         }
         const double error = (px - s.in->cameras[cam].pixels[obs_keypoints[i]]).norm();
         if (error > s.opt->resection_threshold_px) {
+            outlier[i] = 1;
             continue;  // the pixel-space check disagrees with the angle inlier
         }
         sum_squared += error * error;
         ++verified;
     }
+    const double rms = verified > 0 ? std::sqrt(sum_squared / static_cast<double>(verified)) : 0.0;
     if (verified < min_points) {
-        return false;
+        return fail("too few verified inliers", result.inlier_count, verified, rms);
     }
-    if (std::sqrt(sum_squared / static_cast<double>(verified)) > kMaxResectionRmsPx) {
-        return false;
+    if (rms > kMaxResectionRmsPx) {
+        return fail("inlier RMS above the cap", result.inlier_count, verified, rms);
+    }
+    // On a sparse block the camera's outlier observations must not stay in the
+    // tracks: a single bad observation makes filter_points drop the whole
+    // track, and the track is what the next camera needs. Drop them now,
+    // before the point filter. A dense block has enough redundancy to keep the
+    // historical track policy.
+    //
+    // This exclusion is deliberately per-run: only the in-memory Scene
+    // track_obs is edited, while the chunk's tie-point track observations keep
+    // the outlier. That is acceptable because the drop exists solely to keep
+    // this incremental run's point filter from discarding a track the next
+    // camera still needs; the track's stored point is triangulated from the
+    // remaining clean observations, and later bundle adjustment refines poses
+    // and points with robust loss. Persisting the edit would mutate the
+    // user's tie points as a side effect of an alignment run, which is a larger
+    // change than the alignment fix needs.
+    if (s.sparse_graph) {
+        for (std::size_t i = 0; i < world.size(); ++i) {
+            if (outlier[i] != 0) {
+                drop_observation(s, obs_tracks[i], std::make_pair(cam, obs_keypoints[i]));
+            }
+        }
     }
     s.pose[cam] = result.pose;
     s.registered[cam] = 1;
@@ -1667,6 +1781,16 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
                             << " track(s), " << input.matches.size() << " pair(s); started with "
                             << seed_registered << " registered, " << point_count(s)
                             << " point(s)";
+        std::size_t len2 = 0, len3 = 0, len4 = 0, len5 = 0;
+        for (const Track& track : input.tracks) {
+            const std::size_t n = track.observations.size();
+            if (n == 2) ++len2;
+            else if (n == 3) ++len3;
+            else if (n == 4) ++len4;
+            else if (n >= 5) ++len5;
+        }
+        log(LogLevel::Info) << "AlignCameras: track lengths: 2: " << len2 << ", 3: " << len3
+                            << ", 4: " << len4 << ", 5+: " << len5;
     }
     while (true) {
         if (cancelled && cancelled()) {
@@ -1704,7 +1828,9 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         std::fill(s.failed.begin(), s.failed.end(), 0);
         s.order.push_back(best);
 
+        const std::size_t points_before_triangulate = point_count(s);
         triangulate_new_tracks(s);
+        const std::size_t points_after_triangulate = point_count(s);
 
         const std::size_t registered_now = registered_count(s);
         const bool small_model = registered_now < options.global_ba_small_model;
@@ -1734,17 +1860,30 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
         const std::size_t points_before = point_count(s);
         filter_points(s);
         points_filtered += points_before - point_count(s);
-        if (Log::enabled(LogLevel::Info) && (registered_now % 25 == 0)) {
+        if (Log::enabled(LogLevel::Info) &&
+            (registered_now <= 15 || registered_now % 25 == 0)) {
             log(LogLevel::Info) << "AlignCameras: " << registered_now << " registered, "
                                 << point_count(s) << " point(s), " << resection_failures
                                 << " failed resection(s), " << points_filtered
                                 << " point(s) filtered so far";
+            log(LogLevel::Info) << "AlignCameras: round " << registered_now << ": camera "
+                                << s.camera_id[best] << " added from " << best_count
+                                << " point(s), triangulated "
+                                << (points_after_triangulate - points_before_triangulate)
+                                << " new, filtered " << (points_before - point_count(s))
+                                << " (reprojection " << s.filter_dropped_reproj
+                                << ", parallax " << s.filter_dropped_parallax
+                                << " so far), " << point_count(s) << " point(s) left, f "
+                                << camera_calibration(s, best).f;
         }
     }
     if (Log::enabled(LogLevel::Info)) {
         // Why the cameras left over were not registered: too few triangulated
         // points seen (and how many saw none) or a rejected resection.
         std::size_t no_points = 0, few_points = 0, rejected = 0, no_tracks = 0;
+        std::size_t elig_any = 0, elig_min = 0, max_elig = 0;
+        std::string few_details;
+        std::string elig_details;
         for (std::size_t c = 0; c < s.ncams; ++c) {
             if (s.registered[c] != 0) {
                 continue;
@@ -1753,20 +1892,73 @@ BuilderResult build_incremental(const BuilderInput& input, const BuilderOptions&
                 ++no_tracks;
             }
             const std::size_t count = resection_point_count(s, c);
+            std::size_t eligible = 0;
+            for (std::size_t ti : s.cam_tracks[c]) {
+                std::size_t registered_obs = 0;
+                for (const auto& [obs_cam, kp] : s.track_obs[ti]) {
+                    (void)kp;
+                    registered_obs += s.registered[obs_cam] != 0 ? std::size_t{1} : std::size_t{0};
+                }
+                eligible += registered_obs >= 2 ? std::size_t{1} : std::size_t{0};
+            }
+            elig_any += eligible > 0 ? std::size_t{1} : std::size_t{0};
+            elig_min += eligible >= min_resection_points_for(s, c) ? std::size_t{1} : std::size_t{0};
+            max_elig = std::max(max_elig, eligible);
+            if (eligible > 0 && (s.failed[c] != 0 || count < min_resection_points_for(s, c)) &&
+                elig_details.size() < 220) {
+                std::size_t hist[8] = {};
+                for (std::size_t ti : s.cam_tracks[c]) {
+                    std::size_t registered_obs = 0;
+                    for (const auto& [obs_cam, kp] : s.track_obs[ti]) {
+                        (void)kp;
+                        registered_obs +=
+                            s.registered[obs_cam] != 0 ? std::size_t{1} : std::size_t{0};
+                    }
+                    if (registered_obs >= 2 && !s.point[ti].has_value()) {
+                        hist[s.track_fail[ti] & 7] += 1;
+                    }
+                }
+                if (!elig_details.empty()) elig_details += ", ";
+                elig_details += std::to_string(s.camera_id[c]) + ":" + std::to_string(count) +
+                                "/" + std::to_string(eligible) + " [";
+                for (int k = 0; k < 8; ++k) {
+                    if (k > 0) elig_details += ",";
+                    elig_details += std::to_string(hist[k]);
+                }
+                elig_details += "]";
+            }
             if (s.failed[c] != 0) {
                 ++rejected;
             } else if (count == 0) {
                 ++no_points;
             } else {
                 ++few_points;
+                if (few_details.size() < 160) {
+                    if (!few_details.empty()) few_details += ", ";
+                    few_details += std::to_string(s.camera_id[c]) + ":" +
+                                   std::to_string(count) + "/" + std::to_string(eligible);
+                }
             }
+        }
+        log(LogLevel::Info) << "AlignCameras: unregistered cameras with tracks spanning two or "
+                               "more registered cameras: "
+                            << elig_any << " (at least the resection minimum: " << elig_min
+                            << ", max eligible tracks " << max_elig << ")"
+                            << (few_details.empty() ? std::string{} : "; below minimum (camera:points/eligible) " + few_details);
+        if (!elig_details.empty()) {
+            log(LogLevel::Info)
+                << "AlignCameras: eligible tracks without a point (camera:points/eligible "
+                   "[none,degenerate,behind,parallax,angle,filter_reproj,filter_parallax,few_obs]): "
+                << elig_details;
         }
         log(LogLevel::Info) << "AlignCameras: registration stopped at " << registered_count(s)
                             << "/" << s.ncams << " (" << (registered_count(s) - seed_registered)
                             << " added, " << bridged << " of them from pair geometries, "
                             << resection_failures
                             << " resection(s) rejected, " << points_filtered
-                            << " point(s) filtered); unregistered: " << no_tracks
+                            << " point(s) filtered (reprojection " << s.filter_dropped_reproj
+                            << ", parallax " << s.filter_dropped_parallax
+                            << ")); unregistered: " << no_tracks
                             << " without tracks, " << no_points << " seeing no triangulated point, "
                             << few_points << " seeing fewer than the resection minimum, "
                             << rejected << " failing resection";

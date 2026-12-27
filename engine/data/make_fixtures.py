@@ -221,8 +221,22 @@ def write_codec_fixtures(here):
     write_camera_jpeg(here, "cam_b1.jpg", make="BetaCam", model="BC-7",
                       focal=IFDRational(50, 1), focal35=75,
                       fp_res=None, gps=None, serial="BC7-0001", orientation=1)
+    # A compact camera whose EXIF carries only FocalLength (4.45 mm): no
+    # focal-plane resolution and no 35 mm equivalent. The landscape frame is the
+    # 18 MP size the sensor-width table is used for (focal ~3531 px); the small
+    # portrait frame stores the same sensor rotated, so the longer side is height.
+    write_camera_jpeg(here, "cam_wx220.jpg", make="SONY", model="DSC-WX220",
+                      focal=IFDRational(445, 100), focal35=None, fp_res=None, gps=None,
+                      serial="WX220-0001", orientation=1, width=4896, height=3672)
+    write_camera_jpeg(here, "cam_wx220_portrait.jpg", make="SONY", model="DSC-WX220",
+                      focal=IFDRational(445, 100), focal35=None, fp_res=None, gps=None,
+                      serial="WX220-0002", orientation=1, width=150, height=200)
+    # The same focal-only EXIF for a model outside the table: the fallback.
+    write_camera_jpeg(here, "cam_unknown_focal_only.jpg", make="Unlisted",
+                      model="Not-Listed-Camera", focal=IFDRational(445, 100), focal35=None,
+                      fp_res=None, gps=None, serial="UNL-0001", orientation=1)
 
-    print("wrote codec fixtures (PNG/TIFF/JPEG) and cam_a1/cam_a2/cam_b1")
+    print("wrote codec fixtures (PNG/TIFF/JPEG) and camera JPEGs")
 
 
 def write_tiled_tiff(here, source, target):
@@ -265,21 +279,27 @@ def write_big_endian_tiff(here, source, target):
         print("wrote rgb8_be.tiff (big-endian, via tiffcp)")
 
 
-def write_camera_jpeg(here, name, make, model, focal, focal35, fp_res, gps, serial, orientation):
-    """A 200x150 camera-like JPEG with a populated Exif IFD and optional GPS."""
+def write_camera_jpeg(here, name, make, model, focal, focal35, fp_res, gps, serial,
+                      orientation, width=200, height=150):
+    """A camera-like JPEG with a populated Exif IFD and optional GPS."""
     from PIL import Image
     from PIL.TiffImagePlugin import IFDRational
 
-    width, height = 200, 150
-    image = Image.new("RGB", (width, height))
-    # A textured scene so that any downstream keypoint work has structure; the
-    # codec tests only compare decoded pixels, so exact content is unimportant.
-    for y in range(height):
-        for x in range(width):
-            image.putpixel(
-                (x, y),
-                ((x * 3 + y) % 256, (x + y * 3 + 30) % 256, (x * 5 + y * 2 + 60) % 256),
-            )
+    if width * height <= 1_000_000:
+        image = Image.new("RGB", (width, height))
+        # A textured scene so that any downstream keypoint work has structure; the
+        # codec tests only compare decoded pixels, so exact content is unimportant.
+        for y in range(height):
+            for x in range(width):
+                image.putpixel(
+                    (x, y),
+                    ((x * 3 + y) % 256, (x + y * 3 + 30) % 256, (x * 5 + y * 2 + 60) % 256),
+                )
+    else:
+        # Large frames exist only for their EXIF and dimensions (AddPhotos reads
+        # the header and EXIF, not the pixels), so a solid fill keeps the file
+        # small and the generator fast.
+        image = Image.new("RGB", (width, height), (96, 128, 160))
 
     exif = Image.Exif()
     exif[0x010F] = make
@@ -289,7 +309,8 @@ def write_camera_jpeg(here, name, make, model, focal, focal35, fp_res, gps, seri
     exif_ifd = exif.get_ifd(0x8769)
     exif_ifd[0x9003] = "2024:06:15 09:30:00"
     exif_ifd[0x920A] = focal
-    exif_ifd[0xA405] = focal35
+    if focal35 is not None:
+        exif_ifd[0xA405] = focal35
     exif_ifd[0xA002] = width
     exif_ifd[0xA003] = height
     exif_ifd[0xA431] = serial

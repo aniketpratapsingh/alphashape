@@ -30,6 +30,8 @@
 #   ALPHASHAPE_CLI         the alphashape-cli binary (default build/src/apps/cli/alphashape-cli)
 #   SCALE_MEMORY_LIMIT_MB  ALPHASHAPE_MEMORY_LIMIT_MB for the run (default 12288)
 #   SCALE_KEYPOINTS        see above (default 250)
+#   SCALE_SELECTION        how --max-images picks: nearest (GPS, default) or first
+#                          (manifest/filename order, one flight line)
 #
 # A row is appended to the results CSV:
 #   stage,seconds,peak_mb,project_bytes,scratch_bytes_after,scratch_files,
@@ -48,6 +50,7 @@ memory_mb=${SCALE_MEMORY_LIMIT_MB:-12288}
 keypoints=${SCALE_KEYPOINTS:-250}
 time_budget=${SCALE_TIME_BUDGET:-}
 save_on_cancel=${SCALE_SAVE_ON_CANCEL:-0}
+selection=${SCALE_SELECTION:-nearest}
 
 usage() {
     sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//' >&2
@@ -149,7 +152,8 @@ stage_commands() {
 
 do_fetch() {
     local dir=$1 max_images=$2
-    exec python3 -I "$here/scale/fetch_images.py" --out "$dir" --max-images "$max_images"
+    exec python3 -I "$here/scale/fetch_images.py" --out "$dir" --max-images "$max_images" \
+        --selection "$selection"
 }
 
 do_stage() {
