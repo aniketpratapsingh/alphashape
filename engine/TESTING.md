@@ -202,7 +202,7 @@ Out-of-core and scale validation added these heavy lanes:
 
 | Lane | Tests | What it bounds |
 |---|---|---|
-| `dem-tiled` | `DemTiled.MemoryBounded4k`, `DemTiled.SavesStreaming` | 4k² out-of-core DEM under its budget and streaming save |
+| `dem-tiled` | `DemTiled.MemoryBounded4k`, `DemTiled.SavesStreaming`, `DemSamples.MemoryBoundedByPointCount` | 4k² out-of-core DEM under its budget, streaming save, sample memory independent of point count |
 | `depth-tiles` | `DepthTiles.MatchesWhole`, `DepthTiles.PrefilterTilePruning`, `DepthTiles.TwentyMegapixelBounded` | tiled vs whole depth maps, tile pruning, 20 MP working set |
 | `depth-store-stream` | `DepthReaders.StoreSaveLoadStreams` | streaming save/load of a depth-map store |
 | `ortho-tiled` | `OrthoTiled.MemoryBounded`, `OrthoTiled.MemoryByBlockSize`, `OrthoTiled.MemoryByOutputSize`, `OrthoTiled.StoreFillMatchesInMemoryFill`, `OrthoTiled.LargeOrthoLoadsAsStore` | out-of-core orthomosaic memory and store-backed load |

@@ -5,7 +5,7 @@
   "heavy": [
     { "name": "resume", "tests": ["Checkpoint.ResumedEqualsFresh", "Checkpoint.NoScratchLeak", "Checkpoint.OverheadSmall", "Checkpoint.CliTimeBudgetSavesResumable"] },
     { "name": "geotiff-overviews", "tests": ["GeoTiff.StreamingWriterMemory", "Overviews.ExternalValidator"] },
-    { "name": "dem-tiled", "tests": ["DemTiled.MemoryBounded4k", "DemTiled.SavesStreaming"] },
+    { "name": "dem-tiled", "tests": ["DemTiled.MemoryBounded4k", "DemTiled.SavesStreaming", "DemSamples.MemoryBoundedByPointCount"] },
     { "name": "ortho-tiled", "tests": ["OrthoTiled.MemoryBounded", "OrthoTiled.MemoryByBlockSize", "OrthoTiled.MemoryByOutputSize", "OrthoTiled.StoreFillMatchesInMemoryFill", "OrthoTiled.LargeOrthoLoadsAsStore"] },
     { "name": "cloud-store", "tests": ["PointCloudStore.MemoryBounded"] },
     { "name": "ortho-truth", "tests": ["BuildOrthomosaic.MatchesTruthOrtho"] },
