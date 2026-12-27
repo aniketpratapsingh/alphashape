@@ -20,15 +20,17 @@
 // camera id. A camera with no neighbourhood gets no depth map.
 //
 // Tiles and storage. A map larger than `tile_size` is searched one tile at a
-// time (tiled_patch_match.hpp) when its depth maps go to disk or `tile_size` is
-// set explicitly. `depth_storage` picks where the finished set lives: in memory
-// (the chunk's asset), or in an on-disk DepthMapStore under the project's scratch
-// area, which `auto` chooses when the set would take more than a quarter of the
-// memory limit. On the disk path every finished map is written into a raw store
-// as it is found, the cross-view filter reads neighbours pixel by pixel from it
-// and writes the filtered set to a second store, which becomes the chunk's set.
-// A cancel keeps the raw store (maps with missing tiles are searched again on
-// the next run), exactly as the in-memory path keeps its finished maps.
+// time (tiled_patch_match.hpp) when `tile_size` is set explicitly or when its
+// whole-map working set does not fit this search's share of the memory budget.
+// `depth_storage` picks where the finished set lives: in memory (the chunk's
+// asset), or in an on-disk DepthMapStore under the project's scratch area, which
+// `auto` chooses when the set would take more than a quarter of the memory
+// limit. On the disk path every finished map is written into a raw store as it
+// is found (a whole-map search is written tile by tile), the cross-view filter
+// reads neighbours pixel by pixel from it and writes the filtered set to a
+// second store, which becomes the chunk's set. A cancel keeps the raw store
+// (maps with missing tiles are searched again on the next run), exactly as the
+// in-memory path keeps its finished maps.
 //
 // Cancellation. A finished camera's map is staged immediately; when the task is
 // cancelled, the maps finished so far are committed before CancelledError is

@@ -550,8 +550,10 @@ void BuildDepthMapsTask::declare_params(Params& params) const {
                         "so memory no longer grows with image size, at the cost of searching a "
                         "border around every tile; its result agrees with the untiled search to "
                         "within the search's own noise. A map is searched in tiles when it is "
-                        "larger than one and the depth maps go to disk, or when this value is set "
-                        "explicitly; 0 always searches whole maps."};
+                        "larger than one and either this value is set explicitly or its whole-map "
+                        "working set does not fit its share of the memory budget; otherwise it is "
+                        "searched whole in memory (and, on disk, written to the store tile by "
+                        "tile). 0 always searches whole maps."};
     tile_size.minimum = std::int64_t{0};
     tile_size.maximum = kMaxTileSize;
     params.declare(tile_size);
@@ -763,6 +765,14 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         return {size.first / downscale, size.second / downscale};
     };
 
+    // The PatchMatch options every map of this run is searched with. Fixed here
+    // rather than inline so the fingerprint stamps exactly what ran.
+    const int kWindowRadius = stereo::PatchMatchOptions{}.window_radius;
+    const int kWindowStep = stereo::PatchMatchOptions{}.window_step;
+    const int kIterations = stereo::PatchMatchOptions{}.iterations;
+    const int kPyramidLevels = static_cast<int>(pyramid_levels_value);
+    const int kPyramidMinSize = static_cast<int>(pyramid_min_size);
+
     // Storage. The finished set is estimated at 21 bytes per pixel (depth,
     // normals, confidence, provenance); when that would take more than a quarter
     // of the memory limit (and the limit is enforced at all) the maps are written
@@ -778,14 +788,34 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     const bool use_disk =
         storage_text == "disk" ||
         (storage_text == "auto" && core::exceeds_quarter_budget(estimated_bytes, memory_limit));
-    // A search is tiled when tiles were asked for (they are by default on disk,
-    // where they bound memory; in memory only when tile_size is set explicitly,
-    // since a whole-map search is faster and what small projects have always
-    // had), the map is larger than one tile, and the camera is a frame camera.
+
+    // BuildDepthMaps searches one camera at a time, so one search owns the whole
+    // budget; divide the budget by the camera concurrency if that ever changes.
+    constexpr std::uint64_t kConcurrentSearches = 1;
+
+    // The number of pyramid levels a search at this size runs, from the same
+    // plan the search itself uses. The working-set estimate needs it because a
+    // multi-level search also holds the warm-start hypotheses.
+    const auto search_pyramid_levels = [&](int width, int height) {
+        stereo::PatchMatchOptions estimate_options;
+        estimate_options.pyramid_levels = kPyramidLevels;
+        estimate_options.pyramid_min_size = kPyramidMinSize;
+        estimate_options.iterations = kIterations;
+        estimate_options.window_radius = kWindowRadius;
+        return static_cast<int>(
+            stereo::patch_match_iteration_plan(width, height, estimate_options).size());
+    };
+
+    // A search is tiled when the map is larger than one tile, it is a frame
+    // camera, and either `tile_size` was set explicitly or the whole-map working
+    // set (reference + neighbour images and the search's hypothesis buffers) does
+    // not fit this search's share of the memory budget. Storage alone no longer
+    // forces tiling: a map whose whole search fits is searched whole and, on the
+    // disk path, written to the store tile by tile.
     const int tile_px = static_cast<int>(tile_size_value);
-    const bool tiles_wanted = tile_px > 0 && (use_disk || params.is_set("tile_size"));
+    const bool tile_size_explicit = params.is_set("tile_size");
     const auto tiled_search = [&](std::int32_t camera_id) {
-        if (!tiles_wanted) {
+        if (tile_px <= 0) {
             return false;
         }
         const std::pair<int, int> size = working_size(camera_id);
@@ -793,21 +823,26 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             return false;
         }
         const Sensor* sensor = find_effective_sensor(*chunk, *camera_by_id.at(camera_id));
-        return sensor != nullptr &&
-               sensor_pipeline_calibration(*sensor).type == CameraType::Frame;
+        if (sensor == nullptr ||
+            sensor_pipeline_calibration(*sensor).type != CameraType::Frame) {
+            return false;
+        }
+        if (tile_size_explicit) {
+            return true;
+        }
+        const auto hood_it = hood_of.find(camera_id);
+        const int neighbour_count =
+            hood_it == hood_of.end() ? 0 : static_cast<int>(hood_it->second->neighbours.size());
+        const int levels = search_pyramid_levels(size.first, size.second);
+        const std::uint64_t working_set = core::depth_search_working_set_bytes(
+            size.first, size.second, neighbour_count, kWindowRadius, kWindowStep, levels,
+            cost_type == stereo::CostType::Census);
+        return !core::fits_budget_share(working_set, memory_limit, kConcurrentSearches);
     };
     const int store_tile = tile_px > 0 ? tile_px : kDefaultStoreTile;
     // Keeps a replaced store alive until this run is over: the reuse reader may
     // read from it until the new set is committed.
     const std::shared_ptr<const DepthMapStore> previous_store = chunk->depth_map_store();
-
-    // The PatchMatch options every map of this run is searched with. Fixed here
-    // rather than inline so the fingerprint stamps exactly what ran.
-    const int kWindowRadius = stereo::PatchMatchOptions{}.window_radius;
-    const int kWindowStep = stereo::PatchMatchOptions{}.window_step;
-    const int kIterations = stereo::PatchMatchOptions{}.iterations;
-    const int kPyramidLevels = static_cast<int>(pyramid_levels_value);
-    const int kPyramidMinSize = static_cast<int>(pyramid_min_size);
 
     // The geometry AND neighbourhood a depth map for this camera at this
     // downscale must have been built from to be reusable. Computed once per
@@ -1338,6 +1373,8 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
 
     progress.update("buildDepthMaps", 0.0);
     std::size_t reused_count = 0;
+    std::size_t searched_whole = 0;
+    std::size_t searched_tiled = 0;
     for (std::size_t i = 0; i < neighbourhoods.size(); ++i) {
         current_index = i;
         const stereo::ViewNeighbourhood& hood = neighbourhoods[i];
@@ -1566,6 +1603,11 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             }
             const double seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+            if (tiled) {
+                ++searched_tiled;
+            } else {
+                ++searched_whole;
+            }
 
             DepthMap map;
             map.camera_id = hood.camera_id;
@@ -1611,6 +1653,10 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         if (!error.empty()) {
             throw Error("BuildDepthMaps: " + error);
         }
+    }
+    if (Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "BuildDepthMaps: searched " << searched_whole << " whole, "
+                            << searched_tiled << " tiled, " << reused_count << " reused";
     }
     if (checkpoint) {
         checkpoint->flush();  // end of the camera-search stage

@@ -16,6 +16,10 @@ inputs:
     description: Use only the first N photographs (0 = all 524).
     required: false
     default: "0"
+  selection:
+    description: How max-images picks photographs, nearest (by GPS) or first (filename order).
+    required: false
+    default: "nearest"
   keypoints:
     description: MatchPhotos keypoint_limit_per_mpx.
     required: false
@@ -87,6 +91,7 @@ runs:
       shell: bash
       env:
         MAX_IMAGES: ${{ inputs.max-images }}
+        SCALE_SELECTION: ${{ inputs.selection }}
       run: tools/scale_run.sh --fetch scale-data/images --max-images "$MAX_IMAGES"
 
     - name: Run the stage
@@ -94,6 +99,7 @@ runs:
       env:
         STAGE: ${{ inputs.stage }}
         MAX_IMAGES: ${{ inputs.max-images }}
+        SCALE_SELECTION: ${{ inputs.selection }}
         SCALE_KEYPOINTS: ${{ inputs.keypoints }}
         SCALE_SET_MatchPhotos: ${{ inputs.match-settings }}
         SCALE_SET_AlignCameras: ${{ inputs.align-settings }}
