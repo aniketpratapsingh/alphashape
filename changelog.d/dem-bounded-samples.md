@@ -14,3 +14,8 @@ Fixed
   limit, runs the previous code unchanged. A build whose samples spill always
   uses the store-backed path unless `out_of_core=off` is set, which reads them
   back.
+- **Scale validation: `stages=dem` re-runs the DEM stage from an earlier run.**
+  With `-f stages=dem -f from_run=<run id>` the workflow skips every earlier
+  stage and starts the DEM stage from the `scale-project-mesh` artifact of the
+  named run (kept 3 days), so a DEM change can be measured in under an hour.
+  The default `all` is unchanged.
