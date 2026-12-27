@@ -12,6 +12,12 @@ inputs:
     description: Name of the artifact holding the project the previous stage saved. Empty for the first stage.
     required: false
     default: ""
+  previous-run-id:
+    description: >-
+      Id of an earlier workflow run to take the previous project artifact from
+      (the artifact is looked up in this repository); empty uses this run's own.
+    required: false
+    default: ""
   max-images:
     description: Use only the first N photographs (0 = all 524).
     required: false
@@ -102,6 +108,8 @@ runs:
       with:
         name: ${{ inputs.previous-project }}
         path: scale-incoming
+        run-id: ${{ inputs.previous-run-id }}
+        github-token: ${{ inputs.previous-run-id != '' && github.token || '' }}
 
     - name: Unpack the previous project
       if: inputs.previous-project != ''

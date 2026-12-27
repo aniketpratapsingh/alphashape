@@ -50,13 +50,18 @@ on:
         type: string
         default: ""
       stages:
-        description: "all = every stage; align = the alignment stage only (no results judgement)"
+        description: "all = every stage; align = the alignment stage only; ortho = the orthomosaic stage only, from the DEM-stage project of the run named in from_run (neither partial run is judged as a whole)"
         type: choice
-        options: [all, align]
+        options: [all, align, ortho]
         default: all
+      from_run:
+        description: "With stages=ortho: id of an earlier scale run whose DEM-stage project artifact (scale-project-dem, kept 3 days) the orthomosaic stage starts from"
+        type: string
+        default: ""
 
 permissions:
   contents: read
+  actions: read  # stages=ortho downloads an artifact of an earlier run
 
 concurrency:
   group: scale-${{ github.run_id }}
@@ -75,6 +80,8 @@ jobs:
           KEYPOINTS: ${{ inputs.keypoints }}
           MATCH_SETTINGS: ${{ inputs.match_settings }}
           ALIGN_SETTINGS: ${{ inputs.align_settings }}
+          STAGES: ${{ inputs.stages }}
+          FROM_RUN: ${{ inputs.from_run }}
         run: |
           case "$SELECT" in
             nearest|first) ;;
@@ -85,6 +92,10 @@ jobs:
           [ -z "$ALIGN_SETTINGS" ] || printf '%s\n' "$ALIGN_SETTINGS" | grep -Eq '^[a-z0-9_= ]+$' || {
             echo "::error::align_settings may hold only lowercase letters, digits, _ = and spaces"; exit 1; }
           # Dispatch inputs are untrusted text; only plain integers reach the scripts.
+          if [ "$STAGES" = "ortho" ]; then
+            printf '%s' "$FROM_RUN" | grep -Eq '^[0-9]{1,20}$' || {
+              echo "::error::stages=ortho needs from_run, the numeric id of an earlier scale run"; exit 1; }
+          fi
           for value in "$MAX_IMAGES" "$KEYPOINTS"; do
             printf '%s' "$value" | grep -Eq '^[0-9]{1,6}$' || {
               echo "::error::inputs must be non-negative integers, got '$value'"; exit 1; }
@@ -146,6 +157,7 @@ jobs:
   align:
     name: Stage align
     needs: build
+    if: ${{ inputs.stages != 'ortho' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -368,8 +380,8 @@ jobs:
 
   ortho:
     name: Stage orthomosaic
-    needs: dem
-    if: ${{ !cancelled() && inputs.stages == 'all' && needs.dem.result == 'success' }}
+    needs: [build, dem]
+    if: ${{ !cancelled() && needs.build.result == 'success' && ((inputs.stages == 'all' && needs.dem.result == 'success') || inputs.stages == 'ortho') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -378,8 +390,20 @@ jobs:
         with:
           stage: ortho
           previous-project: scale-project-dem
+          previous-run-id: ${{ inputs.stages == 'ortho' && inputs.from_run || '' }}
           max-images: ${{ inputs.max_images }}
           selection: ${{ inputs.select }}
+
+      # A run that started from an earlier project has no results job; judge the
+      # one stage it ran against its own budget here and put the numbers in the summary.
+      - name: Judge the orthomosaic stage
+        if: ${{ !cancelled() && inputs.stages == 'ortho' }}
+        run: |
+          status=0
+          python3 -I tools/scale/check_results.py scale-results/results.csv --stages ortho \
+            --markdown scale-results/summary.md || status=$?
+          cat scale-results/summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
   results:
     name: Results
