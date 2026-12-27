@@ -595,6 +595,80 @@ TEST(OrthoTiled, StorePlanChargesFootprintsNotWholeWindows) {
     EXPECT_FALSE(store.coarsened);
 }
 
+TEST(OrthoTiled, PhotoCacheOfALargeFlightIsTheWorkingSetNotHalfTheMemory) {
+    // 507 photographs of 18 MP over a 52k x 31k-cell grid under a 12 GiB limit
+    // (the scale-validation block). The decoded flight is 27 GB, far above any
+    // cache, so the cache serves a working set: the crops one window reads. It used
+    // to take half of what the plan left over (about 1.8 GiB), resident for the
+    // whole run, which is what held the stage over its 2 GiB budget.
+    OrthoBlockPlanInput input;
+    input.grid_width = 52000;
+    input.grid_height = 31700;
+    input.photo_cells = 4896.0 * 3672.0;
+    input.camera_count = 507;
+    input.has_node_map = true;
+    input.fill_holes = true;
+    input.colour_correction = true;
+    input.store_backed_output = true;
+    input.budget_bytes = 12ULL * 1024ULL * 1024ULL * 1024ULL;
+    for (int row = 0; row < 22; ++row) {
+        for (int col = 0; col < 23; ++col) {
+            ortho::TileBounds box;
+            box.width = 4896;
+            box.height = 3672;
+            box.x0 = std::min(input.grid_width - box.width, col * 2260);
+            box.y0 = std::min(input.grid_height - box.height, row * 1400);
+            input.camera_boxes.push_back(box);
+            input.footprint_cells += static_cast<double>(box.width) * box.height;
+        }
+    }
+    const OrthoBlockPlan plan = plan_ortho_blocks(input);
+    ASSERT_GT(plan.block_cells, 0);
+    const double window_side = static_cast<double>(plan.block_cells + 2 * plan.margin_cells);
+    const int busiest = max_window_cameras(input.grid_width, input.grid_height, plan.block_cells,
+                                           plan.margin_cells, plan.columns, plan.rows,
+                                           input.camera_boxes);
+    ASSERT_GT(busiest, 0);
+    const double crops_bytes = 3.0 * window_side * window_side * static_cast<double>(busiest);
+    std::cout << "[ortho-tiled] PhotoCache: block " << plan.block_cells << ", busiest window "
+              << busiest << " cameras, crops " << crops_bytes / 1048576.0 << " MB, cache "
+              << static_cast<double>(plan.photo_cache_bytes) / 1048576.0 << " MB\n";
+    EXPECT_LE(static_cast<double>(plan.photo_cache_bytes),
+              std::max(0.5 * crops_bytes, 3.0 * input.photo_cells) + 1.0);
+    EXPECT_LT(plan.photo_cache_bytes, 1024ULL * 1024ULL * 1024ULL);
+    // Never below one decoded frame, or a miss would evict the frame it just read.
+    EXPECT_GE(static_cast<double>(plan.photo_cache_bytes), 3.0 * input.photo_cells);
+    // The plan's predicted peak carries the cache it asks for.
+    EXPECT_GE(plan.estimated_peak_bytes, static_cast<double>(plan.photo_cache_bytes));
+}
+
+TEST(OrthoTiled, PhotoCacheStillHoldsAFlightThatFits) {
+    // A small flight whose decoded frames fit the cache keeps all of them: the
+    // working-set bound only applies to a flight the cache could not hold anyway.
+    OrthoBlockPlanInput input;
+    input.grid_width = 4096;
+    input.grid_height = 4096;
+    input.photo_cells = 512.0 * 384.0;
+    input.camera_count = 6;
+    input.has_node_map = false;
+    input.fill_holes = false;
+    input.store_backed_output = true;
+    input.budget_bytes = 4ULL * 1024ULL * 1024ULL * 1024ULL;
+    input.forced_block_cells = 512;
+    for (int i = 0; i < input.camera_count; ++i) {
+        ortho::TileBounds box;
+        box.x0 = 300 * i;
+        box.y0 = 200 * i;
+        box.width = 512;
+        box.height = 384;
+        input.camera_boxes.push_back(box);
+        input.footprint_cells += 512.0 * 384.0;
+    }
+    const OrthoBlockPlan plan = plan_ortho_blocks(input);
+    const double flight = 3.0 * input.photo_cells * input.camera_count;
+    EXPECT_GE(static_cast<double>(plan.photo_cache_bytes), flight - 1.0);
+}
+
 TEST(OrthoTiled, DefaultBandRowsBlockedStoreMatchesInMemory) {
     // band_rows defaults to 0; a small memory limit forces the sparse flight
     // into several blocks. The store-backed product must equal the in-memory

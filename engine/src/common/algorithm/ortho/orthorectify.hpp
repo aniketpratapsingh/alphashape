@@ -439,6 +439,11 @@ struct OrthoCellCounts {
 /// The counts since the last reset.
 OrthoCellCounts ortho_cell_counts();
 
+/// Test-only: true (the default) projects a cell into the photograph before the
+/// occlusion march, false marches first as the rectifier used to. The two give
+/// byte-identical tiles; only the number of marches differs.
+void set_project_before_march_for_test(bool project_first);
+
 /// Zero the counts.
 void reset_ortho_cell_counts();
 

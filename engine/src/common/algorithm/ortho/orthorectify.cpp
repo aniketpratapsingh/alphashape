@@ -512,6 +512,7 @@ std::atomic<std::uint64_t> g_occlusion_samples{0};
 }  // namespace
 
 namespace {
+std::atomic<bool> g_project_before_march{true};
 std::atomic<std::uint64_t> g_count_cells{0};
 std::atomic<std::uint64_t> g_count_no_ground{0};
 std::atomic<std::uint64_t> g_count_grazing{0};
@@ -521,6 +522,10 @@ std::atomic<std::uint64_t> g_count_occluded{0};
 std::atomic<std::uint64_t> g_count_stretched{0};
 std::atomic<std::uint64_t> g_count_valid{0};
 }  // namespace
+
+void set_project_before_march_for_test(bool project_first) {
+    g_project_before_march.store(project_first, std::memory_order_relaxed);
+}
 
 OrthoCellCounts ortho_cell_counts() {
     OrthoCellCounts out;
@@ -1120,6 +1125,37 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
     // is bit-identical for any thread count. The inner work (a DEM sample, an
     // occlusion march, a projection and a bilinear image read) dominates the
     // stage, and a full ortho rectifies every camera over the same grid.
+    const bool project_first = g_project_before_march.load(std::memory_order_relaxed);
+    // The projection and visibility tests of one ground point: 0 = the camera sees
+    // it (u, v and the camera-frame depth are filled), 1 = it falls outside the
+    // photograph, 2 = the mesh hides it.
+    const auto project_cell = [&](const Eigen::Vector3d& P, double& u, double& v,
+                                  double& depth) -> int {
+        // The pose (R, t) is chunk-local when a plane_to_local map is in force:
+        // map the ground point first. With no map this is the historical
+        // plane-frame path untouched.
+        const Eigen::Vector3d posed = camera.plane_to_local ? camera.plane_to_local(P) : P;
+        const Eigen::Vector3d p_cam = camera.R * posed + camera.t;
+        double pixel[2] = {0.0, 0.0};
+        const double p_cam_arr[3] = {p_cam.x(), p_cam.y(), p_cam.z()};
+        if (!try_project_point(camera.calibration.type, camera.calibration.width,
+                               camera.calibration.height, params, p_cam_arr, pixel)) {
+            return 1;
+        }
+        u = pixel[0];
+        v = pixel[1];
+        if (!(u >= 0.0 && u <= iw && v >= 0.0 && v <= ih)) {  // inside the image
+            return 1;
+        }
+        depth = p_cam.z();
+        // Mesh visibility (opt-in): the chunk's mesh may hide the point where the
+        // DEM does not (a wall or overhang the height field lacks).
+        if (camera.mesh_depth != nullptr &&
+            camera.mesh_depth->occludes(u, v, depth, camera.mesh_depth_tolerance)) {
+            return 2;
+        }
+        return 0;
+    };
     std::uint64_t march_samples = 0;  // test-only cost accounting (see the header)
     std::uint64_t n_no_ground = 0;
     std::uint64_t n_grazing = 0;
@@ -1184,41 +1220,28 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             }
 
             // -- project -----------------------------------------------------
-            // The tests below are independent conditions on one cell: it is
-            // coloured only when every one of them holds, so their ORDER does not
-            // change which cells are coloured or how. The cheap ones run first and
-            // the occlusion march, which costs far more than a projection, runs
-            // last, only for a cell the photograph actually covers: a tile is the
+            // The tests of a cell are independent conditions: it is coloured only
+            // when every one of them holds, so their ORDER does not change which
+            // cells are coloured or how. The cheap ones run first and the
+            // occlusion march, which costs far more than a projection, runs last,
+            // only for a cell the photograph actually covers: a tile is the
             // bounding box of the camera's footprint, so many of its cells lie
             // outside the frame and used to pay for a march that was then thrown
-            // away.
-            //
-            // The pose (R, t) is chunk-local when a plane_to_local map is in
-            // force: map the ground point first. With no map this is the
-            // historical plane-frame path untouched.
-            const Eigen::Vector3d posed =
-                camera.plane_to_local ? camera.plane_to_local(P) : P;
-            const Eigen::Vector3d p_cam = camera.R * posed + camera.t;
-            double pixel[2] = {0.0, 0.0};
-            const double p_cam_arr[3] = {p_cam.x(), p_cam.y(), p_cam.z()};
-            if (!try_project_point(camera.calibration.type, camera.calibration.width,
-                                   camera.calibration.height, params, p_cam_arr, pixel)) {
-                ++n_off_image;
-                continue;
-            }
-            const double u = pixel[0];
-            const double v = pixel[1];
-            if (
-                !(u >= 0.0 && u <= iw && v >= 0.0 && v <= ih)) {  // inside the image
-                ++n_off_image;
-                continue;
-            }
-            // Mesh visibility (opt-in): the chunk's mesh may hide the point where
-            // the DEM does not (a wall or overhang the height field lacks).
-            if (camera.mesh_depth != nullptr &&
-                camera.mesh_depth->occludes(u, v, p_cam.z(), camera.mesh_depth_tolerance)) {
-                ++n_hidden;
-                continue;
+            // away. (`project_first` false restores the old order, for the test
+            // that checks the two agree.)
+            double u = 0.0;
+            double v = 0.0;
+            double p_cam_z = 0.0;
+            if (project_first) {
+                const int verdict = project_cell(P, u, v, p_cam_z);
+                if (verdict == 1) {
+                    ++n_off_image;
+                    continue;
+                }
+                if (verdict == 2) {
+                    ++n_hidden;
+                    continue;
+                }
             }
 
             // -- occlusion: march from P toward the camera centre -----------
@@ -1250,6 +1273,17 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             if (occluded) {
                 ++n_occluded;
                 continue;
+            }
+            if (!project_first) {
+                const int verdict = project_cell(P, u, v, p_cam_z);
+                if (verdict == 1) {
+                    ++n_off_image;
+                    continue;
+                }
+                if (verdict == 2) {
+                    ++n_hidden;
+                    continue;
+                }
             }
 
             // -- score: cos(view vs vertical) * border taper ----------------
