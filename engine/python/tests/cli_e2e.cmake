@@ -118,6 +118,30 @@ if(NOT rc EQUAL 0)
     message(FATAL_ERROR "OptimizeCameras exited ${rc}\nstdout: ${out}\nstderr: ${err}")
 endif()
 
+# 3d2. --time-budget + --save-on-cancel on the aligned scene: BuildDepthMaps is
+#      cancelled as soon as the tiny budget expires, the project is saved, and
+#      the CLI exits 3 (partial, resumable). A second run with resume on
+#      continues and exits 0.
+execute_process(
+    COMMAND "${CLI}" --project "${SCENE_PROJECT}" --task BuildDepthMaps
+            --set downscale=8 --set resume=true
+            --time-budget 0.000001 --save-on-cancel
+    RESULT_VARIABLE rc
+    OUTPUT_VARIABLE out
+    ERROR_VARIABLE err)
+if(NOT rc EQUAL 3)
+    message(FATAL_ERROR "BuildDepthMaps --time-budget --save-on-cancel exited ${rc}, expected 3\nstdout: ${out}\nstderr: ${err}")
+endif()
+execute_process(
+    COMMAND "${CLI}" --project "${SCENE_PROJECT}" --task BuildDepthMaps
+            --set downscale=8 --set resume=true
+    RESULT_VARIABLE rc
+    OUTPUT_VARIABLE out
+    ERROR_VARIABLE err)
+if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "BuildDepthMaps resume exited ${rc}\nstdout: ${out}\nstderr: ${err}")
+endif()
+
 # 3e. The product chain through the CLI. The aerial block is the
 #     one fixture whose EXIF carries exact GPS, so AlignCameras georeferences
 #     it and the DEM lands in UTM zone 32N (EPSG:32632) -- the georeferenced
