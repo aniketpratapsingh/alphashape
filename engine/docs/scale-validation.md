@@ -123,3 +123,29 @@ only figure measured against the full 524-photograph input. A meaningful scale
 measurement of the later stages needs the block to register (for example with
 different `MatchPhotos` settings through `SCALE_SET_MatchPhotos`, or after the
 alignment itself is improved).
+
+### Full-block run with the depth stage chained
+
+Workflow run 51938347877 (`stages=all`, 4-vCPU GitHub runner, 12 GB limit, 524
+photographs). A single job cannot hold the depth stage, so it ran as five
+chained links of at most 18,900 s each (`--time-budget`, `--save-on-cancel`,
+exit code 3, resumed through the saved project); a sixth link was skipped
+because the fifth finished the stage. The alignment registered 507 of the 524
+photographs (the bar is 498). Wall time of the depth stage is the sum of its
+five links; the run ended with the orthomosaic stage cancelled by the 350-minute
+job limit.
+
+| stage | seconds | peak MB | budget MB | result |
+| --- | ---: | ---: | ---: | --- |
+| align (507 of 524 registered) | 8093 | 3452 | 6144 | met |
+| depth maps (505 maps, 5 links) | 86839 | 1594 (largest link) | 8192 | met |
+| point cloud (82,495,372 points) | 553 | 2892 | 8192 | met |
+| mesh (322,037 faces, out of core) | 1116 | 981 | 2048 | met |
+| DEM (10984 x 6700 cells) | 2094 | 12368 | 1536 | over budget |
+| orthomosaic | not finished (350 min limit) | 2666 at last sample | 2048 | over budget at 72 %, incomplete |
+
+The overall peak was 12368 MB (the DEM stage) against the 12288 MB overall
+limit. The DEM stage reached its peak 226 s into the stage, so it loads far more
+than its budget allows for a block of this size, and the orthomosaic stage ran
+1137 of its 1581 blocks in 350 minutes, so it needs more than one job at this
+size. Neither stage has a measured final result yet.

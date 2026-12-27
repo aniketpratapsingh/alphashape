@@ -1962,5 +1962,8 @@ documentation. The engine guide is
 - The out-of-core paths (depth maps, fusion volume, texture bake, DEM,
   orthomosaic, point cloud) and their remaining gaps are described in
   `../LIMITATIONS.md`; scale validation is in `docs/scale-validation.md`.
-- Measured stage peaks: <!-- scale numbers: pending re-run --> Scale-run
-  numbers will be added after the full re-run.
+- Measured stage peaks (scale run 51938347877, depth stage as five chained
+  links): align 3.5 GB, depth maps 1.6 GB, point cloud 2.9 GB, mesh 1.0 GB.
+  The DEM stage peaked at 12.4 GB against its 1.5 GB budget, and the
+  orthomosaic stage did not finish within the 350-minute job limit; see
+  `docs/scale-validation.md`.
