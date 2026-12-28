@@ -6,6 +6,7 @@
 // (origin (-60, 45), 480x360).
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -2145,6 +2146,84 @@ TEST(Ortho, OcclusionSkipIsByteIdenticalAndCheaper) {
     // tall wall and a spike.
     EXPECT_LT(total_skip, total_plain);
     EXPECT_LT(static_cast<double>(total_skip), 0.75 * static_cast<double>(total_plain));
+}
+
+namespace {
+/// Restores the rectifier's cell-test order when a test that changed it ends,
+/// however it ends.
+struct ScopedProjectOrder {
+    explicit ScopedProjectOrder(bool project_first) {
+        ortho::set_project_before_march_for_test(project_first);
+    }
+    ~ScopedProjectOrder() { ortho::set_project_before_march_for_test(true); }
+};
+}  // namespace
+
+TEST(Ortho, ProjectionBeforeMarchIsByteIdenticalAndCheaper) {
+    // A cell is coloured only when it is on the ground, inside the photograph,
+    // unhidden, unoccluded and not stretched: independent conditions, so the order
+    // of the tests cannot change a tile. Marching first (the old order) and
+    // projecting first must give the same bytes, and projecting first must march
+    // fewer rays: the DEM here extends past the photograph, so cells outside the
+    // frame are rejected by the projection before any march.
+    constexpr int kSize = 96;
+    constexpr double kCell = 0.5;
+    const float nodata = -9999.0F;
+    const GeoRaster<float> dem = occlusion_test_dem(kSize, kCell, nodata);
+    const ortho::OcclusionMaxPyramid pyramid = ortho::build_occlusion_max_pyramid(dem, nodata);
+    Image image(480, 360, 3);
+    for (int y = 0; y < image.height(); ++y) {
+        for (int x = 0; x < image.width(); ++x) {
+            for (int c = 0; c < 3; ++c) {
+                image.at(x, y, c) = static_cast<std::uint8_t>((x * 7 + y * 3 + c * 11) % 256);
+            }
+        }
+    }
+    const std::vector<std::array<double, 3>> poses = {
+        {60.0, 0.0, 0.0}, {45.0, 20.0, 0.0}, {45.0, 0.0, 20.0}, {18.0, 30.0, 10.0}};
+    std::uint64_t marched_projecting_first = 0;
+    std::uint64_t marched_marching_first = 0;
+    for (const auto& pose : poses) {
+        const OrthoCamera camera = occlusion_test_camera(image, pose[0], pose[1], pose[2]);
+        for (const bool with_pyramid : {false, true}) {
+            const ortho::OcclusionMaxPyramid* occlusion = with_pyramid ? &pyramid : nullptr;
+            OrthoTile legacy;
+            OrthoTile current;
+            {
+                const ScopedProjectOrder order(false);
+                ortho::reset_ortho_cell_counts();
+                legacy = orthorectify(dem, nodata, dem.grid, camera, 0, 0.1, /*crop=*/false,
+                                      nullptr, nullptr, nullptr, occlusion);
+                marched_marching_first += ortho::ortho_cell_counts().march_samples;
+            }
+            {
+                const ScopedProjectOrder order(true);
+                ortho::reset_ortho_cell_counts();
+                current = orthorectify(dem, nodata, dem.grid, camera, 0, 0.1, /*crop=*/false,
+                                       nullptr, nullptr, nullptr, occlusion);
+                const ortho::OrthoCellCounts counts = ortho::ortho_cell_counts();
+                marched_projecting_first += counts.march_samples;
+                // Every cell lands in exactly one category.
+                EXPECT_EQ(counts.cells, counts.no_ground + counts.grazing + counts.off_image +
+                                            counts.hidden + counts.occluded + counts.stretched +
+                                            counts.valid);
+                std::uint64_t valid_cells = 0;
+                for (const std::uint8_t v : current.valid) {
+                    valid_cells += v != 0 ? 1U : 0U;
+                }
+                EXPECT_EQ(counts.valid, valid_cells);
+            }
+            ASSERT_EQ(legacy.valid, current.valid);
+            ASSERT_EQ(legacy.score, current.score);
+            ASSERT_EQ(legacy.rgb, current.rgb);
+        }
+    }
+    std::printf("[Ortho.ProjectionBeforeMarch] marching first %llu samples, projecting first "
+                "%llu\n",
+                static_cast<unsigned long long>(marched_marching_first),
+                static_cast<unsigned long long>(marched_projecting_first));
+    ASSERT_GT(marched_marching_first, 0U);
+    EXPECT_LT(marched_projecting_first, marched_marching_first);
 }
 
 TEST(Ortho, OcclusionSkipMatchesOnTheAerialFixture) {

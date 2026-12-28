@@ -419,6 +419,34 @@ std::uint64_t occlusion_sample_count();
 /// Zero the counter. Call before the run being measured.
 void reset_occlusion_sample_count();
 
+/// Where the cells of the tiles rectified since the last reset ended up (all
+/// threads). Diagnostics for the per-block log line of BuildOrthomosaic: they say
+/// which test dropped the cells a camera was asked to colour, i.e. where the
+/// time of a rectification goes. Every cell of every tile is counted once, in
+/// the first category that applies.
+struct OrthoCellCounts {
+    std::uint64_t cells = 0;        ///< cells evaluated (the tiles' areas)
+    std::uint64_t no_ground = 0;    ///< no DEM height, or an unsupported DEM cell
+    std::uint64_t grazing = 0;      ///< dropped by the direction-only incidence pre-filter
+    std::uint64_t off_image = 0;    ///< projected outside the photograph (or not at all)
+    std::uint64_t hidden = 0;       ///< hidden by the mesh
+    std::uint64_t occluded = 0;     ///< blocked by the DEM along the ray
+    std::uint64_t stretched = 0;    ///< dropped by the incidence against the surface normal
+    std::uint64_t valid = 0;        ///< coloured
+    std::uint64_t march_samples = 0;  ///< DEM samples the occlusion marches took
+};
+
+/// The counts since the last reset.
+OrthoCellCounts ortho_cell_counts();
+
+/// Test-only: true (the default) projects a cell into the photograph before the
+/// occlusion march, false marches first as the rectifier used to. The two give
+/// byte-identical tiles; only the number of marches differs.
+void set_project_before_march_for_test(bool project_first);
+
+/// Zero the counts.
+void reset_ortho_cell_counts();
+
 /// Colour reads that landed OUTSIDE the camera's image crop since the last
 /// reset (all threads). A read outside the crop is clamped to the crop's edge,
 /// exactly as a read outside the whole image is clamped to the image's edge, so

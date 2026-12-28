@@ -161,7 +161,8 @@ bool PhotoTileStore::spill(std::size_t slot, const Image& image) {
 }
 
 const std::vector<std::uint8_t>& PhotoTileStore::tile_for(const Slot& slot, std::size_t slot_index,
-                                                          int tx, int ty, std::ifstream& file) {
+                                                          int tx, int ty, std::ifstream& file,
+                                                          bool keep) {
     const TileKey key{static_cast<std::uint32_t>(slot_index), static_cast<std::uint32_t>(tx),
                       static_cast<std::uint32_t>(ty)};
     const auto found = index_.find(key);
@@ -187,6 +188,10 @@ const std::vector<std::uint8_t>& PhotoTileStore::tile_for(const Slot& slot, std:
     if (static_cast<std::size_t>(file.gcount()) != tile_bytes) {
         throw Error("PhotoTileStore: short read for " + slot.path);
     }
+    if (!keep) {
+        scratch_tile_ = std::move(data);
+        return scratch_tile_;
+    }
     // Evict least-recently-used tiles until this one fits. A cache smaller than
     // one tile still works: the tile just inserted is the only entry. A zero
     // budget (the plan reserved no photo cache) keeps exactly one tile, so the
@@ -204,6 +209,11 @@ const std::vector<std::uint8_t>& PhotoTileStore::tile_for(const Slot& slot, std:
 }
 
 PhotoTileStore::Crop PhotoTileStore::crop(std::size_t slot, int x0, int y0, int x1, int y1) {
+    return crop_impl(slot, x0, y0, x1, y1, true);
+}
+
+PhotoTileStore::Crop PhotoTileStore::crop_impl(std::size_t slot, int x0, int y0, int x1, int y1,
+                                               bool keep) {
     Crop out;
     const auto it = slots_.find(slot);
     if (it == slots_.end()) {
@@ -234,7 +244,7 @@ PhotoTileStore::Crop PhotoTileStore::crop(std::size_t slot, int x0, int y0, int 
     const int ch = entry.channels;
     for (int ty = ty0; ty <= ty1; ++ty) {
         for (int tx = tx0; tx <= tx1; ++tx) {
-            const std::vector<std::uint8_t>& tile = tile_for(entry, slot, tx, ty, file);
+            const std::vector<std::uint8_t>& tile = tile_for(entry, slot, tx, ty, file, keep);
             // The overlap of this tile with the requested rectangle.
             const int tile_x0 = tx * kTileSize;
             const int tile_y0 = ty * kTileSize;
@@ -267,7 +277,7 @@ Image PhotoTileStore::read_full(std::size_t slot) {
     if (it == slots_.end()) {
         return Image();
     }
-    return crop(slot, 0, 0, it->second.width, it->second.height).image;
+    return crop_impl(slot, 0, 0, it->second.width, it->second.height, false).image;
 }
 
 }  // namespace alphashape::ortho
