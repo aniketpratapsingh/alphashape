@@ -196,6 +196,16 @@ struct OrthoBlockPlanInput {
     /// loop. Its sampled points, per-camera colours and observations are a
     /// separate, earlier peak that the plan has to account for.
     bool colour_correction = false;
+    /// Bytes of the surface raster and its max-height pyramid that stay resident
+    /// for the whole run (a run that cannot read its DEM window by window holds
+    /// both from the first block to the last). Charged on top of every stage's
+    /// peak. 0 when the surface is streamed.
+    double surface_resident_bytes = 0.0;
+    /// Bytes of the whole-surface copy a streamed run materialises only while
+    /// the colour model is estimated (it needs random access to the DEM) and
+    /// frees before the first block. Added to the colour pass's peak, not to the
+    /// block loop's. 0 without a colour model or without a streamed surface.
+    double colour_surface_bytes = 0.0;
     /// True when the multi-view ghosting filter runs. Its per-tile deviant masks
     /// are 1 byte per tile footprint cell, resident through the seam and blend
     /// stages, so the estimate must include them.

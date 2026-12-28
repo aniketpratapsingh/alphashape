@@ -235,17 +235,24 @@ void sample_rgb(const Image& image, double u, double v, double scale, std::uint8
             g_out_of_crop_reads.fetch_add(1, std::memory_order_relaxed);
         }
     }
+    // The four taps and their weights depend on the position only, not on the
+    // channel: compute them once (the same expressions, so the same bits) and
+    // accumulate in the same order per channel.
+    const int sx0 = std::clamp(x0, 0, w - 1);
+    const int sx1 = std::clamp(x0 + 1, 0, w - 1);
+    const int sy0 = std::clamp(y0, 0, h - 1);
+    const int sy1 = std::clamp(y0 + 1, 0, h - 1);
+    const double w00 = (1.0 - fx) * (1.0 - fy);
+    const double w10 = fx * (1.0 - fy);
+    const double w01 = (1.0 - fx) * fy;
+    const double w11 = fx * fy;
     for (int c = 0; c < 3; ++c) {
         const int channel = (ch >= 3) ? c : 0;  // grey replicates to RGB
         double acc = 0.0;
-        for (int dy = 0; dy <= 1; ++dy) {
-            for (int dx = 0; dx <= 1; ++dx) {
-                const int sx = std::clamp(x0 + dx, 0, w - 1);
-                const int sy = std::clamp(y0 + dy, 0, h - 1);
-                const double wgt = (dx == 0 ? 1.0 - fx : fx) * (dy == 0 ? 1.0 - fy : fy);
-                acc += wgt * static_cast<double>(image.at(sx, sy, channel));
-            }
-        }
+        acc += w00 * static_cast<double>(image.at(sx0, sy0, channel));
+        acc += w10 * static_cast<double>(image.at(sx1, sy0, channel));
+        acc += w01 * static_cast<double>(image.at(sx0, sy1, channel));
+        acc += w11 * static_cast<double>(image.at(sx1, sy1, channel));
         out[c] = static_cast<std::uint8_t>(std::lround(std::clamp(acc, 0.0, 255.0)));
     }
 }
@@ -1165,7 +1172,7 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
     std::uint64_t n_stretched = 0;
     std::uint64_t n_valid = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) reduction(+ : march_samples, n_no_ground, n_grazing, n_off_image, n_hidden, n_occluded, n_stretched, n_valid)
+#pragma omp parallel for schedule(dynamic, 4) reduction(+ : march_samples, n_no_ground, n_grazing, n_off_image, n_hidden, n_occluded, n_stretched, n_valid)
 #endif
     for (int row = 0; row < height; ++row) {
         for (int col = 0; col < width; ++col) {
