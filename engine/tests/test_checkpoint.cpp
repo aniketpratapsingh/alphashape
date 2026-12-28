@@ -24,6 +24,7 @@
 
 #include "base/io/scratch_dir.hpp"
 #include "base/platform/env.hpp"
+#include "base/platform/process.hpp"
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
@@ -33,6 +34,7 @@
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
+#include "common/io/project_io.hpp"
 #include "common/tasks/checkpoint.hpp"
 #include "common/tasks/registry.hpp"
 #include "image/image.hpp"
@@ -1174,6 +1176,91 @@ TEST(Checkpoint, ResumedWithDifferentMemoryLimitMatchesFresh) {
         << "the resumed seam labels differ from a fresh uninterrupted build";
     EXPECT_GT(stats.blocks_resumed, 0U) << "the smaller limit must not throw the resume away";
     EXPECT_EQ(interrupted_dirs("BuildOrthomosaic"), 0U);
+}
+
+TEST(Checkpoint, CliTimeBudgetSavesResumable) {
+    // The CLI cancellation flags end to end: a tiny --time-budget cancels
+    // BuildDepthMaps, --save-on-cancel saves the project and exits 3, and a
+    // second run with resume on finishes to the same maps as an uninterrupted
+    // run. Without --save-on-cancel the same cancellation exits 1 as before.
+    constexpr const char* kCli =
+#if defined(ALPHASHAPE_CLI_EXE)
+        ALPHASHAPE_CLI_EXE;
+#else
+        "";
+#endif
+    if (std::string(kCli).empty()) {
+        GTEST_SKIP() << "the CLI was not part of this build (ALPHASHAPE_BUILD_CLI=OFF)";
+    }
+    std::string cli = kCli;
+    std::error_code ec;
+    if (!fs::exists(cli, ec)) {
+        GTEST_SKIP() << "no alphashape-cli at " << cli;
+    }
+#if defined(_WIN32)
+    std::replace(cli.begin(), cli.end(), '/', '\\');
+#endif
+
+    const TempTree tree;
+    Document aligned = dense_fixture::aligned_document(dense_fixture::seq_files(4));
+    const fs::path fresh = tree.path("fresh.psx");
+    const fs::path cut = tree.path("cut.psx");
+    const fs::path plain = tree.path("plain.psx");
+    aligned.save(fresh.string());
+    aligned.save(cut.string());
+    aligned.save(plain.string());
+
+    const auto run = [&cli](const fs::path& project, const std::vector<std::string>& extra) {
+        std::vector<std::string> argv{cli,
+                                      "--project",
+                                      project.string(),
+                                      "--task",
+                                      "BuildDepthMaps",
+                                      "--set",
+                                      "downscale=8",
+                                      "--set",
+                                      "filter_mode=mild",
+                                      "--set",
+                                      "resume=true"};
+        argv.insert(argv.end(), extra.begin(), extra.end());
+        return platform::run_process_capture(argv);
+    };
+
+    // Uninterrupted reference run.
+    const platform::ProcessResult reference = run(fresh, {});
+    ASSERT_EQ(reference.exit_code, 0) << reference.output;
+
+    // Budget expires immediately: the task is cancelled, the project is saved
+    // and the exit code is 3 (partial, resumable).
+    const platform::ProcessResult partial =
+        run(cut, {"--time-budget", "0.000001", "--save-on-cancel"});
+    ASSERT_EQ(partial.exit_code, 3) << partial.output;
+    EXPECT_TRUE(fs::exists(cut));
+    const fs::path scratch = tree.path("cut.files/scratch");
+    bool has_resume_folder = false;
+    for (fs::directory_iterator it(scratch, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->path().filename().string().rfind("resume-BuildDepthMaps-", 0) == 0 &&
+            fs::exists(it->path() / "progress.json")) {
+            has_resume_folder = true;
+        }
+    }
+    EXPECT_TRUE(has_resume_folder) << "a cancelled resumable run must keep its resume folder";
+
+    // Resume to completion; the result must equal the uninterrupted run.
+    const platform::ProcessResult resumed = run(cut, {});
+    ASSERT_EQ(resumed.exit_code, 0) << resumed.output;
+    const std::shared_ptr<Document> expected = ProjectIO::load(fresh.string());
+    const std::shared_ptr<Document> actual = ProjectIO::load(cut.string());
+    ASSERT_NE(expected, nullptr);
+    ASSERT_NE(actual, nullptr);
+    ASSERT_FALSE(actual->active_chunk()->depth_maps().empty());
+    EXPECT_TRUE(same_maps(expected->active_chunk()->depth_maps(),
+                          actual->active_chunk()->depth_maps()))
+        << "the resumed CLI run's maps differ from an uninterrupted run";
+
+    // Default behaviour stays: without --save-on-cancel a cancellation exits 1.
+    const platform::ProcessResult unsaved = run(plain, {"--time-budget", "0.000001"});
+    EXPECT_EQ(unsaved.exit_code, 1) << unsaved.output;
 }
 
 TEST(Checkpoint, NoScratchLeak) {

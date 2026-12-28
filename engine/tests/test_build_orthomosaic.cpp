@@ -4238,6 +4238,71 @@ TEST(PhotoTileStore, CropsMatchTheSourceIncludingEdgesAndOddSizes) {
     }
 }
 
+TEST(PhotoTileStore, FullFrameReadsDoNotDisplaceTheBlockWorkingSet) {
+    // The colour pass reads every frame whole, once, before the block loop. Those
+    // tiles must not enter the cache: the cache is sized to the crops a window
+    // reads, and a pass over 500 frames would push all of them out and leave it
+    // full of tiles nothing asks for again.
+    constexpr int kTile = ortho::PhotoTileStore::kTileSize;
+    const int side = 3 * kTile;
+    const std::uint64_t tile_bytes = static_cast<std::uint64_t>(kTile) * kTile * 3U;
+    std::string reason;
+    // Room for exactly the four tiles of the working set.
+    std::unique_ptr<ortho::PhotoTileStore> store =
+        ortho::PhotoTileStore::create(4U * tile_bytes, 0, false, reason);
+    ASSERT_NE(store, nullptr) << reason;
+    std::vector<Image> frames;
+    for (int slot = 0; slot < 6; ++slot) {
+        frames.push_back(make_test_frame(side, side));
+        // A different pattern per slot so a crossed slot is caught.
+        frames.back().at(0, 0, 0) = static_cast<std::uint8_t>(slot + 1);
+        ASSERT_TRUE(store->spill(static_cast<std::size_t>(slot), frames.back()));
+    }
+    // The window's crop: a 2 x 2 block of tiles of slot 0.
+    expect_crop_matches(frames[0], store->crop(0, 0, 0, 2 * kTile, 2 * kTile));
+    EXPECT_EQ(store->tiles_read(), 4U);
+    EXPECT_EQ(store->cached_bytes(), 4U * tile_bytes);
+
+    // The colour pass: every other frame read whole.
+    for (std::size_t slot = 1; slot < frames.size(); ++slot) {
+        const Image full = store->read_full(slot);
+        ASSERT_EQ(full.width(), side);
+        ASSERT_EQ(full.height(), side);
+        for (int y = 0; y < side; ++y) {
+            for (int x = 0; x < side; ++x) {
+                ASSERT_EQ(full.at(x, y, 0), frames[slot].at(x, y, 0));
+                ASSERT_EQ(full.at(x, y, 2), frames[slot].at(x, y, 2));
+            }
+        }
+    }
+    EXPECT_EQ(store->cached_bytes(), 4U * tile_bytes) << "a full read changed what is cached";
+
+    // The working set survived: the same crop is served without a single read.
+    const std::uint64_t reads_before = store->tiles_read();
+    expect_crop_matches(frames[0], store->crop(0, 0, 0, 2 * kTile, 2 * kTile));
+    EXPECT_EQ(store->tiles_read(), reads_before);
+}
+
+TEST(PhotoTileStore, CacheStaysWithinItsBudgetAcrossManyCrops) {
+    constexpr int kTile = ortho::PhotoTileStore::kTileSize;
+    const std::uint64_t tile_bytes = static_cast<std::uint64_t>(kTile) * kTile * 3U;
+    const std::uint64_t budget = 6U * tile_bytes;
+    std::string reason;
+    std::unique_ptr<ortho::PhotoTileStore> store =
+        ortho::PhotoTileStore::create(budget, 0, false, reason);
+    ASSERT_NE(store, nullptr) << reason;
+    const Image frame = make_test_frame(4 * kTile, 4 * kTile);
+    for (std::size_t slot = 0; slot < 5; ++slot) {
+        ASSERT_TRUE(store->spill(slot, frame));
+    }
+    for (int pass = 0; pass < 3; ++pass) {
+        for (std::size_t slot = 0; slot < 5; ++slot) {
+            expect_crop_matches(frame, store->crop(slot, kTile / 2, kTile / 2, 3 * kTile, 3 * kTile));
+            EXPECT_LE(store->cached_bytes(), budget);
+        }
+    }
+}
+
 TEST(PhotoTileStore, ScratchDirectoryIsRemovedOnDestruction) {
     std::string reason;
     std::string directory;

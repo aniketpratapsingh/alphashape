@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -729,7 +730,16 @@ std::function<Eigen::Vector3d(const Eigen::Vector3d&)> make_plane_to_local(
                       : plane_to_local_anchor(frame, grid, heights, nodata, fallback);
     const Eigen::Vector3d anchor = map->anchor;
 
+    // Every node is computed on its own (a DEM read and two geodesy conversions,
+    // each thread with its own PROJ context) and written to its own slot, so the
+    // rows run in parallel and the map is the same bits for any thread count. A
+    // throw cannot leave an OpenMP region: the first one is kept and rethrown.
+    std::exception_ptr node_error;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static)
+#endif
     for (int row = 0; row < map->rows; ++row) {
+        try {
         for (int col = 0; col < map->cols; ++col) {
             // Global node coordinates in the shared-lattice case: nodes are named
             // by their integer position on the whole grid, so every block samples
@@ -758,6 +768,19 @@ std::function<Eigen::Vector3d(const Eigen::Vector3d&)> make_plane_to_local(
             const Eigen::Vector3d up = frame.to_local(Eigen::Vector3d(x, y, h + 1.0));
             map->vertical[i] = static_cast<float>(up.z() - local.z());
         }
+        } catch (...) {
+#ifdef _OPENMP
+#pragma omp critical(ortho_plane_to_local_error)
+#endif
+            {
+                if (!node_error) {
+                    node_error = std::current_exception();
+                }
+            }
+        }
+    }
+    if (node_error) {
+        std::rethrow_exception(node_error);
     }
 
     return [map](const Eigen::Vector3d& p) { return (*map)(p); };
@@ -1600,6 +1623,13 @@ constexpr int kBlockMarginAlignment = 64;
 /// one decode). Half the remainder is the point where the cache stops competing
 /// with the block's own peak and still holds a real flight's worth of frames.
 constexpr double kPhotoCacheBudgetFraction = 0.5;
+/// The photograph cache of a flight too big to keep (the disk-spill regime) only
+/// has to hold what a few blocks in a row read: the crops of the cameras one
+/// window touches, about 3 bytes per window cell each. A quarter of the busiest
+/// window's crops covers the typical block (the busiest one is far above the
+/// average) and the tiles the next block shares with this one; the rest of the
+/// budget is memory the run would hold without using.
+constexpr double kPhotoCacheWorkingSetFraction = 0.25;
 /// The absolute ceiling on the decoded-photograph cache, whatever the machine's
 /// budget: beyond a couple of gigabytes the reuse stops paying for the bytes.
 constexpr std::uint64_t kPhotoCacheMaxBytes = 2048ULL * 1024ULL * 1024ULL;
@@ -2021,6 +2051,12 @@ public:
     std::size_t misses() const { return cache_.misses(); }
     std::size_t hits() const { return cache_.hits(); }
     std::uint64_t budget_bytes() const { return cache_.budget_bytes(); }
+    /// Tiles the spill read from disk (its cache misses); 0 without the spill.
+    std::uint64_t tile_reads() const { return spill_ != nullptr ? spill_->tiles_read() : 0; }
+    /// Bytes the spill's tile cache holds; 0 without the spill.
+    std::uint64_t tile_cache_bytes() const {
+        return spill_ != nullptr ? spill_->cached_bytes() : 0;
+    }
     bool contains(std::size_t slot) const {
         return spill_ != nullptr ? spill_->has(slot) : cache_.contains(slot);
     }
@@ -2780,8 +2816,12 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
 
     // The colour pass runs before the block loop and frees almost everything it
     // allocates, so its peak is a separate candidate for the run's maximum.
+    const double surface_resident = std::max(0.0, input.surface_resident_bytes);
     const double colour_peak =
-        input.colour_correction ? estimate_colour_pass_peak_bytes(input.camera_count) : 0.0;
+        input.colour_correction
+            ? estimate_colour_pass_peak_bytes(input.camera_count) +
+                  std::max(0.0, input.colour_surface_bytes)
+            : 0.0;
 
     OrthoBlockPlan plan;
 
@@ -2861,8 +2901,8 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
                 ? estimate_fill_holes_peak_bytes(output_cells, input.texture_fill,
                                                  input.store_backed_output)
                 : 0.0;
-        const double fixed = std::max(std::max(staged, filled), colour_peak);
-        out.estimated_window_bytes = staged;
+        const double fixed = std::max(std::max(staged, filled), colour_peak) + surface_resident;
+        out.estimated_window_bytes = staged + surface_resident;
         out.estimated_fill_bytes = filled;
 
         // What is left of the budget may go to decoded photographs, up to half of
@@ -2883,6 +2923,23 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
         const double share = kPhotoCacheBudgetFraction * remaining;
         std::uint64_t cache = static_cast<std::uint64_t>(
             std::min(share, std::min(flight, static_cast<double>(kPhotoCacheMaxBytes))));
+        // A flight the cache cannot hold is served from the spill, whose tile cache
+        // only has to cover the crops the next few windows read; bytes above that
+        // buy nothing and are resident for the whole run.
+        if (flight > static_cast<double>(cache)) {
+            const int busiest =
+                input.camera_boxes.empty()
+                    ? std::max(1, input.camera_count)
+                    : std::max(1, max_window_cameras(static_cast<int>(width),
+                                                     static_cast<int>(height), side,
+                                                     out.margin_cells, out.columns, out.rows,
+                                                     input.camera_boxes));
+            const double crop_cells =
+                std::min(std::max(1.0, input.photo_cells), static_cast<double>(window_cells));
+            const double working_set =
+                kPhotoCacheWorkingSetFraction * 3.0 * crop_cells * static_cast<double>(busiest);
+            cache = std::min(cache, static_cast<std::uint64_t>(std::ceil(working_set)));
+        }
         cache = std::max(cache, static_cast<std::uint64_t>(std::ceil(photo_bytes)));
         out.photo_cache_bytes = cache;
         out.estimated_peak_bytes = fixed + static_cast<double>(cache);
@@ -2899,10 +2956,12 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
         // always held: the cache reuses it across the one block only.
         plan.photo_cache_bytes =
             static_cast<std::uint64_t>(std::ceil(3.0 * std::max(1.0, input.photo_cells)));
-        plan.estimated_peak_bytes = std::max(
-            estimate_peak_bytes(output_cells, input.footprint_cells, input.has_node_map,
-                                input.photo_cells, input.ghosting_filter, input.seam_merge),
-            colour_peak + static_cast<double>(plan.photo_cache_bytes));
+        plan.estimated_peak_bytes =
+            std::max(estimate_peak_bytes(output_cells, input.footprint_cells, input.has_node_map,
+                                         input.photo_cells, input.ghosting_filter,
+                                         input.seam_merge),
+                     colour_peak + static_cast<double>(plan.photo_cache_bytes)) +
+            surface_resident;
         plan.estimated_window_bytes = plan.estimated_peak_bytes;
         plan.estimated_fill_bytes = input.fill_holes
                                         ? estimate_fill_holes_peak_bytes(
@@ -2919,7 +2978,7 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
         // The colour pass runs first and holds the cache, so it is a real
         // candidate for the one-piece run's peak, not only for a blocked one.
         const double whole_with_colour =
-            std::max(whole, colour_peak + static_cast<double>(one_frame));
+            std::max(whole, colour_peak + static_cast<double>(one_frame)) + surface_resident;
         if (whole_with_colour <= static_cast<double>(input.budget_bytes)) {
             plan.block_cells = 0;
             plan.levels = -1;
@@ -3631,14 +3690,16 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // store, its automatic cell from a small tile cache and each processing
     // block's heights from a window read (see StreamedSurfaceWindows). The
     // whole-surface consumers -- reprojecting the DEM into another CRS, a mesh or
-    // cloud surface, roof-edge work and the per-camera colour model -- still need
-    // the full raster and materialise it as before.
+    // cloud surface and roof-edge work -- still need the full raster and
+    // materialise it as before. The per-camera colour model needs random access
+    // to the DEM too, but only once, before the first block: it works on a
+    // temporary whole copy (and a pyramid of it) that is freed before the block
+    // loop, so the run does not hold the DEM for its whole length.
     const bool reprojects_surface = !dem.empty() && dem.crs.is_set() && options.crs.is_set() &&
                                     frame.epsg() != options.crs.epsg;
     const bool streamed_surface = dem.store_backed() && options.surface == "elevation" &&
                                   !reprojects_surface && !options.roof_edge_interpolation &&
-                                  !options.seam_roof_edges &&
-                                  options.colour == ColourMode::None;
+                                  !options.seam_roof_edges;
     GeoRaster<float> surface;
     if (streamed_surface) {
         surface.grid = dem.raster.grid;
@@ -4137,6 +4198,21 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // the planner rather than comparing the whole-grid peak with the budget:
     // a grid that does not fit in one piece is fine as long as a minimum block
     // of it does. Only a grid where even that fails falls back to coarsening.
+    // The surface the run keeps resident, for the plan. A whole in-memory surface
+    // is its heights plus the max-height pyramid built from it (a third more
+    // again); a store-backed DEM that is not streamed also holds the cached copy
+    // the materialisation leaves behind. A streamed surface holds none of it
+    // through the blocks, only a temporary pair while the colour model runs.
+    const double surface_cells = static_cast<double>(std::max(0, surface.grid.width)) *
+                                 static_cast<double>(std::max(0, surface.grid.height));
+    const double whole_surface_bytes =
+        surface_cells * static_cast<double>(sizeof(float)) * (1.0 + 4.0 / 3.0);
+    const double surface_resident_bytes =
+        streamed_surface ? 0.0
+                         : whole_surface_bytes +
+                               (dem.store_backed() ? surface_cells * sizeof(float) : 0.0);
+    const double colour_surface_bytes =
+        streamed_surface && options.colour != ColourMode::None ? whole_surface_bytes : 0.0;
     const auto plan_at = [&](const RasterGrid& candidate_grid) {
         OrthoBlockPlanInput input;
         input.grid_width = candidate_grid.width;
@@ -4152,6 +4228,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         input.texture_fill =
             options.fill_holes && options.hole_fill_method == HoleFillMethod::Texture;
         input.colour_correction = options.colour != ColourMode::None;
+        input.surface_resident_bytes = surface_resident_bytes;
+        input.colour_surface_bytes = colour_surface_bytes;
         input.ghosting_filter = options.ghosting_filter;
         input.seam_merge = options.seam_min_region > 0;
         input.budget_bytes = budget;
@@ -4283,6 +4361,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     plan_input.texture_fill =
         options.fill_holes && options.hole_fill_method == HoleFillMethod::Texture;
     plan_input.colour_correction = options.colour != ColourMode::None;
+    plan_input.surface_resident_bytes = surface_resident_bytes;
+    plan_input.colour_surface_bytes = colour_surface_bytes;
     plan_input.ghosting_filter = options.ghosting_filter;
     plan_input.seam_merge = options.seam_min_region > 0;
     plan_input.budget_bytes = budget;
@@ -4626,11 +4706,27 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     std::vector<ortho::CameraColour> colours(cameras.size());
     OrthoTiming timing;
     const auto colour_started = std::chrono::steady_clock::now();
+    // The colour model reads the DEM at random, so a streamed run hands it a
+    // temporary whole copy of the heights and its pyramid, freed (and returned to
+    // the system, they are far above the allocator's threshold) before the first
+    // block. The copy is read from the store directly, not through full_raster(),
+    // whose cache would keep it alive for the lifetime of the document.
+    GeoRaster<float> colour_surface_storage;
+    ortho::OcclusionMaxPyramid colour_pyramid_storage;
+    const GeoRaster<float>* colour_surface = &surface;
+    const ortho::OcclusionMaxPyramid* colour_pyramid = &occlusion_pyramid;
+    if (streamed_surface && options.colour != ColourMode::None) {
+        colour_surface_storage = dem.materialise();
+        colour_pyramid_storage =
+            ortho::build_occlusion_max_pyramid(colour_surface_storage, surface_nodata);
+        colour_surface = &colour_surface_storage;
+        colour_pyramid = &colour_pyramid_storage;
+    }
     if (options.colour == ColourMode::Gain) {
-        gains = estimate_camera_gains(cameras, frame, surface, surface_nodata,
+        gains = estimate_camera_gains(cameras, frame, *colour_surface, surface_nodata,
                                       surface_range, occlusion_tolerance, grid,
                                       kGainSampleStride, fallback_height, photos_source, progress,
-                                      "color_correction", &occlusion_pyramid);
+                                      "color_correction", colour_pyramid);
         if (Log::enabled(LogLevel::Info)) {
             double lo = 1.0;
             double hi = 1.0;
@@ -4645,10 +4741,15 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                 << kGainSampleStride << ")";
         }
     } else if (options.colour == ColourMode::Affine) {
-        colours = estimate_camera_colours(cameras, frame, surface, surface_nodata, surface_range,
-                                          occlusion_tolerance, grid, kGainSampleStride, photos_source,
-                                          progress, "color_correction", &occlusion_pyramid);
+        colours = estimate_camera_colours(cameras, frame, *colour_surface, surface_nodata,
+                                          surface_range, occlusion_tolerance, grid,
+                                          kGainSampleStride, photos_source, progress,
+                                          "color_correction", colour_pyramid);
     }
+    colour_surface = nullptr;
+    colour_pyramid = nullptr;
+    colour_surface_storage = GeoRaster<float>{};
+    colour_pyramid_storage = ortho::OcclusionMaxPyramid{};
     timing.colour = seconds_between(colour_started, std::chrono::steady_clock::now());
 
     // The global cell lattice: a window's cell (col, row) is global cell
@@ -5083,6 +5184,10 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // the phase returns.
         const std::size_t decodes_before = photos.misses();
         const std::size_t hits_before = photos.hits();
+        const std::uint64_t tile_reads_before = photos_source.tile_reads();
+        const ortho::OrthoCellCounts counts_before = ortho::ortho_cell_counts();
+        const auto block_started = std::chrono::steady_clock::now();
+        double t_coarse = 0.0;  // the whole label-first section (its coarse rectification is also in t_rectify)
         double t_decode = 0.0;
         double t_rectify = 0.0;
         double t_seam = 0.0;
@@ -5372,6 +5477,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // grid is not worth the extra pass.
         constexpr int kLabelFirstStride = 4;
         const int label_first_stride = kLabelFirstStride;
+        const auto label_first_started = std::chrono::steady_clock::now();
+        const double t_setup = seconds_between(block_started, label_first_started);
         const bool label_first_eligible =
             options.label_first && !options.ghosting_filter &&
             options.blending != ortho::Blending::Average &&
@@ -5546,6 +5653,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             }
         }
 
+        t_coarse = seconds_between(label_first_started, std::chrono::steady_clock::now());
         std::vector<ortho::OrthoTile> tiles(block_cameras.size());
         std::size_t rectified = 0;
         for (const std::size_t k : fetch_order) {
@@ -5984,6 +6092,22 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         // run's time goes. `decodes`/`hits` are this block's cache misses and
         // hits; the times are wall seconds for this block.
         if (Log::enabled(LogLevel::Info)) {
+            const ortho::OrthoCellCounts counts = ortho::ortho_cell_counts();
+            log(LogLevel::Info)
+                << "BuildOrthomosaic: block " << block_index
+                << " cells=" << counts.cells - counts_before.cells
+                << " valid=" << counts.valid - counts_before.valid
+                << " no_ground=" << counts.no_ground - counts_before.no_ground
+                << " grazing=" << counts.grazing - counts_before.grazing
+                << " off_image=" << counts.off_image - counts_before.off_image
+                << " hidden=" << counts.hidden - counts_before.hidden
+                << " occluded=" << counts.occluded - counts_before.occluded
+                << " stretched=" << counts.stretched - counts_before.stretched
+                << " march_samples=" << counts.march_samples - counts_before.march_samples
+                << " tile_reads=" << photos_source.tile_reads() - tile_reads_before
+                << " tile_cache_mb=" << photos_source.tile_cache_bytes() / (1024U * 1024U)
+                << " peak_rss_mb=" << platform::peak_resident_set_bytes() / (1024U * 1024U)
+                << " t_setup=" << t_setup << "s t_label_first=" << t_coarse << "s";
             log(LogLevel::Info) << "BuildOrthomosaic: block " << block_index << " pinned="
                                 << pinned_cells << " conflicts=" << pinned_changed
                                 << " cameras=" << block_cameras.size()

@@ -18,10 +18,13 @@ instead, which is one flight line of the block; it skips the GPS scan.
                     [--selection nearest|first]
     fetch_images.py --verify DIR [--manifest FILE]
 
-Exit status 0 only when every selected file is present and verified.
+Exit status 0 only when every selected file is present and verified. Fetched
+photographs get a fixed modification time, so a resumed task sees the same file
+statistics in every job that downloads them again.
 """
 import argparse
 import hashlib
+import os
 import math
 import struct
 import sys
@@ -33,6 +36,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DEFAULT_MANIFEST = HERE / "odm_zoo_images.txt"
 REPOSITORY = "OpenDroneMap/odm_data_zoo"
+# 2000-01-01T00:00:00Z: a fixed mtime keeps input hashes and depth-map
+# fingerprints stable when the photographs are fetched again in another job.
+FIXED_MTIME = 946684800
 
 
 def read_manifest(path):
@@ -337,6 +343,8 @@ def main():
         print(f"{len(pending)} photographs could not be fetched and verified", file=sys.stderr)
         return 1
     total = sum(e[0] for e in entries)
+    for _, _, name in entries:
+        os.utime(out / name, (FIXED_MTIME, FIXED_MTIME))
     print(f"{len(entries)} photographs verified ({total / 1e9:.2f} GB) in {out}")
     return 0
 

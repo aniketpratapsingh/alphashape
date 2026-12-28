@@ -39,6 +39,7 @@
 #include "model/mesh/point_cloud.hpp"
 
 #if defined(ALPHASHAPE_USE_PROJ)
+#include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/algorithm/io/las_crs.hpp"
 #include "common/algorithm/io/las_writer.hpp"
 #include "model/crs/coordinate_system.hpp"
@@ -224,16 +225,72 @@ void strip_attributes(PointCloud& cloud, const ExportOptions& options) {
     }
 }
 
+#if defined(ALPHASHAPE_USE_PROJ)
+/// Where a LAS export puts the chunk's points and what it declares about them. The numbers
+/// and the declared CRS always describe the same frame:
+///   * local export (world_coordinates off): points untouched, the `crs` override (if any)
+///     labels them as given;
+///   * world export of a chunk with a transform and a CRS (a georeferenced chunk, whose
+///     transform carries chunk space to Earth-centred metres): points are converted through
+///     the chunk's placement into the requested CRS (`crs`, else the chunk's CRS) and that
+///     CRS is declared;
+///   * world export with a transform but no chunk CRS, or a CRS but no transform: the
+///     transform is applied as is and the override (or chunk CRS) labels the result.
+class LasPlacement {
+public:
+    LasPlacement(const Chunk& chunk, const ExportOptions& options)
+        : label_(parse_crs_text(options.crs_text, "ExportPointCloud")) {
+        if (!options.world_coordinates) {
+            return;
+        }
+        transform_ = chunk.transform();
+        const bool has_transform = transform_ != Eigen::Matrix4d::Identity();
+        const crs::CoordinateSystem chunk_crs = static_cast<crs::CoordinateSystem>(chunk.world_crs());
+        const bool has_crs = chunk_crs.is_set() && !chunk_crs.is_local();
+        if (has_transform && has_crs) {
+            // The chunk transform lands in geocentric metres whatever the chunk CRS says; the
+            // requested CRS decides what the exported numbers are.
+            const crs::CoordinateSystem target = label_.is_set() ? label_ : chunk_crs;
+            frame_ = elevation::SurfaceFrame::for_chunk(chunk, target);
+            label_ = target;
+            use_frame_ = true;
+        } else {
+            apply_transform_ = true;
+            if (!label_.is_set() && has_crs) {
+                label_ = chunk_crs;
+            }
+        }
+    }
+
+    const crs::CoordinateSystem& label() const { return label_; }
+
+    Eigen::Vector3d operator()(const Eigen::Vector3d& p) const {
+        if (use_frame_) {
+            return frame_.to_plane(p);
+        }
+        if (apply_transform_) {
+            return transform_.topLeftCorner<3, 3>() * p + transform_.topRightCorner<3, 1>();
+        }
+        return p;
+    }
+
+private:
+    crs::CoordinateSystem label_;
+    elevation::SurfaceFrame frame_;
+    Eigen::Matrix4d transform_ = Eigen::Matrix4d::Identity();
+    bool use_frame_ = false;
+    bool apply_transform_ = false;
+};
+#endif
+
 /// LAS / LAZ output of a copy of the chunk's cloud. With world_coordinates the points
 /// are lifted through the chunk transform first, like the PLY writer does.
 void write_cloud_las(const std::string& path, PointCloud& cloud, const Chunk& chunk,
                      const ExportOptions& options) {
 #if defined(ALPHASHAPE_USE_PROJ)
-    if (options.world_coordinates) {
-        const Eigen::Matrix4d& t = chunk.transform();
-        for (Eigen::Vector3d& p : cloud.points) {
-            p = t.topLeftCorner<3, 3>() * p + t.topRightCorner<3, 1>();
-        }
+    const LasPlacement placement(chunk, options);
+    for (Eigen::Vector3d& p : cloud.points) {
+        p = placement(p);
     }
     LasWriteOptions las;
     las.version_minor = options.las_version.empty()
@@ -243,10 +300,7 @@ void write_cloud_las(const std::string& path, PointCloud& cloud, const Chunk& ch
     las.compress = options.format == "laz" || options.compression;
     las.save_classes = options.save_classes;
     las.save_colours = options.save_colors;
-    las.crs = parse_crs_text(options.crs_text, "ExportPointCloud");
-    if (!las.crs.is_set() && options.world_coordinates && chunk.crs().is_set()) {
-        las.crs = static_cast<crs::CoordinateSystem>(chunk.crs());
-    }
+    las.crs = placement.label();
     write_las(path, cloud, las);
 #else
     (void)path;
@@ -267,12 +321,8 @@ void write_store_cloud_las(const std::string& path, const PointCloud& cloud, con
                            const ExportOptions& options) {
 #if defined(ALPHASHAPE_USE_PROJ)
     const PointCloudStore& store = *cloud.store;
-    const Eigen::Matrix4d& t = chunk.transform();
-    const auto lift = [&](const Eigen::Vector3d& p) {
-        return options.world_coordinates
-                   ? Eigen::Vector3d(t.topLeftCorner<3, 3>() * p + t.topRightCorner<3, 1>())
-                   : p;
-    };
+    const LasPlacement placement(chunk, options);
+    const auto lift = [&](const Eigen::Vector3d& p) { return placement(p); };
     Eigen::Vector3d lo = Eigen::Vector3d::Constant(std::numeric_limits<double>::infinity());
     Eigen::Vector3d hi = Eigen::Vector3d::Constant(-std::numeric_limits<double>::infinity());
     store.foreach_chunk(1U << 16U, [&](const PointCloud& part, std::uint64_t) {
@@ -303,10 +353,7 @@ void write_store_cloud_las(const std::string& path, const PointCloud& cloud, con
     las.compress = options.format == "laz" || options.compression;
     las.save_classes = options.save_classes;
     las.save_colours = options.save_colors;
-    las.crs = parse_crs_text(options.crs_text, "ExportPointCloud");
-    if (!las.crs.is_set() && options.world_coordinates && chunk.crs().is_set()) {
-        las.crs = static_cast<crs::CoordinateSystem>(chunk.crs());
-    }
+    las.crs = placement.label();
     const LasWriteOptions resolved = resolve_las_options(stand_in, las);
     LasWriter writer(path, resolved);
     store.foreach_chunk(1U << 18U, [&](const PointCloud& source, std::uint64_t) {
@@ -411,8 +458,9 @@ void ExportPointCloudTask::declare_params(Params& params) const {
     params.declare({"save_classes", ParamType::Bool, true,
                     "Write the per-point classes into the LAS classification field."});
     params.declare({"crs", ParamType::String, std::string{},
-                    "Coordinate system recorded in the LAS file (EPSG code, WKT or name). Empty "
-                    "uses the chunk's CRS when world_coordinates is set, else none."});
+                    "Coordinate system of the LAS file (EPSG code, WKT or name). With "
+                    "world_coordinates on a georeferenced chunk the points are converted into it "
+                    "(empty = the chunk's CRS); otherwise it only labels the written numbers."});
 }
 
 std::vector<Stage> ExportPointCloudTask::stages() const {

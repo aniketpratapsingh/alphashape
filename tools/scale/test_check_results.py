@@ -1,5 +1,7 @@
 """Unit tests for check_results.py (stdlib only)."""
+import csv
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -60,6 +62,64 @@ class JudgeTest(unittest.TestCase):
         _, problems = cr.judge(full(ortho=row("ortho", code=1)), BUDGETS)
         self.assertEqual(len(problems), 1)
         self.assertIn("exit code 1", problems[0])
+
+
+class ChainedLinksTest(unittest.TestCase):
+    COLUMNS = ["stage", "seconds", "peak_mb", "project_bytes", "scratch_bytes_after",
+               "scratch_files", "points", "faces", "dem_cells", "cameras", "exit_code"]
+
+    def write_rows(self, rows):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".csv", delete=False, newline="")
+        writer = csv.DictWriter(handle, fieldnames=self.COLUMNS, restval="")
+        writer.writeheader()
+        for item in rows:
+            writer.writerow(item)
+        handle.close()
+        self.addCleanup(Path(handle.name).unlink)
+        return cr.read_rows(Path(handle.name))
+
+    def link(self, seconds, peak, code, scratch=0):
+        return {"stage": "depth", "seconds": str(seconds), "peak_mb": str(peak),
+                "project_bytes": "100", "scratch_bytes_after": str(scratch),
+                "scratch_files": "0", "points": "", "faces": "", "dem_cells": "",
+                "cameras": "10", "exit_code": str(code)}
+
+    def test_seconds_are_summed_and_peak_is_the_maximum(self):
+        rows = self.write_rows([self.link(100, 5000, 3), self.link(200, 7000, 3),
+                                self.link(50, 6000, 0)])
+        depth = rows["depth"]
+        self.assertEqual(float(depth["seconds"]), 350.0)
+        self.assertEqual(float(depth["peak_mb"]), 7000.0)
+        self.assertEqual(depth["exit_code"], "0")
+        self.assertEqual(depth["cameras"], "10")
+        self.assertEqual(depth["links"], "3")
+
+    def test_partial_links_pass_when_the_last_link_completes(self):
+        rows = full(depth=self.link(100, 5000, 3))
+        rows["depth"] = self.write_rows([self.link(100, 5000, 3), self.link(200, 7000, 0)])["depth"]
+        _, problems = cr.judge(rows, BUDGETS)
+        self.assertEqual(problems, [])
+
+    def test_a_chain_ending_partial_fails(self):
+        rows = full(depth=self.link(100, 5000, 3))
+        _, problems = cr.judge(rows, BUDGETS)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("exit code 3", problems[0])
+
+    def test_an_earlier_link_over_budget_fails(self):
+        rows = full()
+        rows["depth"] = self.write_rows([self.link(100, 9000, 3), self.link(200, 7000, 0)])["depth"]
+        _, problems = cr.judge(rows, BUDGETS)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("peak 9000 MB over the 8192 MB budget", problems[0])
+
+    def test_an_earlier_link_scratch_leak_fails(self):
+        rows = full()
+        rows["depth"] = self.write_rows([self.link(100, 5000, 3, scratch=12),
+                                         self.link(200, 7000, 0)])["depth"]
+        _, problems = cr.judge(rows, BUDGETS)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("scratch not empty", problems[0])
 
 
 class CompareTest(unittest.TestCase):
