@@ -180,6 +180,16 @@ All notable changes to alphashape are recorded here. The format follows
   one page at a time; other consumers compose the pages into memory with a logged
   warning (see LIMITATIONS.md).
 
+- **CLI: `--time-budget` and `--save-on-cancel` for resumable long tasks.**
+  `alphashape-cli` can cancel a task when a wall-clock budget elapses (or on
+  SIGINT/SIGTERM when either opt-in flag is given) and, with
+  `--save-on-cancel`, save the project and exit with code 3 (partial,
+  resumable) so a later run with `resume=true` continues from the finished work.
+  Both flags default off; without them a cancelled task still fails with exit
+  code 1. The scale-validation workflow now chains the depth-maps stage across
+  up to six jobs using these flags, judging the stage by summed wall time and
+  maximum peak memory.
+
 ### Changed
 
 - **CI: sanitizer test shards are balanced by duration.** The light tests of the
@@ -403,6 +413,15 @@ All notable changes to alphashape are recorded here. The format follows
   photograph by GPS, a compact patch; `first` takes the first N in filename
   order, one flight line of the block. `fetch_images.py` accepts
   `--selection nearest|first`.
+
+- **BuildDepthMaps: the disk-backed depth-map filter keeps its neighbourhood
+  tiles cached.** The cross-view filter reads each reference map against its
+  neighbour maps from the on-disk store, but the store's decoded-tile cache was
+  capped at 16 MiB, which held fewer tiles than the neighbourhood touches at
+  the default tile size. With four worker threads the cache thrashed and a
+  1224 x 918 map at downscale 4 took hours to filter. The raw store now uses a
+  512 MiB cache (the store's cache cap may be raised as well as lowered), so
+  the filter reads its neighbourhood from memory and finishes in seconds.
 
 ## [0.7.0] - 2026-12-12
 
