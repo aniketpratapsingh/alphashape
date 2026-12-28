@@ -23,6 +23,7 @@
 #include "base/utils/log.hpp"
 #include "base/io/scratch_dir.hpp"
 #include "common/algorithm/elevation/cell_fusion.hpp"
+#include "common/algorithm/elevation/dem_sample_spool.hpp"
 #include "common/algorithm/elevation/dem_sources.hpp"
 #include "common/algorithm/elevation/tgv_tiled.hpp"
 #include "common/algorithm/elevation/step_edges.hpp"
@@ -106,22 +107,10 @@ constexpr float kRepairedSampleConfidence = 1e-6F;
 /// regulariser invent it.
 constexpr float kRepairedCellWeightCap = 0.1F;
 
-/// One sample in the plane frame: plane (x, y) plus its height and weight.
-struct PlaneSample {
-    Eigen::Vector2d p = Eigen::Vector2d::Zero();
-    double h = 0.0;
-    float confidence = 1.0F;
-    /// True when the depth map's provenance flag says the post-filter repair
-    /// pass synthesised this pixel. Repaired samples never displace measured
-    /// ones: they only speak for a cell nothing measured (see the median rule).
-    bool repaired = false;
-};
-
 /// The per-map automatic-resolution signal: the ground sample distance of one
 /// depth map, depth * downscale / focal, summarised by its median over the valid
 /// pixels. Empty when the map has no valid pixel or a degenerate focal length.
 struct DepthSamples {
-    std::vector<PlaneSample> samples;
     std::vector<double> per_map_gsd;  ///< one entry per map with valid pixels
 };
 
@@ -156,12 +145,10 @@ Eigen::Vector3d pose_translation(const Transform& pose) { return pose.block<3, 1
 
 /// Map every dense-cloud point into the plane frame, carrying its confidence
 /// (1 when the cloud has no confidence vector).
-std::vector<PlaneSample> collect_point_cloud_samples(
-    const Chunk& chunk, const SurfaceFrame& frame,
-    const std::vector<std::uint8_t>& keep = {}) {
+void collect_point_cloud_samples(const Chunk& chunk, const SurfaceFrame& frame,
+                                 SampleSpool& samples,
+                                 const std::vector<std::uint8_t>& keep = {}) {
     const PointCloud& cloud = chunk.point_cloud();
-    std::vector<PlaneSample> samples;
-    samples.reserve(cloud.points.size());
     const bool has_confidence = cloud.confidence.size() == cloud.points.size();
     for (std::size_t i = 0; i < cloud.points.size(); ++i) {
         if (!keep.empty() && keep[i] == 0U) {
@@ -175,15 +162,13 @@ std::vector<PlaneSample> collect_point_cloud_samples(
         s.p = Eigen::Vector2d(plane.x(), plane.y());
         s.h = plane.z();
         s.confidence = has_confidence ? cloud.confidence[i] : 1.0F;
-        samples.push_back(s);
+        samples.push(s);
     }
-    return samples;
 }
 
 /// Map every triangulated tie point into the plane frame (unit confidence).
-std::vector<PlaneSample> collect_tie_point_samples(const Chunk& chunk,
-                                                   const SurfaceFrame& frame) {
-    std::vector<PlaneSample> samples;
+void collect_tie_point_samples(const Chunk& chunk, const SurfaceFrame& frame,
+                               SampleSpool& samples) {
     for (const Track& track : chunk.tie_points().tracks) {
         if (!track.point.has_value()) {
             continue;
@@ -195,16 +180,15 @@ std::vector<PlaneSample> collect_tie_point_samples(const Chunk& chunk,
         PlaneSample s;
         s.p = Eigen::Vector2d(plane.x(), plane.y());
         s.h = plane.z();
-        samples.push_back(s);
+        samples.push(s);
     }
-    return samples;
 }
 
 /// Back-project every valid depth pixel into chunk-local space exactly as
 /// stereo/fusion.cpp does (p_chunk = R^T (depth * ray - t)) and map it into the
 /// plane frame. Only cameras that exist and are enabled contribute.
 DepthSamples collect_depth_map_samples(const Chunk& chunk, const DepthMapReader& reader,
-                                       const SurfaceFrame& frame) {
+                                       const SurfaceFrame& frame, SampleSpool& samples) {
     DepthSamples result;
     std::unordered_map<std::int32_t, const Camera*> camera_by_id;
     for (const Camera& camera : chunk.cameras()) {
@@ -281,7 +265,7 @@ DepthSamples collect_depth_map_samples(const Chunk& chunk, const DepthMapReader&
                 s.h = plane.z();
                 s.confidence = map.confidence.empty() ? 1.0F : map.confidence[idx];
                 s.repaired = !map.flags.empty() && (map.flags[idx] & kDepthRepairedFlag) != 0;
-                result.samples.push_back(s);
+                samples.push(s);
                 if (full_focal > 1e-12) {
                     // Incidence against the plane frame's up (the vertical, the
                     // normal a terrain model is written against), per pixel
@@ -460,6 +444,132 @@ PlaneBox samples_box(const std::vector<PlaneSample>& samples, ClipReport* report
             local.far_samples_x += (s.p.x() < box.min.x() || s.p.x() > box.max.x()) ? 1U : 0U;
             local.far_samples_y += (s.p.y() < box.min.y() || s.p.y() > box.max.y()) ? 1U : 0U;
         }
+        *report = local;
+    }
+    return box;
+}
+
+/// The k-th smallest (0-based) of the `axis` coordinates of every sample in
+/// `spool`, found without holding the values: repeated histogram passes narrow
+/// the value range to the bin that holds rank k until few enough values remain
+/// to collect and select exactly. The result is the exact order statistic that
+/// quantile() returns on the whole vector.
+double spool_order_statistic(const SampleSpool& spool, int axis, std::size_t k, double lo,
+                             double hi) {
+    constexpr std::size_t kBins = 1U << 16;
+    constexpr std::size_t kCollectMax = 1U << 20;
+    std::size_t below = 0;  // values strictly under the current range
+    for (int round = 0; round < 64; ++round) {
+        if (!(hi > lo)) {
+            return lo;
+        }
+        std::vector<std::size_t> counts(kBins, 0);
+        std::vector<double> bin_min(kBins, std::numeric_limits<double>::infinity());
+        std::vector<double> bin_max(kBins, -std::numeric_limits<double>::infinity());
+        const double scale = static_cast<double>(kBins) / (hi - lo);
+        const auto bin_of = [&](double v) {
+            return std::min(kBins - 1, static_cast<std::size_t>((v - lo) * scale));
+        };
+        spool.for_each_chunk([&](const PlaneSample* begin, const PlaneSample* end) {
+            for (const PlaneSample* it = begin; it != end; ++it) {
+                const double v = it->p[axis];
+                if (v < lo || v > hi) {
+                    continue;
+                }
+                const std::size_t b = bin_of(v);
+                ++counts[b];
+                bin_min[b] = std::min(bin_min[b], v);
+                bin_max[b] = std::max(bin_max[b], v);
+            }
+        });
+        std::size_t target = 0;
+        std::size_t before_bin = below;
+        for (; target < kBins; ++target) {
+            if (before_bin + counts[target] > k) {
+                break;
+            }
+            before_bin += counts[target];
+        }
+        if (target >= kBins) {
+            return hi;  // k beyond the data: cannot happen for k < n
+        }
+        if (bin_min[target] == bin_max[target]) {
+            return bin_min[target];
+        }
+        if (counts[target] <= kCollectMax) {
+            std::vector<double> values;
+            values.reserve(counts[target]);
+            spool.for_each_chunk([&](const PlaneSample* begin, const PlaneSample* end) {
+                for (const PlaneSample* it = begin; it != end; ++it) {
+                    const double v = it->p[axis];
+                    if (v >= lo && v <= hi && bin_of(v) == target) {
+                        values.push_back(v);
+                    }
+                }
+            });
+            std::nth_element(values.begin(),
+                             values.begin() + static_cast<std::ptrdiff_t>(k - before_bin),
+                             values.end());
+            return values[k - before_bin];
+        }
+        below = before_bin;
+        lo = bin_min[target];
+        hi = bin_max[target];
+    }
+    return lo;
+}
+
+/// samples_box() for a spool: the same robust extent, computed from streamed
+/// passes so no whole-cloud coordinate vector is built.
+PlaneBox spool_box(const SampleSpool& spool, ClipReport* report = nullptr) {
+    PlaneBox box;
+    bool first = true;
+    spool.for_each_chunk([&](const PlaneSample* begin, const PlaneSample* end) {
+        for (const PlaneSample* it = begin; it != end; ++it) {
+            if (first) {
+                box.min = it->p;
+                box.max = it->p;
+                first = false;
+            }
+            box.min = box.min.cwiseMin(it->p);
+            box.max = box.max.cwiseMax(it->p);
+        }
+    });
+    const std::size_t n = spool.size();
+    if (n < kMinSamplesForRobustBox) {
+        return box;
+    }
+    ClipReport local;
+    local.x_low = box.min.x();
+    local.x_high = box.max.x();
+    local.y_low = box.min.y();
+    local.y_high = box.max.y();
+    const auto rank = [n](double fraction) {
+        return std::min(n - 1, static_cast<std::size_t>(std::clamp(fraction, 0.0, 1.0) *
+                                                         static_cast<double>(n)));
+    };
+    const double x_lo = spool_order_statistic(spool, 0, rank(kExtentTailFraction),
+                                              box.min.x(), box.max.x());
+    const double x_hi = spool_order_statistic(spool, 0, rank(1.0 - kExtentTailFraction),
+                                              box.min.x(), box.max.x());
+    const double y_lo = spool_order_statistic(spool, 1, rank(kExtentTailFraction),
+                                              box.min.y(), box.max.y());
+    const double y_hi = spool_order_statistic(spool, 1, rank(1.0 - kExtentTailFraction),
+                                              box.min.y(), box.max.y());
+    local.x_clipped = clip_axis(x_lo, x_hi, &box.min.x(), &box.max.x());
+    local.y_clipped = clip_axis(y_lo, y_hi, &box.min.y(), &box.max.y());
+    if (!(box.max.x() > box.min.x()) || !(box.max.y() > box.min.y())) {
+        return box;
+    }
+    if (report != nullptr && (local.x_clipped || local.y_clipped)) {
+        spool.for_each_chunk([&](const PlaneSample* begin, const PlaneSample* end) {
+            for (const PlaneSample* it = begin; it != end; ++it) {
+                local.far_samples_x +=
+                    (it->p.x() < box.min.x() || it->p.x() > box.max.x()) ? 1U : 0U;
+                local.far_samples_y +=
+                    (it->p.y() < box.min.y() || it->p.y() > box.max.y()) ? 1U : 0U;
+            }
+        });
         *report = local;
     }
     return box;
@@ -988,6 +1098,22 @@ bool choose_out_of_core(const DemOptions& options, std::size_t cells) {
         return false;  // no budget: keep the in-memory path
     }
     return core::exceeds_quarter_budget(estimated_working_set_bytes(cells), limit);
+}
+
+/// Bytes of plane-frame samples build_dem keeps in memory before spilling the
+/// rest to a scratch file: an explicit option, else a small share of the active
+/// memory limit (about 2%, between 16 and 256 MiB), else unlimited when no limit
+/// is set (the ordinary in-memory behaviour).
+std::uint64_t sample_memory_bytes(const DemOptions& options) {
+    if (options.sample_memory_bytes > 0) {
+        return options.sample_memory_bytes;
+    }
+    const std::uint64_t limit = core::active_budget().limit();
+    if (limit == 0) {
+        return 0;
+    }
+    constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+    return std::clamp<std::uint64_t>(limit / 48, 16 * kMiB, 256 * kMiB);
 }
 
 /// The per-cell fusion of one tile's accumulators, shared by the in-memory and
@@ -1644,6 +1770,7 @@ namespace {
 Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                                 const SurfaceFrame& frame, const RasterGrid& grid,
                                 std::vector<PlaneSample>& samples,
+                                SampleSpool* spilled,
                                 const ModelSamples& model,
                                 const KeepRegion& keep,
                                 const std::string& source_label,
@@ -1739,7 +1866,26 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
         return ty * tile_cols + tx;
     };
     std::vector<std::size_t> tile_start(tile_count + 1, 0);
-    if (source_label != "model") {
+    // A spilled sample set is redistributed to one bucket file per tile (in the
+    // spool's scratch directory) so each tile reads only its own samples.
+    std::unique_ptr<TileBuckets> buckets;
+    if (spilled != nullptr) {
+        // The write buffer is as large as the spool's own memory cap.
+        const std::uint64_t kBucketBufferBytes =
+            std::max<std::uint64_t>(sample_memory_bytes(options), 16ULL * 1024ULL * 1024ULL);
+        buckets = std::make_unique<TileBuckets>(spilled->scratch().file("tile-buckets"),
+                                                tile_count, kBucketBufferBytes);
+        spilled->for_each_chunk([&](const PlaneSample* begin, const PlaneSample* end) {
+            for (const PlaneSample* it = begin; it != end; ++it) {
+                const int t = tile_of(*it);
+                if (t >= 0) {
+                    buckets->add(static_cast<std::size_t>(t), *it);
+                }
+            }
+        });
+        buckets->finish();
+        spilled->discard_file();
+    } else if (source_label != "model") {
         // Sort the samples IN PLACE by tile index (no second copy of the sample
         // vector). The order within a tile does not matter: the per-cell median
         // and the robust fusion are order-independent. Samples outside the grid
@@ -1911,8 +2057,14 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 const std::size_t t =
                     static_cast<std::size_t>(ty) * static_cast<std::size_t>(tile_cols) +
                     static_cast<std::size_t>(tx);
+                std::vector<PlaneSample> bucket_samples;
                 const PlaneSample* begin = samples.data() + tile_start[t];
                 const PlaneSample* end = samples.data() + tile_start[t + 1];
+                if (buckets) {
+                    bucket_samples = buckets->read(t);
+                    begin = bucket_samples.data();
+                    end = begin + bucket_samples.size();
+                }
                 std::unordered_map<std::size_t, CellAccumulator> cells =
                     rasterise_samples(sub, begin, end);
                 for (auto& [index, acc] : cells) {
@@ -1959,6 +2111,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     // The samples are no longer needed: release them so the peak resident set
     // during the fill / TGV passes does not carry the whole sample vector.
     std::vector<PlaneSample>().swap(samples);
+    buckets.reset();
     tick(0.55);
 
     // -- hole filling, per tile with a halo ----------------------------------
@@ -2927,6 +3080,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
 }  // namespace
 
 
+
 Elevation build_dem(const Chunk& chunk, const DemOptions& options,
                     const std::function<void(double)>& progress) {
     const Source source = parse_source(options.source);
@@ -2995,7 +3149,11 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
     }
 
     // -- collect the plane-frame samples / geometry --------------------------
-    std::vector<PlaneSample> samples;
+    // The samples go into a spool that holds them in memory up to a cap derived
+    // from the active memory limit and spills the rest to a scratch file, so the
+    // peak does not grow with the point count. A spool that never reaches its cap
+    // is a plain vector and the build below is exactly the in-memory one.
+    SampleSpool spool(sample_memory_bytes(options), options.project_path, clip_rect);
     std::vector<double> per_map_gsd;
     ModelSamples model;
     if (source == Source::PointCloud) {
@@ -3003,24 +3161,23 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
             throw ValueError("No point cloud");
         }
         if (options.classes.empty()) {
-            samples = collect_point_cloud_samples(chunk, frame);
+            collect_point_cloud_samples(chunk, frame, spool);
         } else {
-            samples = collect_point_cloud_samples(
-                chunk, frame, class_keep_mask(chunk.point_cloud(), options.classes));
-            if (samples.empty()) {
+            collect_point_cloud_samples(chunk, frame, spool,
+                                        class_keep_mask(chunk.point_cloud(), options.classes));
+            if (spool.offered() == 0) {
                 throw ValueError(
                     "build_dem: the point cloud has no points of the selected classes");
             }
         }
     } else if (source == Source::TiePoints) {
-        samples = collect_tie_point_samples(chunk, frame);
+        collect_tie_point_samples(chunk, frame, spool);
     } else if (source == Source::DepthMaps) {
         const std::unique_ptr<DepthMapReader> reader = DepthMapReader::for_chunk(chunk);
         if (reader->maps().empty()) {
             throw ValueError("No depth maps");
         }
-        DepthSamples collected = collect_depth_map_samples(chunk, *reader, frame);
-        samples = std::move(collected.samples);
+        DepthSamples collected = collect_depth_map_samples(chunk, *reader, frame, spool);
         per_map_gsd = std::move(collected.per_map_gsd);
     } else {
         if (chunk.model().empty()) {
@@ -3028,31 +3185,33 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         }
         model = collect_model_samples(chunk, frame);
     }
-    if (clip_rect.has_value() && source != Source::Model) {
-        const PlaneRect rect = *clip_rect;
-        samples.erase(std::remove_if(samples.begin(), samples.end(),
-                                     [&rect](const PlaneSample& s) { return !rect.contains(s.p); }),
-                      samples.end());
-        if (samples.empty()) {
-            throw ValueError("build_dem: no " + source_label +
-                             " samples fall inside the region / boundary");
-        }
+    spool.finish();
+    if (clip_rect.has_value() && source != Source::Model && spool.size() == 0) {
+        throw ValueError("build_dem: no " + source_label +
+                         " samples fall inside the region / boundary");
     }
     tick(0.25);
 
-    if (source != Source::Model && samples.empty()) {
+    if (source != Source::Model && spool.offered() == 0) {
         throw ValueError("build_dem: no samples were produced from the " + source_label +
                          " source");
     }
     if (source == Source::Model && model.plane_vertices.empty()) {
         throw ValueError("build_dem: the model has no vertices");
     }
+    // A spool that stayed in memory is the ordinary sample vector; one that
+    // spilled is streamed from disk and only the store-backed path can consume it.
+    const bool samples_spilled = spool.spilled();
+    std::vector<PlaneSample> samples;
+    if (source != Source::Model && !samples_spilled) {
+        samples = spool.take_all();
+    }
 
     // -- resolve the cell size and the grid ----------------------------------
     ClipReport clip;
-    PlaneBox box = source == Source::Model
-                       ? vertices_box(model.plane_vertices)
-                       : samples_box(samples, &clip);
+    PlaneBox box = source == Source::Model ? vertices_box(model.plane_vertices)
+                   : samples_spilled       ? spool_box(spool, &clip)
+                                           : samples_box(samples, &clip);
     if (clip_rect.has_value()) {
         const PlaneRect box_rect{box.min, box.max};
         const std::optional<PlaneRect> inside = intersect(box_rect, *clip_rect);
@@ -3097,7 +3256,15 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         if (source == Source::Model) {
             resolution = auto_resolution_model(model);  // already in plane units
         } else {
-            resolution = auto_resolution(samples, per_map_gsd);
+            if (samples_spilled && per_map_gsd.empty()) {
+                const PlaneBox core = spool_box(spool);
+                const double area =
+                    std::abs((core.max.x() - core.min.x()) * (core.max.y() - core.min.y()));
+                resolution = round_sig(
+                    std::sqrt(area / static_cast<double>(spool.size())), kAutoResolutionDigits);
+            } else {
+                resolution = auto_resolution(samples, per_map_gsd);
+            }
             // The depth-map GSD is a GROUND distance in metres, while the plane
             // it has to be expressed in is degrees for EPSG:4326. Convert with
             // the arc lengths at the surface's own latitude, otherwise the cell
@@ -3176,7 +3343,12 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
     // When the whole-grid working set would not fit the budget, build through a
     // TiledRasterStore instead of the in-memory buffers below. The in-memory
     // path is untouched when this is false, so its output stays byte-identical.
-    if (choose_out_of_core(options, count)) {
+    // A spilled sample set cannot be rasterised whole: it forces the store-backed
+    // path unless the caller pinned the in-memory one (or asked for refine_edges,
+    // a whole-grid operator), in which case the samples are read back.
+    const bool force_store = samples_spilled && options.out_of_core != "off" &&
+                             !options.refine_edges;
+    if (force_store || choose_out_of_core(options, count)) {
         if (Log::enabled(LogLevel::Info)) {
             log(LogLevel::Info) << "BuildDem: out-of-core build (" << grid.width << "x"
                                 << grid.height << " cells, tile " << options.out_of_core_tile
@@ -3189,8 +3361,12 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
         keep.region = options.region;
         keep.clip_to_boundary = options.clip_to_boundary;
         keep.rings = boundary_rings;
-        return build_dem_out_of_core(chunk, options, frame, grid, samples, model, keep,
+        return build_dem_out_of_core(chunk, options, frame, grid, samples,
+                                     samples_spilled ? &spool : nullptr, model, keep,
                                      source_label, tick);
+    }
+    if (samples_spilled) {
+        samples = spool.take_all();
     }
 
     // -- rasterise into per-cell observations ---------------------------------

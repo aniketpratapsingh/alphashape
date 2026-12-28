@@ -7,6 +7,11 @@ name: Scale validation
 # 16 GB machine a GitHub runner is.
 #
 #   gh workflow run scale.yml --ref <branch>
+#   gh workflow run scale.yml --ref <branch> -f stages=dem -f from_run=<run id>
+#
+# The second form re-runs only the DEM stage on the mesh-stage project that an earlier
+# run uploaded (artifacts are kept 3 days), to measure a DEM change without the hours
+# of earlier stages.
 #
 # Dispatch only: it costs several runner-hours and never runs on a pull request, a
 # push or a schedule. The photographs are downloaded at run time (never committed) and
@@ -50,13 +55,18 @@ on:
         type: string
         default: ""
       stages:
-        description: "all = every stage; align = the alignment stage only (no results judgement)"
+        description: "all = every stage; align = the alignment stage only; dem = the DEM stage only, from the mesh-stage project of the run named in from_run (no results judgement)"
         type: choice
-        options: [all, align]
+        options: [all, align, dem]
         default: all
+      from_run:
+        description: "With stages=dem: the id of an earlier scale run whose scale-project-mesh artifact is still within its retention (3 days)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
+  actions: read  # stages=dem downloads an artifact of an earlier run
 
 concurrency:
   group: scale-${{ github.run_id }}
@@ -75,7 +85,13 @@ jobs:
           KEYPOINTS: ${{ inputs.keypoints }}
           MATCH_SETTINGS: ${{ inputs.match_settings }}
           ALIGN_SETTINGS: ${{ inputs.align_settings }}
+          STAGES: ${{ inputs.stages }}
+          FROM_RUN: ${{ inputs.from_run }}
         run: |
+          if [ "$STAGES" = "dem" ]; then
+            printf '%s' "$FROM_RUN" | grep -Eq '^[0-9]{1,20}$' || {
+              echo "::error::stages=dem needs from_run set to a numeric run id"; exit 1; }
+          fi
           case "$SELECT" in
             nearest|first) ;;
             *) echo "::error::select must be nearest or first, got '$SELECT'"; exit 1 ;;
@@ -146,6 +162,7 @@ jobs:
   align:
     name: Stage align
     needs: build
+    if: ${{ inputs.stages != 'dem' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -353,8 +370,8 @@ jobs:
 
   dem:
     name: Stage DEM
-    needs: mesh
-    if: ${{ !cancelled() && inputs.stages == 'all' && needs.mesh.result == 'success' }}
+    needs: [build, mesh]
+    if: ${{ !cancelled() && needs.build.result == 'success' && ((inputs.stages == 'all' && needs.mesh.result == 'success') || inputs.stages == 'dem') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     steps:
@@ -363,6 +380,7 @@ jobs:
         with:
           stage: dem
           previous-project: scale-project-mesh
+          previous-run-id: ${{ inputs.stages == 'dem' && inputs.from_run || '' }}
           max-images: ${{ inputs.max_images }}
           selection: ${{ inputs.select }}
 

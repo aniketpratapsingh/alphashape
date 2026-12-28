@@ -135,6 +135,11 @@ struct DemOptions {
     /// Project path used to place the store's ScratchDir under the project's
     /// `.files/scratch`; empty uses the system temporary directory.
     std::string project_path;
+    /// Bytes of plane-frame samples held in memory while collecting them; the
+    /// rest spill to a scratch file and the store-backed path streams them back,
+    /// so the peak does not grow with the point count. 0 derives it from the
+    /// active memory limit (about 2%, 16 to 256 MiB; unlimited without a limit).
+    std::uint64_t sample_memory_bytes = 0;
     /// Resume support for the store-backed path. When `resume` is set the store
     /// lives in a folder named after the project, the task and `params_hash`, with
     /// a progress file that records every aggregated tile and how many hole-fill

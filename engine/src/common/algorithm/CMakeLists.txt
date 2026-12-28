@@ -186,6 +186,7 @@ add_library(alphashape_algorithms STATIC
     elevation/palette.cpp
     elevation/step_edges.cpp
     elevation/dem_sources.cpp
+    elevation/dem_sample_spool.cpp
     elevation/surface_frame.cpp
     elevation/dem_builder.cpp
     elevation/dem_edit.cpp
