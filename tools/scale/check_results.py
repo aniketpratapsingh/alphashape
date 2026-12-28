@@ -4,11 +4,15 @@
     check_results.py RESULTS.csv [--budgets budgets.csv] [--compare OTHER.csv]
                      [--markdown OUT.md]
 
-RESULTS.csv is what tools/scale_run.sh appends to, one row per stage. The run fails
-(exit status 1) when a stage is missing, exited non-zero, peaked above its budget,
-left anything in scratch, or when the largest peak is above the "overall" budget.
-With --compare, the product counts (points, faces, DEM cells, cameras) of the two
-runs must be equal stage by stage: the check that a repeat run is deterministic.
+RESULTS.csv is what tools/scale_run.sh appends to, one row per stage. A stage
+that runs as several chained links (the depth stage: one row per link) is judged
+by its total: seconds are summed, peak memory is the largest link's, scratch is
+the largest leftover of any link, and the product counts and exit code are the
+last link's. The run fails (exit status 1) when a stage is missing, exited
+non-zero, peaked above its budget, left anything in scratch, or when the largest
+peak is above the "overall" budget. With --compare, the product counts (points,
+faces, DEM cells, cameras) of the two runs must be equal stage by stage: the
+check that a repeat run is deterministic.
 """
 import argparse
 import csv
@@ -20,20 +24,49 @@ STAGES = ["align", "depth", "cloud", "mesh", "dem", "ortho"]
 COUNTS = ["points", "faces", "dem_cells", "cameras"]
 
 
+def number(row, key):
+    text = (row.get(key) or "").strip()
+    return float(text) if text else 0.0
+
+
 def read_rows(path):
-    """Stage name -> row dict; a stage that appears twice keeps its last row."""
+    """Stage name -> row dict, aggregating chained links of one stage.
+
+    A link that ends partial exits 3 and is followed by the next link; only the
+    last link's exit code decides the stage, while wall seconds add up and the
+    peak and scratch take the worst link.
+    """
+    rows = {}
     with open(path, newline="", encoding="utf-8") as handle:
-        return {row["stage"]: row for row in csv.DictReader(handle)}
+        for row in csv.DictReader(handle):
+            stage = row["stage"]
+            if stage not in rows:
+                merged = dict(row)
+                merged["links"] = "1"
+                rows[stage] = merged
+                continue
+            prev = rows[stage]
+            merged = dict(row)
+            merged["seconds"] = str(number(prev, "seconds") + number(row, "seconds"))
+            merged["peak_mb"] = str(max(number(prev, "peak_mb"), number(row, "peak_mb")))
+            merged["scratch_bytes_after"] = str(max(number(prev, "scratch_bytes_after"),
+                                                    number(row, "scratch_bytes_after")))
+            merged["scratch_files"] = str(max(number(prev, "scratch_files"),
+                                              number(row, "scratch_files")))
+            for key in COUNTS:
+                if not (row.get(key) or "").strip():
+                    merged[key] = prev.get(key, "")
+            previous_code = int(number(prev, "exit_code"))
+            if previous_code not in (0, 3):
+                merged["exit_code"] = prev["exit_code"]  # keep an earlier failure visible
+            merged["links"] = str(int(number(prev, "links")) + 1)
+            rows[stage] = merged
+    return rows
 
 
 def read_budgets(path):
     with open(path, newline="", encoding="utf-8") as handle:
         return {row["stage"]: float(row["max_peak_mb"]) for row in csv.DictReader(handle)}
-
-
-def number(row, key):
-    text = (row.get(key) or "").strip()
-    return float(text) if text else 0.0
 
 
 def judge(rows, budgets, stages=STAGES):
