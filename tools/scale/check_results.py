@@ -2,7 +2,7 @@
 """Judge a scale run: the per-stage memory budgets and the scratch rule.
 
     check_results.py RESULTS.csv [--budgets budgets.csv] [--compare OTHER.csv]
-                     [--markdown OUT.md]
+                     [--markdown OUT.md] [--stages ortho]
 
 RESULTS.csv is what tools/scale_run.sh appends to, one row per stage. A stage
 that runs as several chained links (the depth stage: one row per link) is judged
@@ -131,12 +131,20 @@ def main():
     parser.add_argument("--budgets", type=Path, default=HERE / "budgets.csv")
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--markdown", type=Path)
+    parser.add_argument("--stages", help="comma-separated stages to judge (default: all of them); "
+                        "for a run that started from an earlier run's project")
     args = parser.parse_args()
 
+    stages = STAGES
+    if args.stages:
+        stages = [name.strip() for name in args.stages.split(",") if name.strip()]
+        unknown = [name for name in stages if name not in STAGES]
+        if unknown:
+            parser.error(f"unknown stage(s): {', '.join(unknown)}")
     rows = read_rows(args.results)
-    lines, problems = judge(rows, read_budgets(args.budgets))
+    lines, problems = judge(rows, read_budgets(args.budgets), stages)
     if args.compare:
-        problems.extend(compare(rows, read_rows(args.compare)))
+        problems.extend(compare(rows, read_rows(args.compare), stages))
     report = "\n".join(lines)
     if problems:
         report += "\n\nProblems:\n" + "\n".join(f"- {p}" for p in problems)

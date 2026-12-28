@@ -50,6 +50,10 @@ struct GeoreferenceReport {
     std::size_t references_total = 0;  ///< aligned cameras with a usable reference
     double rms_error_m = 0.0;          ///< residual of the camera-centre fit, inliers only
     std::string reason;                ///< why not applied, if not
+    /// Camera references the data-driven screen kept out of the similarity fit
+    /// (camera label, residual in metres against the fit that still held them).
+    /// The cameras stay registered; only their reference is not used.
+    std::vector<std::pair<std::string, double>> rejected_cameras;
 
     // -- update_transform ----------------------------------------
     std::size_t control_points_used = 0;  ///< inlier control markers in the fit

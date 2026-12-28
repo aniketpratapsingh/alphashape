@@ -97,12 +97,18 @@ public:
 
     /// Read a slot's whole frame back (all tiles), for a caller that needs full
     /// frame colour (the gain / affine estimators) without re-decoding the JPEG.
+    /// The tiles pass through the LRU without entering it: a frame read once, in
+    /// slot order, would otherwise push out the tiles the block loop is about to
+    /// reuse and leave the cache full of frames nothing reads again.
     Image read_full(std::size_t slot);
 
     /// Bytes written to the scratch file so far (every slot's padded tiles).
     std::uint64_t spill_bytes() const { return spill_bytes_; }
     /// Tile loads served from disk (LRU misses).
     std::uint64_t tiles_read() const { return tiles_read_; }
+    /// Bytes the tile LRU holds right now (never above the cache budget, apart
+    /// from the one tile a zero budget keeps).
+    std::uint64_t cached_bytes() const { return lru_bytes_; }
 
     /// The scratch directory, so a test can verify it is removed.
     const std::string& directory() const { return directory_; }
@@ -138,8 +144,13 @@ private:
 
     /// The stored bytes of tile (slot, tx, ty), loaded (and cached) on a miss.
     /// `file` is this slot's open scratch file, positioned by the loader.
+    /// With `keep` false a tile that is not already cached is read into a
+    /// scratch buffer and not inserted (the reference is valid until the next call).
     const std::vector<std::uint8_t>& tile_for(const Slot& slot, std::size_t slot_index, int tx,
-                                              int ty, std::ifstream& file);
+                                              int ty, std::ifstream& file, bool keep = true);
+
+    /// crop() with the choice of keeping the tiles it reads in the LRU.
+    Crop crop_impl(std::size_t slot, int x0, int y0, int x1, int y1, bool keep);
 
     std::uint64_t tile_cache_bytes_ = 0;
     std::string directory_;
@@ -152,6 +163,7 @@ private:
         TileKey key;
         std::vector<std::uint8_t> data;
     };
+    std::vector<std::uint8_t> scratch_tile_;  ///< the tile of a non-keeping read
     std::list<TileEntry> lru_;
     std::unordered_map<TileKey, std::list<TileEntry>::iterator, TileKeyHash> index_;
     std::uint64_t lru_bytes_ = 0;

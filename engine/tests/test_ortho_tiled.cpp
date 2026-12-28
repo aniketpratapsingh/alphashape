@@ -595,6 +595,80 @@ TEST(OrthoTiled, StorePlanChargesFootprintsNotWholeWindows) {
     EXPECT_FALSE(store.coarsened);
 }
 
+TEST(OrthoTiled, PhotoCacheOfALargeFlightIsTheWorkingSetNotHalfTheMemory) {
+    // 507 photographs of 18 MP over a 52k x 31k-cell grid under a 12 GiB limit
+    // (the scale-validation block). The decoded flight is 27 GB, far above any
+    // cache, so the cache serves a working set: the crops one window reads. It used
+    // to take half of what the plan left over (about 1.8 GiB), resident for the
+    // whole run, which is what held the stage over its 2 GiB budget.
+    OrthoBlockPlanInput input;
+    input.grid_width = 52000;
+    input.grid_height = 31700;
+    input.photo_cells = 4896.0 * 3672.0;
+    input.camera_count = 507;
+    input.has_node_map = true;
+    input.fill_holes = true;
+    input.colour_correction = true;
+    input.store_backed_output = true;
+    input.budget_bytes = 12ULL * 1024ULL * 1024ULL * 1024ULL;
+    for (int row = 0; row < 22; ++row) {
+        for (int col = 0; col < 23; ++col) {
+            ortho::TileBounds box;
+            box.width = 4896;
+            box.height = 3672;
+            box.x0 = std::min(input.grid_width - box.width, col * 2260);
+            box.y0 = std::min(input.grid_height - box.height, row * 1400);
+            input.camera_boxes.push_back(box);
+            input.footprint_cells += static_cast<double>(box.width) * box.height;
+        }
+    }
+    const OrthoBlockPlan plan = plan_ortho_blocks(input);
+    ASSERT_GT(plan.block_cells, 0);
+    const double window_side = static_cast<double>(plan.block_cells + 2 * plan.margin_cells);
+    const int busiest = max_window_cameras(input.grid_width, input.grid_height, plan.block_cells,
+                                           plan.margin_cells, plan.columns, plan.rows,
+                                           input.camera_boxes);
+    ASSERT_GT(busiest, 0);
+    const double crops_bytes = 3.0 * window_side * window_side * static_cast<double>(busiest);
+    std::cout << "[ortho-tiled] PhotoCache: block " << plan.block_cells << ", busiest window "
+              << busiest << " cameras, crops " << crops_bytes / 1048576.0 << " MB, cache "
+              << static_cast<double>(plan.photo_cache_bytes) / 1048576.0 << " MB\n";
+    EXPECT_LE(static_cast<double>(plan.photo_cache_bytes),
+              std::max(0.25 * crops_bytes, 3.0 * input.photo_cells) + 1.0);
+    EXPECT_LT(plan.photo_cache_bytes, 1024ULL * 1024ULL * 1024ULL);
+    // Never below one decoded frame, or a miss would evict the frame it just read.
+    EXPECT_GE(static_cast<double>(plan.photo_cache_bytes), 3.0 * input.photo_cells);
+    // The plan's predicted peak carries the cache it asks for.
+    EXPECT_GE(plan.estimated_peak_bytes, static_cast<double>(plan.photo_cache_bytes));
+}
+
+TEST(OrthoTiled, PhotoCacheStillHoldsAFlightThatFits) {
+    // A small flight whose decoded frames fit the cache keeps all of them: the
+    // working-set bound only applies to a flight the cache could not hold anyway.
+    OrthoBlockPlanInput input;
+    input.grid_width = 4096;
+    input.grid_height = 4096;
+    input.photo_cells = 512.0 * 384.0;
+    input.camera_count = 6;
+    input.has_node_map = false;
+    input.fill_holes = false;
+    input.store_backed_output = true;
+    input.budget_bytes = 4ULL * 1024ULL * 1024ULL * 1024ULL;
+    input.forced_block_cells = 512;
+    for (int i = 0; i < input.camera_count; ++i) {
+        ortho::TileBounds box;
+        box.x0 = 300 * i;
+        box.y0 = 200 * i;
+        box.width = 512;
+        box.height = 384;
+        input.camera_boxes.push_back(box);
+        input.footprint_cells += 512.0 * 384.0;
+    }
+    const OrthoBlockPlan plan = plan_ortho_blocks(input);
+    const double flight = 3.0 * input.photo_cells * input.camera_count;
+    EXPECT_GE(static_cast<double>(plan.photo_cache_bytes), flight - 1.0);
+}
+
 TEST(OrthoTiled, DefaultBandRowsBlockedStoreMatchesInMemory) {
     // band_rows defaults to 0; a small memory limit forces the sparse flight
     // into several blocks. The store-backed product must equal the in-memory
@@ -1111,6 +1185,111 @@ TEST(OrthoTiled, StoreBackedDemNotMaterialised) {
     EXPECT_EQ(automatic.materialise().data, automatic_in_memory.materialise().data);
     std::cout << "[ortho-tiled] StoreBackedDemNotMaterialised: " << got.size() / 4U
               << " cells equal to the in-memory DEM, materialise count " << materialised << "\n";
+}
+
+TEST(OrthoTiled, StoreBackedDemWithColourModelIsFreedBeforeTheBlocks) {
+    // The per-camera colour model reads the DEM at random, so a run with one used
+    // to materialise the whole store-backed DEM, copy it into the run's surface and
+    // keep both (plus the max-height pyramid built from it) until the last block.
+    // Now only the colour pass sees a whole copy; the blocks read DEM windows. The
+    // product is the one the in-memory DEM gives, for both colour models, and the
+    // document's DEM is left without a cached whole copy.
+    for (const char* mode : {"affine", "gain"}) {
+        SCOPED_TRACE(mode);
+        Scene scene{SceneSpec{}};
+        add_relief(scene.chunk->elevation());
+
+        Params in_memory_params = ortho_params(kSmallCell, "on", false, 0, 192);
+        in_memory_params.set("color_correction", ParamValue{std::string(mode)});
+        scene.build(in_memory_params);
+        const Orthomosaic in_memory = *newest_asset(scene).data;
+        ASSERT_TRUE(in_memory.store_backed());
+        const std::vector<std::uint8_t> expected = in_memory.materialise().data;
+        const std::vector<std::int32_t> expected_labels = read_labels(in_memory);
+
+        make_store_backed(scene.chunk->elevation());
+        ASSERT_TRUE(scene.chunk->elevation().store_backed());
+
+        Elevation::reset_materialise_count();
+        Params streamed_params = ortho_params(kSmallCell, "on", false, 0, 192);
+        streamed_params.set("color_correction", ParamValue{std::string(mode)});
+        scene.build(streamed_params);
+        EXPECT_EQ(Elevation::materialise_count(), 1U)
+            << "only the colour pass may take a whole copy of the DEM";
+        EXPECT_FALSE(scene.chunk->elevation().materialised_cache)
+            << "the whole copy must not outlive the colour pass in the document";
+
+        const Orthomosaic& streamed = *newest_asset(scene).data;
+        ASSERT_TRUE(streamed.store_backed());
+        ASSERT_EQ(streamed.raster.grid, in_memory.raster.grid);
+        EXPECT_EQ(streamed.materialise().data, expected)
+            << "a windowed DEM read changed a colour-corrected product";
+        EXPECT_EQ(read_labels(streamed), expected_labels);
+    }
+}
+
+TEST(OrthoTiled, PlanChargesTheSurfaceTheRunKeeps) {
+    // A run that holds its DEM and the DEM's max-height pyramid through every
+    // block (a 10984 x 6700 DEM is 294 MB, 686 MB with the pyramid) has that much
+    // less memory for the block, and the plan has to say so: the same flight
+    // under the same limit must predict a larger peak, and never a larger block.
+    // A streamed run holds that pair only while the colour model is estimated.
+    OrthoBlockPlanInput input;
+    input.grid_width = 52000;
+    input.grid_height = 31700;
+    input.photo_cells = 4896.0 * 3672.0;
+    input.camera_count = 507;
+    input.has_node_map = true;
+    input.fill_holes = true;
+    input.colour_correction = true;
+    input.store_backed_output = true;
+    input.budget_bytes = 4ULL * 1024ULL * 1024ULL * 1024ULL;
+    for (int row = 0; row < 22; ++row) {
+        for (int col = 0; col < 23; ++col) {
+            ortho::TileBounds box;
+            box.width = 4896;
+            box.height = 3672;
+            box.x0 = std::min(input.grid_width - box.width, col * 2260);
+            box.y0 = std::min(input.grid_height - box.height, row * 1400);
+            input.camera_boxes.push_back(box);
+            input.footprint_cells += static_cast<double>(box.width) * box.height;
+        }
+    }
+    constexpr double kSurfaceBytes = 686.0 * 1048576.0;
+    const OrthoBlockPlan streamed = plan_ortho_blocks(input);
+    OrthoBlockPlanInput resident_input = input;
+    resident_input.surface_resident_bytes = kSurfaceBytes;
+    const OrthoBlockPlan resident = plan_ortho_blocks(resident_input);
+    ASSERT_GT(streamed.block_cells, 0);
+    ASSERT_GT(resident.block_cells, 0);
+    EXPECT_LE(resident.block_cells, streamed.block_cells);
+    // Same block: the resident surface is charged in full on top of the stages.
+    const OrthoBlockPlan same_block = [&] {
+        OrthoBlockPlanInput forced = resident_input;
+        forced.forced_block_cells = streamed.block_cells;
+        return plan_ortho_blocks(forced);
+    }();
+    EXPECT_GE(same_block.estimated_peak_bytes,
+              streamed.estimated_peak_bytes + kSurfaceBytes - 1.0);
+
+    // The transient pair of a streamed run lands on the colour pass only: when the
+    // colour pass is not the largest stage the block loop's peak does not move.
+    OrthoBlockPlanInput transient_input = input;
+    transient_input.colour_surface_bytes = kSurfaceBytes;
+    transient_input.forced_block_cells = streamed.block_cells;
+    OrthoBlockPlanInput reference_input = input;
+    reference_input.forced_block_cells = streamed.block_cells;
+    const OrthoBlockPlan transient = plan_ortho_blocks(transient_input);
+    const OrthoBlockPlan reference = plan_ortho_blocks(reference_input);
+    EXPECT_GE(transient.estimated_peak_bytes, reference.estimated_peak_bytes);
+    EXPECT_LE(transient.estimated_peak_bytes, reference.estimated_peak_bytes + kSurfaceBytes);
+    // Without a colour model there is no transient copy to charge.
+    OrthoBlockPlanInput no_colour = transient_input;
+    no_colour.colour_correction = false;
+    OrthoBlockPlanInput no_colour_reference = reference_input;
+    no_colour_reference.colour_correction = false;
+    EXPECT_EQ(plan_ortho_blocks(no_colour).estimated_peak_bytes,
+              plan_ortho_blocks(no_colour_reference).estimated_peak_bytes);
 }
 
 TEST(OrthoTiled, LargeOrthoLoadsAsStore) {

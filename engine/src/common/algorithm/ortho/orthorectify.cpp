@@ -235,17 +235,24 @@ void sample_rgb(const Image& image, double u, double v, double scale, std::uint8
             g_out_of_crop_reads.fetch_add(1, std::memory_order_relaxed);
         }
     }
+    // The four taps and their weights depend on the position only, not on the
+    // channel: compute them once (the same expressions, so the same bits) and
+    // accumulate in the same order per channel.
+    const int sx0 = std::clamp(x0, 0, w - 1);
+    const int sx1 = std::clamp(x0 + 1, 0, w - 1);
+    const int sy0 = std::clamp(y0, 0, h - 1);
+    const int sy1 = std::clamp(y0 + 1, 0, h - 1);
+    const double w00 = (1.0 - fx) * (1.0 - fy);
+    const double w10 = fx * (1.0 - fy);
+    const double w01 = (1.0 - fx) * fy;
+    const double w11 = fx * fy;
     for (int c = 0; c < 3; ++c) {
         const int channel = (ch >= 3) ? c : 0;  // grey replicates to RGB
         double acc = 0.0;
-        for (int dy = 0; dy <= 1; ++dy) {
-            for (int dx = 0; dx <= 1; ++dx) {
-                const int sx = std::clamp(x0 + dx, 0, w - 1);
-                const int sy = std::clamp(y0 + dy, 0, h - 1);
-                const double wgt = (dx == 0 ? 1.0 - fx : fx) * (dy == 0 ? 1.0 - fy : fy);
-                acc += wgt * static_cast<double>(image.at(sx, sy, channel));
-            }
-        }
+        acc += w00 * static_cast<double>(image.at(sx0, sy0, channel));
+        acc += w10 * static_cast<double>(image.at(sx1, sy0, channel));
+        acc += w01 * static_cast<double>(image.at(sx0, sy1, channel));
+        acc += w11 * static_cast<double>(image.at(sx1, sy1, channel));
         out[c] = static_cast<std::uint8_t>(std::lround(std::clamp(acc, 0.0, 255.0)));
     }
 }
@@ -510,6 +517,48 @@ bool can_reach_min_incidence(double dir_z) {
 std::atomic<std::uint64_t> g_occlusion_samples{0};
 
 }  // namespace
+
+namespace {
+std::atomic<bool> g_project_before_march{true};
+std::atomic<std::uint64_t> g_count_cells{0};
+std::atomic<std::uint64_t> g_count_no_ground{0};
+std::atomic<std::uint64_t> g_count_grazing{0};
+std::atomic<std::uint64_t> g_count_off_image{0};
+std::atomic<std::uint64_t> g_count_hidden{0};
+std::atomic<std::uint64_t> g_count_occluded{0};
+std::atomic<std::uint64_t> g_count_stretched{0};
+std::atomic<std::uint64_t> g_count_valid{0};
+}  // namespace
+
+void set_project_before_march_for_test(bool project_first) {
+    g_project_before_march.store(project_first, std::memory_order_relaxed);
+}
+
+OrthoCellCounts ortho_cell_counts() {
+    OrthoCellCounts out;
+    out.cells = g_count_cells.load(std::memory_order_relaxed);
+    out.no_ground = g_count_no_ground.load(std::memory_order_relaxed);
+    out.grazing = g_count_grazing.load(std::memory_order_relaxed);
+    out.off_image = g_count_off_image.load(std::memory_order_relaxed);
+    out.hidden = g_count_hidden.load(std::memory_order_relaxed);
+    out.occluded = g_count_occluded.load(std::memory_order_relaxed);
+    out.stretched = g_count_stretched.load(std::memory_order_relaxed);
+    out.valid = g_count_valid.load(std::memory_order_relaxed);
+    out.march_samples = occlusion_sample_count();
+    return out;
+}
+
+void reset_ortho_cell_counts() {
+    g_count_cells.store(0, std::memory_order_relaxed);
+    g_count_no_ground.store(0, std::memory_order_relaxed);
+    g_count_grazing.store(0, std::memory_order_relaxed);
+    g_count_off_image.store(0, std::memory_order_relaxed);
+    g_count_hidden.store(0, std::memory_order_relaxed);
+    g_count_occluded.store(0, std::memory_order_relaxed);
+    g_count_stretched.store(0, std::memory_order_relaxed);
+    g_count_valid.store(0, std::memory_order_relaxed);
+    reset_occlusion_sample_count();
+}
 
 std::uint64_t occlusion_sample_count() {
     return g_occlusion_samples.load(std::memory_order_relaxed);
@@ -1083,9 +1132,47 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
     // is bit-identical for any thread count. The inner work (a DEM sample, an
     // occlusion march, a projection and a bilinear image read) dominates the
     // stage, and a full ortho rectifies every camera over the same grid.
+    const bool project_first = g_project_before_march.load(std::memory_order_relaxed);
+    // The projection and visibility tests of one ground point: 0 = the camera sees
+    // it (u, v and the camera-frame depth are filled), 1 = it falls outside the
+    // photograph, 2 = the mesh hides it.
+    const auto project_cell = [&](const Eigen::Vector3d& P, double& u, double& v,
+                                  double& depth) -> int {
+        // The pose (R, t) is chunk-local when a plane_to_local map is in force:
+        // map the ground point first. With no map this is the historical
+        // plane-frame path untouched.
+        const Eigen::Vector3d posed = camera.plane_to_local ? camera.plane_to_local(P) : P;
+        const Eigen::Vector3d p_cam = camera.R * posed + camera.t;
+        double pixel[2] = {0.0, 0.0};
+        const double p_cam_arr[3] = {p_cam.x(), p_cam.y(), p_cam.z()};
+        if (!try_project_point(camera.calibration.type, camera.calibration.width,
+                               camera.calibration.height, params, p_cam_arr, pixel)) {
+            return 1;
+        }
+        u = pixel[0];
+        v = pixel[1];
+        if (!(u >= 0.0 && u <= iw && v >= 0.0 && v <= ih)) {  // inside the image
+            return 1;
+        }
+        depth = p_cam.z();
+        // Mesh visibility (opt-in): the chunk's mesh may hide the point where the
+        // DEM does not (a wall or overhang the height field lacks).
+        if (camera.mesh_depth != nullptr &&
+            camera.mesh_depth->occludes(u, v, depth, camera.mesh_depth_tolerance)) {
+            return 2;
+        }
+        return 0;
+    };
     std::uint64_t march_samples = 0;  // test-only cost accounting (see the header)
+    std::uint64_t n_no_ground = 0;
+    std::uint64_t n_grazing = 0;
+    std::uint64_t n_off_image = 0;
+    std::uint64_t n_hidden = 0;
+    std::uint64_t n_occluded = 0;
+    std::uint64_t n_stretched = 0;
+    std::uint64_t n_valid = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) reduction(+ : march_samples)
+#pragma omp parallel for schedule(dynamic, 4) reduction(+ : march_samples, n_no_ground, n_grazing, n_off_image, n_hidden, n_occluded, n_stretched, n_valid)
 #endif
     for (int row = 0; row < height; ++row) {
         for (int col = 0; col < width; ++col) {
@@ -1106,6 +1193,7 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             const double y = centre_xy.y();
             const double z = sample_dem(dem, dem_nodata, x, y);
             if (z == static_cast<double>(dem_nodata)) {
+                ++n_no_ground;
                 continue;  // no ground here
             }
             // Support gate: a cell the DEM extrapolated beyond the measured area
@@ -1117,6 +1205,7 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             if (support != nullptr &&
                 !cell_supported(support->mask != nullptr ? *support->mask : kEmptySupport,
                                 dem.grid, x, y, support->allow_unsupported)) {
+                ++n_no_ground;
                 continue;
             }
             const Eigen::Vector3d P(x, y, z);
@@ -1128,11 +1217,38 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
                              : centre - P;
             const double distance = to_cam.norm();
             if (distance <= 0.0) {
+                ++n_no_ground;
                 continue;
             }
             const Eigen::Vector3d dir = to_cam / distance;
             if (!can_reach_min_incidence(dir.z())) {
+                ++n_grazing;
                 continue;  // clearly grazing: cannot pass the incidence rule
+            }
+
+            // -- project -----------------------------------------------------
+            // The tests of a cell are independent conditions: it is coloured only
+            // when every one of them holds, so their ORDER does not change which
+            // cells are coloured or how. The cheap ones run first and the
+            // occlusion march, which costs far more than a projection, runs last,
+            // only for a cell the photograph actually covers: a tile is the
+            // bounding box of the camera's footprint, so many of its cells lie
+            // outside the frame and used to pay for a march that was then thrown
+            // away. (`project_first` false restores the old order, for the test
+            // that checks the two agree.)
+            double u = 0.0;
+            double v = 0.0;
+            double p_cam_z = 0.0;
+            if (project_first) {
+                const int verdict = project_cell(P, u, v, p_cam_z);
+                if (verdict == 1) {
+                    ++n_off_image;
+                    continue;
+                }
+                if (verdict == 2) {
+                    ++n_hidden;
+                    continue;
+                }
             }
 
             // -- occlusion: march from P toward the camera centre -----------
@@ -1162,33 +1278,19 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
                                                  samples);
             march_samples += samples;
             if (occluded) {
+                ++n_occluded;
                 continue;
             }
-
-            // -- project -----------------------------------------------------
-            // The pose (R, t) is chunk-local when a plane_to_local map is in
-            // force: map the ground point first. With no map this is the
-            // historical plane-frame path untouched.
-            const Eigen::Vector3d posed =
-                camera.plane_to_local ? camera.plane_to_local(P) : P;
-            const Eigen::Vector3d p_cam = camera.R * posed + camera.t;
-            double pixel[2] = {0.0, 0.0};
-            const double p_cam_arr[3] = {p_cam.x(), p_cam.y(), p_cam.z()};
-            if (!try_project_point(camera.calibration.type, camera.calibration.width,
-                                   camera.calibration.height, params, p_cam_arr, pixel)) {
-                continue;
-            }
-            const double u = pixel[0];
-            const double v = pixel[1];
-            if (
-                !(u >= 0.0 && u <= iw && v >= 0.0 && v <= ih)) {  // inside the image
-                continue;
-            }
-            // Mesh visibility (opt-in): the chunk's mesh may hide the point where
-            // the DEM does not (a wall or overhang the height field lacks).
-            if (camera.mesh_depth != nullptr &&
-                camera.mesh_depth->occludes(u, v, p_cam.z(), camera.mesh_depth_tolerance)) {
-                continue;
+            if (!project_first) {
+                const int verdict = project_cell(P, u, v, p_cam_z);
+                if (verdict == 1) {
+                    ++n_off_image;
+                    continue;
+                }
+                if (verdict == 2) {
+                    ++n_hidden;
+                    continue;
+                }
             }
 
             // -- score: cos(view vs vertical) * border taper ----------------
@@ -1206,6 +1308,7 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             const Eigen::Vector3d normal = surface_normal(dem, dem_nodata, x, y, mx, my);
             const double cos_incidence = dir.dot(normal);
             if (!(cos_incidence >= kMinIncidenceCosine)) {
+                ++n_stretched;
                 continue;
             }
             const double edge = std::min(std::min(u, iw - u), std::min(v, ih - v));
@@ -1224,6 +1327,7 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
             tile.rgb[cell * 3 + 1] = rgb[1];
             tile.rgb[cell * 3 + 2] = rgb[2];
             tile.valid[cell] = 1;
+            ++n_valid;
             tile.score[cell] = static_cast<float>(score);
             // Opt-in multiband: sample every band at the SAME (u, v) the
             // display colour was read at, so the band planes share this cell's
@@ -1242,6 +1346,14 @@ OrthoTile orthorectify(const GeoRaster<float>& dem, float dem_nodata,
     // One atomic per tile, not per cell: the counter is test-only, but the
     // rectifier is on the task's hot path and must not pay for it.
     g_occlusion_samples.fetch_add(march_samples, std::memory_order_relaxed);
+    g_count_cells.fetch_add(cells, std::memory_order_relaxed);
+    g_count_no_ground.fetch_add(n_no_ground, std::memory_order_relaxed);
+    g_count_grazing.fetch_add(n_grazing, std::memory_order_relaxed);
+    g_count_off_image.fetch_add(n_off_image, std::memory_order_relaxed);
+    g_count_hidden.fetch_add(n_hidden, std::memory_order_relaxed);
+    g_count_occluded.fetch_add(n_occluded, std::memory_order_relaxed);
+    g_count_stretched.fetch_add(n_stretched, std::memory_order_relaxed);
+    g_count_valid.fetch_add(n_valid, std::memory_order_relaxed);
     return tile;
 }
 

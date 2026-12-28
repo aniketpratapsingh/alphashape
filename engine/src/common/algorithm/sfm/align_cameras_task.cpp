@@ -685,6 +685,11 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     // -- commit atomically ---------------------------------------------------
     *chunk = std::move(staged);
 
+    for (const auto& rejected : geo_report.rejected_cameras) {
+        log(LogLevel::Warn) << "AlignCameras: camera " << rejected.first
+                            << " reference excluded from the georeference fit (residual "
+                            << rejected.second << " m); the camera stays registered";
+    }
     if (Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "AlignCameras: registered " << result.registered << "/"
                             << input_ids.size() << " cameras, RMS " << result.final_rms_px << " px";
