@@ -151,6 +151,7 @@ add_executable(alphashape_tests
     test_aerial_fixture.cpp
     test_build_dem.cpp
     test_dem_sources.cpp
+    test_dem_sample_spool.cpp
     test_dem_queries.cpp
     test_dem_tgv_tiled.cpp
     test_dem_tiled.cpp

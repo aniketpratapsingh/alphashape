@@ -13,9 +13,7 @@ inputs:
     required: false
     default: ""
   previous-run-id:
-    description: >-
-      Id of an earlier workflow run to take the previous project artifact from
-      (the artifact is looked up in this repository); empty uses this run's own.
+    description: Run id to download previous-project from, when it belongs to an earlier run. Empty = this run.
     required: false
     default: ""
   max-images:
@@ -108,8 +106,8 @@ runs:
       with:
         name: ${{ inputs.previous-project }}
         path: scale-incoming
-        run-id: ${{ inputs.previous-run-id }}
-        github-token: ${{ inputs.previous-run-id != '' && github.token || '' }}
+        run-id: ${{ inputs.previous-run-id != '' && inputs.previous-run-id || github.run_id }}
+        github-token: ${{ github.token }}
 
     - name: Unpack the previous project
       if: inputs.previous-project != ''
