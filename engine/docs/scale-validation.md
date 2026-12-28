@@ -175,21 +175,24 @@ photographs). A single job cannot hold the depth stage, so it ran as five
 chained links of at most 18,900 s each (`--time-budget`, `--save-on-cancel`,
 exit code 3, resumed through the saved project); a sixth link was skipped
 because the fifth finished the stage. The alignment registered 507 of the 524
-photographs (the bar is 498). Wall time of the depth stage is the sum of its
-five links; the run ended with the orthomosaic stage cancelled by the 350-minute
-job limit.
+photographs (the bar is 498). Wall time of the depth stage is the sum of its five links.
+The DEM and orthomosaic stages were run separately against the saved project of this
+run (`stages=dem` and `stages=ortho` with `from_run=51938347877`), because in the
+original run the DEM stage was over its memory budget and the orthomosaic stage
+was stopped by the 350-minute job limit before it finished; both were fixed
+afterwards.
 
-| stage | seconds | peak MB | budget MB | result |
-| --- | ---: | ---: | ---: | --- |
-| align (507 of 524 registered) | 8093 | 3452 | 6144 | met |
-| depth maps (505 maps, 5 links) | 86839 | 1594 (largest link) | 8192 | met |
-| point cloud (82,495,372 points) | 553 | 2892 | 8192 | met |
-| mesh (322,037 faces, out of core) | 1116 | 981 | 2048 | met |
-| DEM (10984 x 6700 cells) | 2094 | 12368 | 1536 | over budget |
-| orthomosaic | not finished (350 min limit) | 2666 at last sample | 2048 | over budget at 72 %, incomplete |
+| stage | run | seconds | peak MB | budget MB | result |
+| --- | --- | ---: | ---: | ---: | --- |
+| align (507 of 524 registered) | 51938347877 | 8093 | 3452 | 6144 | met |
+| depth maps (505 maps, 5 links) | 51938347877 | 86839 | 1594 (largest link) | 8192 | met |
+| point cloud (82,495,372 points) | 51938347877 | 553 | 2892 | 8192 | met |
+| mesh (322,037 faces, out of core) | 51938347877 | 1116 | 981 | 2048 | met |
+| DEM (10984 x 6700 cells) | 52180559833 | 2796 | 593 | 1536 | met |
+| orthomosaic (1581 blocks) | 52297643636 | 13305 | 1587 | 2048 | met |
 
-The overall peak was 12368 MB (the DEM stage) against the 12288 MB overall
-limit. The DEM stage reached its peak 226 s into the stage, so it loads far more
-than its budget allows for a block of this size, and the orthomosaic stage ran
-1137 of its 1581 blocks in 350 minutes, so it needs more than one job at this
-size. Neither stage has a measured final result yet.
+Every stage is within its memory budget on the full block and left no scratch
+behind. The depth stage is the only one that needs more than one job: its five
+links sum to 86,839 s (about 24 h), against a 6 h limit per job. Wall time varies
+between runners: wall time differed by about 35 % between
+runners in the runs observed, so the seconds above are one observation, not a bound.
