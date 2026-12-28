@@ -42,6 +42,7 @@
 #include "model/cloud/point_attributes.hpp"
 #include "model/geo/geodesy.hpp"
 #include "model/crs/coordinate_system.hpp"
+#include "model/crs/transform.hpp"
 #include "model/mesh/point_cloud.hpp"
 #include "perf_gate.hpp"
 
@@ -766,6 +767,123 @@ TEST(LasTasks, ExportWritesCrsAndHonoursWorldCoordinates) {
     const PointCloud back = read_las(file.path(), &meta);
     EXPECT_NEAR(back.points[0].x(), 501000.0, 1e-3);
     EXPECT_EQ(meta.crs.epsg(), 32632);
+}
+
+// ---------------------------------------------------------------------------
+// World-coordinate export of a georeferenced chunk: the numbers match the declared CRS
+// ---------------------------------------------------------------------------
+
+/// A chunk georeferenced the way the georeference task leaves it: an ENU frame at a point
+/// near 9E 47N, a chunk-to-geocentric transform and the geographic label EPSG:4326.
+Document geographic_document(Chunk** out) {
+    Document document;
+    Chunk& chunk = document.workspace().add_chunk("Geo");
+    document.set_active_chunk_id(chunk.id());
+    chunk.transform() = geo::enu_to_ecef(geo::Geodetic{9.0, 47.0, 400.0});
+    chunk.set_coordinate_system(crs::CoordinateSystem::from_epsg(4326));
+    PointCloud cloud;
+    cloud.points = {Eigen::Vector3d(120.5, -80.25, 12.0), Eigen::Vector3d(-300.0, 410.125, -7.5),
+                    Eigen::Vector3d(0.0, 0.0, 0.0)};
+    chunk.point_cloud() = cloud;
+    *out = &chunk;
+    return document;
+}
+
+/// Export `document` to LAS with the given extra parameters and read it back.
+PointCloud export_las(Document& document, const std::string& version, bool world,
+                      const std::string& crs_text, LasMetadata* meta) {
+    TempFile file(".las");
+    std::vector<std::pair<std::string, ParamValue>> values = {
+        {"path", ParamValue{file.path()}},
+        {"format", ParamValue{std::string("las")}},
+        {"las_version", ParamValue{version}},
+        {"world_coordinates", ParamValue{world}}};
+    if (!crs_text.empty()) {
+        values.push_back({"crs", ParamValue{crs_text}});
+    }
+    run(document, "ExportPointCloud", values);
+    return read_las(file.path(), meta);
+}
+
+TEST(LasTasks, WorldExportOfGeographicChunkIsGeographicDegrees) {
+    for (const char* version : {"1.2", "1.4"}) {
+        Chunk* chunk = nullptr;
+        Document document = geographic_document(&chunk);
+        LasMetadata meta;
+        const PointCloud back = export_las(document, version, true, "", &meta);
+        ASSERT_TRUE(meta.crs.is_set()) << version;
+        EXPECT_EQ(meta.crs.epsg(), 4326) << version;
+        ASSERT_EQ(back.points.size(), 3U);
+        for (std::size_t i = 0; i < back.points.size(); ++i) {
+            const Eigen::Vector3d local = chunk->point_cloud().points[i];
+            const Eigen::Vector3d ecef = (chunk->transform() * local.homogeneous()).head<3>();
+            const geo::Geodetic g = geo::ecef_to_geodetic(ecef);
+            // The numbers are degrees, not geocentric metres.
+            EXPECT_LT(std::abs(back.points[i].x()), 180.0) << version;
+            EXPECT_NEAR(back.points[i].x(), g.longitude_deg, 1e-6) << version;
+            EXPECT_NEAR(back.points[i].y(), g.latitude_deg, 1e-6) << version;
+            EXPECT_NEAR(back.points[i].z(), g.height_m, 2e-3) << version;
+        }
+    }
+}
+
+TEST(LasTasks, WorldExportIntoProjectedCrsMatchesTheHeader) {
+    const crs::CoordinateSystem geocentric = crs::CoordinateSystem::from_epsg(4978);
+    const crs::CoordinateSystem utm = crs::CoordinateSystem::from_epsg(32632);
+    const crs::CrsTransform to_utm = crs::CrsTransform::create(geocentric, utm);
+    for (const char* version : {"1.2", "1.4"}) {
+        Chunk* chunk = nullptr;
+        Document document = geographic_document(&chunk);
+        LasMetadata meta;
+        const PointCloud back = export_las(document, version, true, "EPSG:32632", &meta);
+        EXPECT_EQ(meta.crs.epsg(), 32632) << version;
+        for (std::size_t i = 0; i < back.points.size(); ++i) {
+            const Eigen::Vector3d ecef =
+                (chunk->transform() * chunk->point_cloud().points[i].homogeneous()).head<3>();
+            const auto want = to_utm.forward(crs::CrsPoint{ecef.x(), ecef.y(), ecef.z()});
+            ASSERT_TRUE(want.has_value());
+            EXPECT_LT(std::abs(back.points[i].x()), 1.0e6) << version;
+            EXPECT_NEAR(back.points[i].x(), want->x, 2e-3) << version;
+            EXPECT_NEAR(back.points[i].y(), want->y, 2e-3) << version;
+            EXPECT_NEAR(back.points[i].z(), want->z, 2e-3) << version;
+        }
+    }
+}
+
+TEST(LasTasks, WorldExportIntoGeocentricCrsKeepsEarthCentredMetres) {
+    for (const char* version : {"1.2", "1.4"}) {
+        Chunk* chunk = nullptr;
+        Document document = geographic_document(&chunk);
+        LasMetadata meta;
+        const PointCloud back = export_las(document, version, true, "EPSG:4978", &meta);
+        ASSERT_TRUE(meta.crs.is_set()) << version;
+        EXPECT_EQ(meta.crs.kind(), crs::CrsKind::Geocentric) << version;
+        for (std::size_t i = 0; i < back.points.size(); ++i) {
+            const Eigen::Vector3d ecef =
+                (chunk->transform() * chunk->point_cloud().points[i].homogeneous()).head<3>();
+            EXPECT_NEAR((back.points[i] - ecef).cwiseAbs().maxCoeff(), 0.0, 2e-3) << version;
+        }
+    }
+}
+
+TEST(LasTasks, LocalExportOfGeoreferencedChunkIsUntouched) {
+    Chunk* chunk = nullptr;
+    Document document = geographic_document(&chunk);
+    LasMetadata meta;
+    const PointCloud back = export_las(document, "1.2", false, "", &meta);
+    EXPECT_FALSE(meta.crs.is_set());
+    for (std::size_t i = 0; i < back.points.size(); ++i) {
+        EXPECT_NEAR((back.points[i] - chunk->point_cloud().points[i]).cwiseAbs().maxCoeff(), 0.0,
+                    5.1e-4);
+    }
+}
+
+TEST(LasTasks, WorldExportRejectsUnusableCrsOverride) {
+    Chunk* chunk = nullptr;
+    Document document = geographic_document(&chunk);
+    LasMetadata meta;
+    EXPECT_THROW(export_las(document, "1.2", true, "EPSG:5703", &meta), ValueError);
+    EXPECT_THROW(export_las(document, "1.2", true, "not a crs", &meta), ValueError);
 }
 
 TEST(LasTasks, LazFormatNeedsLazPerfOrWorks) {
