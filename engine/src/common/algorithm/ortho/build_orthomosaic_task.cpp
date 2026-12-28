@@ -4536,9 +4536,6 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         camera_slot.emplace(cameras[i].camera_id, i);
     }
 
-    if (plan.block_cells > 0) {
-        platform::return_large_allocations_to_system();
-    }
     PhotoCache photos(plan.photo_cache_bytes, decode_denom);
     if (decode_denom > 1 && Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildOrthomosaic: decoding photographs at 1/" << decode_denom

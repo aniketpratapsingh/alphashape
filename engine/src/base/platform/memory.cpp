@@ -149,13 +149,6 @@ void release_free_memory() {
 #endif
 }
 
-void return_large_allocations_to_system() {
-#if defined(__GLIBC__)
-    // Setting the threshold also switches off glibc's dynamic raising of it.
-    ::mallopt(M_MMAP_THRESHOLD, 1 << 20);
-#endif
-}
-
 std::uint64_t current_resident_set_bytes() {
 #if defined(_WIN32)
     PROCESS_MEMORY_COUNTERS counters{};
