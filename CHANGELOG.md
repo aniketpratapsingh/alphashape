@@ -221,6 +221,32 @@ All notable changes to alphashape are recorded here. The format follows
   DEM into another CRS, `surface_data` of `model` or `point_cloud`, `color_correction`,
   `roof_edge_interpolation` and `seam_roof_edges` still need the whole surface and
   materialise it.
+- **BuildOrthomosaic: a colour-corrected ortho no longer holds the DEM for the whole run.**
+  With the default affine (or the gain) colour model, a store-backed DEM was
+  materialised, copied into the run's surface and kept, together with the
+  max-height pyramid built from it (about 2.3x the DEM, 686 MB for a
+  10984 x 6700 DEM), from the first block to the last. The colour model, which
+  needs random access to the DEM, now works on a temporary whole copy that is freed
+  before the first block, and the blocks read DEM windows exactly as an ortho
+  without a colour model does; the product is byte-identical. The block plan
+  charges the surface a run keeps resident, and the transient copy of the colour
+  pass, so the predicted peak and the block size account for them.
+- **BuildOrthomosaic: less time and memory on a block of several hundred photographs.**
+  The rectifier now projects a cell into the photograph before it marches the
+  occlusion ray, so a tile cell outside the frame (the tile is the bounding box of
+  the camera's footprint) no longer pays for a march that was discarded; the
+  coloured cells and their bytes are unchanged. The tile cache of the disk spill
+  is sized to the crops one window reads instead of half the memory limit, and the
+  full-frame reads of the colour pass no longer pass through it. The per-block log
+  line reports the cells each test dropped, the phase times, the tile reads and the
+  peak resident set.
+- **BuildOrthomosaic: faster rectification and block set-up.** The rectifier hands
+  rows to threads dynamically (a camera's tile has many cheap off-image rows and
+  many expensive covered ones, which a static split left unbalanced), reads the
+  four bilinear taps of a colour sample once for its three channels, and the
+  plane-to-local node map of each block is computed by all threads. Every output
+  byte is unchanged.
+
 - **Projects: a large orthomosaic loads into a tiled store.** An orthomosaic whose
   RGBA payload is at least the project stream threshold (256 MiB by default) is
   loaded tile by tile into an on-disk store, as the DEM and the point cloud
@@ -258,6 +284,16 @@ All notable changes to alphashape are recorded here. The format follows
   GPS position, reading the positions while it streams the source tarball, so a
   smoke run is a spatially compact, overlapping patch. The full 524-photograph
   run is unchanged.
+
+- **Scale validation: `stages=dem` re-runs the DEM stage from an earlier run.**
+  With `-f stages=dem -f from_run=<run id>` the workflow skips every earlier
+  stage and starts the DEM stage from the `scale-project-mesh` artifact of the
+  named run (kept 3 days), so a DEM change can be measured in under an hour.
+  The default `all` is unchanged.
+- **Scale-validation workflow: the orthomosaic stage can start from an earlier run.**
+  Dispatch `scale.yml` with `stages=ortho` and `from_run=<run id>` to run that stage
+  alone on the DEM-stage project the earlier run uploaded; the stage is judged
+  against its own budget in the run summary.
 
 ### Fixed
 
@@ -422,6 +458,42 @@ All notable changes to alphashape are recorded here. The format follows
   1224 x 918 map at downscale 4 took hours to filter. The raw store now uses a
   512 MiB cache (the store's cache cap may be raised as well as lowered), so
   the filter reads its neighbourhood from memory and finishes in seconds.
+
+- **BuildDem: memory no longer grows with the number of depth pixels or cloud
+  points.** The builder gathered every plane-frame sample (40 bytes each) into
+  one array before choosing the extent and resolution, so a 524-photo block
+  reached 12.4 GB resident in the DEM stage against a 1.5 GB budget even
+  though the raster itself was already built tile by tile. Samples are now kept
+  in memory up to a cap derived from the memory limit (about 2%, 16 to 256 MiB)
+  and the rest are written to a scratch file. The robust extent and the
+  automatic resolution are computed from streamed passes that give exactly the
+  values the in-memory code gives, and the store-backed build redistributes the
+  samples into one file per output tile and reads one tile's samples at a time.
+  A build whose samples fit under the cap, and every build without a memory
+  limit, runs the previous code unchanged. A build whose samples spill always
+  uses the store-backed path unless `out_of_core=off` is set, which reads them
+  back.
+- **Georeferencing no longer lets one gross camera reference dominate the fit.**
+  The camera-reference screen was bounded only by the declared accuracy
+  (5 x the median horizontal accuracy, 70 m at the default 10 m), so a camera
+  tens of metres from its tag passed as an inlier and could drive the fit. After
+  the declared-accuracy fit, the worst residual is now removed while it exceeds
+  the median plus 5 x 1.4826 x MAD of the retained residuals (at least 0.5 m),
+  and the fit is redone without it; at most a quarter of the block is removed
+  and the screen needs 8 retained references. Only the reference is left out of
+  the similarity fit: the camera stays registered, and AlignCameras logs a
+  warning with the camera label and its residual. Blocks without an outlier give
+  the same result as before.
+
+- **ExportPointCloud (LAS/LAZ): world coordinates match the declared CRS.** With
+  `world_coordinates` on a georeferenced chunk the file held Earth-centred metres
+  while its header declared the chunk's geographic CRS, or the `crs` override, so
+  a GIS reader placed the cloud far from where it is. The points are now
+  converted into the requested CRS (`crs`, else the chunk CRS) before they are
+  quantised, and scale and offset are chosen for that frame. `crs=EPSG:4978`
+  writes Earth-centred metres labelled as such; a `crs` that cannot hold the
+  points (for example a vertical-only CRS) fails with an error instead of
+  writing a mislabelled file. Local-frame output is unchanged.
 
 ## [0.7.0] - 2026-12-12
 
