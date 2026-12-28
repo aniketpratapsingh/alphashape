@@ -6033,12 +6033,6 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 << " occluded=" << counts.occluded - counts_before.occluded
                 << " stretched=" << counts.stretched - counts_before.stretched
                 << " march_samples=" << counts.march_samples - counts_before.march_samples
-                << " diag_cells=" << counts.diag_cells - counts_before.diag_cells
-                << " ns_ground=" << counts.ns_ground - counts_before.ns_ground
-                << " ns_project=" << counts.ns_project - counts_before.ns_project
-                << " ns_march=" << counts.ns_march - counts_before.ns_march
-                << " ns_normal=" << counts.ns_normal - counts_before.ns_normal
-                << " ns_colour=" << counts.ns_colour - counts_before.ns_colour
                 << " tile_reads=" << photos_source.tile_reads() - tile_reads_before
                 << " tile_cache_mb=" << photos_source.tile_cache_bytes() / (1024U * 1024U)
                 << " peak_rss_mb=" << platform::peak_resident_set_bytes() / (1024U * 1024U)

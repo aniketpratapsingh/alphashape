@@ -434,9 +434,6 @@ struct OrthoCellCounts {
     std::uint64_t stretched = 0;    ///< dropped by the incidence against the surface normal
     std::uint64_t valid = 0;        ///< coloured
     std::uint64_t march_samples = 0;  ///< DEM samples the occlusion marches took
-    // DIAG (temporary): wall nanoseconds of a 1-in-64 sample of cells, per stage.
-    std::uint64_t diag_cells = 0, ns_ground = 0, ns_project = 0, ns_march = 0, ns_normal = 0,
-                  ns_colour = 0;
 };
 
 /// The counts since the last reset.
