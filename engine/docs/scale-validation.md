@@ -193,6 +193,6 @@ afterwards.
 
 Every stage is within its memory budget on the full block and left no scratch
 behind. The depth stage is the only one that needs more than one job: its five
-links sum to 86,839 s (about 24 h), against a 6 h limit per job. Wall time varies
-between runners: wall time differed by about 35 % between
-runners in the runs observed, so the seconds above are one observation, not a bound.
+links sum to 86,839 s (about 24 h), against a 6 h limit per job. Wall time also varies
+between runners (about 35 % in the runs observed), so the seconds above are
+one observation, not a bound.
