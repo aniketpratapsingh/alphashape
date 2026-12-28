@@ -416,6 +416,118 @@ GeoreferenceReport georeference_chunk(Chunk& chunk) {
         }
     }
 
+    // -- data-driven outlier screen ------------------------------------------
+    // The declared-accuracy band above is generous when the references carry
+    // the default 10 m accuracy (a 70 m bound), so a single camera tens of
+    // metres off its tag can pass it and dominate the fit. The residuals of the
+    // block itself say what an honest reference looks like: the worst residual
+    // is removed while it exceeds median + k * 1.4826 * MAD of the retained
+    // residuals (k = 5, about 5 sigma for a normal scatter), the fit is redone
+    // without it, and the screen repeats. Only the similarity fit loses the
+    // reference; the camera stays registered. The screen needs 8 retained
+    // references for a meaningful MAD, removes at most a quarter of the block,
+    // and never rejects below 0.5 m, so a block without an outlier is untouched.
+    {
+        constexpr double kScreenK = 5.0;
+        constexpr double kMadToSigma = 1.4826;
+        constexpr double kMinResidualBound = 0.5;
+        constexpr std::size_t kMinRetained = 8;
+        const std::size_t max_rejections = source.size() / 4;
+        std::vector<std::uint8_t> keep = ransac.inliers;
+        const auto fit_kept = [&]() -> std::optional<Similarity> {
+            std::vector<Eigen::Vector3d> sub_source;
+            for (std::size_t i = 0; i < source.size(); ++i) {
+                if (keep[i] != 0) {
+                    sub_source.push_back(source[i]);
+                }
+            }
+            const auto fit_with = [&](const std::vector<Eigen::Vector3d>& targets) {
+                std::vector<Eigen::Vector3d> sub_target;
+                for (std::size_t i = 0; i < source.size(); ++i) {
+                    if (keep[i] != 0) {
+                        sub_target.push_back(targets[i]);
+                    }
+                }
+                return estimate_similarity(sub_source, sub_target);
+            };
+            std::vector<Eigen::Vector3d> targets = fit_targets;
+            std::optional<Similarity> fit = fit_with(targets);
+            if (!fit.has_value() || !any_antenna) {
+                return fit;
+            }
+            const Eigen::Matrix3d r_map = pure_rotation(map.block<3, 3>(0, 0));
+            Eigen::Matrix3d enu_from_source = fit->R * r_map;
+            for (int pass = 0; pass < 10 && fit.has_value(); ++pass) {
+                for (std::size_t i = 0; i < candidates.size(); ++i) {
+                    const Antenna* antenna = antenna_mount(chunk, *candidates[i]);
+                    targets[i] =
+                        antenna == nullptr
+                            ? reference_enu[i]
+                            : reference_enu[i] -
+                                  enu_from_source *
+                                      pure_rotation(candidates[i]->pose.block<3, 3>(0, 0))
+                                          .transpose() *
+                                      antenna->camera_offset();
+                }
+                fit = fit_with(targets);
+                if (!fit.has_value()) {
+                    break;
+                }
+                const Eigen::Matrix3d next = fit->R * r_map;
+                const double change = (next - enu_from_source).norm();
+                enu_from_source = next;
+                if (change < 1e-12) {
+                    break;
+                }
+            }
+            if (fit.has_value()) {
+                fit_targets = targets;
+            }
+            return fit;
+        };
+        std::size_t retained = 0;
+        for (std::uint8_t k : keep) {
+            retained += k != 0 ? 1U : 0U;
+        }
+        for (std::size_t round = 0; round < max_rejections && retained >= kMinRetained;
+             ++round) {
+            std::vector<double> residual(source.size(), 0.0);
+            std::vector<double> kept_residual;
+            for (std::size_t i = 0; i < source.size(); ++i) {
+                residual[i] = (ransac.similarity->apply(source[i]) - fit_targets[i]).norm();
+                if (keep[i] != 0) {
+                    kept_residual.push_back(residual[i]);
+                }
+            }
+            const double med = median(kept_residual);
+            for (double& r : kept_residual) {
+                r = std::abs(r - med);
+            }
+            const double bound = std::max(
+                kMinResidualBound, med + kScreenK * kMadToSigma * median(kept_residual));
+            std::size_t worst = source.size();
+            for (std::size_t i = 0; i < source.size(); ++i) {
+                if (keep[i] != 0 && residual[i] > bound &&
+                    (worst == source.size() || residual[i] > residual[worst])) {
+                    worst = i;
+                }
+            }
+            if (worst == source.size()) {
+                break;
+            }
+            keep[worst] = 0;
+            std::optional<Similarity> refit = fit_kept();
+            if (!refit.has_value()) {
+                keep[worst] = 1;
+                break;
+            }
+            ransac.similarity = refit;
+            --retained;
+            report.rejected_cameras.emplace_back(candidates[worst]->label, residual[worst]);
+        }
+        ransac.inliers = keep;
+    }
+
     // Composite similarity applied to the STORED local coordinates: T = S o map.
     // `map` carries a uniform scale when a local unit is not a metre, so the
     // two scales multiply and the composite keeps a pure rotation.
