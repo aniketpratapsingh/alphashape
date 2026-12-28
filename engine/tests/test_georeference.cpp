@@ -278,6 +278,89 @@ TEST(Georeference, RejectsOutlierReference) {
 }
 
 // ---------------------------------------------------------------------------
+// 4b. A gross outlier under a generous declared accuracy
+// ---------------------------------------------------------------------------
+
+// A 20-camera block whose references carry the default 10 m accuracy and about
+// 3 m of per-axis noise. `outlier` (when set) moves one reference 47 m east.
+struct NoisyBlock {
+    Chunk chunk{"noisy"};
+    std::vector<Eigen::Vector3d> truth;       ///< true ENU centre per camera
+    std::vector<Eigen::Vector3d> references;  ///< ENU the references were written from
+};
+
+NoisyBlock make_noisy_block(bool outlier, std::size_t outlier_index) {
+    NoisyBlock block;
+    const sfm::Similarity bad = bad_similarity();
+    std::uint64_t state = 0x2545F4914F6CDD1DULL;
+    const auto uniform = [&state]() {  // deterministic, platform independent, [-3, 3]
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return (static_cast<double>(state >> 33) / static_cast<double>(1ULL << 31) - 0.5) * 6.0;
+    };
+    constexpr std::size_t kCount = 20;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        const double gx = static_cast<double>(i % 5) - 2.0;
+        const double gy = static_cast<double>(i / 5) - 1.5;
+        const Eigen::Vector3d enu(60.0 * gx, 60.0 * gy, 20.0 + 4.0 * static_cast<double>(i % 3));
+        Eigen::Vector3d reference = enu + Eigen::Vector3d(uniform(), uniform(), uniform());
+        if (outlier && i == outlier_index) {
+            reference += Eigen::Vector3d(47.0, 0.0, 0.0);
+        }
+        Camera camera;
+        camera.id = static_cast<std::int32_t>(i);
+        camera.label = "cam" + std::to_string(i);
+        camera.enabled = true;
+        camera.pose = pose_with_centre(
+            rotation(20.0 + 3.0 * static_cast<double>(i), Eigen::Vector3d(0.0, 1.0, 0.2)),
+            bad.apply(enu));
+        set_reference(camera, reference);
+        camera.reference.accuracy = Eigen::Vector3d::Constant(10.0);
+        camera.reference.enabled = true;
+        block.chunk.cameras().push_back(camera);
+        block.truth.push_back(enu);
+        block.references.push_back(reference);
+    }
+    return block;
+}
+
+double centre_rms_against_truth(const NoisyBlock& block) {
+    double sum = 0.0;
+    for (std::size_t i = 0; i < block.truth.size(); ++i) {
+        const Eigen::Vector3d centre = camera_centre(block.chunk.cameras()[i].pose);
+        sum += (centre - new_frame(block.truth[i], block.references)).squaredNorm();
+    }
+    return std::sqrt(sum / static_cast<double>(block.truth.size()));
+}
+
+TEST(Georeference, GrossOutlierUnderGenerousAccuracyIsExcluded) {
+    NoisyBlock block = make_noisy_block(true, 7);
+    const sfm::GeoreferenceReport report = sfm::georeference_chunk(block.chunk);
+    ASSERT_TRUE(report.applied) << report.reason;
+    ASSERT_EQ(report.rejected_cameras.size(), 1U);
+    EXPECT_EQ(report.rejected_cameras[0].first, "cam7");
+    EXPECT_GT(report.rejected_cameras[0].second, 30.0);
+    EXPECT_EQ(report.references_total, 20U);
+    EXPECT_EQ(report.references_used, 19U);
+    EXPECT_LT(report.rms_error_m, 6.0);  // noise level (3 m per axis, uniform)
+    // The fit's error against the true positions stays at the noise level; the
+    // outlier would pull it by 47 m / 20, over 2 m.
+    EXPECT_LT(centre_rms_against_truth(block), 1.5);
+    // The camera stays registered.
+    for (const Camera& camera : block.chunk.cameras()) {
+        EXPECT_TRUE(camera.enabled);
+    }
+}
+
+TEST(Georeference, NoisyBlockWithoutOutlierKeepsEveryReference) {
+    NoisyBlock block = make_noisy_block(false, 0);
+    const sfm::GeoreferenceReport report = sfm::georeference_chunk(block.chunk);
+    ASSERT_TRUE(report.applied) << report.reason;
+    EXPECT_TRUE(report.rejected_cameras.empty());
+    EXPECT_EQ(report.references_used, 20U);
+    EXPECT_LT(centre_rms_against_truth(block), 1.5);
+}
+
+// ---------------------------------------------------------------------------
 // 5. A second call is stable
 // ---------------------------------------------------------------------------
 
