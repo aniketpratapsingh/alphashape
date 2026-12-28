@@ -634,7 +634,7 @@ TEST(OrthoTiled, PhotoCacheOfALargeFlightIsTheWorkingSetNotHalfTheMemory) {
               << busiest << " cameras, crops " << crops_bytes / 1048576.0 << " MB, cache "
               << static_cast<double>(plan.photo_cache_bytes) / 1048576.0 << " MB\n";
     EXPECT_LE(static_cast<double>(plan.photo_cache_bytes),
-              std::max(0.5 * crops_bytes, 3.0 * input.photo_cells) + 1.0);
+              std::max(0.25 * crops_bytes, 3.0 * input.photo_cells) + 1.0);
     EXPECT_LT(plan.photo_cache_bytes, 1024ULL * 1024ULL * 1024ULL);
     // Never below one decoded frame, or a miss would evict the frame it just read.
     EXPECT_GE(static_cast<double>(plan.photo_cache_bytes), 3.0 * input.photo_cells);

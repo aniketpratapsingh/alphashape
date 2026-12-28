@@ -36,6 +36,14 @@ std::uint64_t current_resident_set_bytes();
 /// actually uses instead of the high-water mark of its allocator.
 void release_free_memory();
 
+/// Make the allocator hand large buffers (1 MiB and up) straight back to the
+/// system when they are freed, instead of growing its own threshold and keeping
+/// them in the heap, where one live small object can pin the pages around it. A
+/// run that allocates and frees window-sized buffers block after block (the
+/// blocked orthomosaic) otherwise holds far more resident memory than it uses.
+/// Process-wide; a no-op where the allocator offers no such control.
+void return_large_allocations_to_system();
+
 /// The fraction of physical memory a single task may plan to use. Planning
 /// against 100% would ignore the OS, the rest of the process (the document, the
 /// other assets) and whatever else the user is running.

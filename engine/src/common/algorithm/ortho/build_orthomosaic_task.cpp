@@ -1602,11 +1602,11 @@ constexpr int kBlockMarginAlignment = 64;
 constexpr double kPhotoCacheBudgetFraction = 0.5;
 /// The photograph cache of a flight too big to keep (the disk-spill regime) only
 /// has to hold what a few blocks in a row read: the crops of the cameras one
-/// window touches, about 3 bytes per window cell each. Half of the busiest
+/// window touches, about 3 bytes per window cell each. A quarter of the busiest
 /// window's crops covers the typical block (the busiest one is far above the
 /// average) and the tiles the next block shares with this one; the rest of the
 /// budget is memory the run would hold without using.
-constexpr double kPhotoCacheWorkingSetFraction = 0.5;
+constexpr double kPhotoCacheWorkingSetFraction = 0.25;
 /// The absolute ceiling on the decoded-photograph cache, whatever the machine's
 /// budget: beyond a couple of gigabytes the reuse stops paying for the bytes.
 constexpr std::uint64_t kPhotoCacheMaxBytes = 2048ULL * 1024ULL * 1024ULL;
@@ -4536,6 +4536,9 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
         camera_slot.emplace(cameras[i].camera_id, i);
     }
 
+    if (plan.block_cells > 0) {
+        platform::return_large_allocations_to_system();
+    }
     PhotoCache photos(plan.photo_cache_bytes, decode_denom);
     if (decode_denom > 1 && Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildOrthomosaic: decoding photographs at 1/" << decode_denom
