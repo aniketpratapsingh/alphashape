@@ -315,6 +315,11 @@ materialises both.
 
 The out-of-core pipeline is exercised by a dataset-gated scale run on a
 524-photograph, 18 MP block; the harness, budgets and workflow are in
-`engine/docs/scale-validation.md`. Measured stage peaks:
-<!-- scale numbers: pending re-run --> Scale-run numbers will be added after the
-full re-run.
+`engine/docs/scale-validation.md`. Measured stage peaks (workflow run
+51938347877, depth stage run as five chained links): align 3.5 GB (507 of 524
+photographs registered), depth maps 1.6 GB (505 maps), point cloud 2.9 GB
+(82.5 million points), mesh 1.0 GB (322,037 faces). Run against that project,
+the DEM stage peaked at 593 MB (budget 1.5 GB, run 52180559833) and the
+orthomosaic stage at 1.6 GB (budget 2 GB, run 52297643636), so every stage is
+within its budget on the full block. The depth stage needs several chained
+jobs (about 24 h in total) because one job is limited to 6 h.

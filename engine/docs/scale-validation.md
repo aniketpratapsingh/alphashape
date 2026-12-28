@@ -142,3 +142,57 @@ skipped unless `ALPHASHAPE_SCALE_DATA` names a results CSV:
 Select them with `ctest -L scale`. The same budgets are applied by
 `tools/scale/check_results.py`, which the workflow uses (the workflow does not
 build the test binary).
+
+## Measured results
+
+First run on `main` (workflow run 49162778584, 4-vCPU GitHub runner, 12 GB
+limit). Every budget was met and no stage left scratch behind, but **the run did
+not exercise the full block**: `AlignCameras` registered only 13 of the 524
+photographs (RMS 0.93 px; georeferenced from the 13 with RMS 19.4 m), so every
+later stage worked on 13 cameras. The memory numbers below therefore describe a
+13-camera block, not a 524-camera one, and say nothing yet about the out-of-core
+paths at the intended size.
+
+| stage | seconds | peak MB | budget MB | scratch left | result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| align (524 photographs, 13 registered) | 6721 | 3453 | 6144 | 0 | met |
+| depth maps (13 maps, downscale 4) | 695 | 780 | 8192 | 0 | met |
+| point cloud (613,358 points) | 15 | 762 | 8192 | 0 | met |
+| mesh (17,929 faces, out of core) | 21 | 623 | 2048 | 0 | met |
+| DEM (992 x 1298 cells) | 54 | 881 | 1536 | 0 | met |
+| orthomosaic | 761 | 1475 | 2048 | 0 | met |
+
+The alignment stage took 1 h 52 min of the run; the align peak (3.4 GB) is the
+only figure measured against the full 524-photograph input. A meaningful scale
+measurement of the later stages needs the block to register (for example with
+different `MatchPhotos` settings through `SCALE_SET_MatchPhotos`, or after the
+alignment itself is improved).
+
+### Full-block run with the depth stage chained
+
+Workflow run 51938347877 (`stages=all`, 4-vCPU GitHub runner, 12 GB limit, 524
+photographs). A single job cannot hold the depth stage, so it ran as five
+chained links of at most 18,900 s each (`--time-budget`, `--save-on-cancel`,
+exit code 3, resumed through the saved project); a sixth link was skipped
+because the fifth finished the stage. The alignment registered 507 of the 524
+photographs (the bar is 498). Wall time of the depth stage is the sum of its five links.
+The DEM and orthomosaic stages were run separately against the saved project of this
+run (`stages=dem` and `stages=ortho` with `from_run=51938347877`), because in the
+original run the DEM stage was over its memory budget and the orthomosaic stage
+was stopped by the 350-minute job limit before it finished; both were fixed
+afterwards.
+
+| stage | run | seconds | peak MB | budget MB | result |
+| --- | --- | ---: | ---: | ---: | --- |
+| align (507 of 524 registered) | 51938347877 | 8093 | 3452 | 6144 | met |
+| depth maps (505 maps, 5 links) | 51938347877 | 86839 | 1594 (largest link) | 8192 | met |
+| point cloud (82,495,372 points) | 51938347877 | 553 | 2892 | 8192 | met |
+| mesh (322,037 faces, out of core) | 51938347877 | 1116 | 981 | 2048 | met |
+| DEM (10984 x 6700 cells) | 52180559833 | 2796 | 593 | 1536 | met |
+| orthomosaic (1581 blocks) | 52297643636 | 13305 | 1587 | 2048 | met |
+
+Every stage is within its memory budget on the full block and left no scratch
+behind. The depth stage is the only one that needs more than one job: its five
+links sum to 86,839 s (about 24 h), against a 6 h limit per job. Wall time also varies
+between runners (about 35 % in the runs observed), so the seconds above are
+one observation, not a bound.
