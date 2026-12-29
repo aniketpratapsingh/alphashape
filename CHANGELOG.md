@@ -6,6 +6,8 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
 ### Added
 
 - **BuildDem: out-of-core build.** A new `out_of_core` parameter (`auto`, `off`
@@ -2694,6 +2696,7 @@ without one), and there is no georeferencing, marker editing or tiled-model outp
   0.5th-99.5th percentile core is now clipped to that core plus 3%; an ordinary,
   outlier-free sample set keeps exactly the grid it always had.
 
+[0.8.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.8.0
 [0.7.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.7.0
 [0.6.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.6.0
 [0.5.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.5.0
