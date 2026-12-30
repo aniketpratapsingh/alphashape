@@ -1,0 +1,210 @@
+name: Quality fixture
+
+# A small public photo set (tools/bench/datasets.json, the dataset marked
+# "fixture") run through the default pipeline on a regular runner, so a change to
+# alignment is measured on real photographs in minutes instead of waiting for the
+# weekly benchmark.
+#
+#   Gate (fails the job): cameras registered >= gate.min_cameras_registered in the
+#   manifest. The floor may be raised in a pull request and never lowered: this
+#   workflow refuses a value below the default branch's.
+#   Report only: per-stage wall time, peak memory, reprojection RMS, and the
+#   MatchPhotos breakdown (detection, description, pair selection, descriptor
+#   matching, geometric verification).
+#
+# The photographs are not committed. They are fetched from the publisher inside the
+# job, pinned to one commit and verified against a SHA-256 and byte count, and
+# cached by manifest hash like every other benchmark dataset.
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/quality-fixture.yml"
+      - "tools/bench/**"
+      - "engine/src/common/algorithm/match/**"
+      - "engine/src/common/algorithm/feature/**"
+      - "engine/src/common/algorithm/sfm/**"
+      - "engine/src/apps/cli/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/quality-fixture.yml"
+      - "tools/bench/**"
+      - "engine/src/common/algorithm/match/**"
+      - "engine/src/common/algorithm/feature/**"
+      - "engine/src/common/algorithm/sfm/**"
+      - "engine/src/apps/cli/**"
+  workflow_dispatch:
+    inputs:
+      dataset:
+        description: "Fixture dataset to run (see tools/bench/datasets.json)"
+        type: string
+        default: odm-brighton-beach
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-fixture-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ALPHASHAPE_GPU: "0"
+  ALPHASHAPE_PERF_ASSERTS: "0"
+  OMP_NUM_THREADS: "4"
+  OMP_WAIT_POLICY: passive
+  FIXTURE: ${{ github.event.inputs.dataset || 'odm-brighton-beach' }}
+
+jobs:
+  build:
+    name: Build CLI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install build dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            build-essential cmake ninja-build ccache
+            libeigen3-dev libceres-dev libproj-dev proj-data zlib1g-dev libjpeg-dev
+            libpng-dev libtiff-dev pybind11-dev python3-dev
+          attempt-timeout: "240"
+          install-timeout: "420"
+
+      # The same cache the weekly benchmark fills: identical configure flags and
+      # compiler, so its objects are reused here.
+      - name: Restore the compiler cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .ccache
+          key: bench-ccache-${{ github.sha }}
+          restore-keys: |
+            bench-ccache-
+
+      - name: Configure
+        run: |
+          cmake -S engine -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DALPHASHAPE_BUILD_TESTS=OFF \
+            -DALPHASHAPE_BUILD_PYTHON=ON \
+            -DALPHASHAPE_BUILD_GUI=OFF \
+            -DALPHASHAPE_GPU=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build the CLI
+        run: cmake --build build --target alphashape-cli --parallel 4
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: fixture-cli
+          path: build/src/apps/cli/alphashape-cli
+          retention-days: 1
+          if-no-files-found: error
+
+  fixture:
+    name: Fixture
+    needs: build
+    runs-on: ubuntu-24.04
+    # The job is meant to take well under 20 minutes; the limit is the safety net.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: fixture-cli
+          path: build/bench/bin
+
+      - name: Install runtime dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            libceres4t64 libproj25 proj-data
+            libtiff6 libjpeg-turbo8 libpng16-16t64 p7zip-full
+          attempt-timeout: "240"
+          install-timeout: "420"
+
+      - name: Install the metrics dependencies
+        run: |
+          python3 -m pip install --disable-pip-version-check --break-system-packages \
+            -r tools/bench/requirements.txt
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tools/bench/tests -v
+
+      - name: Smoke the binary
+        run: |
+          cli="$PWD/build/bench/bin/alphashape-cli"
+          chmod +x "$cli"
+          "$cli" --list-tasks
+          "$cli" --proj-info
+
+      - name: Compute the cache key
+        id: key
+        run: echo "key=fixture-data-$(python3 tools/bench/run_bench.py --manifest-hash)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the dataset cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: build/bench/cache
+          key: ${{ steps.key.outputs.key }}-${{ env.FIXTURE }}
+          restore-keys: |
+            ${{ steps.key.outputs.key }}-
+
+      - name: Show the dataset
+        run: python3 tools/bench/run_bench.py --dataset "$FIXTURE" --list
+
+      - name: Run the pipeline
+        env:
+          ALPHASHAPE_CLI: ${{ github.workspace }}/build/bench/bin/alphashape-cli
+          # The engine's Debug lines carry the MatchPhotos stage timers. The level
+          # changes only what is logged, never what is computed.
+          ALPHASHAPE_LOG_LEVEL: debug
+        run: |
+          mkdir -p build/bench
+          set +e
+          python3 tools/bench/run_bench.py \
+            --dataset "$FIXTURE" \
+            --work build/bench \
+            --json "build/bench/metrics-$FIXTURE.json" 2>&1 | tee build/bench/run.log
+          status=${PIPESTATUS[0]}
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::group::CLI log tail"
+            tail -n 60 build/bench/cli.log 2>/dev/null || echo "(no cli.log)"
+            echo "::endgroup::"
+            echo "::error::the fixture pipeline failed; see the log above"
+            exit "$status"
+          fi
+
+      - name: Fetch the default branch's manifest
+        run: |
+          git fetch --no-tags --depth=1 origin "${{ github.event.repository.default_branch }}" || true
+          git show "FETCH_HEAD:tools/bench/datasets.json" > build/bench/base-datasets.json 2>/dev/null \
+            || rm -f build/bench/base-datasets.json
+
+      - name: Gate and report
+        run: |
+          python3 tools/bench/fixture_report.py \
+            --dataset "$FIXTURE" \
+            --metrics "build/bench/metrics-$FIXTURE.json" \
+            --log build/bench/cli.log \
+            --base-manifest build/bench/base-datasets.json \
+            --threads "$OMP_NUM_THREADS" \
+            --out "build/bench/fixture-$FIXTURE.md" \
+            --profile-json "build/bench/profile-$FIXTURE.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: fixture-${{ env.FIXTURE }}
+          path: |
+            build/bench/fixture-${{ env.FIXTURE }}.md
+            build/bench/profile-${{ env.FIXTURE }}.json
+            build/bench/metrics-${{ env.FIXTURE }}.json
+            build/bench/cli.log
+          if-no-files-found: warn
+          retention-days: 30
