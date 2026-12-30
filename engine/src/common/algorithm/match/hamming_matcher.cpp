@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "common/algorithm/match/hamming_gpu.hpp"
+#include "common/algorithm/match/hamming_kernels.hpp"
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #include <omp.h>
@@ -40,10 +41,8 @@ Packed pack(const Descriptor& descriptor) {
 }
 
 int hamming_packed(const Packed& x, const Packed& y) {
-    int distance = 0;
-    for (std::size_t word = 0; word < kWords; ++word) {
-        distance += std::popcount(x[word] ^ y[word]);
-    }
+    std::uint16_t distance = 0;
+    hamming_row(x.data(), y.data(), 1, &distance);
     return distance;
 }
 
@@ -73,56 +72,122 @@ std::vector<KeypointMatch> matches_from_nearest(const std::vector<TwoNearest>& n
     return result;
 }
 
-/// 2-nearest-neighbour search of every descriptor in `a` against `b`, applying
-/// the ratio test and the optional absolute cap. Each query yields at most one
-/// match, so the result (ordered by index_a) is already sorted.
-///
-/// Tie-breaking: candidates are scanned in ascending index order and the best
-/// is replaced only on a strictly smaller distance, so at equal distance the
-/// lowest index wins. Parallelised over queries; the per-query outputs are
-/// combined in index order, making the result independent of thread count.
-std::vector<KeypointMatch> ratio_matches(const std::vector<Packed>& a,
-                                         const std::vector<Packed>& b,
-                                         const MatchOptions& options) {
-    std::vector<KeypointMatch> result;
-    // Fewer than two candidates in b means there is no second-best distance and
-    // the ratio test cannot be evaluated, so nothing matches.
-    if (a.empty() || b.size() < 2) return result;
+/// Running two smallest distances of one query (a row) or one key (a column),
+/// with the index of the smallest. Candidates must arrive in ascending index
+/// order; the best is replaced only on a strictly smaller distance, so at equal
+/// distance the lowest index wins.
+struct Nearest {
+    int best = std::numeric_limits<int>::max();
+    int second = std::numeric_limits<int>::max();
+    std::uint32_t index = 0;
 
-    std::vector<char> accepted(a.size(), 0);
-    std::vector<std::uint32_t> partner(a.size(), 0);
-
-#if defined(ALPHASHAPE_HAVE_OPENMP)
-#pragma omp parallel for schedule(static)
-#endif
-    for (std::ptrdiff_t query = 0; query < static_cast<std::ptrdiff_t>(a.size()); ++query) {
-        const std::size_t i = static_cast<std::size_t>(query);
-        int best = std::numeric_limits<int>::max();
-        int second = std::numeric_limits<int>::max();
-        std::uint32_t best_index = 0;
-        for (std::size_t j = 0; j < b.size(); ++j) {
-            const int d = hamming_packed(a[i], b[j]);
-            if (d < best) {
-                second = best;
-                best = d;
-                best_index = static_cast<std::uint32_t>(j);
-            } else if (d < second) {
-                second = d;
-            }
-        }
-        if (passes_ratio(best, second, options)) {
-            accepted[i] = 1;
-            partner[i] = best_index;
+    void add(int d, std::uint32_t candidate) {
+        if (d < best) {
+            second = best;
+            best = d;
+            index = candidate;
+        } else if (d < second) {
+            second = d;
         }
     }
+};
 
-    result.reserve(a.size());
-    for (std::size_t i = 0; i < a.size(); ++i) {
-        if (accepted[i] != 0) {
-            result.push_back(KeypointMatch{static_cast<std::uint32_t>(i), partner[i]});
+/// Merge `later` (candidates all with higher indices) into `earlier`; the
+/// result equals feeding both streams, in order, through add().
+void merge_nearest(Nearest& earlier, const Nearest& later) {
+    if (later.best < earlier.best) {
+        earlier.second = std::min(later.second, earlier.best);
+        earlier.best = later.best;
+        earlier.index = later.index;
+    } else {
+        earlier.second = std::min(earlier.second, later.best);
+    }
+}
+
+/// Matches from per-query 2-NN results, in query order.
+std::vector<KeypointMatch> accepted_matches(const std::vector<Nearest>& nearest,
+                                            const MatchOptions& options) {
+    std::vector<KeypointMatch> result;
+    result.reserve(nearest.size());
+    for (std::size_t i = 0; i < nearest.size(); ++i) {
+        if (passes_ratio(nearest[i].best, nearest[i].second, options)) {
+            result.push_back(KeypointMatch{static_cast<std::uint32_t>(i), nearest[i].index});
         }
     }
     return result;
+}
+
+/// Exact 2-NN search of every descriptor in `a` against `b` (rows) and, when
+/// `reverse` is requested, of every descriptor in `b` against `a` (columns of
+/// the same distance matrix), in a single pass: each distance is computed once
+/// and feeds both its row and its column. Queries are split into contiguous
+/// chunks, one per thread; each thread keeps its own column state, and the
+/// chunks are merged in ascending order, so the result (including the
+/// lowest-index tie rule in both directions) is identical to scanning each
+/// direction on its own and independent of the thread count.
+void two_nearest_both(const std::vector<Packed>& a, const std::vector<Packed>& b, bool reverse,
+                      std::vector<Nearest>& forward, std::vector<Nearest>& backward) {
+    const std::size_t rows = a.size();
+    const std::size_t cols = b.size();
+    forward.assign(rows, Nearest{});
+    if (reverse) backward.assign(cols, Nearest{});
+
+    // Packed is a std::array of 8 words, so a vector of them is contiguous.
+    const std::uint64_t* keys = b.empty() ? nullptr : b.front().data();
+
+    int team = 1;
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+    team = std::max(1, omp_get_max_threads());
+#endif
+    if (static_cast<std::size_t>(team) > rows) team = static_cast<int>(rows);
+    std::vector<std::vector<Nearest>> column_state(reverse ? static_cast<std::size_t>(team) : 0);
+
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp parallel for schedule(static, 1) num_threads(team)
+#endif
+    for (int t = 0; t < team; ++t) {
+        const std::size_t first = rows * static_cast<std::size_t>(t) / static_cast<std::size_t>(team);
+        const std::size_t last =
+            rows * static_cast<std::size_t>(t + 1) / static_cast<std::size_t>(team);
+        std::vector<std::uint16_t> distances(cols);
+        std::vector<Nearest>* columns = nullptr;
+        if (reverse) {
+            column_state[static_cast<std::size_t>(t)].assign(cols, Nearest{});
+            columns = &column_state[static_cast<std::size_t>(t)];
+        }
+        for (std::size_t i = first; i < last; ++i) {
+            hamming_row(a[i].data(), keys, cols, distances.data());
+            Nearest row;
+            const std::uint32_t query = static_cast<std::uint32_t>(i);
+            if (columns != nullptr) {
+                Nearest* column = columns->data();
+                for (std::size_t j = 0; j < cols; ++j) {
+                    const int d = distances[j];
+                    row.add(d, static_cast<std::uint32_t>(j));
+                    column[j].add(d, query);
+                }
+            } else {
+                for (std::size_t j = 0; j < cols; ++j) {
+                    row.add(distances[j], static_cast<std::uint32_t>(j));
+                }
+            }
+            forward[i] = row;
+        }
+    }
+
+    if (reverse) {
+        // Chunks hold ascending, disjoint query ranges, so merging in chunk
+        // order reproduces a single ascending scan.
+        for (std::size_t t = 0; t < column_state.size(); ++t) {
+            for (std::size_t j = 0; j < cols; ++j) {
+                if (t == 0) {
+                    backward[j] = column_state[0][j];
+                } else {
+                    merge_nearest(backward[j], column_state[t][j]);
+                }
+            }
+        }
+    }
 }
 
 std::uint64_t key(std::uint32_t first, std::uint32_t second) {
@@ -276,12 +341,21 @@ std::vector<KeypointMatch> match_descriptors(const std::vector<Descriptor>& a,
     packed_b.reserve(b.size());
     for (const Descriptor& descriptor : b) packed_b.push_back(pack(descriptor));
 
-    std::vector<KeypointMatch> forward = ratio_matches(packed_a, packed_b, options);
+    // One pass over the distance matrix feeds the forward search and, with
+    // cross-check on, the reverse one. A side with fewer than two candidates
+    // has no second-best distance and never matches.
+    std::vector<Nearest> forward_nearest;
+    std::vector<Nearest> reverse_nearest;
+    two_nearest_both(packed_a, packed_b, options.cross_check, forward_nearest, reverse_nearest);
+
+    std::vector<KeypointMatch> forward;
+    if (b.size() >= 2) forward = accepted_matches(forward_nearest, options);
     if (!options.cross_check) return forward;
 
-    // Cross-check: match b->a under the same rule and keep only the forward
-    // matches whose reverse entry is the exact mutual pair.
-    const std::vector<KeypointMatch> reverse = ratio_matches(packed_b, packed_a, options);
+    // Cross-check: keep only the forward matches whose reverse entry (b->a under
+    // the same rule) is the exact mutual pair.
+    std::vector<KeypointMatch> reverse;
+    if (a.size() >= 2) reverse = accepted_matches(reverse_nearest, options);
     return mutual_matches(forward, reverse);
 }
 
