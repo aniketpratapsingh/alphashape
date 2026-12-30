@@ -1163,7 +1163,8 @@ class TestAlignmentParamsDeclared(unittest.TestCase):
     """The alignment keywords reachable from Python by their public names."""
 
     EXPECTED = {
-        "AlignCameras": ("cameras", "by_reference", "reset_alignment", "group_size"),
+        "AlignCameras": ("cameras", "by_reference", "reset_alignment", "group_size",
+                         "fix_pose_outliers", "disable_pose_outliers"),
         "OptimizeCameras": ("fit_rig", "fit_rolling_shutter", "frame_interval_s"),
         "MergeChunks": ("merge_tracks", "merge_tiepoint_tolerance", "optimize_after_merge"),
         "AlignChunks": ("method",),

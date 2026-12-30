@@ -38,6 +38,15 @@
 //     references (sfm/initial_poses.hpp). Needs references on >= 80% of the
 //     cameras; the result must stay near the references, otherwise the task runs
 //     the ordinary alignment instead and logs a warning.
+//   * fix_pose_outliers / disable_pose_outliers: both off by default, so default
+//     outputs are unchanged. After alignment (and georeferencing) a camera whose
+//     pose is an outlier -- its reference was flagged by the georeference screen,
+//     or its reprojection error is far above the block's median -- is
+//     re-resected against the rest of the block when fix_pose_outliers is on (the
+//     new pose is kept only if it clearly fits better) and disabled when
+//     disable_pose_outliers is on and it was not repaired (sfm/pose_outliers.hpp).
+//     Each action is logged at Warn and recorded in the chunk meta under
+//     align/pose_outlier/<label>; a block without an outlier is not touched.
 //   * reset_alignment: discards the existing poses and points. Derived products
 //     (depth-map sets, point clouds, models) are marked stale, never deleted;
 //     any alignment that changes a camera's pose or enabled state marks the

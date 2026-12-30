@@ -30,6 +30,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <sstream>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -48,6 +49,7 @@
 #include "common/algorithm/sfm/georeference.hpp"
 #include "model/crs/height_reference.hpp"
 #include "common/algorithm/sfm/initial_poses.hpp"
+#include "common/algorithm/sfm/pose_outliers.hpp"
 #include "common/algorithm/sfm/similarity.hpp"
 #include "common/algorithm/sfm/structure_builder.hpp"
 #include "common/io/camera_image.hpp"
@@ -176,6 +178,15 @@ void AlignCamerasTask::declare_params(Params& params) const {
                     "point is seen by three views), place a camera that is verified against "
                     "two or more registered cameras from those pair geometries, then refine "
                     "by bundle adjustment. Off by default: it changes which cameras register."});
+    params.declare({"fix_pose_outliers", ParamType::Bool, false,
+                    "After alignment, find cameras with a grossly wrong pose (a large "
+                    "reference residual, or a reprojection error far above the block's "
+                    "median) and re-resect them against the rest of the block, keeping the "
+                    "new pose only when it clearly fits better. Off by default."});
+    params.declare({"disable_pose_outliers", ParamType::Bool, false,
+                    "Disable the pose outliers that were not repaired (all of them when "
+                    "fix_pose_outliers is off), so they are left out of depth maps, the "
+                    "dense cloud, the mesh and the ortho. Off by default."});
     ParamSpec group_size{"group_size", ParamType::Int, std::int64_t{0},
                          "Hierarchical alignment: 0 (default) aligns incrementally. A value of "
                          "3 or more cuts the camera graph into groups of at most this many "
@@ -197,6 +208,8 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     const bool bridge_registration = params.get_bool("bridge_registration");
     const std::vector<std::string> selection = params.get_string_list("cameras");
     const bool subset = !selection.empty();
+    const bool fix_pose_outliers = params.get_bool("fix_pose_outliers");
+    const bool disable_pose_outliers = params.get_bool("disable_pose_outliers");
     const std::int64_t group_size = params.get_int("group_size");
     if (group_size != 0 && group_size < 3) {
         throw ValueError("AlignCameras: group_size must be 0 (incremental) or at least 3");
@@ -661,6 +674,49 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     const std::string heights_text = crs::chunk_heights_text(
         (staged.transform() - Transform::Identity()).cwiseAbs().maxCoeff() > 1e-12,
         staged.camera_crs().vertical);
+
+    // Opt-in: re-resect or disable cameras whose pose is an outlier. A camera an
+    // incremental add holds is never touched.
+    if (fix_pose_outliers || disable_pose_outliers) {
+        sfm::PoseOutlierOptions outlier_options;
+        outlier_options.re_resect = fix_pose_outliers;
+        outlier_options.disable = disable_pose_outliers;
+        if (subset) {
+            outlier_options.only_cameras.assign(selected_ids.begin(), selected_ids.end());
+            std::sort(outlier_options.only_cameras.begin(), outlier_options.only_cameras.end());
+        }
+        const sfm::PoseOutlierReport outlier_report =
+            sfm::fix_pose_outliers(staged, geo_report.rejected_cameras, outlier_options);
+        std::size_t acted = 0;
+        for (const sfm::PoseOutlierAction& action : outlier_report.actions) {
+            using Kind = sfm::PoseOutlierAction::Kind;
+            const char* what = action.kind == Kind::Resected   ? "re-resected"
+                               : action.kind == Kind::Disabled ? "disabled"
+                                                               : "left unchanged";
+            std::ostringstream detail;
+            detail << what << ": " << action.reason;
+            if (std::isfinite(action.error_before_px)) {
+                detail << "; error " << action.error_before_px << " px";
+                if (action.kind == Kind::Resected) {
+                    detail << " -> " << action.error_after_px << " px, inliers "
+                           << action.inliers_before << " -> " << action.inliers_after
+                           << ", moved " << action.moved_m << " m";
+                }
+            }
+            log(LogLevel::Warn) << "AlignCameras: pose outlier, camera " << action.label << " "
+                                << detail.str();
+            staged.meta().set("align/pose_outlier/" + action.label, detail.str());
+            acted += action.kind != Kind::Unchanged ? 1U : 0U;
+        }
+        for (const auto& [label, residual] : outlier_report.consistent_references) {
+            log(LogLevel::Info) << "AlignCameras: camera " << label
+                                << " reference excluded (residual " << residual
+                                << " m) but its pose is consistent with the block; kept as is";
+        }
+        if (!outlier_report.actions.empty()) {
+            staged.meta().set("align/pose_outliers", std::to_string(acted));
+        }
+    }
 
     // -- staleness ------------------------------------------------------------
     // Derived products built from a pose that changed no longer match the
