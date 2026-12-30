@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -39,6 +40,7 @@
 #include "model/mesh/point_cloud.hpp"
 
 #if defined(ALPHASHAPE_USE_PROJ)
+#include "common/algorithm/elevation/height_label.hpp"
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/algorithm/io/las_crs.hpp"
 #include "common/algorithm/io/las_writer.hpp"
@@ -71,6 +73,9 @@ struct ExportOptions {
     bool save_classes = true;
     /// CRS text for the LAS records; empty = the chunk's CRS with world_coordinates.
     std::string crs_text;
+    /// ExportPointCloud + LAS/LAZ only: opt-in conversion of the heights to a vertical datum.
+    std::string vertical_crs;
+    std::string geoid_grid;
 };
 
 /// Resolve `asset_id` against one of the chunk's asset vectors: -1 means the
@@ -123,6 +128,8 @@ ExportOptions resolve_export_options(const Params& params, bool allow_obj, bool 
         options.compression = params.get_bool("compression");
         options.save_classes = params.get_bool("save_classes");
         options.crs_text = params.get_string("crs");
+        options.vertical_crs = params.get_string("vertical_crs");
+        options.geoid_grid = params.get_string("geoid_grid");
         if (!options.las_version.empty() && options.las_version != "1.2" &&
             options.las_version != "1.3" && options.las_version != "1.4") {
             throw ValueError("las_version must be \"1.2\", \"1.3\" or \"1.4\", got '" +
@@ -240,6 +247,25 @@ class LasPlacement {
 public:
     LasPlacement(const Chunk& chunk, const ExportOptions& options)
         : label_(parse_crs_text(options.crs_text, "ExportPointCloud")) {
+        place(chunk, options);
+        // The vertical reference of the written heights: ellipsoidal unless the
+        // export asked for a conversion (the chunk CRS's own vertical datum, if
+        // any, applies to reference data and does not change these heights).
+        const elevation::HeightConversionRequest request{options.vertical_crs, options.geoid_grid};
+        if (request.requested()) {
+            heights_.emplace(label_, elevation::HeightConverter::create(request, "ExportPointCloud"),
+                             "ExportPointCloud");
+            const crs::VerticalCrs datum = heights_->converter().vertical();
+            height_label_ = elevation::label_heights(label_, &datum);
+        } else {
+            height_label_ = elevation::label_heights(label_);
+        }
+    }
+
+    const crs::HeightLabel& height_label() const { return height_label_; }
+
+private:
+    void place(const Chunk& chunk, const ExportOptions& options) {
         if (!options.world_coordinates) {
             return;
         }
@@ -262,9 +288,16 @@ public:
         }
     }
 
+public:
     const crs::CoordinateSystem& label() const { return label_; }
 
     Eigen::Vector3d operator()(const Eigen::Vector3d& p) const {
+        const Eigen::Vector3d placed = place_point(p);
+        return heights_ ? (*heights_)(placed) : placed;
+    }
+
+private:
+    Eigen::Vector3d place_point(const Eigen::Vector3d& p) const {
         if (use_frame_) {
             return frame_.to_plane(p);
         }
@@ -274,8 +307,9 @@ public:
         return p;
     }
 
-private:
     crs::CoordinateSystem label_;
+    crs::HeightLabel height_label_;
+    std::optional<elevation::PointHeightConverter> heights_;
     elevation::SurfaceFrame frame_;
     Eigen::Matrix4d transform_ = Eigen::Matrix4d::Identity();
     bool use_frame_ = false;
@@ -301,6 +335,10 @@ void write_cloud_las(const std::string& path, PointCloud& cloud, const Chunk& ch
     las.save_classes = options.save_classes;
     las.save_colours = options.save_colors;
     las.crs = placement.label();
+    las.heights = placement.height_label();
+    if (!las.heights.text.empty() && Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "ExportPointCloud: " << las.heights.text;
+    }
     write_las(path, cloud, las);
 #else
     (void)path;
@@ -354,6 +392,10 @@ void write_store_cloud_las(const std::string& path, const PointCloud& cloud, con
     las.save_classes = options.save_classes;
     las.save_colours = options.save_colors;
     las.crs = placement.label();
+    las.heights = placement.height_label();
+    if (!las.heights.text.empty() && Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info) << "ExportPointCloud: " << las.heights.text;
+    }
     const LasWriteOptions resolved = resolve_las_options(stand_in, las);
     LasWriter writer(path, resolved);
     store.foreach_chunk(1U << 18U, [&](const PointCloud& source, std::uint64_t) {
@@ -461,6 +503,14 @@ void ExportPointCloudTask::declare_params(Params& params) const {
                     "Coordinate system of the LAS file (EPSG code, WKT or name). With "
                     "world_coordinates on a georeferenced chunk the points are converted into it "
                     "(empty = the chunk's CRS); otherwise it only labels the written numbers."});
+    params.declare({"vertical_crs", ParamType::String, std::string{},
+                    "LAS/LAZ, opt-in: write ORTHOMETRIC heights instead of ellipsoidal ones. An "
+                    "EPSG vertical CRS (\"EPSG:5773\", \"EGM96\", \"EGM2008\", ...) whose geoid grid "
+                    "PROJ finds (PROJ_DATA / proj-data). Each height h becomes h - N. A missing "
+                    "grid is an error, never N = 0. Empty (default) keeps ellipsoidal heights."});
+    params.declare({"geoid_grid", ParamType::String, std::string{},
+                    "LAS/LAZ, opt-in alternative to vertical_crs: path of a geoid grid "
+                    "(single-band float32 GeoTIFF of undulations in metres)."});
 }
 
 std::vector<Stage> ExportPointCloudTask::stages() const {

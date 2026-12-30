@@ -156,6 +156,7 @@ void LasReader::Impl::parse_header() {
         read_evlrs(file_size, head);
     }
     meta.crs = crs_from_vlrs(vlrs);
+    meta.heights = heights_from_vlrs(vlrs, meta.crs);
 
     if (!meta.compressed) {
         file.clear();

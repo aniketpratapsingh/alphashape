@@ -38,6 +38,9 @@ struct LasWriteOptions {
     bool offset_given = false;
     /// Written as WKT / GeoTIFF records; nothing for an unset CRS.
     LasCrs crs;
+    /// Vertical reference of the point heights, written with the CRS records (vertical
+    /// GeoKeys, or a compound / remarked WKT). Empty adds nothing.
+    crs::HeightLabel heights;
 };
 
 /// Fill in every automatic choice (version, format, scale, offset) for `cloud` and check

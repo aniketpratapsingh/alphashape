@@ -15,6 +15,7 @@
 
 #include "apps/gui/app.hpp"
 #include "common/core/chunk.hpp"
+#include "model/crs/height_reference.hpp"
 #include "common/core/document.hpp"
 #include "common/core/frame.hpp"
 #include "model/camera/film_geometry.hpp"
@@ -114,6 +115,12 @@ void describe_chunk(const Document& document, const Chunk& chunk, PropertySheet&
     add(r, QObject::tr("Scale bars"), num(chunk.scalebars().size()));
     add(r, QObject::tr("Shapes"), num(chunk.shapes().features.size()));
     add(r, QObject::tr("Coordinate system"), crs_text(chunk.crs()));
+    // Which heights the chunk's geometry (and so a DEM or point cloud exported from it)
+    // holds: ellipsoidal above the WGS 84 ellipsoid, not above the geoid.
+    add(r, QObject::tr("Heights"),
+        qs(crs::chunk_heights_text(
+            (chunk.transform() - Transform::Identity()).cwiseAbs().maxCoeff() > 1e-12,
+            chunk.camera_crs().vertical)));
     add(r, QObject::tr("Region centre"), vec3(chunk.region().centre));
     add(r, QObject::tr("Region size"), vec3(chunk.region().size));
     add(r, QObject::tr("Region rotation"), rotation_text(chunk.region()));

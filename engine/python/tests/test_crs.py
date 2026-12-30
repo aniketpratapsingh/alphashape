@@ -143,6 +143,13 @@ class CoordinateSystemTest(unittest.TestCase):
         with self.assertRaises(TypeError):
             alphashape.CoordinateSystem(bogus=1)
 
+    def test_chunk_heights_statement(self):
+        # A chunk states which heights it holds; a chunk that is not placed on
+        # the Earth has none to speak of.
+        doc = alphashape.Document()
+        chunk = doc.add_chunk("Chunk 1")
+        self.assertEqual(chunk.heights, "heights: local (not georeferenced)")
+
     def test_chunk_crs_set_relabels_only(self):
         doc = alphashape.Document()
         chunk = doc.add_chunk("Chunk 1")

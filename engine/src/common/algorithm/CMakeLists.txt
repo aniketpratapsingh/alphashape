@@ -193,6 +193,7 @@ add_library(alphashape_algorithms STATIC
     elevation/dem_edit_task.cpp
     elevation/build_dem_task.cpp
     elevation/export_crs.cpp
+    elevation/height_label.cpp
     elevation/export_dem_task.cpp
     elevation/transform_raster.cpp
     elevation/transform_raster_task.cpp
