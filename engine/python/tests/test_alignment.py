@@ -34,7 +34,8 @@ TOL = 1e-6
 
 # Parameters added by the alignment work, per task.
 EXPECTED_PARAMS = {
-    "AlignCameras": ["cameras", "by_reference", "reset_alignment", "group_size"],
+    "AlignCameras": ["cameras", "by_reference", "reset_alignment", "group_size",
+                     "fix_pose_outliers", "disable_pose_outliers"],
     "OptimizeCameras": ["fit_rig", "fit_rolling_shutter", "frame_interval_s"],
     "MergeChunks": ["merge_tracks", "merge_tiepoint_tolerance", "optimize_after_merge"],
     "AlignChunks": ["method"],
@@ -136,6 +137,18 @@ class TestParameters(unittest.TestCase):
         self.assertEqual(after["registered"], 3)
         assert_centres_close(self, before["centres"], after["centres"], 1e-9)
         self.assertIn(chunk.meta["AlignCameras/reset_alignment"].lower(), ("true", "1"))
+
+    def test_pose_outlier_options_are_off_and_change_nothing_on_a_clean_block(self):
+        # Both options are opt-in. On a block with no outlier turning them on must
+        # leave every pose and every point exactly as the default run left them.
+        _, plain = aligned_document()
+        _, checked = aligned_document(fix_pose_outliers=True, disable_pose_outliers=True)
+        self.assertEqual(centres(plain), centres(checked))
+        self.assertEqual(summary(plain)["registered"], summary(checked)["registered"])
+        self.assertEqual(plain.tie_point_count, checked.tie_point_count)
+        self.assertIn(checked.meta["AlignCameras/fix_pose_outliers"].lower(), ("true", "1"))
+        self.assertIn(plain.meta["AlignCameras/fix_pose_outliers"].lower(), ("false", "0"))
+        self.assertFalse([key for key in checked.meta if key.startswith("align/pose_outlier")])
 
     def test_camera_subset_leaves_other_cameras_untouched(self):
         doc, chunk = aligned_document()

@@ -99,6 +99,7 @@ add_library(alphashape_algorithms STATIC
     point_cloud/select_task.cpp
     sfm/update_transform_task.cpp
     sfm/georeference.cpp
+    sfm/pose_outliers.cpp
     sfm/similarity.cpp
     sfm/chunk_align.cpp
     stereo/view_selection.cpp
