@@ -215,6 +215,10 @@ PoseOutlierReport fix_pose_outliers(
     struct Candidate {
         std::size_t index = 0;
         std::string reason;
+        double residual_m = 0.0;
+        /// Flagged only by its reference, with a pose that reprojects within
+        /// the bound: a bad tag, not a bad pose.
+        bool pose_consistent = false;
     };
     std::vector<Candidate> from_reprojection;
     std::vector<Candidate> candidates;
@@ -228,19 +232,23 @@ PoseOutlierReport fix_pose_outliers(
         if (geo != georef_residual.end()) {
             reason = "georeference residual " + describe(geo->second, "m");
         }
-        if (std::isfinite(camera_error[i]) && camera_error[i] > bound) {
+        const bool over_bound = std::isfinite(camera_error[i]) && camera_error[i] > bound;
+        if (over_bound) {
             if (!reason.empty()) {
                 reason += " and ";
             }
             reason += "reprojection error " + describe(camera_error[i], "px") + " (bound " +
                       describe(bound, "px") + ")";
             if (geo == georef_residual.end()) {
-                from_reprojection.push_back({i, reason});
+                from_reprojection.push_back({i, reason, 0.0, false});
                 continue;
             }
         }
         if (!reason.empty()) {
-            candidates.push_back({i, reason});
+            const bool consistent = geo != georef_residual.end() &&
+                                    std::isfinite(camera_error[i]) && !over_bound;
+            candidates.push_back(
+                {i, reason, geo != georef_residual.end() ? geo->second : 0.0, consistent});
         }
     }
     const std::size_t systemic_limit = std::max<std::size_t>(
@@ -379,6 +387,11 @@ PoseOutlierReport fix_pose_outliers(
                     }
                 }
             }
+        }
+        if (!resected && candidate.pose_consistent) {
+            // Only the reference is off; the pose fits the block. Leave the camera.
+            report.consistent_references.emplace_back(camera.label, candidate.residual_m);
+            continue;
         }
         if (!resected && options.disable) {
             action.kind = PoseOutlierAction::Kind::Disabled;

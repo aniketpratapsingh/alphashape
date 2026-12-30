@@ -702,6 +702,11 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
             staged.meta().set("align/pose_outlier/" + action.label, detail.str());
             acted += action.kind != Kind::Unchanged ? 1U : 0U;
         }
+        for (const auto& [label, residual] : outlier_report.consistent_references) {
+            log(LogLevel::Info) << "AlignCameras: camera " << label
+                                << " reference excluded (residual " << residual
+                                << " m) but its pose is consistent with the block; kept as is";
+        }
         if (!outlier_report.actions.empty()) {
             staged.meta().set("align/pose_outliers", std::to_string(acted));
         }

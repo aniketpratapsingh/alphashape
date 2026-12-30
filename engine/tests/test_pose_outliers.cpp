@@ -339,10 +339,10 @@ TEST(PoseOutliers, CameraTooPoorlyObservedToResectIsDisabled) {
     EXPECT_FALSE(chunk.cameras()[kBad].enabled);
 }
 
-TEST(PoseOutliers, GeoreferenceFlaggedCameraWithAGoodPoseIsNotReplaced) {
-    // The pose fits the block perfectly, only its reference is off: a repaired
-    // pose cannot fit better, so it is not swapped; with disabling asked for it
-    // is the camera that is taken out.
+TEST(PoseOutliers, GeoreferenceFlaggedCameraWithAGoodPoseIsLeftAlone) {
+    // The pose fits the block perfectly, only its reference is off (a bad tag,
+    // not a bad pose): the camera is neither replaced nor disabled, whatever the
+    // options, and is reported as a consistent reference.
     Chunk chunk("block");
     fill_chunk(chunk, Layout{}, true);
     const Chunk before = chunk;
@@ -352,15 +352,44 @@ TEST(PoseOutliers, GeoreferenceFlaggedCameraWithAGoodPoseIsNotReplaced) {
     sfm::PoseOutlierOptions options;
     options.re_resect = true;
     const sfm::PoseOutlierReport kept = sfm::fix_pose_outliers(fix_only, flagged, options);
-    ASSERT_EQ(kept.actions.size(), 1U);
-    EXPECT_TRUE(kept.actions[0].kind == sfm::PoseOutlierAction::Kind::Unchanged);
+    EXPECT_TRUE(kept.actions.empty());
+    ASSERT_EQ(kept.consistent_references.size(), 1U);
+    EXPECT_EQ(kept.consistent_references[0].first, "cam4");
     EXPECT_TRUE(same_poses_and_points(fix_only, before));
 
     options.disable = true;
-    const sfm::PoseOutlierReport report = sfm::fix_pose_outliers(chunk, flagged, options);
+    const sfm::PoseOutlierReport both = sfm::fix_pose_outliers(chunk, flagged, options);
+    EXPECT_TRUE(both.actions.empty());
+    EXPECT_EQ(both.consistent_references.size(), 1U);
+    EXPECT_TRUE(chunk.cameras()[4].enabled);
+    EXPECT_TRUE(same_poses_and_points(chunk, before));
+
+    // Disabling alone behaves the same way.
+    Chunk disable_only = before;
+    sfm::PoseOutlierOptions only;
+    only.disable = true;
+    const sfm::PoseOutlierReport alone = sfm::fix_pose_outliers(disable_only, flagged, only);
+    EXPECT_TRUE(alone.actions.empty());
+    EXPECT_TRUE(disable_only.cameras()[4].enabled);
+}
+
+TEST(PoseOutliers, GeoreferenceFlaggedCameraWithADisplacedPoseIsResected) {
+    // Flagged by its reference AND badly placed: re-resection repairs it.
+    Chunk chunk("block");
+    fill_chunk(chunk, Layout{}, true);
+    const Chunk truth = chunk;
+    displace(chunk, kBad, Eigen::Vector3d(5.0, -4.0, 3.0), 10.0, Eigen::Vector3d(0.3, 0.5, 0.8));
+    sfm::PoseOutlierOptions options;
+    options.re_resect = true;
+    options.disable = true;
+    const sfm::PoseOutlierReport report =
+        sfm::fix_pose_outliers(chunk, {{"cam9", 47.0}}, options);
     ASSERT_EQ(report.actions.size(), 1U);
-    EXPECT_TRUE(report.actions[0].kind == sfm::PoseOutlierAction::Kind::Disabled);
-    EXPECT_FALSE(chunk.cameras()[4].enabled);
+    EXPECT_TRUE(report.actions[0].kind == sfm::PoseOutlierAction::Kind::Resected);
+    EXPECT_NE(report.actions[0].reason.find("georeference residual"), std::string::npos);
+    EXPECT_LT((centre_of(chunk.cameras()[kBad].pose) -
+               centre_of(truth.cameras()[kBad].pose)).norm(),
+              0.05);
 }
 
 TEST(PoseOutliers, OptionsOffLeaveEvenADisplacedBlockUntouched) {

@@ -10,7 +10,11 @@
 //
 // A camera is a pose outlier when
 //   * the georeference screen flagged its reference as grossly inconsistent with
-//     the fit (a large residual), or
+//     the fit (a large residual) AND the pose is not supported by the images
+//     either: it reprojects above the bound, cannot be verified (too few tie
+//     points), or re-resection finds a clearly better pose. A flagged camera
+//     whose pose reprojects well is a bad tag, not a bad pose, and is left alone
+//     whatever the options (PoseOutlierReport::consistent_references), or
 //   * its reprojection error is far above the block's: the camera's median
 //     reprojection error over its tie points exceeds
 //     max(min_bound_px, median + k * 1.4826 * MAD) of the per-camera errors.
@@ -76,6 +80,10 @@ struct PoseOutlierAction {
 
 struct PoseOutlierReport {
     std::vector<PoseOutlierAction> actions;
+    /// Cameras flagged only by their reference (label, residual in metres) whose
+    /// pose reprojects within the bound and was not improved by re-resection:
+    /// left exactly as they were, and not listed in `actions`.
+    std::vector<std::pair<std::string, double>> consistent_references;
     std::size_t cameras_scored = 0;
     double median_error_px = 0.0;  ///< median of the per-camera errors
     double bound_px = 0.0;         ///< the outlier bound that was applied
