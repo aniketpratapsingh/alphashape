@@ -190,11 +190,11 @@ jobs:
             echo '```'
             echo "cpu flags: $(grep -m1 -o -w -E 'popcnt|avx2|avx512f|bmi2' /proc/cpuinfo | sort -u | tr '\n' ' ')"
             objdump -d -C --no-show-raw-insn build/bench/bin/alphashape-cli | awk '
-              /^[0-9a-f]+ <.*>:$/ { name = $0; keep = (name ~ /ratio_matches|hamming/); next }
+              /^[0-9a-f]+ <.*>:$/ { name = $0; keep = (name ~ /match::\(anonymous namespace\)::ratio_matches\(|match::hamming\(/); next }
               keep && /popcnt/ { pop[name]++ }
-              keep && /imul/ { mul[name]++ }
+              keep && /call.*popcount/ { soft[name]++ }
               keep { total[name]++ }
-              END { for (n in total) printf "%-100s instructions=%d popcnt=%d imul=%d\n", substr(n, 1, 100), total[n], pop[n], mul[n] }'
+              END { for (n in total) printf "%-90s instructions=%d popcnt=%d popcount_calls=%d\n", substr(n, 1, 90), total[n], pop[n], soft[n] }'
             echo '```'
           } | tee build/bench/matcher-instructions.md | tee -a "$GITHUB_STEP_SUMMARY"
 
