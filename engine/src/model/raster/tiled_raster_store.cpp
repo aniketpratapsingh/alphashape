@@ -1,6 +1,7 @@
 #include "model/raster/tiled_raster_store.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -501,8 +502,33 @@ void TiledRasterStore<T>::evict_locked() const {
     }
 }
 
+namespace {
+std::atomic<std::uint64_t> g_tiles_written_float{0};
+std::atomic<std::uint64_t> g_tiles_written_u8{0};
+
+template <typename T>
+std::atomic<std::uint64_t>& tiles_written_counter() {
+    if constexpr (std::is_same_v<T, float>) {
+        return g_tiles_written_float;
+    } else {
+        return g_tiles_written_u8;
+    }
+}
+}  // namespace
+
+template <typename T>
+std::uint64_t TiledRasterStore<T>::tiles_written() {
+    return tiles_written_counter<T>().load(std::memory_order_relaxed);
+}
+
+template <typename T>
+void TiledRasterStore<T>::reset_tiles_written() {
+    tiles_written_counter<T>().store(0, std::memory_order_relaxed);
+}
+
 template <typename T>
 void TiledRasterStore<T>::write_tile_at(int level, int tx, int ty, const T* data) {
+    tiles_written_counter<T>().fetch_add(1, std::memory_order_relaxed);
     const int w = level_tile_width(level, tx);
     const int h = level_tile_height(level, ty);
     TileHeader header;
