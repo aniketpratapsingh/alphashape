@@ -30,6 +30,7 @@
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/reference/convert_reference.hpp"
+#include "common/algorithm/sfm/georeference.hpp"
 #include "common/commands/command.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
@@ -42,6 +43,7 @@
 #include "model/crs/vertical.hpp"
 #include "model/raster/geo_raster.hpp"
 #include "model/raster/geotiff.hpp"
+#include "proj_no_grids.hpp"
 
 namespace alphashape::reference {
 namespace {
@@ -705,6 +707,89 @@ TEST(Crs, GeodeticCameraLocationsConvertProjectedSlot) {
     EXPECT_NEAR(geodetic[0]->z(), lonlat.z(), 1e-3) << "ellipsoidal height";
     EXPECT_FALSE(geodetic[1].has_value());
     EXPECT_EQ(chunk.camera_crs().epsg, 7854);
+}
+
+
+// ---------------------------------------------------------------------------
+// A geoid grid that is not installed: PROJ still builds a compound pipeline and
+// then shifts nothing, so every path must refuse by name instead.
+// ---------------------------------------------------------------------------
+
+crs::CoordinateSystem egm96_epsg_geographic() {
+    crs::VerticalCrs egm;
+    egm.kind = crs::VerticalCrs::Kind::GeoidModel;
+    egm.name = "EGM96 height";  // resolves to EPSG:5773
+    return geographic().with_vertical(egm);
+}
+
+void expect_missing_grid_message(const std::string& text) {
+    EXPECT_NE(text.find("egm96"), std::string::npos) << text;
+    EXPECT_NE(text.find("projsync"), std::string::npos) << text;
+    EXPECT_NE(text.find("PROJ_DATA"), std::string::npos) << text;
+}
+
+TEST(Crs, MissingGeoidGridFailsEveryVerticalPath) {
+    proj_test::run_without_proj_grids([] {
+        const crs::CoordinateSystem source = egm96_epsg_geographic();
+        EXPECT_FALSE(crs::missing_operation_grid(source, geographic()).empty());
+
+        try {
+            crs::VerticalTransform::compound(source, geographic());
+            ADD_FAILURE() << "VerticalTransform::compound must refuse a missing grid";
+        } catch (const Error& error) {
+            expect_missing_grid_message(error.what());
+        }
+
+        Chunk chunk = make_chunk(source, 2, 2, 9.0, 50.0);
+        try {
+            convert_reference(chunk, geographic(), ReferenceKind::Both);
+            ADD_FAILURE() << "convert_reference must refuse a missing grid";
+        } catch (const Error& error) {
+            expect_missing_grid_message(error.what());
+        }
+        EXPECT_DOUBLE_EQ(chunk.cameras()[0].reference.location->z(), 100.0) << "no partial write";
+
+        try {
+            geodetic_camera_locations(chunk);
+            ADD_FAILURE() << "geodetic_camera_locations must refuse a missing grid";
+        } catch (const Error& error) {
+            expect_missing_grid_message(error.what());
+        }
+    });
+}
+
+TEST(Crs, MissingGeoidGridMakesGeoreferenceReportTheReason) {
+    proj_test::run_without_proj_grids([] {
+        Chunk chunk = make_chunk(geographic(), 4, 0, 9.0, 50.0);
+        const double sx = 1.0;
+        for (int i = 0; i < 4; ++i) {
+            Camera& camera = chunk.cameras()[static_cast<std::size_t>(i)];
+            camera.pose = Transform::Identity();
+            camera.pose(0, 3) = -sx * (i % 2);
+            camera.pose(1, 3) = -sx * (i / 2);
+            camera.pose(2, 3) = -0.5 * i * i;
+            camera.reference.enabled = true;
+        }
+        chunk.set_camera_crs(CRS(egm96_epsg_geographic()));
+        const Transform before = chunk.transform();
+        const sfm::GeoreferenceReport report = sfm::georeference_chunk(chunk);
+        EXPECT_FALSE(report.applied);
+        EXPECT_TRUE(report.references_unreadable);
+        expect_missing_grid_message(report.reason);
+        EXPECT_TRUE(chunk.transform().isApprox(before, 0.0)) << "the chunk is left untouched";
+    });
+}
+
+TEST(Crs, InstalledEgm96GridIsNotReportedMissing) {
+    if (crs::find_data_file("us_nga_egm96_15.tif").empty()) {
+        GTEST_SKIP() << "us_nga_egm96_15.tif is not installed in PROJ's data directory";
+    }
+    const crs::CoordinateSystem source = egm96_epsg_geographic();
+    EXPECT_TRUE(crs::missing_operation_grid(source, geographic()).empty());
+    const crs::VerticalTransform transform = crs::VerticalTransform::compound(source, geographic());
+    const std::optional<crs::CrsPoint> out = transform.forward(crs::CrsPoint{9.0, 50.0, 100.0});
+    ASSERT_TRUE(out.has_value());
+    EXPECT_GT(std::abs(out->z - 100.0), 1.0) << "a real geoid height was applied";
 }
 
 }  // namespace

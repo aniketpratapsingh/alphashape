@@ -373,6 +373,7 @@ VerticalTransform VerticalTransform::compound(const CoordinateSystem& src,
     auto impl = std::make_shared<Impl>();
     impl->mode = Impl::Mode::Compound;
     const auto [src_compound, dst_compound] = compound_pair(src, dst);
+    require_operation_grids(src_compound, dst_compound);
     impl->compound = CrsTransform::create(src_compound, dst_compound, options);
     // The offsets are applied around PROJ's pipeline, so which side has a
     // vertical datum at all is recorded here as well.

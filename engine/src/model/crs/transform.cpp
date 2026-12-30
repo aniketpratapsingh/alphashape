@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <memory>
 #include <string>
@@ -595,6 +596,58 @@ std::size_t CrsTransform::Batch::failed() const {
         count += valid[i] == 0 ? std::size_t{1} : std::size_t{0};
     }
     return count + (points.size() - n);
+}
+
+std::string missing_operation_grid(const CoordinateSystem& src, const CoordinateSystem& dst) {
+    if (src == dst) {
+        return std::string();
+    }
+    PJ_CONTEXT* ctx = thread_context();
+    PjPtr src_pj{proj_create(ctx, src.to_wkt().c_str())};
+    PjPtr dst_pj{proj_create(ctx, dst.to_wkt().c_str())};
+    if (!src_pj || !dst_pj) {
+        throw Error("cannot recreate the stored CRS for " + quoted(src) + " -> " + quoted(dst) +
+                    ": " + proj_context_error(ctx));
+    }
+    // PROJ builds a pipeline for a pair whose geoid grid is not installed and
+    // then shifts nothing, so the pipeline cannot be asked. The candidate list
+    // (grid availability ignored) can: the pair is complete when some real
+    // (non-ballpark) candidate has every grid it needs installed. When every real
+    // candidate lacks one, the first lacking grid is the one to name.
+    const ObjListPtr operations = list_candidates(ctx, src_pj.get(), dst_pj.get(), src, dst);
+    const int count = proj_list_get_count(operations.get());
+    std::string first_missing;
+    for (int i = 0; i < count; ++i) {
+        PjPtr candidate{proj_list_get(ctx, operations.get(), i)};
+        if (!candidate || proj_coordoperation_has_ballpark_transformation(ctx, candidate.get()) == 1) {
+            continue;
+        }
+        const std::string missing =
+            reads_grids(candidate.get()) ? first_missing_grid(ctx, candidate.get()) : std::string();
+        if (missing.empty()) {
+            return std::string();
+        }
+        if (first_missing.empty()) {
+            first_missing = missing;
+        }
+    }
+    return first_missing;
+}
+
+void require_operation_grids(const CoordinateSystem& src, const CoordinateSystem& dst) {
+    const std::string missing = missing_operation_grid(src, dst);
+    if (missing.empty()) {
+        return;
+    }
+    const std::filesystem::path dir = data_directory();
+    throw Error("the vertical transformation from " + quoted(src) + " to " + quoted(dst) +
+                " needs the geoid grid " + missing +
+                ", which is not installed, so heights would silently not change. Get it with "
+                "`projsync --file " + missing + "` (or install the proj-data package) and put it "
+                "in a directory on PROJ_DATA" +
+                (dir.empty() ? std::string()
+                             : " or in the engine's data directory (" + dir.string() + ")") +
+                "; nothing is downloaded automatically");
 }
 
 CrsTransform::CrsTransform() = default;

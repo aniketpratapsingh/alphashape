@@ -77,6 +77,17 @@ struct TransformOptions {
     std::optional<VerticalCrs> dst_vertical;
 };
 
+/// The first grid a pair's operations need that is not installed, or "" when the
+/// pair can be transformed completely. PROJ builds a pipeline for a compound pair
+/// whose geoid grid is missing and then applies no shift at all, so this asks the
+/// operation list instead: the pair is complete when some real (non-ballpark)
+/// candidate has all its grids. Pairs with no grid-based operation give "".
+std::string missing_operation_grid(const CoordinateSystem& src, const CoordinateSystem& dst);
+
+/// Throws `Error` naming the grid and how to get it when `missing_operation_grid`
+/// finds one. Every vertical / compound transform calls it.
+void require_operation_grids(const CoordinateSystem& src, const CoordinateSystem& dst);
+
 class CrsTransform {
 public:
     /// Result of transforming a batch: one output per input and a validity
