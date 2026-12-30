@@ -3,6 +3,11 @@
 // distance, and thread-count determinism.
 
 #include <algorithm>
+#include <bit>
+#include <chrono>
+#include <cstdio>
+#include <limits>
+#include <unordered_set>
 #include <cstdint>
 #include <random>
 #include <set>
@@ -11,6 +16,8 @@
 #include <gtest/gtest.h>
 
 #include "base/utils/portable_rng.hpp"
+#include "common/algorithm/match/hamming_gpu.hpp"
+#include "common/algorithm/match/hamming_kernels.hpp"
 #include "common/algorithm/match/hamming_matcher.hpp"
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
@@ -233,6 +240,259 @@ TEST(MatcherDeterminism, ThreadCountIndependent) {
     GTEST_SKIP() << "OpenMP not available";
 #endif
 }
+
+// ---------------------------------------------------------------------------
+// Equivalence against the previous two-pass implementation, kept verbatim in
+// spirit: independent bytewise popcount, a forward scan, a second full scan for
+// the cross-check, and the same tie rule (lowest index wins at equal distance).
+
+int reference_hamming(const Descriptor& x, const Descriptor& y) {
+    int distance = 0;
+    for (std::size_t i = 0; i < Descriptor::kBytes; ++i) {
+        distance += std::popcount(static_cast<unsigned>(x.bytes[i] ^ y.bytes[i]));
+    }
+    return distance;
+}
+
+std::vector<KeypointMatch> reference_ratio_matches(const std::vector<Descriptor>& a,
+                                                   const std::vector<Descriptor>& b,
+                                                   const MatchOptions& options) {
+    std::vector<KeypointMatch> result;
+    if (a.empty() || b.size() < 2) return result;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        int best = std::numeric_limits<int>::max();
+        int second = std::numeric_limits<int>::max();
+        std::uint32_t best_index = 0;
+        for (std::size_t j = 0; j < b.size(); ++j) {
+            const int d = reference_hamming(a[i], b[j]);
+            if (d < best) {
+                second = best;
+                best = d;
+                best_index = static_cast<std::uint32_t>(j);
+            } else if (d < second) {
+                second = d;
+            }
+        }
+        const bool ratio_ok = static_cast<float>(best) < options.ratio * static_cast<float>(second);
+        const bool cap_ok = options.max_distance <= 0 || best <= options.max_distance;
+        if (ratio_ok && cap_ok) {
+            result.push_back(KeypointMatch{static_cast<std::uint32_t>(i), best_index});
+        }
+    }
+    return result;
+}
+
+std::vector<KeypointMatch> reference_match_descriptors(const std::vector<Descriptor>& a,
+                                                       const std::vector<Descriptor>& b,
+                                                       const MatchOptions& options) {
+    if (a.empty() || b.empty()) return {};
+    const std::vector<KeypointMatch> forward = reference_ratio_matches(a, b, options);
+    if (!options.cross_check) return forward;
+    const std::vector<KeypointMatch> reverse = reference_ratio_matches(b, a, options);
+    std::unordered_set<std::uint64_t> reverse_keys;
+    for (const KeypointMatch& match : reverse) {
+        reverse_keys.insert((static_cast<std::uint64_t>(match.index_a) << 32) | match.index_b);
+    }
+    std::vector<KeypointMatch> mutual;
+    for (const KeypointMatch& match : forward) {
+        if (reverse_keys.contains((static_cast<std::uint64_t>(match.index_b) << 32) |
+                                  match.index_a)) {
+            mutual.push_back(match);
+        }
+    }
+    return mutual;
+}
+
+/// Restores the ISA cap, the thread count and the device threshold on exit.
+class MatcherGuard {
+public:
+    MatcherGuard()
+        : cap_(hamming_set_isa_cap(HammingIsa::Neon)),
+          gpu_pairs_(hamming_gpu_set_min_pairs(std::numeric_limits<std::uint64_t>::max())) {
+        hamming_set_isa_cap(cap_);
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+        threads_ = omp_get_max_threads();
+#endif
+    }
+    ~MatcherGuard() {
+        hamming_set_isa_cap(cap_);
+        hamming_gpu_set_min_pairs(gpu_pairs_);
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+        omp_set_num_threads(threads_);
+#endif
+    }
+    MatcherGuard(const MatcherGuard&) = delete;
+    MatcherGuard& operator=(const MatcherGuard&) = delete;
+
+private:
+    HammingIsa cap_;
+    std::uint64_t gpu_pairs_;
+    int threads_ = 1;
+};
+
+/// A descriptor set that produces many exact distance ties: descriptors are
+/// drawn from a small pool, and most carry only a few set bits.
+std::vector<Descriptor> tie_heavy_set(std::size_t count, std::mt19937& rng) {
+    std::vector<Descriptor> pool;
+    const std::size_t pool_size = 1 + rng() % 6;
+    for (std::size_t i = 0; i < pool_size; ++i) {
+        Descriptor d;
+        const int bits = static_cast<int>(rng() % 6);
+        for (int k = 0; k < bits; ++k) {
+            const std::size_t bit = rng() % (Descriptor::kBytes * 8);
+            d.bytes[bit / 8] = static_cast<std::uint8_t>(d.bytes[bit / 8] | (1U << (bit % 8)));
+        }
+        pool.push_back(d);
+    }
+    std::vector<Descriptor> set;
+    for (std::size_t i = 0; i < count; ++i) {
+        Descriptor d = pool[rng() % pool.size()];
+        if (rng() % 3 == 0) {
+            const std::size_t bit = rng() % (Descriptor::kBytes * 8);
+            d.bytes[bit / 8] = static_cast<std::uint8_t>(d.bytes[bit / 8] ^ (1U << (bit % 8)));
+        }
+        set.push_back(d);
+    }
+    return set;
+}
+
+TEST(MatcherEquivalence, MatchesTwoPassReferenceOnEveryPath) {
+    const MatcherGuard guard;
+    std::mt19937 rng(20240611U);
+    std::vector<int> thread_counts{1, 3};
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+    thread_counts.push_back(7);
+#endif
+    const std::vector<HammingIsa> isas = hamming_available_isas();
+    ASSERT_FALSE(isas.empty());
+    ASSERT_EQ(isas.front(), HammingIsa::Scalar);
+
+    std::size_t compared_matches = 0;
+    for (int trial = 0; trial < 160; ++trial) {
+        const std::size_t na = rng() % 40;
+        const std::size_t nb = rng() % 40;
+        std::vector<Descriptor> a;
+        std::vector<Descriptor> b;
+        switch (trial % 3) {
+            case 0:  // plain random: few ties
+                for (std::size_t i = 0; i < na; ++i) a.push_back(make_descriptor(rng));
+                for (std::size_t i = 0; i < nb; ++i) b.push_back(make_descriptor(rng));
+                break;
+            case 1:  // pool-based: many exact ties and duplicates
+                a = tie_heavy_set(na, rng);
+                b = tie_heavy_set(nb, rng);
+                break;
+            default:  // near-copies of each other plus duplicates
+                for (std::size_t i = 0; i < na; ++i) a.push_back(make_descriptor(rng));
+                for (std::size_t i = 0; i < nb; ++i) {
+                    if (a.empty()) {
+                        b.push_back(make_descriptor(rng));
+                        continue;
+                    }
+                    const std::size_t source = rng() % a.size();
+                    const int flips = static_cast<int>(rng() % 4);
+                    b.push_back(flip_bits(a[source], flips, rng));
+                }
+                if (!b.empty()) b.push_back(b[rng() % b.size()]);
+                break;
+        }
+        MatchOptions options;
+        options.cross_check = (trial % 4) != 1;
+        options.ratio = (trial % 5 == 0) ? 1.0F : 0.8F;
+        options.max_distance = (trial % 7 == 0) ? 3 : 0;
+
+        const std::vector<KeypointMatch> expected = reference_match_descriptors(a, b, options);
+        compared_matches += expected.size();
+        for (const int threads : thread_counts) {
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+            omp_set_num_threads(threads);
+#else
+            (void)threads;
+#endif
+            for (const HammingIsa isa : isas) {
+                hamming_set_isa_cap(isa);
+                EXPECT_EQ(match_descriptors(a, b, options), expected)
+                    << "trial " << trial << " isa " << hamming_isa_name(isa) << " threads "
+                    << threads;
+            }
+        }
+    }
+    EXPECT_GT(compared_matches, 0U);
+}
+
+TEST(MatcherEquivalence, ForcedScalarIsHonoured) {
+    const MatcherGuard guard;
+    hamming_set_isa_cap(HammingIsa::Scalar);
+    EXPECT_EQ(hamming_active_isa(), HammingIsa::Scalar);
+    hamming_set_isa_cap(HammingIsa::Neon);
+    const std::vector<HammingIsa> isas = hamming_available_isas();
+    EXPECT_EQ(hamming_active_isa(), isas.back());
+}
+
+TEST(MatcherEquivalence, KernelsAgreeOnExtremeAndRandomWords) {
+    std::mt19937_64 rng(77U);
+    constexpr std::size_t kKeys = 37;  // odd count: exercises any tail handling
+    std::vector<std::uint64_t> keys(kKeys * kHammingWords);
+    for (std::uint64_t& word : keys) word = rng();
+    // Fixed patterns in the first keys: zero, all ones, single bits per word.
+    for (std::size_t w = 0; w < kHammingWords; ++w) {
+        keys[w] = 0;
+        keys[kHammingWords + w] = ~0ULL;
+        keys[2 * kHammingWords + w] = 1ULL << (w * 8);
+    }
+    std::vector<std::uint64_t> queries(5 * kHammingWords);
+    for (std::uint64_t& word : queries) word = rng();
+    for (std::size_t w = 0; w < kHammingWords; ++w) {
+        queries[w] = 0;
+        queries[kHammingWords + w] = ~0ULL;
+    }
+    for (std::size_t q = 0; q < 5; ++q) {
+        std::vector<std::uint16_t> expected(kKeys);
+        for (std::size_t k = 0; k < kKeys; ++k) {
+            int d = 0;
+            for (std::size_t w = 0; w < kHammingWords; ++w) {
+                d += std::popcount(queries[q * kHammingWords + w] ^ keys[k * kHammingWords + w]);
+            }
+            expected[k] = static_cast<std::uint16_t>(d);
+        }
+        for (const HammingIsa isa : hamming_available_isas()) {
+            std::vector<std::uint16_t> got(kKeys, 0xFFFF);
+            hamming_row_isa(isa, &queries[q * kHammingWords], keys.data(), kKeys, got.data());
+            EXPECT_EQ(got, expected) << "isa " << hamming_isa_name(isa) << " query " << q;
+        }
+    }
+}
+
+// Timing is reported, not asserted: it records what each tier achieves on the
+// machine running the suite.
+TEST(MatcherEquivalence, ReportsThroughputPerIsa) {
+    const MatcherGuard guard;
+    std::mt19937 rng(5U);
+    constexpr std::size_t kCount = 2000;
+    std::vector<Descriptor> a;
+    std::vector<Descriptor> b;
+    for (std::size_t i = 0; i < kCount; ++i) a.push_back(make_descriptor(rng));
+    for (std::size_t i = 0; i < kCount; ++i) b.push_back(make_descriptor(rng));
+    MatchOptions options;
+
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    const std::vector<KeypointMatch> expected = reference_match_descriptors(a, b, options);
+    const double reference_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    const double comparisons = 2.0 * static_cast<double>(kCount) * static_cast<double>(kCount);
+    std::printf("[ matcher  ] reference two-pass: %.1f ms (%.2f ns/comparison)\n", reference_ms,
+                reference_ms * 1e6 / comparisons);
+    for (const HammingIsa isa : hamming_available_isas()) {
+        hamming_set_isa_cap(isa);
+        const auto start = Clock::now();
+        const std::vector<KeypointMatch> got = match_descriptors(a, b, options);
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        std::printf("[ matcher  ] %-7s one-pass: %.1f ms (%.2f ns per comparison pair, %.2fx)\n",
+                    hamming_isa_name(isa), ms, ms * 1e6 / comparisons, reference_ms / ms);
+        EXPECT_EQ(got, expected);
+    }
+}
+
 
 }  // namespace
 }  // namespace alphashape::match

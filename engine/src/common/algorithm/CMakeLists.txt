@@ -34,6 +34,7 @@ add_library(alphashape_algorithms STATIC
     match/rkdtree.cpp
     match/hctree.cpp
     match/hamming_matcher.cpp
+    match/hamming_kernels.cpp
     match/hamming_gpu.cpp
     match/preselection.cpp
     match/tracks.cpp
