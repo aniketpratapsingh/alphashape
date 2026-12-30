@@ -67,6 +67,24 @@ struct VerticalCrsLookup {
 /// rather than a guess.
 VerticalCrsLookup lookup_vertical_crs(const VerticalCrs& vertical);
 
+/// Resolve user text to an EPSG-defined vertical CRS: "EPSG:5773", "5773", the
+/// proj.db name ("EGM96 height") or the name without the trailing " height"
+/// ("EGM2008"), case-insensitively. The result is a `GeoidModel` datum whose
+/// `name` is the authority's, so `lookup_vertical_crs()` finds its code again.
+/// @throws ValueError when the text names no EPSG vertical CRS.
+VerticalCrs vertical_crs_from_text(const std::string& text);
+
+/// The vertical part of a compound CRS (EPSG:7405 "OSGB36 / British National
+/// Grid + ODN height", or a compound WKT): its name and EPSG code. nullopt for
+/// any CRS that is not compound.
+std::optional<VerticalCrsLookup> compound_vertical_component(const CoordinateSystem& cs);
+
+/// WKT2 of `horizontal` combined with `vertical` as a compound CRS (a 3D
+/// geographic horizontal is reduced to 2D first, as the height axis comes from
+/// the vertical CRS).
+/// @throws ValueError when the vertical CRS cannot be resolved or combined.
+std::string compound_crs_wkt(const CoordinateSystem& horizontal, const VerticalCrs& vertical);
+
 /// Ellipsoidal height -> orthometric height at (lon, lat):
 /// `H = h - N`. nullopt when the grid cannot evaluate the point.
 ///

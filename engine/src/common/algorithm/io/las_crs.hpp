@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "model/crs/coordinate_system.hpp"
+#include "model/crs/height_reference.hpp"
 
 namespace alphashape {
 
@@ -35,7 +36,22 @@ crs::CoordinateSystem crs_from_vlrs(const std::vector<LasVlr>& vlrs);
 /// as GeoTIFF keys (versions up to 1.3 and the legacy formats); every other CRS, and every
 /// CRS when `allow_geotiff` is false (LAS 1.4 formats 6..10), goes out as a WKT record.
 /// Empty for an unset or local CRS.
-std::vector<LasVlr> crs_to_vlrs(const crs::CoordinateSystem& system, bool allow_geotiff);
+///
+/// `heights` states the vertical reference of the point heights. In the GeoTIFF
+/// form it adds VerticalCSTypeGeoKey (4096), VerticalCitationGeoKey (4097) and
+/// VerticalUnitsGeoKey (4099). In the WKT form a vertical datum with an EPSG
+/// code makes the record a compound CRS (horizontal + vertical); otherwise the
+/// WKT carries a REMARK["heights: ..."] so the statement still travels with the
+/// CRS. A default (empty) label adds nothing, so the records are as before.
+std::vector<LasVlr> crs_to_vlrs(const crs::CoordinateSystem& system, bool allow_geotiff,
+                                const crs::HeightLabel& heights = crs::HeightLabel());
+
+/// The vertical reference the records state: the vertical GeoKeys, a
+/// REMARK["heights: ..."] in the WKT, or the vertical part of a compound CRS
+/// (`system` is the CRS `crs_from_vlrs` returned). Empty when the file says
+/// nothing about its heights.
+crs::HeightLabel heights_from_vlrs(const std::vector<LasVlr>& vlrs,
+                                   const crs::CoordinateSystem& system);
 
 /// Parse a user-supplied CRS: "32632", "EPSG:32632", "EPSG::32632", a PROJ string
 /// ("+proj=..."), WKT (anything holding '['), or a built-in CRS name. An empty string gives

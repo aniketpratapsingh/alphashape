@@ -1,5 +1,7 @@
 #include "model/crs/vertical.hpp"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <memory>
 #include <optional>
@@ -102,6 +104,85 @@ VerticalCrsLookup lookup_vertical_crs(const VerticalCrs& vertical) {
 }
 
 
+namespace {
+
+std::string lower_ascii(std::string text) {
+    std::transform(text.begin(), text.end(), text.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return text;
+}
+
+}  // namespace
+
+VerticalCrs vertical_crs_from_text(const std::string& text) {
+    const std::size_t first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) {
+        throw ValueError("vertical CRS: the text is empty");
+    }
+    const std::size_t last = text.find_last_not_of(" \t\r\n");
+    const std::string body = text.substr(first, last - first + 1);
+    std::string digits = body;
+    if (digits.size() > 5 && lower_ascii(digits.substr(0, 5)) == "epsg:") {
+        digits = digits.substr(5);
+        if (!digits.empty() && digits.front() == ':') {
+            digits.erase(0, 1);
+        }
+    }
+    const bool numeric = !digits.empty() && digits.size() < 9 &&
+                         std::all_of(digits.begin(), digits.end(),
+                                     [](unsigned char c) { return std::isdigit(c) != 0; });
+    const int code = numeric ? std::atoi(digits.c_str()) : 0;
+    const std::string wanted = lower_ascii(body);
+    for (const VerticalName& entry : vertical_names()) {
+        const bool match = numeric ? entry.epsg == code
+                                   : (lower_ascii(entry.name) == wanted ||
+                                      lower_ascii(entry.name) == wanted + " height");
+        if (match) {
+            VerticalCrs vertical;
+            vertical.kind = VerticalCrs::Kind::GeoidModel;
+            vertical.name = entry.name;
+            return vertical;
+        }
+    }
+    throw ValueError("vertical CRS '" + body +
+                     "' is not an EPSG vertical CRS (use e.g. \"EPSG:5773\", \"EGM96\" or "
+                     "\"EGM2008\")");
+}
+
+std::optional<VerticalCrsLookup> compound_vertical_component(const CoordinateSystem& cs) {
+    if (cs.kind() != CrsKind::Compound) {
+        return std::nullopt;
+    }
+    PJ_CONTEXT* ctx = thread_context();
+    PjPtr compound{proj_create(ctx, cs.to_wkt().c_str())};
+    if (!compound || proj_get_type(compound.get()) != PJ_TYPE_COMPOUND_CRS) {
+        return std::nullopt;
+    }
+    PjPtr part{proj_crs_get_sub_crs(ctx, compound.get(), 1)};
+    if (!part) {
+        return std::nullopt;
+    }
+    VerticalCrsLookup out;
+    if (const char* name = proj_get_name(part.get())) {
+        out.proj_name = name;
+    }
+    const char* auth = proj_get_id_auth_name(part.get(), 0);
+    const char* id = proj_get_id_code(part.get(), 0);
+    if (auth != nullptr && id != nullptr && std::string(auth) == "EPSG") {
+        out.epsg = std::atoi(id);
+    }
+    if (out.epsg == 0) {
+        for (const VerticalName& entry : vertical_names()) {
+            if (entry.name == out.proj_name) {
+                out.epsg = entry.epsg;
+                break;
+            }
+        }
+    }
+    return out;
+}
+
+
 std::optional<double> orthometric_height(double ellipsoidal_height_m, double lon_deg,
                                          double lat_deg, const GeoidGrid& geoid) {
     const std::optional<double> undulation = geoid.undulation(lon_deg, lat_deg);
@@ -174,6 +255,10 @@ std::string compound_wkt(PJ_CONTEXT* ctx, const CoordinateSystem& horizontal,
 }
 
 }  // namespace
+
+std::string compound_crs_wkt(const CoordinateSystem& horizontal, const VerticalCrs& vertical) {
+    return compound_wkt(thread_context(), horizontal, vertical);
+}
 
 
 struct VerticalTransform::Impl {

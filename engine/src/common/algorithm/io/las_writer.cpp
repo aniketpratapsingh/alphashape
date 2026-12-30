@@ -365,6 +365,7 @@ LasWriter::LasWriter(const std::string& path, const LasWriteOptions& options)
     w.meta.point_format = static_cast<std::uint8_t>(options.point_format);
     w.meta.compressed = options.compress;
     w.meta.crs = options.crs;
+    w.meta.heights = options.heights;
     for (int a = 0; a < 3; ++a) {
         w.meta.scale[a] = options.scale[a];
         w.meta.offset[a] = options.offset[a];
@@ -374,7 +375,7 @@ LasWriter::LasWriter(const std::string& path, const LasWriteOptions& options)
     w.record_length = las::base_record_length(options.point_format);
 
     const bool allow_geotiff = !(options.version_minor == 4 && w.extended);
-    w.vlrs = crs_to_vlrs(options.crs, allow_geotiff);
+    w.vlrs = crs_to_vlrs(options.crs, allow_geotiff, options.heights);
     w.wkt = vlrs_contain_wkt(w.vlrs);
     for (const LasVlr& vlr : w.vlrs) {
         w.vlr_bytes += kLasVlrHeaderSize + vlr.data.size();

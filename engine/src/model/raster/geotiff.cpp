@@ -50,6 +50,8 @@ constexpr std::uint16_t kKeyGeogCitation = 2049;
 constexpr std::uint16_t kKeyProjectedCstType = 3072;
 constexpr std::uint16_t kKeyPcsCitation = 3073;
 constexpr std::uint16_t kKeyVerticalCsType = 4096;
+constexpr std::uint16_t kKeyVerticalCitation = 4097;
+constexpr std::uint16_t kKeyVerticalUnits = 4099;
 
 constexpr std::uint16_t kModelProjected = 1;
 constexpr std::uint16_t kModelGeographic = 2;
@@ -259,10 +261,14 @@ GeoKeyEncoding build_geo_keys(const GeoTiffOptions& options) {
     const bool has_type = plan.type_key != 0;
     const bool has_citation = has_type && !plan.citation.empty();
     const bool has_vertical = options.vertical_epsg > 0 && options.vertical_epsg <= 0xFFFF;
+    const bool has_vertical_citation = !options.vertical_citation.empty();
+    const bool has_vertical_units = options.vertical_units > 0 && options.vertical_units <= 0xFFFF;
     GeoKeyEncoding out;
     out.keys = {1, 1, 0,
                 static_cast<std::uint16_t>(2 + (has_type ? 1 : 0) + (has_citation ? 1 : 0) +
-                                           (has_vertical ? 1 : 0))};
+                                           (has_vertical ? 1 : 0) +
+                                           (has_vertical_citation ? 1 : 0) +
+                                           (has_vertical_units ? 1 : 0))};
     push_inline_key(out.keys, kKeyGtModelType, plan.model_type);
     push_inline_key(out.keys, kKeyGtRasterType, kRasterTypePixelIsArea);
     if (has_type) {
@@ -274,6 +280,14 @@ GeoKeyEncoding build_geo_keys(const GeoTiffOptions& options) {
     if (has_vertical) {
         push_inline_key(out.keys, kKeyVerticalCsType,
                         static_cast<std::uint16_t>(options.vertical_epsg));
+    }
+    // Keys stay in ascending id order: 4096, 4097, 4099.
+    if (has_vertical_citation) {
+        push_ascii_key(out.keys, out.ascii, kKeyVerticalCitation, options.vertical_citation);
+    }
+    if (has_vertical_units) {
+        push_inline_key(out.keys, kKeyVerticalUnits,
+                        static_cast<std::uint16_t>(options.vertical_units));
     }
     return out;
 }
@@ -2303,6 +2317,9 @@ struct GeoKeys {
     int epsg = 0;
     std::optional<std::string> citation;  // CRS name or, for a custom CRS, WKT
     int vertical_epsg = 0;
+    bool vertical_user_defined = false;
+    std::string vertical_citation;
+    int vertical_units = 0;
 };
 
 /// The `count` characters at `offset` of a GeoAsciiParams string, minus the
@@ -2372,6 +2389,16 @@ GeoKeys read_geo_keys(TIFF* tif) {
             case kKeyVerticalCsType:
                 if (location == 0 && n >= 1 && value != kModelUserDefined) {
                     out.vertical_epsg = static_cast<int>(value);
+                } else if (location == 0 && n >= 1) {
+                    out.vertical_user_defined = true;
+                }
+                break;
+            case kKeyVerticalCitation:
+                out.vertical_citation = ascii_value(ascii, ascii_len, location, n, value);
+                break;
+            case kKeyVerticalUnits:
+                if (location == 0 && n >= 1) {
+                    out.vertical_units = static_cast<int>(value);
                 }
                 break;
             case kKeyGeogCitation: {
@@ -2546,7 +2573,11 @@ GeoTiffInfo read_geotiff_info(const std::string& path) {
     info.is_float = layout.is_float;
     ReadCrsInfo crs_info = read_crs(tif);
     info.epsg = crs_info.epsg;
-    info.vertical_epsg = read_geo_keys(tif).vertical_epsg;
+    const GeoKeys geo_keys = read_geo_keys(tif);
+    info.vertical_epsg = geo_keys.vertical_epsg;
+    info.vertical_user_defined = geo_keys.vertical_user_defined;
+    info.vertical_citation = geo_keys.vertical_citation;
+    info.vertical_units = geo_keys.vertical_units;
     info.crs = std::move(crs_info.crs);
     info.tiled = layout.tiled;
     info.nodata = read_nodata(tif);

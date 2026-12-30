@@ -14,6 +14,7 @@
 #include <string>
 
 #include "model/crs/coordinate_system.hpp"
+#include "model/crs/height_reference.hpp"
 #include "model/mesh/point_cloud.hpp"
 
 namespace alphashape {
@@ -30,6 +31,9 @@ struct LasMetadata {
     std::uint8_t point_format = 0;
     /// Coordinate system from the file's WKT / GeoTIFF VLRs; unset when the file has none.
     LasCrs crs;
+    /// Vertical reference the file states for its heights (vertical GeoKeys, a WKT
+    /// REMARK, or the vertical part of a compound CRS); empty when it says nothing.
+    crs::HeightLabel heights;
     double scale[3] = {0.001, 0.001, 0.001};
     double offset[3] = {0.0, 0.0, 0.0};
     /// Number of point records in the file.
