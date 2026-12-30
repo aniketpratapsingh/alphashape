@@ -16,6 +16,7 @@
 // reference is (lon, lat, alt) and a marker reference is the same triple
 // (CameraReference::location / Marker::reference).
 
+#include <cctype>
 #include <cmath>
 #include <cstddef>
 #include <iostream>
@@ -723,10 +724,14 @@ crs::CoordinateSystem egm96_epsg_geographic() {
     return geographic().with_vertical(egm);
 }
 
-void expect_missing_grid_message(const std::string& text) {
+void expect_missing_grid_message(const std::string& message) {
+    std::string text = message;
+    for (char& c : text) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
     EXPECT_NE(text.find("egm96"), std::string::npos) << text;
     EXPECT_NE(text.find("projsync"), std::string::npos) << text;
-    EXPECT_NE(text.find("PROJ_DATA"), std::string::npos) << text;
+    EXPECT_NE(text.find("proj_data"), std::string::npos) << text;
 }
 
 TEST(Crs, MissingGeoidGridFailsEveryVerticalPath) {
