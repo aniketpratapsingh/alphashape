@@ -1,6 +1,7 @@
 #include "common/algorithm/elevation/build_dem_task.hpp"
 
 #include <cmath>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -11,6 +12,7 @@
 #include "common/algorithm/elevation/surface_frame.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
+#include "model/crs/height_reference.hpp"
 #include "common/tasks/checkpoint.hpp"
 
 namespace alphashape {
@@ -337,6 +339,11 @@ void BuildDemTask::apply(Document& document, Params& params, const Progress& pro
                             << ") from " << options.source << ", interpolation "
                             << options.interpolation << ", epsg " << epsg << " -> asset "
                             << asset.id << " '" << asset.label << "'";
+        const bool referenced = epsg != 0 || !asset.data->crs.wkt.empty();
+        log(LogLevel::Info) << "BuildDem: " << crs::chunk_heights_text(referenced, std::nullopt)
+                            << (referenced ? "; ExportDem vertical_crs= converts them to "
+                                             "orthometric heights"
+                                           : "");
     }
 }
 

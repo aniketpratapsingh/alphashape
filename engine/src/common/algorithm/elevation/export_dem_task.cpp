@@ -3,12 +3,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <limits>
+#include <optional>
 #include <string>
 
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "common/algorithm/elevation/export_crs.hpp"
 #include "common/algorithm/elevation/export_formats.hpp"
+#include "common/algorithm/elevation/height_label.hpp"
 #include "common/algorithm/elevation/palette.hpp"
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
@@ -56,6 +58,16 @@ void ExportDemTask::declare_params(Params& params) const {
     params.declare({"vertical_epsg", ParamType::Int, std::int64_t{0},
                     "EPSG code of the vertical CRS, written as VerticalCSTypeGeoKey. "
                     "0 writes none."});
+    params.declare({"vertical_crs", ParamType::String, std::string{},
+                    "Opt-in: write ORTHOMETRIC heights instead of the DEM's ellipsoidal ones. "
+                    "An EPSG vertical CRS (\"EPSG:5773\", \"EGM96\", \"EGM2008\", ...) whose "
+                    "geoid grid PROJ finds (PROJ_DATA / proj-data). Each height h becomes h - N, "
+                    "N being the geoid undulation. A missing grid is an error, never N = 0. "
+                    "Empty (default) keeps ellipsoidal heights."});
+    params.declare({"geoid_grid", ParamType::String, std::string{},
+                    "Opt-in alternative to vertical_crs: path of a geoid grid (single-band "
+                    "float32 GeoTIFF of undulations in metres). With vertical_crs empty the "
+                    "datum is named after the file."});
     params.declare({"world_file", ParamType::Bool, false,
                     "Also write an ESRI world file next to the GeoTIFF."});
     params.declare({"asset_id", ParamType::Int, std::int64_t{-1},
@@ -158,10 +170,18 @@ void ExportDemTask::apply(Document& document, Params& params, const Progress& pr
         elevation::parse_export_crs(params.get_int("projection"), params.get_string("crs"),
                                     params.get_float("resolution"), "ExportDem");
     const std::string format = elevation::selected_format(params, true, "ExportDem");
+    // Opening the geoid is part of validation: a missing grid fails here, before
+    // any raster work, and names what to install.
+    const elevation::HeightConversionRequest conversion{params.get_string("vertical_crs"),
+                                                        params.get_string("geoid_grid")};
+    std::optional<elevation::HeightConverter> converter;
+    if (conversion.requested()) {
+        converter.emplace(elevation::HeightConverter::create(conversion, "ExportDem"));
+    }
     progress.update("validate", 1.0);
 
     progress.update("write", 0.0);
-    const GeoRaster<float> raster = elevation::reproject_for_export(
+    GeoRaster<float> raster = elevation::reproject_for_export(
         elevation.full_raster(), elevation.crs, elevation.nodata,
         static_cast<float>(params.get_float("nodata")), target, "ExportDem");
     options.epsg = elevation::export_epsg(elevation.crs, target);
@@ -170,7 +190,21 @@ void ExportDemTask::apply(Document& document, Params& params, const Progress& pr
     if (target.requested()) {
         options.crs.emplace(static_cast<crs::CoordinateSystem>(target.crs));
     }
+    if (converter) {
+        if (!options.crs.has_value() || !options.crs->is_set()) {
+            throw ValueError("ExportDem: converting heights needs a georeferenced DEM");
+        }
+        elevation::convert_dem_heights(raster, *options.crs,
+                                       static_cast<float>(params.get_float("nodata")),
+                                       *converter, "ExportDem");
+    }
 #endif
+    // The vertical reference the written heights are in. Metadata only: it adds
+    // vertical GeoKeys and never touches the pixels or the horizontal keys. A
+    // `vertical_epsg` the caller set explicitly keeps its code.
+    const crs::VerticalCrs* converted = converter ? &converter->vertical() : nullptr;
+    const crs::HeightLabel height_label =
+        elevation::label_heights(target.requested() ? target.crs : elevation.crs, converted);
     if (format != "geotiff") {
         // A requested target CRS is what the reprojected raster is in.
         elevation::export_elevation_format(format, path, raster,
@@ -199,6 +233,11 @@ void ExportDemTask::apply(Document& document, Params& params, const Progress& pr
         colours.hillshade = params.get_bool("hillshade");
         write_geotiff(path, elevation::render_dem_rgba(shown, colours), options);
     } else {
+        if (options.vertical_epsg == 0) {
+            options.vertical_epsg = height_label.vertical_cs_type;
+            options.vertical_citation = height_label.citation;
+        }
+        options.vertical_units = height_label.units;
         write_geotiff(path, raster, options);
     }
     if (world_file) {
@@ -209,7 +248,8 @@ void ExportDemTask::apply(Document& document, Params& params, const Progress& pr
     if (Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "ExportDem: " << raster.grid.width << "x"
                             << raster.grid.height << " cells, epsg " << options.epsg
-                            << (target.requested() ? " (reprojected)" : "")
+                            << (target.requested() ? " (reprojected)" : "") << ", "
+                            << height_label.text
                             << " (asset " << asset->id << ") -> " << path
                             << (world_file ? " (+ .tfw)" : "");
     }

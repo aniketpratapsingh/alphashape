@@ -166,6 +166,13 @@ public:
     /// Number of levels present, including level 0.
     int level_count() const;
 
+    /// How many tile files (any level) every store of this sample type has
+    /// encoded and written since the process started or reset_tiles_written()
+    /// was last called. Diagnostics and tests only: a bulk load is asserted to
+    /// write each tile once rather than once per source window.
+    static std::uint64_t tiles_written();
+    static void reset_tiles_written();
+
     /// Drop the decoded-tile cache and rewrite the manifest. Writes are already
     /// durable when they return; this only releases memory and refreshes the
     /// manifest's level count.

@@ -168,6 +168,7 @@ add_executable(alphashape_tests
     test_build_orthomosaic.cpp
     test_ortho_tiled.cpp
     test_ortho_export_stream.cpp
+    test_project_open_cost.cpp
     test_point_cloud_store.cpp
     test_band_preserve.cpp
     test_chunk_ops.cpp
@@ -249,7 +250,8 @@ if(ALPHASHAPE_USE_PROJ)
         test_point_select_georef.cpp
         test_reproject.cpp
         test_transform_raster.cpp
-        test_las.cpp)
+        test_las.cpp
+        test_vertical_heights.cpp)
     # PROJ is linked PRIVATE by alphashape_crs, and this test includes <proj.h>
     # directly for the raw-API assertions; linking the interface target keeps
     # the include directories available without a second package lookup.

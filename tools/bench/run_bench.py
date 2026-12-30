@@ -1052,8 +1052,16 @@ def run_pipeline(
     # OptimizeCameras pass is", which are different findings.
     alignment_pose_hash: str | None = None
 
+    # The child's peak resident set, read after each stage. getrusage reports the
+    # largest peak of any child so far, so a stage whose figure is no larger than
+    # its predecessor's peaked at or below that value; a stage that raised it holds
+    # exactly its own peak. Recorded beside the wall times so a memory jump can be
+    # pinned to the stage that caused it.
+    stage_peak_rss: dict[str, float | None] = {}
+
     stages["AddPhotos"] = _timed(run_cli, ["--new", str(project), "--add-images",
                                            *[str(p) for p in images]], log=log)
+    stage_peak_rss["AddPhotos"] = peak_rss_mb()
     for task in pipeline_with_optimize(overrides):
         arguments = ["--project", str(project), "--task", task]
         for key, value in (overrides.get(task) or {}).items():
@@ -1062,6 +1070,7 @@ def run_pipeline(
         if stage_budget_s:
             budget = float(stage_budgets.get(task, stage_budget_s)) if stage_budgets else stage_budget_s
         stages[task] = _timed(run_cli, arguments, log=log, timeout=budget)
+        stage_peak_rss[task] = peak_rss_mb()
         if capture_pose_hashes and task == "AlignCameras":
             alignment_pose_hash = pose_hash(project)
     total = time.monotonic() - started
@@ -1075,12 +1084,14 @@ def run_pipeline(
             ["--project", str(project), "--task", task, "--set", f"path={destination}"],
             log=log,
         )
+        stage_peak_rss[task] = peak_rss_mb()
         if not destination.exists():
             raise SystemExit(f"{task} reported success but {destination} is missing")
         products[filename] = str(destination)
 
     timing = {
         "stages_s": stages,
+        "stage_peak_rss_mb": stage_peak_rss,
         "total_s": total,
         "project": str(project),
         "products": products,

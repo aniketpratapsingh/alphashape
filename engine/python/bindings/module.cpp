@@ -81,6 +81,7 @@
 #include "model/cloud/normals.hpp"
 #include "model/cloud/point_cloud_store.hpp"
 #include "model/crs/coordinate_system.hpp"
+#include "model/crs/height_reference.hpp"
 #if defined(ALPHASHAPE_USE_PROJ)
 #include "model/crs/geoid.hpp"
 #endif
@@ -1773,6 +1774,8 @@ void alphashape_python_bind_module(py::module_& m) {
         "The running application (an Application). Safe to call anywhere; its GUI-only members "
         "raise when no GUI is running.");
     m.attr("app") = py::cast(ApplicationHandle{});
+    // The same string as app.version when no GUI is running (the build-time version).
+    m.attr("__version__") = alphashape::python::module_version();
 
 #if defined(ALPHASHAPE_USE_PROJ)
     // -- CoordinateSystem -----------------------------------------
@@ -3883,6 +3886,17 @@ void alphashape_python_bind_module(py::module_& m) {
 #endif  // ALPHASHAPE_USE_PROJ
         // The effective camera-reference CRS: the explicit
         // slot when set, else the chunk CRS. 0 = unset.
+        // Which heights the chunk's geometry holds, e.g. "heights: ellipsoidal (WGS 84)".
+        // DEMs and point clouds exported from the chunk carry the same reference unless the
+        // export's vertical_crs / geoid_grid option converts them.
+        .def_property_readonly(
+            "heights",
+            [](const Chunk& c) {
+                return alphashape::crs::chunk_heights_text(
+                    (c.transform() - alphashape::Transform::Identity()).cwiseAbs().maxCoeff() >
+                        1e-12,
+                    c.camera_crs().vertical);
+            })
         .def_property_readonly("camera_crs_epsg",
                                [](const Chunk& c) { return c.camera_crs().epsg; })
         .def_property_readonly("marker_crs_epsg",

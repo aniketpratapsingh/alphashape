@@ -10,6 +10,7 @@
 // as detect_keypoints_for_frame() so MatchPhotos runs the identical detection
 // when a camera has no keypoints yet (MatchPhotos' detect stage is this task). Both tasks share one implementation, so the two cannot diverge.
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -84,6 +85,19 @@ KeypointSelectionCoverage measure_keypoint_selection_coverage(
 void log_keypoint_selection_coverage(const char* task,
                                      const std::vector<KeypointSelectionCoverage>& coverage);
 
+/// Wall time, in nanoseconds summed over every frame (so over threads), that
+/// detect_keypoints_for_frame spent in each phase. Diagnostics only: a caller
+/// that passes one reads the sums and logs them at Debug level; the detection
+/// result does not depend on whether one is passed.
+struct DetectionPhaseTimes {
+    std::atomic<std::int64_t> decode_ns{0};       // image decode + luminance
+    std::atomic<std::int64_t> scale_space_ns{0};  // Gaussian / DoG pyramid
+    std::atomic<std::int64_t> extrema_ns{0};      // extrema search + refinement
+    std::atomic<std::int64_t> selection_ns{0};    // mask, sort, cap, spatial cull
+    std::atomic<std::int64_t> describe_ns{0};     // MLDB descriptors
+    std::atomic<std::int64_t> frames{0};
+};
+
 /// `mask`, when non-null, drops every keypoint on a masked-out pixel before the
 /// cap and before descriptors are computed: the image is decoded once
 /// and masked descriptors are never built. The caller resolves whether masks
@@ -94,7 +108,8 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
                                        std::int64_t keypoint_limit_per_mpx,
                                        double fiducial_exclusion_mm = 0.0,
                                        const Mask* mask = nullptr,
-                                       KeypointSelectionCoverage* coverage = nullptr);
+                                       KeypointSelectionCoverage* coverage = nullptr,
+                                       DetectionPhaseTimes* phase_times = nullptr);
 
 /// Peak bytes one image's detection holds per image pixel, from the buffers
 /// detect_keypoints_for_frame keeps alive at once: the float luminance (4), the

@@ -24,6 +24,7 @@
 #include "common/core/document.hpp"
 #include "common/tasks/registry.hpp"
 #include "model/raster/geo_raster.hpp"
+#include "model/raster/geotiff.hpp"
 #include "model/raster/tiled_raster_store.hpp"
 
 namespace alphashape {
@@ -258,6 +259,47 @@ TEST(OrthoExportStream, LargeStoreExportStaysBounded) {
 #else
     EXPECT_LE(growth_mb, kBoundMb) << "the export grew the resident set by " << growth_mb << " MB";
 #endif
+    fs::remove_all(dir, ec);
+}
+
+TEST(OrthoExportStream, VerticalGeoKeysMatchOnTheCloudOptimizedPath) {
+    // The writer-level streamed and whole-raster Cloud-Optimized writers lay the
+    // file out from the same GeoKey encoding, vertical keys included.
+    const Orthomosaic memory = memory_ortho(300, 211);
+    GeoRaster<std::uint8_t> raster;
+    raster.grid = memory.raster.grid;
+    raster.channels = 4;
+    raster.data = memory.raster.data;
+    const fs::path dir = fs::path(platform::unique_temp_path("alphashape_export_stream_vk_", ""));
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    for (const int overviews : {0, 2}) {
+        SCOPED_TRACE("overviews " + std::to_string(overviews));
+        GeoTiffOptions options;
+        options.epsg = 32632;
+        options.vertical_epsg = 5773;
+        options.vertical_units = 9001;
+        options.vertical_citation = "test vertical datum";
+        options.cog = true;
+        options.overview_levels = overviews;
+        const std::string whole = (dir / "whole.tif").string();
+        const std::string streamed = (dir / "streamed.tif").string();
+        write_geotiff(whole, raster, options);
+        write_geotiff_u8_streaming(
+            streamed, raster.grid, 4,
+            [&raster](int x0, int y0, int w, int h, std::uint8_t* out) {
+                for (int y = 0; y < h; ++y) {
+                    const std::uint8_t* src =
+                        raster.data.data() +
+                        (static_cast<std::size_t>(y0 + y) * static_cast<std::size_t>(raster.grid.width) +
+                         static_cast<std::size_t>(x0)) * 4U;
+                    std::copy(src, src + static_cast<std::size_t>(w) * 4U,
+                              out + static_cast<std::size_t>(y) * static_cast<std::size_t>(w) * 4U);
+                }
+            },
+            options);
+        EXPECT_TRUE(read_bytes(whole) == read_bytes(streamed));
+    }
     fs::remove_all(dir, ec);
 }
 

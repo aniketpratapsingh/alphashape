@@ -46,6 +46,7 @@
 #include "common/algorithm/sfm/absolute_pose.hpp"
 #include "common/algorithm/sfm/components.hpp"
 #include "common/algorithm/sfm/georeference.hpp"
+#include "model/crs/height_reference.hpp"
 #include "common/algorithm/sfm/initial_poses.hpp"
 #include "common/algorithm/sfm/similarity.hpp"
 #include "common/algorithm/sfm/structure_builder.hpp"
@@ -655,6 +656,11 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
     } else {
         geo_report = sfm::georeference_chunk(staged);
     }
+    // Which heights the placed chunk holds (always ellipsoidal once georeferenced; a
+    // vertical datum on the camera references is converted away by the fit).
+    const std::string heights_text = crs::chunk_heights_text(
+        (staged.transform() - Transform::Identity()).cwiseAbs().maxCoeff() > 1e-12,
+        staged.camera_crs().vertical);
 
     // -- staleness ------------------------------------------------------------
     // Derived products built from a pose that changed no longer match the
@@ -697,6 +703,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
             log(LogLevel::Info) << "AlignCameras: georeferenced from "
                                 << geo_report.references_used << "/" << geo_report.references_total
                                 << " references, RMS " << geo_report.rms_error_m << " m";
+            log(LogLevel::Info) << "AlignCameras: " << heights_text;
         } else {
             log(LogLevel::Info) << "AlignCameras: not georeferenced (" << geo_report.reason << ")";
         }

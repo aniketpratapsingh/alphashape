@@ -77,6 +77,13 @@ struct GeoTiffOptions {
     /// EPSG code of the vertical CRS, written as VerticalCSTypeGeoKey (4096).
     /// 0 = none.
     int vertical_epsg = 0;
+    /// VerticalCitationGeoKey (4097): a human-readable name of the vertical
+    /// reference, e.g. "WGS 84 ellipsoidal height" or "EGM96 height". Empty =
+    /// no key. Metadata only: pixel values are unaffected.
+    std::string vertical_citation;
+    /// VerticalUnitsGeoKey (4099): EPSG linear unit code of the heights (9001 =
+    /// metre). 0 = no key.
+    int vertical_units = 0;
 };
 
 /// Parses a compression name ("", "default", "none", "deflate", "lzw", "packbits", "jpeg";
@@ -152,6 +159,12 @@ struct GeoTiffInfo {
     std::optional<double> nodata;
     /// VerticalCSTypeGeoKey (4096), 0 when absent or user-defined.
     int vertical_epsg = 0;
+    /// True when VerticalCSTypeGeoKey is present as user-defined (32767).
+    bool vertical_user_defined = false;
+    /// VerticalCitationGeoKey (4097), empty when absent.
+    std::string vertical_citation;
+    /// VerticalUnitsGeoKey (4099), 0 when absent.
+    int vertical_units = 0;
 };
 
 /// Reads the header/GeoTIFF tags of `path`. Throws ProjectIOError if the file

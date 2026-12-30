@@ -1,6 +1,7 @@
 #include "common/algorithm/feature/detect_features_task.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -244,7 +245,20 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
                                        std::int64_t keypoint_limit_per_mpx,
                                        double fiducial_exclusion_mm,
                                        const Mask* mask,
-                                       KeypointSelectionCoverage* coverage) {
+                                       KeypointSelectionCoverage* coverage,
+                                       DetectionPhaseTimes* phase_times) {
+    using PhaseClock = std::chrono::steady_clock;
+    PhaseClock::time_point phase_start = PhaseClock::now();
+    // Charges the time since the previous mark to one phase counter.
+    const auto charge = [&](std::atomic<std::int64_t> DetectionPhaseTimes::*counter) {
+        const PhaseClock::time_point now = PhaseClock::now();
+        if (phase_times != nullptr) {
+            (phase_times->*counter)
+                .fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(now - phase_start).count(),
+                           std::memory_order_relaxed);
+        }
+        phase_start = now;
+    };
     if (frame.camera_id() < 0) {
         throw Error("frame '" + frame.path() + "' is not linked to a camera");
     }
@@ -272,13 +286,16 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
         height = image.height();
         luminance = image.to_luminance();
     }
+    charge(&DetectionPhaseTimes::decode_ns);
     // The device scale space is opt-in (see DogParams::use_gpu).
     DogParams dog_params;
     dog_params.use_gpu = platform::get_env("ALPHASHAPE_GPU_DOG") == "1";
     const DogDetector detector(dog_params);
     const ScaleSpace space = detector.build_scale_space(luminance);
     luminance = FloatImage();
+    charge(&DetectionPhaseTimes::scale_space_ns);
     std::vector<Detection> detections = detector.detect(space);
+    charge(&DetectionPhaseTimes::extrema_ns);
 
     // Fiducial marks are at the same film position in every frame and would
     // form zero-parallax matches. A general border/mask is handled by the
@@ -396,6 +413,7 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
         }
     }
     if (coverage != nullptr) *coverage = measured;
+    charge(&DetectionPhaseTimes::selection_ns);
 
     KeypointSet set;
     set.camera_id = frame.camera_id();
@@ -404,6 +422,8 @@ KeypointSet detect_keypoints_for_frame(const Document& document, const Chunk& ch
     set.descriptors = compute_mldb(space, detections, mldb_params);
     set.keypoints.reserve(detections.size());
     for (const Detection& d : detections) set.keypoints.push_back(d.keypoint);
+    charge(&DetectionPhaseTimes::describe_ns);
+    if (phase_times != nullptr) phase_times->frames.fetch_add(1, std::memory_order_relaxed);
     return set;
 }
 

@@ -33,6 +33,7 @@
 #include "base/platform/console.hpp"
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
+#include "base/utils/log.hpp"
 #include "common/algorithm/markers/marker_sheet.hpp"
 #include "common/algorithm/ml/onnx_loader.hpp"
 #include "common/core/document.hpp"
@@ -42,6 +43,10 @@
 #include "gpu/gpu.hpp"
 #include "image/io/image_io.hpp"
 #include "model/crs/proj_context.hpp"
+
+#ifndef ALPHASHAPE_CLI_VERSION
+#define ALPHASHAPE_CLI_VERSION "0.0.0"
+#endif
 
 namespace {
 
@@ -64,6 +69,7 @@ constexpr const char* kUsage =
     "  alphashape-cli --make-sheet <type> --out <file.pdf|file.png>\n"
     "      [--paper A4|Letter] [--size-mm 25] [--first-code N] [--count N]\n"
     "      [--dpi 300] [--cols 9 --rows 6 --square-mm 25]\n"
+    "  alphashape-cli --version\n"
     "  alphashape-cli --help\n"
     "\n"
     "--time-budget cancels the task when the given wall-clock seconds elapse;\n"
@@ -123,6 +129,7 @@ alphashape::Progress make_progress(bool tty) {
 /// a value.
 struct Options {
     bool help = false;
+    bool version = false;
     bool list_tasks = false;
     bool gpu_info = false;
     bool proj_info = false;
@@ -233,6 +240,8 @@ Options parse_args(int argc, char** argv) {
         };
         if (arg == "--help" || arg == "-h") {
             opts.help = true;
+        } else if (arg == "--version" || arg == "-V") {
+            opts.version = true;
         } else if (arg == "--list-tasks") {
             opts.list_tasks = true;
         } else if (arg == "--gpu-info") {
@@ -549,6 +558,10 @@ int run_make_sheet(const Options& opts) {
 }
 
 int dispatch(const Options& opts) {
+    if (opts.version) {
+        std::printf("alphashape-cli %s\n", ALPHASHAPE_CLI_VERSION);
+        return 0;
+    }
     if (opts.help) {
         std::fputs(kUsage, stdout);
         return 0;
@@ -598,6 +611,17 @@ int main(int argc, char** argv) {
     // Sweep scratch trees left behind by processes that are gone. Best-effort:
     // a failure here must never stop the command from running.
     (void)alphashape::purge_stale_scratch(alphashape::system_scratch_parent());
+    // ALPHASHAPE_LOG_LEVEL=debug (or trace) prints the engine's finer diagnostics,
+    // such as MatchPhotos' per-stage timing. Unset, or any other value, leaves the
+    // default level, so the output is exactly what it was.
+    {
+        const std::string level = alphashape::platform::get_env("ALPHASHAPE_LOG_LEVEL");
+        if (level == "debug") {
+            alphashape::Log::set_level(alphashape::LogLevel::Debug);
+        } else if (level == "trace") {
+            alphashape::Log::set_level(alphashape::LogLevel::Trace);
+        }
+    }
     try {
         const Options opts = parse_args(argc, argv);
         if (!opts.python_path.empty()) {

@@ -1,6 +1,7 @@
 #include "common/algorithm/match/match_photos_task.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -263,6 +264,31 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
 
     progress.update("initialize", 0.0);
 
+    // Per-stage wall time, logged at Debug level only (the default log level
+    // prints nothing extra). `lap` charges the time since the previous lap to
+    // the named stage; the counters below split the parallel stages into their
+    // parts, as nanoseconds summed over threads.
+    auto lap_start = std::chrono::steady_clock::now();
+    const auto lap = [&lap_start](const char* stage) {
+        const auto now = std::chrono::steady_clock::now();
+        if (Log::enabled(LogLevel::Debug)) {
+            log(LogLevel::Debug) << "MatchPhotos timing: stage " << stage << " "
+                                 << std::chrono::duration<double, std::milli>(now - lap_start).count()
+                                 << " ms";
+        }
+        lap_start = now;
+    };
+    DetectionPhaseTimes detection_times;
+    std::atomic<std::int64_t> putative_ns{0};   // descriptor matching of a pair
+    std::atomic<std::int64_t> verify_ns{0};     // geometric verification of a pair
+    std::atomic<std::int64_t> pairs_matched{0}; // pairs whose descriptors were matched
+    std::atomic<std::int64_t> pairs_verified{0};// pairs that reached verification
+    const auto since_ns = [](std::chrono::steady_clock::time_point from) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now() - from)
+            .count();
+    };
+
     if (keypoint_limit < 0 || keypoint_limit_per_mpx < 0) {
         throw ValueError("keypoint limits must be non-negative");
     }
@@ -364,6 +390,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     }
     std::sort(camera_ids.begin(), camera_ids.end());  // camera-id order
     progress.update("initialize", 1.0);
+    lap("initialize");
 
     // -- detect: reuse the chunk's keypoint sets; detect only what is missing -
     // keypoint_sets starts as a copy of the chunk's sets, so a failed or
@@ -408,7 +435,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         document, *chunk, *frame_of.at(id), keypoint_limit,
                         keypoint_limit_per_mpx, 0.0,
                         mask::matching_mask(*chunk, id, apply_masks),
-                        &coverages[static_cast<std::size_t>(i)]);
+                        &coverages[static_cast<std::size_t>(i)], &detection_times);
                 } catch (const std::exception& e) {
                     errors[static_cast<std::size_t>(i)] =
                         "camera " + std::to_string(id) + ": " + e.what();
@@ -434,6 +461,18 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         for (auto& result : results) keypoint_sets.push_back(std::move(*result));
     }
     progress.update("detect", 1.0);
+    lap("detect");
+    if (Log::enabled(LogLevel::Debug) && detection_times.frames.load() > 0) {
+        const auto ms = [](const std::atomic<std::int64_t>& ns) {
+            return static_cast<double>(ns.load()) / 1.0e6;
+        };
+        log(LogLevel::Debug) << "MatchPhotos timing: detect over " << detection_times.frames.load()
+                             << " frame(s), thread-ms summed: decode " << ms(detection_times.decode_ns)
+                             << ", scale_space " << ms(detection_times.scale_space_ns)
+                             << ", extrema " << ms(detection_times.extrema_ns)
+                             << ", selection " << ms(detection_times.selection_ns)
+                             << ", describe " << ms(detection_times.describe_ns);
+    }
 
     std::unordered_map<std::int32_t, const KeypointSet*> set_of;
     for (const KeypointSet& set : keypoint_sets) {
@@ -574,6 +613,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                          candidates.end());
     }
     progress.update("preselect", 1.0);
+    lap("preselect");
     if (Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "MatchPhotos: preselection " << reference_candidates
                             << " candidate pair(s) before the generic prematch, " << candidates.size()
@@ -637,14 +677,18 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
 
                     // RANSAC cost is bounded here: a pair with too few putative
                     // matches is rejected before geometric verification runs.
+                    const auto putative_start = std::chrono::steady_clock::now();
                     const std::vector<KeypointMatch> putative = match::match_descriptors(
                         set_a.descriptors, set_b.descriptors, match::MatchOptions{});
+                    putative_ns.fetch_add(since_ns(putative_start), std::memory_order_relaxed);
+                    pairs_matched.fetch_add(1, std::memory_order_relaxed);
                     putative_count[index] = static_cast<std::uint32_t>(putative.size());
                     if (putative.size() < kMinPairInliers) {
                         reject_reason[index] = 1;
                         continue;  // matched[index] stays nullopt
                     }
 
+                    const auto verify_start_pair = std::chrono::steady_clock::now();
                     std::vector<std::uint8_t> inlier(putative.size(), 0);
                     std::size_t geometric_inliers = 0;
                     const bool estimated_lens =
@@ -714,6 +758,8 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
                         inlier = essential.inliers;
                         geometric_inliers = essential.success ? essential.inlier_count : 0;
                     }
+                    verify_ns.fetch_add(since_ns(verify_start_pair), std::memory_order_relaxed);
+                    pairs_verified.fetch_add(1, std::memory_order_relaxed);
                     epipolar_inliers[index] = static_cast<std::uint32_t>(geometric_inliers);
                     if (geometric_inliers < kMinPairInliers) {
                         reject_reason[index] = 2;
@@ -775,6 +821,15 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         }
     }
     progress.update("match", 1.0);
+    lap("match");
+    if (Log::enabled(LogLevel::Debug)) {
+        log(LogLevel::Debug) << "MatchPhotos timing: match " << pairs_matched.load()
+                             << " pair(s) descriptor-matched, " << pairs_verified.load()
+                             << " reached geometric verification, thread-ms summed: descriptor matching "
+                             << static_cast<double>(putative_ns.load()) / 1.0e6
+                             << ", geometric verification "
+                             << static_cast<double>(verify_ns.load()) / 1.0e6;
+    }
     // A sparse estimated-lens block cannot tolerate weak pairs: their noisy
     // matches starve the incremental chain. Sparsity is the shared predicate
     // in estimated_lens_graph.hpp, computed from the verified pair incidences
@@ -1055,6 +1110,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     }
 
     // -- guided matching: needs an alignment; its matches are 3-D checked inside
+    lap("match_post");  // sparse re-verification and the diagnostics before it
     progress.update("guided", 0.0);
     std::optional<match::GuidedResult> guided_result;
     if (guided_matching) {
@@ -1082,6 +1138,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         }
     }
     progress.update("guided", 1.0);
+    lap("guided");
 
     // -- tracks --------------------------------------------------------------
     const std::size_t weak_min = static_cast<std::size_t>(weak_points_min);
@@ -1095,6 +1152,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
     progress.update("tracks", 0.0);
     std::vector<Track> tracks = make_tracks();
     progress.update("tracks", 1.0);
+    lap("tracks");
 
     // -- optional verification of the finished pairs -------------------------
     const auto verify_start = std::chrono::steady_clock::now();
@@ -1175,6 +1233,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         }
     }
     progress.update("verify3d", 1.0);
+    lap("verify3d");
 
     progress.update("clusters", 0.0);
     if (cluster_filter) {
@@ -1212,6 +1271,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         }
     }
     progress.update("clusters", 1.0);
+    lap("clusters");
 
     // -- finalize ------------------------------------------------------------
     progress.update("finalize", 0.0);
@@ -1230,6 +1290,7 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
         match::compact_keypoints(keypoint_sets, all_matches, tracks);
     }
     progress.update("finalize", 1.0);
+    lap("finalize");
     if (Log::enabled(LogLevel::Info)) {
         // Connected components of the verified view graph: the alignment can only
         // ever register one component.

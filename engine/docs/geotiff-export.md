@@ -2,7 +2,10 @@
 
 `ExportDem`, `ExportOrthomosaic` and `ExportRaster` (format `tif`) write a
 GeoTIFF through the same option set. Every option below defaults to the earlier
-behaviour, so an export that sets none of them produces the same bytes as before.
+behaviour, so an export that sets none of them produces the same pixels and the
+same horizontal georeferencing as before. `ExportDem` additionally records which
+heights the file holds in the vertical GeoKeys (see [Ellipsoidal and orthometric
+heights](vertical-heights.md)); that is metadata only.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
