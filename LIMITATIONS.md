@@ -166,10 +166,16 @@ block writes whole tiles without a tile read-modify-write.
   `"auto"` stays in memory.
 - **Consumers that need every pixel materialise the grid** (with a logged
   warning): colourisation from the orthomosaic, pansharpening, raster
-  transforms, COG, reprojected or non-GeoTIFF exports, the Python `data` and
-  `pixels()` accessors, the GUI preview and raster calculator. `ExportOrthomosaic`
-  to a plain GeoTIFF (its own CRS, strip layout) and project save stream from the
-  store; loading a saved orthomosaic whose RGBA payload is at least the project
+  transforms, exports that reproject (`projection` / `crs` / `resolution`) or use
+  a tile format (`gpkg`, `mbtiles`, `tiles`, `kmz`; these build whole zoom levels
+  of a resampled copy), the Python `data` and `pixels()` accessors, the GUI
+  preview and raster calculator. `ExportOrthomosaic` to a GeoTIFF in the
+  orthomosaic's own CRS streams from the store whatever the layout (tiled or
+  strips, any compression, alpha or RGB, `cog`, `overview_levels`, `bigtiff`,
+  world file) and writes the same bytes as an in-memory orthomosaic; the
+  Cloud-Optimized layout holds one band of `tile_size` rows per level and spills
+  the reduced levels to scratch files next to the output. Project save streams
+  from the store too; loading a saved orthomosaic whose RGBA payload is at least the project
   stream threshold (256 MiB by default) streams it into a store too, and a
   smaller one loads into memory.
 - **A store-backed DEM is read window by window, with exceptions.** The build

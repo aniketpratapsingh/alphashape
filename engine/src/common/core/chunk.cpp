@@ -706,10 +706,23 @@ void Orthomosaic::read_window(int x0, int y0, int w, int h, std::uint8_t* out) c
     }
 }
 
+namespace {
+std::atomic<std::uint64_t> g_orthomosaic_materialise_count{0};
+}  // namespace
+
+std::uint64_t Orthomosaic::materialise_count() {
+    return g_orthomosaic_materialise_count.load(std::memory_order_relaxed);
+}
+
+void Orthomosaic::reset_materialise_count() {
+    g_orthomosaic_materialise_count.store(0, std::memory_order_relaxed);
+}
+
 GeoRaster<std::uint8_t> Orthomosaic::materialise() const {
     if (store == nullptr) {
         return raster;
     }
+    g_orthomosaic_materialise_count.fetch_add(1, std::memory_order_relaxed);
     GeoRaster<std::uint8_t> out;
     out.grid = raster.grid;
     out.channels = 4;

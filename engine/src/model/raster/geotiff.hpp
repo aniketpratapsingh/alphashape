@@ -112,7 +112,10 @@ void write_geotiff_float_streaming(const std::string& path, const RasterGrid& gr
 /// tile by tile. `read_window(x0, y0, w, h, out)` fills `out` (row-major,
 /// channel-interleaved, w*h*channels samples) with the window whose top-left
 /// pixel is (x0, y0). The writer holds one tile (tiled layout) or one row at a
-/// time. The Cloud-Optimized layout needs the whole raster and is rejected.
+/// time. The Cloud-Optimized layout (`cog`, or any `overview_levels`) is streamed too
+/// and its bytes equal `write_geotiff` on the same pixels; it holds one band of
+/// `tile_size` rows per level and spills each reduced level to a scratch file
+/// next to `path`.
 using GeoTiffWindowReaderU8 =
     std::function<void(int x0, int y0, int w, int h, std::uint8_t* out)>;
 void write_geotiff_u8_streaming(const std::string& path, const RasterGrid& grid, int channels,
