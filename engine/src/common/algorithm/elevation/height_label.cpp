@@ -163,6 +163,27 @@ HeightConverter HeightConverter::create(const HeightConversionRequest& request,
                     ". The geoid grid is looked up where PROJ looks (PROJ_DATA, proj-data); "
                     "install it, or pass geoid_grid=<path of a geoid GeoTIFF>");
     }
+    // PROJ builds the compound pipeline even when the geoid grid is not installed
+    // and then silently shifts nothing (N = 0 everywhere), so a missing grid is
+    // not reported by construction. Probe the model at points spread over the
+    // globe: a geoid that is really applied moves at least one of them.
+    bool geoid_applied = false;
+    for (const auto& [lon, lat] : {std::pair{10.0, 45.0}, std::pair{-100.0, 40.0},
+                                   std::pair{100.0, -30.0}, std::pair{-60.0, -15.0},
+                                   std::pair{20.0, 0.0}}) {
+        const std::optional<crs::CrsPoint> moved =
+            impl->pipeline->forward(crs::CrsPoint{lon, lat, 0.0});
+        if (moved && std::isfinite(moved->z) && std::abs(moved->z) > 1e-6) {
+            geoid_applied = true;
+            break;
+        }
+    }
+    if (!geoid_applied) {
+        throw Error(where + ": cannot convert to '" + impl->vertical.name +
+                    "': PROJ found no geoid grid for it, so heights would not change. Install "
+                    "the grid (proj-data), set PROJ_DATA to a directory that has it, or pass "
+                    "geoid_grid=<path of a geoid GeoTIFF>");
+    }
     return HeightConverter(std::move(impl));
 }
 
