@@ -240,7 +240,7 @@ combination of licence, size, nadir flight and publisher-supplied reference.
 | Zenodo 4014948 / 5596168 (Bear Trap, Greenland) | CC BY 4.0 | ortho + DEM | 491 / 1032 images and 4.7 GB; the smaller companion records have no images |
 | Zenodo 3731024 (Kobbefjord island, Greenland) | CC BY 4.0 | ortho + DEM | 218 images, 1.1 GB — a good fallback, but 218 images against 102 |
 | OpenDroneMap `odm_data_*` (aukerman, seneca, bellus, ...) | CC0 / BSD-2 / none | **none** | The ODM sample repos publish images only. DroneDB Hub shows *user* runs, not publisher references, so they cannot support reference-based metrics |
-| `pierotofy/drone_dataset_*` (sand_key, brighton_beach) | BSD-2-Clause | none | Same problem: images only |
+| `OpenDroneMap/drone_dataset_*` (sand_key, sheffield_*, ...) | BSD-2-Clause / Unlicense | none | Same problem: images only. `drone_dataset_brighton_beach` is used as the small fixture instead (below) |
 | ETH3D `bridge` / `exhibition_hall` (test split) | CC BY-NC-SA 4.0 | laser scans | Ground truth for the test split is not published; only training scenes can be scored |
 | Zenodo 10059050 (EuroSDR RPAS benchmark, Wards Hill quarry) | CC BY 4.0 | 51 check points + 8 GCPs, ETRS89 ellipsoidal coordinates | **Observations are not published, so we measure them ourselves** in a CI-only workflow. See the section below |
 
@@ -438,3 +438,29 @@ A dataset without a reference product still works: the reference-free metrics (c
 holes, effective resolution, camera RMS) run on their own. Only the reference-based
 metrics are skipped, and the report says so in its provenance block rather than silently
 omitting rows.
+
+## Small fixture: `odm-brighton-beach`
+
+An outside comparison on a small public OpenDroneMap sample (21 photographs at 1216 x 916)
+registered 16 of 21 with alphashape 0.7.0. That exact set is not in the OpenDroneMap
+organisation. Every sample repository there (`odm_data_*`, `drone_dataset_*`,
+`dataset_banana`, `odm_boruszyn_kap`, `WestCreekPleasantValley`, `seneca-first-9`) was
+listed and the pixel size of its photographs read from the JPEG headers in a CI job. The
+smallest photographs found are 3008 x 2000, and no repository holds 21 photographs.
+
+The closest small set is `OpenDroneMap/drone_dataset_brighton_beach`: 18 geotagged DJI
+photographs (4000 x 2250), the smallest drone block with a clear licence. Its licence file
+is BSD 2-Clause, which permits use; the benchmark only downloads it. Pinned commit
+`9506a9bf09c9678b7d0b80b014af5b606c8a7255`, archive SHA-256
+`4ec7c469ae9242bd7a08eec46bb5b2442bcae904e43c3b7c9d48d5de2fb538a7`, 69,444,731 bytes
+(two downloads gave the same bytes). The repository also holds a reference DSM and a dense
+cloud; the fixture does not read them.
+
+Other candidates, and why they lost: `odm_data_pacifica` (12 photographs, no clear
+licence), `odm_data_garfield_msp` (28 photographs at 16 MP, CC0, heavier per photograph),
+`dataset_banana` (16 handheld photographs, not a drone flight), `drone_dataset_sheffield_park_3`
+(32 photographs at 12 MP).
+
+The photographs are larger than the 1216 x 916 of the outside comparison, so the fixture's
+matching time is not that comparison's; it is a stable, public stand-in for registration
+and for profiling the stages.
