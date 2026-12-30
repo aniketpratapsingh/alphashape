@@ -319,6 +319,7 @@ Every schedule-triggered run has no dispatch inputs at all, so its behaviour is 
 | `aerial-nadir` | nadir drone | 102 | orthomosaic + DSM + dense cloud, from the publisher's own OpenDroneMap run | CC BY 4.0 |
 | `terrestrial-laser` | oblique handheld DSLR | 42 | registered terrestrial laser scan (ETH3D `terrains`) | CC BY-NC-SA 4.0 |
 | `gcp-rtk` | nadir RTK drone | 176 | 5 surveyed GCPs (35 image observations) + a 5-point survey CSV | GPL-3.0 |
+| `odm-brighton-beach` | DJI drone | 18 | none (the fixture reads no reference) | BSD-2-Clause |
 
 `terrestrial-laser` scores accuracy and completeness against the laser scan. ETH3D also
 publishes per-image occlusion masks, in a separate archive this benchmark does **not**
@@ -373,4 +374,39 @@ tools/bench/
   is_experiment.py     classify a metrics file as a control run or an experiment
   thresholds.json      the regression policy
   tests/               unit tests for the metrics and the verdict
+```
+
+## The small fixture
+
+`odm-brighton-beach` is 18 geotagged DJI photographs from an OpenDroneMap sample
+repository, pinned to one commit and one archive hash. It is the fixture behind
+[`quality-fixture.yml`](../../.github/workflows/quality-fixture.yml), which runs on pull
+requests that touch alignment, matching, feature detection or the bench itself, and on
+`main`. It is small enough for a regular runner (the job is meant to finish in well under
+20 minutes) and runs the default pipeline: MatchPhotos, AlignCameras, BuildDepthMaps,
+BuildPointCloud, BuildDem, BuildOrthomosaic. Only the dense stages are shrunk (see
+`param_overrides_reason` in the manifest); registration runs at the engine's defaults.
+
+What the job records and does with it:
+
+| Quantity | Treatment |
+|---|---|
+| Cameras registered | **Gated.** Must be at least `gate.min_cameras_registered` in `datasets.json`. The floor may be raised in a pull request and is never lowered: the job compares it with the default branch's manifest and fails on a lower value. |
+| Reprojection RMS (engine's and the independent re-projection) | Reported |
+| Wall time per stage | Reported |
+| Peak resident memory per stage | Reported (see the note in the report on how it is read) |
+| MatchPhotos breakdown | Reported: detection, description, pair selection, descriptor matching, geometric verification |
+
+The breakdown comes from the engine's Debug-level timing lines. The CLI prints them when
+`ALPHASHAPE_LOG_LEVEL=debug` is set; unset, its output is unchanged. Detection and
+matching run on several threads, so their parts are measured as thread time summed over the
+workers and the stage's wall time is shared out in proportion; pair selection and the later
+stages are measured directly. `fixture_report.py` renders it:
+
+```sh
+ALPHASHAPE_LOG_LEVEL=debug python3 tools/bench/run_bench.py \
+    --dataset odm-brighton-beach --work build/bench \
+    --json build/bench/metrics-odm-brighton-beach.json
+python3 tools/bench/fixture_report.py --dataset odm-brighton-beach \
+    --metrics build/bench/metrics-odm-brighton-beach.json --log build/bench/cli.log
 ```
