@@ -1773,6 +1773,8 @@ void alphashape_python_bind_module(py::module_& m) {
         "The running application (an Application). Safe to call anywhere; its GUI-only members "
         "raise when no GUI is running.");
     m.attr("app") = py::cast(ApplicationHandle{});
+    // The same string as app.version when no GUI is running (the build-time version).
+    m.attr("__version__") = alphashape::python::module_version();
 
 #if defined(ALPHASHAPE_USE_PROJ)
     // -- CoordinateSystem -----------------------------------------

@@ -267,4 +267,20 @@ if(NOT out MATCHES "OptimizeCameras")
     message(FATAL_ERROR "--list-tasks did not list OptimizeCameras:\n${out}")
 endif()
 
+# 6. --version / -V print "alphashape-cli <version>" and exit 0 (not the usage
+#    text and 64).
+foreach(flag --version -V)
+    execute_process(
+        COMMAND "${CLI}" ${flag}
+        RESULT_VARIABLE rc
+        OUTPUT_VARIABLE out
+        ERROR_VARIABLE err)
+    if(NOT rc EQUAL 0)
+        message(FATAL_ERROR "${flag} exited ${rc}, expected 0\nstderr: ${err}")
+    endif()
+    if(NOT out MATCHES "^alphashape-cli [0-9]+\\.[0-9]+\\.[0-9]+[^\n]*\n$")
+        message(FATAL_ERROR "${flag} printed an unexpected line:\n${out}")
+    endif()
+endforeach()
+
 message(STATUS "cli_e2e: all checks passed")
