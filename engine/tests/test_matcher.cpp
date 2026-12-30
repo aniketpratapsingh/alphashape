@@ -385,9 +385,13 @@ TEST(MatcherEquivalence, MatchesTwoPassReferenceOnEveryPath) {
             default:  // near-copies of each other plus duplicates
                 for (std::size_t i = 0; i < na; ++i) a.push_back(make_descriptor(rng));
                 for (std::size_t i = 0; i < nb; ++i) {
-                    b.push_back(a.empty() ? make_descriptor(rng)
-                                          : flip_bits(a[rng() % a.size()],
-                                                      static_cast<int>(rng() % 4), rng));
+                    if (a.empty()) {
+                        b.push_back(make_descriptor(rng));
+                        continue;
+                    }
+                    const std::size_t source = rng() % a.size();
+                    const int flips = static_cast<int>(rng() % 4);
+                    b.push_back(flip_bits(a[source], flips, rng));
                 }
                 if (!b.empty()) b.push_back(b[rng() % b.size()]);
                 break;

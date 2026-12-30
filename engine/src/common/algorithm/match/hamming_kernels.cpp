@@ -119,7 +119,7 @@ void cpuid_count(unsigned leaf, unsigned sub, unsigned (&r)[4]) {
 
 ALPHASHAPE_TARGET("xsave")
 unsigned long long read_xcr0() {
-    return _xgetbv(0);
+    return static_cast<unsigned long long>(_xgetbv(0));
 }
 
 CpuFeatures detect_cpu() {
