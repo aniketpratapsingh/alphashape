@@ -178,6 +178,26 @@ jobs:
             exit "$status"
           fi
 
+      # Evidence for the matcher's cost: whether the Hamming scan's hot function was
+      # compiled with the hardware population-count instruction, and whether the
+      # runner has it. Printed and uploaded; it gates nothing.
+      - name: Matcher instruction check
+        continue-on-error: true
+        run: |
+          {
+            echo "### Matcher instruction check"
+            echo
+            echo '```'
+            echo "cpu flags: $(grep -m1 -o -w -E 'popcnt|avx2|avx512f|bmi2' /proc/cpuinfo | sort -u | tr '\n' ' ')"
+            objdump -d -C --no-show-raw-insn build/bench/bin/alphashape-cli | awk '
+              /^[0-9a-f]+ <.*>:$/ { name = $0; keep = (name ~ /ratio_matches|hamming/); next }
+              keep && /popcnt/ { pop[name]++ }
+              keep && /imul/ { mul[name]++ }
+              keep { total[name]++ }
+              END { for (n in total) printf "%-100s instructions=%d popcnt=%d imul=%d\n", substr(n, 1, 100), total[n], pop[n], mul[n] }'
+            echo '```'
+          } | tee build/bench/matcher-instructions.md | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Fetch the default branch's manifest
         run: |
           git fetch --no-tags --depth=1 origin "${{ github.event.repository.default_branch }}" || true
@@ -204,6 +224,7 @@ jobs:
           path: |
             build/bench/fixture-${{ env.FIXTURE }}.md
             build/bench/profile-${{ env.FIXTURE }}.json
+            build/bench/matcher-instructions.md
             build/bench/metrics-${{ env.FIXTURE }}.json
             build/bench/cli.log
           if-no-files-found: warn

@@ -35,6 +35,14 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 MANIFEST = HERE / "datasets.json"
 
+# The order the pipeline runs its stages in. The metrics file is written with sorted
+# keys, so the order is restated here; a stage not listed follows, alphabetically.
+STAGE_ORDER = (
+    "AddPhotos", "MatchPhotos", "AlignCameras", "OptimizeCameras", "BuildDepthMaps",
+    "BuildPointCloud", "BuildDem", "BuildOrthomosaic", "ExportDem", "ExportOrthomosaic",
+    "ExportPointCloud",
+)
+
 _NUMBER = r"([0-9][0-9.]*(?:[eE][+-]?[0-9]+)?)"
 
 STAGE_LINE = re.compile(r"MatchPhotos timing: stage (\w+) " + _NUMBER + r" ms")
@@ -182,6 +190,12 @@ def _fmt(value, digits: int = 1) -> str:
     return f"{value:.{digits}f}"
 
 
+def ordered_stages(stages: dict) -> list[tuple[str, float]]:
+    """``stages`` as (name, seconds) in pipeline order."""
+    rank = {name: index for index, name in enumerate(STAGE_ORDER)}
+    return sorted(stages.items(), key=lambda item: (rank.get(item[0], len(rank)), item[0]))
+
+
 def check_floor(dataset_name: str, manifest: dict, base_manifest: dict | None) -> list[str]:
     """Problems with the gate's floor: negative, or lower than the default branch's."""
     problems: list[str] = []
@@ -260,7 +274,7 @@ def render(result: dict) -> str:
     if result["problems"]:
         lines.append("")
     lines += ["### Stages", "", "| Stage | Wall (s) | Peak RSS so far (MB) |", "|---|---:|---:|"]
-    for stage, seconds in result["stages_s"].items():
+    for stage, seconds in ordered_stages(result["stages_s"]):
         lines.append(f"| {stage} | {_fmt(seconds)} | {_fmt(result['stage_peak_rss_mb'].get(stage), 0)} |")
     lines.append(f"| **total** | **{_fmt(result['total_s'])}** | **{_fmt(result['peak_rss_mb'], 0)}** |")
     lines.append("")

@@ -73,6 +73,14 @@ class ParseTest(unittest.TestCase):
         self.assertNotIn("after matching (re-verification, diagnostics)", rows)
 
 
+class OrderTest(unittest.TestCase):
+    def test_stages_are_listed_in_pipeline_order(self):
+        stages = {"ExportDem": 1.0, "BuildDem": 2.0, "MatchPhotos": 3.0, "AddPhotos": 0.1,
+                  "AlignCameras": 4.0, "Zeta": 5.0}
+        self.assertEqual([name for name, _ in fixture_report.ordered_stages(stages)],
+                         ["AddPhotos", "MatchPhotos", "AlignCameras", "BuildDem", "ExportDem", "Zeta"])
+
+
 class GateTest(unittest.TestCase):
     def test_meeting_the_floor_passes(self):
         result = fixture_report.evaluate("d", manifest(16), metrics(16, 16), LOG, 4)

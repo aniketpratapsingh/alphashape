@@ -266,7 +266,7 @@
       "reference_files": [],
       "expected_images": 18,
       "gate": {
-        "min_cameras_registered": 0,
+        "min_cameras_registered": 18,
         "reason": "Floor on the cameras the default alignment registers out of 18; it is raised to the number measured on the main branch and never lowered (tools/bench/fixture_report.py refuses a lower value than the default branch's)."
       },
       "param_overrides": {
