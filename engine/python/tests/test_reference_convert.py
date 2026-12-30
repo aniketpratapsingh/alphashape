@@ -107,6 +107,21 @@ class ConvertReferenceTest(unittest.TestCase):
         self.assertEqual(chunk.marker_crs_epsg, UTM_ZONE_32N)
         self.assertEqual(chunk.camera_crs_epsg, WGS84)
 
+    def test_local_frame_source_says_what_to_do(self):
+        # A chunk that was never georeferenced keeps its cameras in the local
+        # engineering frame; converting from it must fail, and the message must
+        # tell the user how to proceed.
+        doc = alphashape.Document()
+        chunk = doc.add_chunk("Chunk 1")
+        doc.active_chunk = chunk
+        doc.run_task("AddPhotos", filenames=list(AERIAL))
+        with self.assertRaises(alphashape.ValueError) as caught:
+            chunk.convertReference(UTM_ZONE_32N, "cameras")
+        text = str(caught.exception)
+        self.assertIn("local engineering frame as the source", text)
+        self.assertIn("Georeference the chunk first", text)
+        self.assertIn("set the camera reference CRS", text)
+
     def test_rejects_bad_arguments(self):
         chunk = self.chunk
         with self.assertRaises(alphashape.ValueError):

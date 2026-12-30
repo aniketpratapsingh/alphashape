@@ -93,6 +93,13 @@ struct Converter {
 Converter build_converter(const CoordinateSystem& source, const CoordinateSystem& target,
                           const char* role, const crs::GeoidStore* geoids) {
     Converter out;
+    if (source.is_local()) {
+        // The same refusal CrsTransform::create would give, worded for the user.
+        throw ValueError(std::string("cannot transform the local engineering frame as the source: the ") +
+                         role + " references are in the chunk's local engineering frame. Georeference "
+                         "the chunk first, or set the " + role + " reference CRS to the coordinate "
+                         "system the values are really in, then convert");
+    }
     const std::optional<crs::VerticalCrs> src_v = source.vertical();
     const std::optional<crs::VerticalCrs> dst_v = target.vertical();
     const bool src_set = src_v && src_v->is_set();

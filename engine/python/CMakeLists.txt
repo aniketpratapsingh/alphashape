@@ -96,6 +96,9 @@ alphashape_add_python_test(python_dense ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_d
 # the same three-view scene.
 alphashape_add_python_test(python_mesh ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_mesh.py)
 
+# alphashape.__version__ equals app.version.
+alphashape_add_python_test(python_version ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_version.py)
+
 # Chunk.convertReference on the aerial block's EXIF references.
 add_test(
     NAME python_reference_convert
