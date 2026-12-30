@@ -167,6 +167,7 @@ add_executable(alphashape_tests
     test_ortho_surfaces.cpp
     test_build_orthomosaic.cpp
     test_ortho_tiled.cpp
+    test_project_open_cost.cpp
     test_point_cloud_store.cpp
     test_band_preserve.cpp
     test_chunk_ops.cpp

@@ -1496,6 +1496,84 @@ Elevation decode_elevation_file(const std::string& path) {
     return elevation;
 }
 
+namespace {
+
+/// Gathers the windows a GeoTIFF reader delivers (a TIFF tile is usually
+/// smaller than a store tile, and a stripped file delivers bands of rows) into
+/// bands of whole store-tile rows, and writes each band to the store once. A
+/// store write is a read-modify-write per touched tile, so handing the store
+/// the small windows directly encodes every store tile once per window that
+/// overlaps it. The rows must arrive in non-decreasing band order, which every
+/// reader does. Every cell of the grid is delivered by the reader, so the
+/// stored tiles are identical to the ones the per-window path produced.
+template <typename T>
+class BandedStoreWriter {
+public:
+    BandedStoreWriter(TiledRasterStore<T>& store, int width, int height, int channels,
+                      int tile_size)
+        : store_(store),
+          width_(width),
+          height_(height),
+          channels_(static_cast<std::size_t>(channels)),
+          tile_size_(tile_size) {}
+
+    void operator()(int x0, int y0, int w, int h, const T* data) {
+        const std::size_t window_stride = static_cast<std::size_t>(w) * channels_;
+        int row = 0;
+        while (row < h) {
+            const int y = y0 + row;
+            const int band = y / tile_size_;
+            if (band != band_) {
+                flush();
+                begin(band);
+            }
+            const int band_end = std::min(height_, (band + 1) * tile_size_);
+            const int rows = std::min(h - row, band_end - y);
+            for (int r = 0; r < rows; ++r) {
+                const T* src = data + static_cast<std::size_t>(row + r) * window_stride;
+                T* dst = buffer_.data() +
+                         (static_cast<std::size_t>(y - band_y0_ + r) *
+                              static_cast<std::size_t>(width_) +
+                          static_cast<std::size_t>(x0)) *
+                             channels_;
+                std::copy(src, src + window_stride, dst);
+            }
+            row += rows;
+        }
+    }
+
+    /// Write the band in progress. Call once after the reader returns.
+    void flush() {
+        if (band_ < 0) {
+            return;
+        }
+        store_.write_window(0, band_y0_, width_, band_rows_, buffer_.data());
+        band_ = -1;
+    }
+
+private:
+    void begin(int band) {
+        band_ = band;
+        band_y0_ = band * tile_size_;
+        band_rows_ = std::min(height_, band_y0_ + tile_size_) - band_y0_;
+        buffer_.assign(static_cast<std::size_t>(band_rows_) * static_cast<std::size_t>(width_) *
+                           channels_,
+                       T{});
+    }
+
+    TiledRasterStore<T>& store_;
+    int width_;
+    int height_;
+    std::size_t channels_;
+    int tile_size_;
+    int band_ = -1;
+    int band_y0_ = 0;
+    int band_rows_ = 0;
+    std::vector<T> buffer_;
+};
+
+}  // namespace
+
 Elevation decode_elevation_file_streaming(const std::string& path,
                                           std::uint64_t stream_threshold,
                                           const std::string& project_path) {
@@ -1518,10 +1596,13 @@ Elevation decode_elevation_file_streaming(const std::string& path,
     store_options.root = scratch->file("dem");
     store_options.source = "loaded DEM";
     TiledRasterStore<float> store = TiledRasterStore<float>::create(store_options);
+    BandedStoreWriter<float> banded(store, info.grid.width, info.grid.height, 1,
+                                    store_options.tile_size);
     read_geotiff_float_streaming(
-        path, [&store](int x0, int y0, int w, int h, const float* data) {
-            store.write_window(x0, y0, w, h, data);
+        path, [&banded](int x0, int y0, int w, int h, const float* data) {
+            banded(x0, y0, w, h, data);
         });
+    banded.flush();
     Elevation elevation;
     elevation.raster.grid = info.grid;
     elevation.raster.channels = 1;
@@ -1627,10 +1708,13 @@ Orthomosaic decode_orthomosaic_file_streaming(const std::string& path,
     store_options.memory_cache_bytes = 16ULL * 1024ULL * 1024ULL;
     store_options.source = "loaded orthomosaic";
     TiledRasterStore<std::uint8_t> store = TiledRasterStore<std::uint8_t>::create(store_options);
+    BandedStoreWriter<std::uint8_t> banded(store, info.grid.width, info.grid.height, 4,
+                                           store_options.tile_size);
     read_geotiff_u8_streaming(
-        path, [&store](int x0, int y0, int w, int h, const std::uint8_t* data) {
-            store.write_window(x0, y0, w, h, data);
+        path, [&banded](int x0, int y0, int w, int h, const std::uint8_t* data) {
+            banded(x0, y0, w, h, data);
         });
+    banded.flush();
     Orthomosaic ortho;
     ortho.raster.grid = info.grid;
     ortho.raster.channels = 4;
