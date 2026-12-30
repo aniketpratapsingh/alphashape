@@ -81,7 +81,7 @@ Orthomosaic store_ortho(int w, int h, std::shared_ptr<ScratchDir> scratch, int t
     auto store = std::make_shared<TiledRasterStore<std::uint8_t>>(
         TiledRasterStore<std::uint8_t>::create(options));
     const int kBand = tile_size;
-    std::vector<std::uint8_t> band(static_cast<std::size_t>(w) * kBand * 4U);
+    std::vector<std::uint8_t> band(static_cast<std::size_t>(w) * static_cast<std::size_t>(kBand) * 4U);
     for (int y0 = 0; y0 < h; y0 += kBand) {
         const int rows = std::min(kBand, h - y0);
         for (int r = 0; r < rows; ++r) {
