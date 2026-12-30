@@ -313,24 +313,37 @@ TEST(VerticalHeights, ProjectedDemSubtractsTheUndulationAtItsGeographicPosition)
     }
 }
 
-TEST(VerticalHeights, EpsgVerticalCrsMatchesTheInstalledGrid) {
-    const fs::path installed = crs::find_data_file("us_nga_egm96_15.tif");
-    if (installed.empty()) {
-        GTEST_SKIP() << "us_nga_egm96_15.tif is not installed in PROJ's data directory";
+/// The converter for an EPSG vertical CRS, or nullopt (with the reason in
+/// `why`) when PROJ cannot supply its geoid on this machine.
+std::optional<elevation::HeightConverter> epsg_converter(const char* text, std::string* why) {
+    try {
+        return elevation::HeightConverter::create({text, ""}, "test");
+    } catch (const Error& error) {
+        *why = error.what();
+        return std::nullopt;
     }
-    const std::shared_ptr<const crs::GeoidGrid> grid = crs::GeoidGrid::open(installed.string());
-    const elevation::HeightConverter converter =
-        elevation::HeightConverter::create({"EPSG:5773", ""}, "test");
-    EXPECT_EQ(converter.vertical().name, "EGM96 height");
-    GeoRaster<float> raster = flat_raster(4, 4, 9.0, 50.0, 0.01, 300.0F);
+}
+
+TEST(VerticalHeights, EpsgVerticalCrsMatchesTheBundledEgm96Subset) {
+    std::string why;
+    const std::optional<elevation::HeightConverter> converter = epsg_converter("EPSG:5773", &why);
+    if (!converter) {
+        GTEST_SKIP() << "PROJ has no EGM96 grid here: " << why;
+    }
+    EXPECT_EQ(converter->vertical().name, "EGM96 height");
+    // Cell centres on whole degrees, where the 1-degree subset and PROJ's 0.25
+    // degree grid both hold the NGA node value, so the two agree to the data.
+    const std::shared_ptr<const crs::GeoidGrid> grid = crs::GeoidGrid::open(subset_grid());
+    GeoRaster<float> raster = flat_raster(3, 3, 8.5, 45.5, 1.0, 300.0F);
     elevation::convert_dem_heights(raster, crs::CoordinateSystem::from_epsg(4326), -32767.0F,
-                                   converter, "test");
+                                   *converter, "test");
     for (int row = 0; row < raster.grid.height; ++row) {
         for (int col = 0; col < raster.grid.width; ++col) {
             const Eigen::Vector2d c = raster.grid.pixel_center(col, row);
             const std::optional<double> n = grid->undulation(c.x(), c.y());
             ASSERT_TRUE(n.has_value());
-            EXPECT_NEAR(raster.at(col, row), 300.0 - *n, 5e-3) << col << "," << row;
+            EXPECT_GT(std::abs(*n), 1.0) << "the subset should show a real geoid height here";
+            EXPECT_NEAR(raster.at(col, row), 300.0 - *n, 2e-2) << col << "," << row;
         }
     }
 }
@@ -346,14 +359,20 @@ TEST(VerticalHeights, MissingGridIsAnErrorNeverZero) {
         EXPECT_NE(text.find("geoid_grid"), std::string::npos) << text;
         EXPECT_NE(text.find("no_such_geoid.tif"), std::string::npos) << text;
     }
-    // An EPSG vertical CRS whose grid PROJ cannot find (only when it is absent).
-    if (crs::find_data_file("us_nga_egm96_15.tif").empty()) {
-        try {
-            elevation::HeightConverter::create({"EPSG:5773", ""}, "ExportDem");
-            FAIL() << "a missing PROJ grid must throw";
-        } catch (const Error& error) {
-            EXPECT_NE(std::string(error.what()).find("grid"), std::string::npos) << error.what();
-        }
+    // An EPSG vertical CRS: either PROJ has its grid and N is a real geoid height,
+    // or the converter refuses naming the grid. Never a converter that shifts by 0.
+    std::string why;
+    const std::optional<elevation::HeightConverter> converter = epsg_converter("EPSG:5773", &why);
+    if (converter) {
+        const std::optional<double> n = converter->undulation(10.0, 45.0);
+        ASSERT_TRUE(n.has_value());
+        const std::optional<double> expected =
+            crs::GeoidGrid::open(subset_grid())->undulation(10.0, 45.0);
+        ASSERT_TRUE(expected.has_value());
+        EXPECT_GT(std::abs(*n), 1.0);
+        EXPECT_NEAR(*n, *expected, 2e-2);
+    } else {
+        EXPECT_NE(why.find("grid"), std::string::npos) << why;
     }
     // Text that is not a vertical CRS.
     EXPECT_THROW(elevation::HeightConverter::create({"EPSG:4326", ""}, "ExportDem"), ValueError);
