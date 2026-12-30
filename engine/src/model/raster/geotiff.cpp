@@ -845,91 +845,29 @@ struct ScratchGuard {
     }
 };
 
+/// Width and height of one level of a Cloud-Optimized layout.
+struct CogDim {
+    int width = 0;
+    int height = 0;
+};
+
+/// Pass 2 of the Cloud-Optimized writer: reads the compressed tile sizes and the
+/// per-level codec tags back from the scratch file (one directory per level,
+/// full resolution first) and writes the final file with every directory ahead
+/// of the pixel data.
 template <typename T>
-void write_cog(const std::string& path, const T* base, const RasterGrid& grid, int channels,
-               const GeoTiffOptions& options, std::uint16_t codec) {
+void finish_cog(const std::string& path, const std::string& scratch_path,
+                const std::vector<CogDim>& planes, const RasterGrid& grid, int channels,
+                const GeoTiffOptions& options, std::uint16_t codec) {
     constexpr bool kIsFloat = std::is_same<T, float>::value;
     constexpr int kBits = static_cast<int>(sizeof(T) * 8U);
     constexpr std::uint16_t kSampleFormat = kIsFloat ? SAMPLEFORMAT_IEEEFP : SAMPLEFORMAT_UINT;
-    // A 16-bit multiband raster is not an RGB image: it is written as
-    // MINISBLACK with no extra samples, whatever its channel count.
     constexpr bool kIsU16 = std::is_same<T, std::uint16_t>::value;
-    if (!options.tiled) {
-        throw ValueError("GeoTIFF: the Cloud-Optimized layout needs a tiled GeoTIFF");
-    }
     const int ts = options.tile_size;
-    constexpr int kMaxLevels = 30;
-    if (options.overview_levels > kMaxLevels) {
-        throw ValueError("GeoTIFF: too many overview levels requested");
-    }
-    int overviews = options.overview_levels;
-    if (overviews < 0) {
-        overviews = 0;
-        int edge = std::max(grid.width, grid.height);
-        while (edge > ts && overviews < kMaxLevels) {
-            edge = (edge + 1) / 2;
-            ++overviews;
-        }
-    }
-
-    std::vector<CogPlane<T>> planes(static_cast<std::size_t>(overviews) + 1U);
-    planes[0].width = grid.width;
-    planes[0].height = grid.height;
-    planes[0].data = base;
-    for (std::size_t k = 1; k < planes.size(); ++k) {
-        const CogPlane<T>& prev = planes[k - 1];
-        if (prev.width <= 1 && prev.height <= 1) {
-            throw ValueError("GeoTIFF: the raster is too small for that many overview levels");
-        }
-        planes[k].width = (prev.width + 1) / 2;
-        planes[k].height = (prev.height + 1) / 2;
-        planes[k].owned = halve_level(prev.data, prev.width, prev.height, channels, options.nodata);
-        planes[k].data = planes[k].owned.data();
-    }
-
-    std::uint64_t raw_total = 0;
-    for (const CogPlane<T>& plane : planes) {
-        raw_total += static_cast<std::uint64_t>(plane.width) *
-                     static_cast<std::uint64_t>(plane.height) *
-                     static_cast<std::uint64_t>(channels) * sizeof(T);
-    }
-
-    // Pass 1: libtiff compresses every level into a scratch file.
-    const ScratchGuard scratch(path + ".cogpart");
-    {
-        TiffOpener opener;
-        TiffCloser close;
-        const bool big_scratch = options.bigtiff || raw_total > (std::uint64_t{7} << 29);
-        close.tif = opener.open(scratch.path, big_scratch ? "w8" : "w");
-        TIFF* tif = close.tif;
-        const T pad = pad_value<T>(options.nodata);
-        const std::uint16_t predictor = predictor_for(codec, kIsFloat);
-        for (const CogPlane<T>& plane : planes) {
-            apply_common_tags(tif, plane.width, plane.height, options, channels, kBits, codec);
-            TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, static_cast<int>(kSampleFormat));
-            TIFFSetField(tif, TIFFTAG_PHOTOMETRIC,
-                         channels == 1 || kIsFloat || kIsU16 ? PHOTOMETRIC_MINISBLACK
-                                                             : PHOTOMETRIC_RGB);
-            if (!kIsFloat && !kIsU16 && channels == 4) {
-                const std::uint16_t extra = EXTRASAMPLE_UNASSALPHA;
-                TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra);
-            }
-            apply_codec_tags(tif, codec, options, channels);
-            if (predictor != PREDICTOR_NONE) {
-                TIFFSetField(tif, TIFFTAG_PREDICTOR, static_cast<int>(predictor));
-            }
-            write_level_tiles<T>(tif, plane.data, plane.width, plane.height, channels, ts, pad,
-                                 path);
-            if (TIFFWriteDirectory(tif) != 1) {
-                throw ProjectIOError("GeoTIFF: failed to write a directory for '" + path + "'");
-            }
-        }
-    }
-
     // Pass 2: read the compressed strile sizes and per-level codec tags back.
     TiffOpener reader;
     TiffCloser reader_close;
-    reader_close.tif = reader.open(scratch.path, "r");
+    reader_close.tif = reader.open(scratch_path, "r");
     TIFF* scratch_tif = reader_close.tif;
     if (TIFFIsBigEndian(scratch_tif) != 0) {
         throw ProjectIOError("GeoTIFF: the Cloud-Optimized writer needs a little-endian host");
@@ -1055,6 +993,94 @@ void write_cog(const std::string& path, const T* base, const RasterGrid& grid, i
     if (!out) {
         throw ProjectIOError("GeoTIFF: failed to write '" + path + "'");
     }
+}
+
+template <typename T>
+void write_cog(const std::string& path, const T* base, const RasterGrid& grid, int channels,
+               const GeoTiffOptions& options, std::uint16_t codec) {
+    constexpr bool kIsFloat = std::is_same<T, float>::value;
+    constexpr int kBits = static_cast<int>(sizeof(T) * 8U);
+    constexpr std::uint16_t kSampleFormat = kIsFloat ? SAMPLEFORMAT_IEEEFP : SAMPLEFORMAT_UINT;
+    // A 16-bit multiband raster is not an RGB image: it is written as
+    // MINISBLACK with no extra samples, whatever its channel count.
+    constexpr bool kIsU16 = std::is_same<T, std::uint16_t>::value;
+    if (!options.tiled) {
+        throw ValueError("GeoTIFF: the Cloud-Optimized layout needs a tiled GeoTIFF");
+    }
+    const int ts = options.tile_size;
+    constexpr int kMaxLevels = 30;
+    if (options.overview_levels > kMaxLevels) {
+        throw ValueError("GeoTIFF: too many overview levels requested");
+    }
+    int overviews = options.overview_levels;
+    if (overviews < 0) {
+        overviews = 0;
+        int edge = std::max(grid.width, grid.height);
+        while (edge > ts && overviews < kMaxLevels) {
+            edge = (edge + 1) / 2;
+            ++overviews;
+        }
+    }
+
+    std::vector<CogPlane<T>> planes(static_cast<std::size_t>(overviews) + 1U);
+    planes[0].width = grid.width;
+    planes[0].height = grid.height;
+    planes[0].data = base;
+    for (std::size_t k = 1; k < planes.size(); ++k) {
+        const CogPlane<T>& prev = planes[k - 1];
+        if (prev.width <= 1 && prev.height <= 1) {
+            throw ValueError("GeoTIFF: the raster is too small for that many overview levels");
+        }
+        planes[k].width = (prev.width + 1) / 2;
+        planes[k].height = (prev.height + 1) / 2;
+        planes[k].owned = halve_level(prev.data, prev.width, prev.height, channels, options.nodata);
+        planes[k].data = planes[k].owned.data();
+    }
+
+    std::uint64_t raw_total = 0;
+    for (const CogPlane<T>& plane : planes) {
+        raw_total += static_cast<std::uint64_t>(plane.width) *
+                     static_cast<std::uint64_t>(plane.height) *
+                     static_cast<std::uint64_t>(channels) * sizeof(T);
+    }
+
+    // Pass 1: libtiff compresses every level into a scratch file.
+    const ScratchGuard scratch(path + ".cogpart");
+    {
+        TiffOpener opener;
+        TiffCloser close;
+        const bool big_scratch = options.bigtiff || raw_total > (std::uint64_t{7} << 29);
+        close.tif = opener.open(scratch.path, big_scratch ? "w8" : "w");
+        TIFF* tif = close.tif;
+        const T pad = pad_value<T>(options.nodata);
+        const std::uint16_t predictor = predictor_for(codec, kIsFloat);
+        for (const CogPlane<T>& plane : planes) {
+            apply_common_tags(tif, plane.width, plane.height, options, channels, kBits, codec);
+            TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, static_cast<int>(kSampleFormat));
+            TIFFSetField(tif, TIFFTAG_PHOTOMETRIC,
+                         channels == 1 || kIsFloat || kIsU16 ? PHOTOMETRIC_MINISBLACK
+                                                             : PHOTOMETRIC_RGB);
+            if (!kIsFloat && !kIsU16 && channels == 4) {
+                const std::uint16_t extra = EXTRASAMPLE_UNASSALPHA;
+                TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra);
+            }
+            apply_codec_tags(tif, codec, options, channels);
+            if (predictor != PREDICTOR_NONE) {
+                TIFFSetField(tif, TIFFTAG_PREDICTOR, static_cast<int>(predictor));
+            }
+            write_level_tiles<T>(tif, plane.data, plane.width, plane.height, channels, ts, pad,
+                                 path);
+            if (TIFFWriteDirectory(tif) != 1) {
+                throw ProjectIOError("GeoTIFF: failed to write a directory for '" + path + "'");
+            }
+        }
+    }
+
+    std::vector<CogDim> dims(planes.size());
+    for (std::size_t k = 0; k < planes.size(); ++k) {
+        dims[k] = CogDim{planes[k].width, planes[k].height};
+    }
+    finish_cog<T>(path, scratch.path, dims, grid, channels, options, codec);
 }
 
 // ---------------------------------------------------------------------------
@@ -1545,6 +1571,154 @@ typename StripPyramid<T>::RowProvider buffer_rows(const T* base, int width, int 
     };
 }
 
+/// The Cloud-Optimized layout written from a row provider instead of a whole
+/// raster. The bytes equal those of `write_cog` on the same pixels: the same
+/// tiles are compressed by the same codec and `finish_cog` lays the file out.
+/// Memory stays at one band of `tile_size` rows per level plus a tile: the base
+/// image is read band by band from `provider`, and each level's reduction (the
+/// same 2x2 mean as `halve_level`) is spilled to a scratch file that the next
+/// level reads back band by band.
+template <typename T>
+void write_cog_streaming(const std::string& path, const RasterGrid& grid, int channels,
+                         const GeoTiffOptions& options, std::uint16_t codec,
+                         const typename StripPyramid<T>::RowProvider& provider) {
+    constexpr bool kIsFloat = std::is_same<T, float>::value;
+    constexpr int kBits = static_cast<int>(sizeof(T) * 8U);
+    constexpr std::uint16_t kSampleFormat = kIsFloat ? SAMPLEFORMAT_IEEEFP : SAMPLEFORMAT_UINT;
+    constexpr bool kIsU16 = std::is_same<T, std::uint16_t>::value;
+    if (!options.tiled) {
+        throw ValueError("GeoTIFF: the Cloud-Optimized layout needs a tiled GeoTIFF");
+    }
+    const int ts = options.tile_size;
+    constexpr int kMaxLevels = 30;
+    if (options.overview_levels > kMaxLevels) {
+        throw ValueError("GeoTIFF: too many overview levels requested");
+    }
+    int overviews = options.overview_levels;
+    if (overviews < 0) {
+        overviews = 0;
+        int edge = std::max(grid.width, grid.height);
+        while (edge > ts && overviews < kMaxLevels) {
+            edge = (edge + 1) / 2;
+            ++overviews;
+        }
+    }
+    std::vector<CogDim> dims(static_cast<std::size_t>(overviews) + 1U);
+    dims[0] = CogDim{grid.width, grid.height};
+    for (std::size_t k = 1; k < dims.size(); ++k) {
+        if (dims[k - 1].width <= 1 && dims[k - 1].height <= 1) {
+            throw ValueError("GeoTIFF: the raster is too small for that many overview levels");
+        }
+        dims[k] = CogDim{(dims[k - 1].width + 1) / 2, (dims[k - 1].height + 1) / 2};
+    }
+    std::uint64_t raw_total = 0;
+    for (const CogDim& dim : dims) {
+        raw_total += static_cast<std::uint64_t>(dim.width) * static_cast<std::uint64_t>(dim.height) *
+                     static_cast<std::uint64_t>(channels) * sizeof(T);
+    }
+
+    const ScratchGuard scratch(path + ".cogpart");
+    std::vector<std::unique_ptr<ScratchGuard>> spills(dims.size());
+    for (std::size_t k = 1; k < dims.size(); ++k) {
+        spills[k] = std::make_unique<ScratchGuard>(path + ".cogspill" + std::to_string(k));
+    }
+    {
+        TiffOpener opener;
+        TiffCloser close;
+        const bool big_scratch = options.bigtiff || raw_total > (std::uint64_t{7} << 29);
+        close.tif = opener.open(scratch.path, big_scratch ? "w8" : "w");
+        TIFF* tif = close.tif;
+        const T pad = pad_value<T>(options.nodata);
+        const std::uint16_t predictor = predictor_for(codec, kIsFloat);
+        const std::size_t ch = static_cast<std::size_t>(channels);
+        std::vector<T> tile(static_cast<std::size_t>(ts) * static_cast<std::size_t>(ts) * ch, pad);
+        for (std::size_t k = 0; k < dims.size(); ++k) {
+            const int w = dims[k].width;
+            const int h = dims[k].height;
+            apply_common_tags(tif, w, h, options, channels, kBits, codec);
+            TIFFSetField(tif, TIFFTAG_SAMPLEFORMAT, static_cast<int>(kSampleFormat));
+            TIFFSetField(tif, TIFFTAG_PHOTOMETRIC,
+                         channels == 1 || kIsFloat || kIsU16 ? PHOTOMETRIC_MINISBLACK
+                                                             : PHOTOMETRIC_RGB);
+            if (!kIsFloat && !kIsU16 && channels == 4) {
+                const std::uint16_t extra = EXTRASAMPLE_UNASSALPHA;
+                TIFFSetField(tif, TIFFTAG_EXTRASAMPLES, 1, &extra);
+            }
+            apply_codec_tags(tif, codec, options, channels);
+            if (predictor != PREDICTOR_NONE) {
+                TIFFSetField(tif, TIFFTAG_PREDICTOR, static_cast<int>(predictor));
+            }
+
+            const std::size_t row_samples = static_cast<std::size_t>(w) * ch;
+            std::vector<T> band(static_cast<std::size_t>(ts) * row_samples);
+            std::vector<T> reduced(static_cast<std::size_t>((w + 1) / 2) * ch);
+            std::ifstream in;
+            if (k > 0) {
+                in.open(spills[k]->path, std::ios::binary);
+                if (!in) {
+                    throw ProjectIOError("GeoTIFF: cannot read back an overview scratch file");
+                }
+            }
+            std::ofstream spill_out;
+            if (k + 1 < dims.size()) {
+                spill_out.open(spills[k + 1]->path, std::ios::binary | std::ios::trunc);
+                if (!spill_out) {
+                    throw ProjectIOError("GeoTIFF: cannot open an overview scratch file");
+                }
+            }
+            const std::size_t tile_row = static_cast<std::size_t>(ts) * ch;
+            for (int y0 = 0; y0 < h; y0 += ts) {
+                const int rows = std::min(ts, h - y0);
+                if (k == 0) {
+                    provider(y0, rows, band.data());
+                } else {
+                    in.read(reinterpret_cast<char*>(band.data()),
+                            static_cast<std::streamsize>(static_cast<std::size_t>(rows) *
+                                                         row_samples * sizeof(T)));
+                    if (!in) {
+                        throw ProjectIOError("GeoTIFF: failed to read back an overview scratch file");
+                    }
+                }
+                for (int x0 = 0; x0 < w; x0 += ts) {
+                    const int copy_w = std::min(ts, w - x0);
+                    std::fill(tile.begin(), tile.end(), pad);
+                    for (int ty = 0; ty < rows; ++ty) {
+                        const T* src = band.data() + static_cast<std::size_t>(ty) * row_samples +
+                                       static_cast<std::size_t>(x0) * ch;
+                        std::copy(src, src + static_cast<std::size_t>(copy_w) * ch,
+                                  tile.data() + static_cast<std::size_t>(ty) * tile_row);
+                    }
+                    if (TIFFWriteTile(tif, tile.data(), static_cast<std::uint32_t>(x0),
+                                      static_cast<std::uint32_t>(y0), 0, 0) < 0) {
+                        throw ProjectIOError("GeoTIFF: failed to write a tile for '" + path + "'");
+                    }
+                }
+                if (k + 1 < dims.size()) {
+                    // The band starts on an even row, so rows pair up; only the
+                    // last row of an odd-height level stands alone.
+                    for (int r = 0; r < rows; r += 2) {
+                        const T* a = band.data() + static_cast<std::size_t>(r) * row_samples;
+                        const T* b = r + 1 < rows ? a + row_samples : nullptr;
+                        halve_pair<T>(a, b, w, channels, options.nodata, reduced.data());
+                        spill_out.write(reinterpret_cast<const char*>(reduced.data()),
+                                        static_cast<std::streamsize>(reduced.size() * sizeof(T)));
+                    }
+                }
+            }
+            if (k + 1 < dims.size()) {
+                spill_out.flush();
+                if (!spill_out) {
+                    throw ProjectIOError("GeoTIFF: failed to write an overview scratch file");
+                }
+            }
+            if (TIFFWriteDirectory(tif) != 1) {
+                throw ProjectIOError("GeoTIFF: failed to write a directory for '" + path + "'");
+            }
+        }
+    }
+    finish_cog<T>(path, scratch.path, dims, grid, channels, options, codec);
+}
+
 }  // namespace
 
 GeoTiffCompression parse_geotiff_compression(const std::string& name) {
@@ -1962,16 +2136,20 @@ void write_geotiff_u8_streaming(const std::string& path, const RasterGrid& grid,
         throw ValueError("GeoTIFF: tile_size must be a positive multiple of 16");
     }
     const std::uint16_t codec = resolve_codec(options, false, channels);
-    if (options.overview_levels != 0) {
+    // The same layout choice as the whole-raster writer, so a streamed file has
+    // the same bytes: overviews with a strip height are the strip pyramid; any
+    // other Cloud-Optimized request is the tiled Cloud-Optimized layout.
+    if (options.overview_levels != 0 || options.cog) {
         const int width = grid.width;
-        write_strip_pyramid<std::uint8_t>(path, grid, channels, options, codec,
-                                          [&read_window, width](int y0, int rows, std::uint8_t* out) {
-                                              read_window(0, y0, width, rows, out);
-                                          });
+        const auto rows_of = [&read_window, width](int y0, int rows, std::uint8_t* out) {
+            read_window(0, y0, width, rows, out);
+        };
+        if (options.overview_levels != 0 && options.strip_height > 0) {
+            write_strip_pyramid<std::uint8_t>(path, grid, channels, options, codec, rows_of);
+        } else {
+            write_cog_streaming<std::uint8_t>(path, grid, channels, options, codec, rows_of);
+        }
         return;
-    }
-    if (options.cog) {
-        throw ValueError("GeoTIFF: a streaming write cannot use the Cloud-Optimized layout");
     }
 
     TiffOpener opener;

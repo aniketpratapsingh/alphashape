@@ -152,14 +152,14 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
     progress.update("validate", 1.0);
 
     progress.update("write", 0.0);
-    // A store-backed orthomosaic written as a plain GeoTIFF in its own CRS and
-    // grid streams tile by tile from the store; every other export (a target
-    // CRS, a tile format, a Cloud-Optimized layout) needs the whole grid and
-    // materialises it once, with a warning that names the size.
-    const bool stream_store = orthomosaic.store_backed() && !target.requested() &&
-                              format == "geotiff" && !options.cog &&
-                              (options.overview_levels == 0 ||
-                               options.compression != GeoTiffCompression::Jpeg);
+    // A store-backed orthomosaic written as a GeoTIFF in its own CRS and grid
+    // streams window by window from the store, whatever the layout (tiled,
+    // strips, Cloud-Optimized, overviews, any codec): the streamed file has the
+    // same bytes as the whole-raster writer's. A target CRS and the tile formats
+    // (they build whole zoom levels) need the whole grid and materialise it once,
+    // with a warning that names the size.
+    const bool stream_store =
+        orthomosaic.store_backed() && !target.requested() && format == "geotiff";
     const GeoRaster<std::uint8_t> raster =
         stream_store ? GeoRaster<std::uint8_t>{}
                      : elevation::reproject_for_export(orthomosaic.full_raster(),

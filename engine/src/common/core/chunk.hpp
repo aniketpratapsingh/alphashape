@@ -404,6 +404,13 @@ struct Orthomosaic {
     /// logs a warning with the size (a windowed read would avoid it).
     GeoRaster<std::uint8_t> materialise() const;
 
+    /// How many times a store-backed orthomosaic was materialised into memory
+    /// by materialise() (which full_raster() and ensure_in_memory() go through)
+    /// since the process started or reset_materialise_count() was last called.
+    /// Diagnostics and tests only.
+    static std::uint64_t materialise_count();
+    static void reset_materialise_count();
+
     /// A reference to the whole RGBA grid, materialising a store-backed
     /// orthomosaic into an internal cache on the first call (with the same
     /// warning). Valid for the lifetime of this object.
