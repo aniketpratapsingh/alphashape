@@ -1,4 +1,3 @@
-
 Changed
 
 - **Photo matching: faster descriptor matching.** The brute-force matcher
