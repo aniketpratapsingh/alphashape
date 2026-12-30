@@ -84,6 +84,10 @@ struct TransformOptions {
 /// candidate has all its grids. Pairs with no grid-based operation give "".
 std::string missing_operation_grid(const CoordinateSystem& src, const CoordinateSystem& dst);
 
+/// True when some real (non-ballpark) candidate operation for the pair reads a
+/// grid, i.e. a geoid or datum-shift grid is expected to be applied.
+bool operation_uses_grid(const CoordinateSystem& src, const CoordinateSystem& dst);
+
 /// Throws `Error` naming the grid and how to get it when `missing_operation_grid`
 /// finds one. Every vertical / compound transform calls it.
 void require_operation_grids(const CoordinateSystem& src, const CoordinateSystem& dst);

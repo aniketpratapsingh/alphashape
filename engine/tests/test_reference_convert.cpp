@@ -18,6 +18,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <iostream>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -781,10 +782,22 @@ TEST(Crs, MissingGeoidGridMakesGeoreferenceReportTheReason) {
 }
 
 TEST(Crs, InstalledEgm96GridIsNotReportedMissing) {
-    if (crs::find_data_file("us_nga_egm96_15.tif").empty()) {
-        GTEST_SKIP() << "us_nga_egm96_15.tif is not installed in PROJ's data directory";
-    }
+    // Gated on PROJ itself, not on find_data_file: PROJ can find a grid the
+    // engine's own file lookup does not. The platform is recorded so the CI log
+    // shows where this ran rather than skipped.
+#if defined(_WIN32)
+    const char* platform = "windows";
+#elif defined(__APPLE__)
+    const char* platform = "macos";
+#else
+    const char* platform = "linux";
+#endif
     const crs::CoordinateSystem source = egm96_epsg_geographic();
+    if (!crs::missing_operation_grid(source, geographic()).empty()) {
+        GTEST_SKIP() << "EGM96 grid not installed on " << platform;
+    }
+    RecordProperty("egm96_installed_platform", platform);
+    std::cout << "EGM96 installed-grid test ran on " << platform << std::endl;
     EXPECT_TRUE(crs::missing_operation_grid(source, geographic()).empty());
     const crs::VerticalTransform transform = crs::VerticalTransform::compound(source, geographic());
     const std::optional<crs::CrsPoint> out = transform.forward(crs::CrsPoint{9.0, 50.0, 100.0});

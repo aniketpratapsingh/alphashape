@@ -634,6 +634,29 @@ std::string missing_operation_grid(const CoordinateSystem& src, const Coordinate
     return first_missing;
 }
 
+bool operation_uses_grid(const CoordinateSystem& src, const CoordinateSystem& dst) {
+    if (src == dst) {
+        return false;
+    }
+    PJ_CONTEXT* ctx = thread_context();
+    PjPtr src_pj{proj_create(ctx, src.to_wkt().c_str())};
+    PjPtr dst_pj{proj_create(ctx, dst.to_wkt().c_str())};
+    if (!src_pj || !dst_pj) {
+        return false;
+    }
+    const ObjListPtr operations = list_candidates(ctx, src_pj.get(), dst_pj.get(), src, dst);
+    const int count = proj_list_get_count(operations.get());
+    for (int i = 0; i < count; ++i) {
+        PjPtr candidate{proj_list_get(ctx, operations.get(), i)};
+        if (candidate && reads_grids(candidate.get()) &&
+            proj_coordoperation_has_ballpark_transformation(ctx, candidate.get()) != 1 &&
+            proj_coordoperation_get_grid_used_count(ctx, candidate.get()) > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void require_operation_grids(const CoordinateSystem& src, const CoordinateSystem& dst) {
     const std::string missing = missing_operation_grid(src, dst);
     if (missing.empty()) {
