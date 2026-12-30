@@ -90,6 +90,8 @@ struct Converter {
     }
 };
 
+bool has_vertical_datum(const CRS& crs) { return crs.vertical && crs.vertical->is_set(); }
+
 Converter build_converter(const CoordinateSystem& source, const CoordinateSystem& target,
                           const char* role, const crs::GeoidStore* geoids) {
     Converter out;
@@ -517,7 +519,9 @@ std::unique_ptr<AbstractCommand> make_convert_reference_command(
 
 std::vector<std::optional<Eigen::Vector3d>> geodetic_marker_references(
     const Chunk& chunk, const crs::GeoidStore* geoids) {
-    if (crs_is_geographic(chunk.marker_crs())) {
+    // A geographic slot that declares a vertical datum holds orthometric heights:
+    // it still needs the datum applied, so it is not passed through.
+    if (crs_is_geographic(chunk.marker_crs()) && !has_vertical_datum(chunk.marker_crs())) {
         std::vector<std::optional<Eigen::Vector3d>> stored;
         stored.reserve(chunk.markers().size());
         for (const Marker& marker : chunk.markers()) {
@@ -548,7 +552,9 @@ std::vector<std::optional<Eigen::Vector3d>> geodetic_camera_locations(
     const Chunk& chunk, const crs::GeoidStore* geoids) {
     std::vector<std::optional<Eigen::Vector3d>> locations;
     locations.reserve(chunk.cameras().size());
-    if (crs_is_geographic(chunk.camera_crs())) {
+    // A geographic slot that declares a vertical datum holds orthometric heights:
+    // it still needs the datum applied, so it is not passed through.
+    if (crs_is_geographic(chunk.camera_crs()) && !has_vertical_datum(chunk.camera_crs())) {
         for (const Camera& camera : chunk.cameras()) {
             locations.push_back(camera.reference.location);
         }
