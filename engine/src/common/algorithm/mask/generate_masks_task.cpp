@@ -426,7 +426,7 @@ void GenerateMasksTask::apply(Document& document, Params& params, const Progress
         if (id < 0) {
             mesh = &static_cast<const Chunk*>(chunk)->model();
         } else {
-            const ModelAsset* slot = find_asset(chunk->models(), static_cast<std::int32_t>(id));
+            const ModelAsset* slot = chunk->model_slot(static_cast<std::int32_t>(id));
             if (slot == nullptr || !slot->data) {
                 throw ValueError("GenerateMasks: no model with id " + std::to_string(id));
             }

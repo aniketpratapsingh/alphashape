@@ -82,8 +82,8 @@ struct ExportOptions {
 /// active asset (nullptr when there is none, so the caller raises its own
 /// "No model" / "No point cloud" error), anything else must name an existing
 /// slot. Throws ValueError naming the id when an explicit id does not resolve.
-template <class Slot>
-const Slot* resolve_asset(const std::vector<Slot>& slots, std::int32_t active_id,
+template <class Slot, class Find>
+const Slot* resolve_asset(const Find& find_slot, std::int32_t active_id,
                           std::int64_t asset_id, const char* task, const char* kind) {
     if (asset_id > std::numeric_limits<std::int32_t>::max()) {
         throw ValueError(std::string(task) + ": asset_id " + std::to_string(asset_id) +
@@ -91,7 +91,7 @@ const Slot* resolve_asset(const std::vector<Slot>& slots, std::int32_t active_id
     }
     const std::int32_t wanted =
         asset_id < 0 ? active_id : static_cast<std::int32_t>(asset_id);
-    const Slot* slot = find_asset(slots, wanted);
+    const Slot* slot = find_slot(wanted);
     if (slot == nullptr && asset_id >= 0) {
         throw ValueError(std::string(task) + ": no " + kind + " asset with id " +
                          std::to_string(asset_id) + " in this chunk");
@@ -455,8 +455,9 @@ void ExportModelTask::apply(Document& document, Params& params, const Progress& 
         throw Error("ExportModel needs an active chunk");
     }
     const ModelAsset* asset =
-        resolve_asset(chunk->models(), chunk->active_model_id(), options.asset_id,
-                      "ExportModel", "model");
+        resolve_asset<ModelAsset>([&](std::int32_t id) { return chunk->model_slot(id); },
+                                  chunk->active_model_id(), options.asset_id, "ExportModel",
+                                  "model");
     if (asset == nullptr || !asset->data) {
         throw Error("No model");
     }
@@ -526,8 +527,10 @@ void ExportPointCloudTask::apply(Document& document, Params& params, const Progr
         throw Error("ExportPointCloud needs an active chunk");
     }
     const PointCloudAsset* asset =
-        resolve_asset(chunk->point_clouds(), chunk->active_point_cloud_id(),
-                      options.asset_id, "ExportPointCloud", "point cloud");
+        resolve_asset<PointCloudAsset>(
+            [&](std::int32_t id) { return chunk->point_cloud_slot(id); },
+            chunk->active_point_cloud_id(), options.asset_id, "ExportPointCloud",
+            "point cloud");
     if (asset == nullptr || !asset->data || asset->data->empty()) {
         throw Error("No point cloud");
     }

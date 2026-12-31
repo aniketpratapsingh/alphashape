@@ -169,7 +169,7 @@ void ExportOrthophotosTask::apply(Document& document, Params& params,
     // -- the surface and the output grid ---------------------------------------
     const Elevation& dem = chunk.elevation();
     const OrthomosaicAsset* ortho_asset =
-        find_asset(chunk.orthomosaics(), chunk.active_orthomosaic_id());
+        chunk.orthomosaic_slot(chunk.active_orthomosaic_id());
     const Orthomosaic* base_ortho =
         ortho_asset != nullptr && ortho_asset->data && !ortho_asset->data->empty()
             ? ortho_asset->data.get()

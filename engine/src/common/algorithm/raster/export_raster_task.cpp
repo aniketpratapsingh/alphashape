@@ -405,7 +405,7 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
     if (is_elevation) {
         const std::int32_t wanted =
             asset_id < 0 ? chunk->active_elevation_id() : static_cast<std::int32_t>(asset_id);
-        const ElevationAsset* asset = find_asset(chunk->elevations(), wanted);
+        const ElevationAsset* asset = chunk->elevation_slot(wanted);
         if (asset == nullptr && asset_id >= 0) {
             throw ValueError("ExportRaster: no elevation asset with id " +
                              std::to_string(asset_id) + " in this chunk");
@@ -421,7 +421,7 @@ void ExportRasterTask::apply(Document& document, Params& params, const Progress&
     } else {
         const std::int32_t wanted = asset_id < 0 ? chunk->active_orthomosaic_id()
                                                  : static_cast<std::int32_t>(asset_id);
-        const OrthomosaicAsset* asset = find_asset(chunk->orthomosaics(), wanted);
+        const OrthomosaicAsset* asset = chunk->orthomosaic_slot(wanted);
         if (asset == nullptr && asset_id >= 0) {
             throw ValueError("ExportRaster: no orthomosaic asset with id " +
                              std::to_string(asset_id) + " in this chunk");

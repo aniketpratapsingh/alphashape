@@ -430,7 +430,7 @@ ChunkFacts chunk_facts(const Chunk& chunk) {
         }
     }
     if (const ElevationAsset* active =
-            find_asset(chunk.elevations(), chunk.active_elevation_id());
+            chunk.elevation_slot(chunk.active_elevation_id());
         active != nullptr && active->data != nullptr && !active->data->raster.empty()) {
         facts.dem_cells =
             static_cast<std::uint64_t>(active->data->raster.grid.width) *

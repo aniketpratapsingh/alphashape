@@ -253,7 +253,7 @@ private:
         if (chunk == nullptr) {
             throw ValueError("edit DEM: no chunk with id " + std::to_string(chunk_id_));
         }
-        ElevationAsset* slot = find_asset(chunk->elevations(), asset_id_);
+        ElevationAsset* slot = chunk->elevation_slot(asset_id_);
         if (slot == nullptr || !slot->data) {
             throw ValueError("edit DEM: no elevation asset with id " + std::to_string(asset_id_));
         }

@@ -168,7 +168,7 @@ void ImportModelTask::apply(Document& document, Params& params, const Progress& 
     const std::size_t vertex_count = installed.vertices.size();
 
     std::unique_ptr<AbstractCommand> command;
-    const bool has_active = find_asset(chunk->models(), chunk->active_model_id()) != nullptr;
+    const bool has_active = chunk->model_slot(chunk->active_model_id()) != nullptr;
     if (replace_asset && has_active) {
         command = make_replace_model_asset_command(chunk->id(), std::move(asset), "Import Model");
     } else {

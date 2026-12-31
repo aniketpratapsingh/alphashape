@@ -194,7 +194,7 @@ void BuildSeamlinesTask::apply(Document& document, Params& params, const Progres
     }
     const std::int32_t wanted =
         asset_id < 0 ? chunk->active_orthomosaic_id() : static_cast<std::int32_t>(asset_id);
-    const OrthomosaicAsset* base_asset = find_asset(chunk->orthomosaics(), wanted);
+    const OrthomosaicAsset* base_asset = chunk->orthomosaic_slot(wanted);
     if (base_asset == nullptr && asset_id >= 0) {
         throw ValueError("BuildSeamlines: no orthomosaic asset with id " +
                          std::to_string(asset_id) + " in this chunk");
@@ -263,8 +263,7 @@ void BuildSeamlinesTask::apply(Document& document, Params& params, const Progres
     // -- the seams of the (possibly new) active orthomosaic ---------------------
     progress.update("extract", 0.0);
     const OrthomosaicAsset* source = rebuild
-                                         ? find_asset(chunk->orthomosaics(),
-                                                      chunk->active_orthomosaic_id())
+                                         ? chunk->orthomosaic_slot(chunk->active_orthomosaic_id())
                                          : base_asset;
     if (source == nullptr || !source->data || source->data->empty()) {
         throw Error("BuildSeamlines: no orthomosaic to read the seams from");

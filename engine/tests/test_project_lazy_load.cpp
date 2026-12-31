@@ -16,13 +16,17 @@
 // Every payload is synthetic.
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
 #include <memory>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -32,6 +36,7 @@
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
 #include "common/core/chunk.hpp"
+#include "common/core/depth_map_store.hpp"
 #include "common/core/document.hpp"
 #include "common/core/lazy_asset.hpp"
 #include "common/io/project_io.hpp"
@@ -589,6 +594,432 @@ TEST_F(LazyLoad, CliReadOnlyCommandLeavesTheProjectAlone) {
     EXPECT_EQ(file_bytes(project), manifest_before);
     EXPECT_EQ(file_bytes(archive_of(project)), archive_before);
     EXPECT_EQ(fs::last_write_time(archive_of(project)), mtime_before);
+}
+
+
+// ---------------------------------------------------------------------------
+// Per-slot decoding
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// The slot of `slots` whose id is not `id`.
+template <class Slots>
+std::int32_t other_id(const Slots& slots, std::int32_t id) {
+    for (const auto& slot : slots) {
+        if (slot.id != id) {
+            return slot.id;
+        }
+    }
+    return -1;
+}
+
+}  // namespace
+
+TEST_F(LazyLoad, TouchingOneSlotDecodesOnlyThatSlot) {
+    TempDir dir;
+    const fs::path project = dir.path / "p.psx";
+    const Document original = build_document();
+    ProjectIO::save(original, project.string());
+    const Chunk& expected = *original.workspace().chunks().front();
+
+    const std::shared_ptr<Document> loaded = ProjectIO::load(project.string());
+    Chunk& chunk = *loaded->active_chunk();
+    ASSERT_TRUE(all_pending(chunk));
+    LazyAsset::reset_payloads_loaded();
+
+    // A lookup that finds nothing decodes nothing.
+    EXPECT_EQ(chunk.elevation_slot(-1), nullptr);
+    EXPECT_EQ(chunk.elevation_slot(100000), nullptr);
+    EXPECT_EQ(LazyAsset::payloads_loaded(), 0U);
+
+    // One DEM by key: only that DEM is decoded, the other stays in the archive.
+    const std::int32_t dem_id = chunk.elevations_unloaded().front().id;
+    const std::int32_t other_dem = other_id(chunk.elevations_unloaded(), dem_id);
+    const ElevationAsset* dem = chunk.elevation_slot(dem_id);
+    ASSERT_NE(dem, nullptr);
+    EXPECT_EQ(LazyAsset::payloads_loaded(), 1U);
+    EXPECT_FALSE(dem->pending());
+    EXPECT_TRUE(find_asset(chunk.elevations_unloaded(), other_dem)->pending());
+    EXPECT_TRUE(*dem->data == *find_asset(expected.elevations_unloaded(), dem_id)->data);
+
+    // The active DEM, through the legacy accessor, decodes just the active slot.
+    const std::int32_t active_dem = chunk.active_elevation_id();
+    ASSERT_NE(active_dem, dem_id) << "the fixture makes the last DEM active";
+    const Chunk& view = chunk;
+    EXPECT_TRUE(view.elevation() == *find_asset(expected.elevations_unloaded(), active_dem)->data);
+    EXPECT_EQ(LazyAsset::payloads_loaded(), 2U);
+    EXPECT_EQ(chunk.active_elevation_slot(), chunk.elevation_slot(active_dem));
+    EXPECT_EQ(LazyAsset::payloads_loaded(), 2U) << "a second access costs nothing";
+
+    // The same holds for the other kinds: one slot each.
+    EXPECT_FALSE(view.point_cloud().points.empty());
+    EXPECT_NE(chunk.active_depth_maps_slot(), nullptr);
+    EXPECT_FALSE(view.depth_maps().empty());
+    EXPECT_NE(chunk.active_model_slot(), nullptr);
+    EXPECT_FALSE(view.model().vertices.empty());
+    EXPECT_NE(chunk.active_orthomosaic_slot(), nullptr);
+    EXPECT_FALSE(view.orthomosaic().raster.data.empty());
+    EXPECT_EQ(LazyAsset::payloads_loaded(), 2U + 4U);
+    EXPECT_EQ(std::count_if(chunk.point_clouds_unloaded().begin(),
+                            chunk.point_clouds_unloaded().end(),
+                            [](const PointCloudAsset& slot) { return slot.pending(); }),
+              static_cast<std::ptrdiff_t>(kClouds - 1));
+    EXPECT_TRUE(chunk.tie_points_pending());
+
+    // The whole-vector accessor still decodes every slot of its kind.
+    EXPECT_EQ(chunk.point_clouds().size(), kClouds);
+    EXPECT_EQ(LazyAsset::payloads_loaded(), 2U + 4U + (kClouds - 1U));
+    EXPECT_EQ(chunk.orthomosaics().size(), kOrthos);
+    EXPECT_TRUE(chunk == expected);
+}
+
+TEST_F(LazyLoad, ExportDemTouchesOnlyTheActiveDem) {
+    TempDir dir;
+    const fs::path project = dir.path / "p.psx";
+    ProjectIO::save(build_document(), project.string());
+    const std::shared_ptr<Document> loaded = ProjectIO::load(project.string());
+    Chunk& chunk = *loaded->active_chunk();
+    const std::int32_t active_dem = chunk.active_elevation_id();
+    const std::int32_t other_dem = other_id(chunk.elevations_unloaded(), active_dem);
+
+    Params params = make_params(builtin_registry().require("ExportDem"));
+    params.set("path", ParamValue{(dir.path / "dem.tif").string()});
+    LazyAsset::reset_payloads_loaded();
+    run_task(builtin_registry(), *loaded, "ExportDem", params);
+    EXPECT_TRUE(fs::exists(dir.path / "dem.tif"));
+    EXPECT_EQ(LazyAsset::payloads_loaded(), 1U);
+    EXPECT_FALSE(find_asset(chunk.elevations_unloaded(), active_dem)->pending());
+    EXPECT_TRUE(find_asset(chunk.elevations_unloaded(), other_dem)->pending());
+}
+
+// ---------------------------------------------------------------------------
+// Depth-map store tiles
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr int kStoreWidth = 600;
+constexpr int kStoreHeight = 520;
+
+/// A two-by-two tile store for camera 0, written under `root`.
+DepthMapStore make_depth_store(const fs::path& root) {
+    DepthMapInfo info;
+    info.camera_id = 0;
+    info.width = kStoreWidth;
+    info.height = kStoreHeight;
+    info.downscale = 2;
+    info.tile_size = 512;
+    DepthMapStore store = DepthMapStore::create(root, {info});
+    const DepthMapInfo* made = store.info(0);
+    for (int ty = 0; ty < made->tile_rows; ++ty) {
+        for (int tx = 0; tx < made->tile_cols; ++tx) {
+            DepthTile tile;
+            tile.width = std::min(made->tile_size, kStoreWidth - tx * made->tile_size);
+            tile.height = std::min(made->tile_size, kStoreHeight - ty * made->tile_size);
+            tile.depth.resize(static_cast<std::size_t>(tile.width) *
+                              static_cast<std::size_t>(tile.height));
+            for (std::size_t i = 0; i < tile.depth.size(); ++i) {
+                tile.depth[i] = static_cast<float>(tx * 7 + ty * 3) + static_cast<float>(i % 13);
+            }
+            store.write_tile(0, tx, ty, tile);
+        }
+    }
+    return store;
+}
+
+/// The tile files currently in a store's directory.
+std::size_t tile_files_in(const fs::path& root) {
+    std::size_t count = 0;
+    std::error_code ec;
+    for (const auto& entry : fs::recursive_directory_iterator(root, ec)) {
+        if (entry.is_regular_file() && entry.path().extension() == ".dmt") {
+            ++count;
+        }
+    }
+    return count;
+}
+
+/// A document with the fixture's payloads plus a store-backed depth-map set.
+Document build_document_with_store(const fs::path& store_root) {
+    Document document = build_document();
+    document.active_chunk()->set_depth_map_store(
+        std::make_shared<const DepthMapStore>(make_depth_store(store_root)));
+    return document;
+}
+
+void expect_same_store(const DepthMapStore& want, const DepthMapStore& got) {
+    ASSERT_EQ(want.maps().size(), got.maps().size());
+    for (const DepthMapInfo& info : want.maps()) {
+        const DepthMapInfo* other = got.info(info.camera_id);
+        ASSERT_NE(other, nullptr);
+        EXPECT_EQ(other->tile_cols, info.tile_cols);
+        EXPECT_EQ(other->tile_rows, info.tile_rows);
+        for (int ty = 0; ty < info.tile_rows; ++ty) {
+            for (int tx = 0; tx < info.tile_cols; ++tx) {
+                DepthTile a;
+                DepthTile b;
+                ASSERT_TRUE(want.read_tile(info.camera_id, tx, ty, a));
+                ASSERT_TRUE(got.read_tile(info.camera_id, tx, ty, b));
+                EXPECT_EQ(a.width, b.width);
+                EXPECT_EQ(a.height, b.height);
+                EXPECT_EQ(a.depth, b.depth) << "tile " << tx << "," << ty;
+            }
+        }
+    }
+}
+
+}  // namespace
+
+TEST_F(LazyLoad, DepthStoreTilesAreExtractedOnFirstRead) {
+    TempDir dir;
+    const fs::path project = dir.path / "p.psx";
+    const Document original = build_document_with_store(dir.path / "origin");
+    ProjectIO::save(original, project.string());
+
+    const std::shared_ptr<Document> loaded = ProjectIO::load(project.string());
+    const std::shared_ptr<const DepthMapStore> store = loaded->active_chunk()->depth_map_store();
+    ASSERT_NE(store, nullptr);
+    ASSERT_EQ(store->maps().size(), 1U);
+
+    // Open extracted the manifest only: no tile exists yet.
+    EXPECT_EQ(tile_files_in(store->root()), 0U);
+    EXPECT_EQ(store->lazy_tiles_extracted(), 0U);
+    EXPECT_TRUE(fs::exists(store->root() / "depth_maps.json"));
+    // Completeness is known from the archive without extracting.
+    EXPECT_TRUE(store->is_complete(0));
+    EXPECT_EQ(store->lazy_tiles_extracted(), 0U);
+
+    // The first read extracts that tile, into the scratch layout an eager open
+    // would have produced.
+    DepthTile tile;
+    ASSERT_TRUE(store->read_tile(0, 1, 0, tile));
+    EXPECT_EQ(store->lazy_tiles_extracted(), 1U);
+    EXPECT_EQ(tile_files_in(store->root()), 1U);
+    EXPECT_TRUE(fs::is_regular_file(store->root() / "0" / "0_1.dmt"));
+    DepthTile want;
+    ASSERT_TRUE(original.active_chunk()->depth_map_store()->read_tile(0, 1, 0, want));
+    EXPECT_EQ(tile.depth, want.depth);
+
+    // A second read does not extract again.
+    ASSERT_TRUE(store->read_tile(0, 1, 0, tile));
+    EXPECT_EQ(store->lazy_tiles_extracted(), 1U);
+
+    // The remaining tiles follow the same way, and then the store equals the original.
+    expect_same_store(*original.active_chunk()->depth_map_store(), *store);
+    EXPECT_EQ(store->lazy_tiles_extracted(), 4U);
+    EXPECT_EQ(tile_files_in(store->root()), 4U);
+}
+
+TEST_F(LazyLoad, EagerLoadExtractsDepthStoreTilesAtOpen) {
+    TempDir dir;
+    const fs::path project = dir.path / "p.psx";
+    ProjectIO::save(build_document_with_store(dir.path / "origin"), project.string());
+
+    const ScopedLazyLoad eager(false);
+    const std::shared_ptr<Document> loaded = ProjectIO::load(project.string());
+    const std::shared_ptr<const DepthMapStore> store = loaded->active_chunk()->depth_map_store();
+    ASSERT_NE(store, nullptr);
+    EXPECT_EQ(tile_files_in(store->root()), 4U);
+    EXPECT_EQ(store->lazy_tiles_extracted(), 0U);
+}
+
+TEST_F(LazyLoad, SaveAfterPartialLoadRoundTripsEverySlot) {
+    for (const char* extension : {".psx", ".psz"}) {
+        SCOPED_TRACE(extension);
+        TempDir dir;
+        const fs::path project = dir.path / (std::string("p") + extension);
+        Document original = build_document_with_store(dir.path / "origin");
+        ProjectIO::save(original, project.string());
+
+        const std::shared_ptr<Document> loaded = ProjectIO::load(project.string());
+        Chunk& chunk = *loaded->active_chunk();
+        // Touch one DEM (and edit it), one tile of the store, and nothing else.
+        const std::int32_t dem_id = chunk.elevations_unloaded().front().id;
+        chunk.elevation_slot(dem_id)->data->raster.data[1] += 3.0F;
+        original.active_chunk()->elevation_slot(dem_id)->data->raster.data[1] += 3.0F;
+        DepthTile tile;
+        ASSERT_TRUE(chunk.depth_map_store()->read_tile(0, 0, 0, tile));
+        ASSERT_LT(chunk.depth_map_store()->lazy_tiles_extracted(), 4U);
+
+        LazyAsset::reset_payloads_loaded();
+        ProjectIO::save(*loaded, project.string());
+        EXPECT_EQ(LazyAsset::payloads_loaded(), 0U) << "a save must not decode a payload";
+        // Saving a store that is still partly in the old archive extracts the rest first.
+        EXPECT_EQ(chunk.depth_map_store()->lazy_tiles_extracted(), 4U);
+
+        // The document is still usable against the replaced archive.
+        EXPECT_TRUE(chunk == *original.active_chunk());
+        expect_same_store(*original.active_chunk()->depth_map_store(), *chunk.depth_map_store());
+
+        // And a fresh load, lazy or eager, holds every slot identically.
+        for (const bool lazy : {true, false}) {
+            const ScopedLazyLoad scope(lazy);
+            const std::shared_ptr<Document> again = ProjectIO::load(project.string());
+            EXPECT_TRUE(*again->active_chunk() == *original.active_chunk());
+            ASSERT_NE(again->active_chunk()->depth_map_store(), nullptr);
+            expect_same_store(*original.active_chunk()->depth_map_store(),
+                              *again->active_chunk()->depth_map_store());
+        }
+    }
+}
+
+TEST_F(LazyLoad, SubsetSaveKeepsADroppedChunksDepthStore) {
+    TempDir dir;
+    const fs::path project = dir.path / "two.psx";
+    Document original = build_document_with_store(dir.path / "origin");
+    Chunk& second = original.workspace().add_chunk("second");
+    second.add_point_cloud("only cloud").data->points = {Eigen::Vector3d(1.0, 2.0, 3.0)};
+    const std::int32_t kept_id = original.workspace().chunks().front()->id();
+    const std::int32_t dropped_id = second.id();
+    ProjectIO::save(original, project.string());
+
+    // Open lazily and save only the first chunk over the project.
+    const std::shared_ptr<Document> loaded = ProjectIO::load(project.string());
+    Chunk* first = loaded->workspace().chunks().front().get();
+    ASSERT_EQ(first->id(), kept_id);
+    loaded->save(project.string(), {kept_id});
+    // The kept chunk's store was saved whole; its tiles all read back.
+    expect_same_store(*original.workspace().chunks().front()->depth_map_store(),
+                      *first->depth_map_store());
+    const std::shared_ptr<Document> reloaded = ProjectIO::load(project.string());
+    ASSERT_EQ(reloaded->workspace().chunks().size(), 1U);
+    EXPECT_NE(dropped_id, reloaded->active_chunk()->id());
+    expect_same_store(*original.workspace().chunks().front()->depth_map_store(),
+                      *reloaded->active_chunk()->depth_map_store());
+}
+
+// ---------------------------------------------------------------------------
+// Raw copy integrity
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// DEM-like float data: a smooth surface with a little texture, which deflates
+/// about as well as a real elevation raster.
+std::vector<std::uint8_t> large_payload(std::size_t bytes) {
+    std::vector<float> values(bytes / sizeof(float));
+    for (std::size_t i = 0; i < values.size(); ++i) {
+        const double x = static_cast<double>(i % 4096);
+        const double y = static_cast<double>(i / 4096);
+        values[i] = static_cast<float>(100.0 + 20.0 * std::sin(x * 0.002) +
+                                       15.0 * std::cos(y * 0.003) +
+                                       0.05 * static_cast<double>((i * 2654435761U) % 97U));
+    }
+    std::vector<std::uint8_t> out(values.size() * sizeof(float));
+    std::copy_n(reinterpret_cast<const std::uint8_t*>(values.data()), out.size(), out.begin());
+    return out;
+}
+
+double milliseconds_since(std::chrono::steady_clock::time_point start) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+        .count();
+}
+
+}  // namespace
+
+// Measures what verifying a raw copy costs against the work the copy avoids.
+// The avoided work is counted at its minimum: inflate plus re-deflate, without
+// the decode and encode of the payload's own format around them. The numbers go
+// to the test log; the decision recorded in zip.cpp (kVerifyRawCopies) follows
+// them.
+TEST(ZipRawCopyVerifyCost, VerificationCostAgainstTheTimeASaveAvoids) {
+    TempDir dir;
+    const std::string source_path = (dir.path / "source.zip").string();
+    const std::vector<std::uint8_t> payload = large_payload(std::size_t(96) << 20);
+    {
+        ZipStreamWriter writer(source_path);
+        writer.add("big.bin", payload);
+        writer.finish();
+    }
+    const ZipFileReader reader(source_path);
+    const ZipFileReader::RawInfo info = reader.raw_info("big.bin");
+
+    const auto best_of = [](int runs, const auto& fn) {
+        double best = 1.0e300;
+        for (int i = 0; i < runs; ++i) {
+            const auto start = std::chrono::steady_clock::now();
+            fn();
+            best = std::min(best, milliseconds_since(start));
+        }
+        return best;
+    };
+
+    const double verify_ms = best_of(3, [&] { reader.verify("big.bin"); });
+    std::uint64_t seen = 0;
+    const double raw_ms = best_of(3, [&] {
+        seen = 0;
+        reader.for_each_raw_chunk("big.bin",
+                                  [&seen](const std::uint8_t*, std::size_t n) { seen += n; });
+    });
+    EXPECT_EQ(seen, info.compressed);
+    const double recode_ms = best_of(2, [&] {
+        const std::vector<std::uint8_t> bytes = reader.read("big.bin");
+        ZipStreamWriter writer((dir.path / "recoded.zip").string());
+        writer.add("big.bin", bytes);
+        writer.finish();
+    });
+    const double saved_ms = std::max(recode_ms - raw_ms, 1.0e-3);
+    std::cout << "[ZipRawCopyVerifyCost] payload=" << (payload.size() >> 20)
+              << " MiB compressed=" << (info.compressed >> 20) << " MiB verify=" << verify_ms
+              << " ms raw_read=" << raw_ms << " ms inflate+deflate=" << recode_ms
+              << " ms verify/saved=" << (verify_ms / saved_ms)
+              << " verifies_raw_copies=" << ZipStreamWriter::verifies_raw_copies() << std::endl;
+    EXPECT_LT(verify_ms, recode_ms);
+}
+
+TEST(ZipRawCopyVerifyCost, CopyChecksTheLocalHeaderAndThePayload) {
+    TempDir dir;
+    const std::string source_path = (dir.path / "source.zip").string();
+    const std::string copy_path = (dir.path / "copy.zip").string();
+    std::vector<std::uint8_t> payload(200000);
+    for (std::size_t i = 0; i < payload.size(); ++i) {
+        payload[i] = static_cast<std::uint8_t>((i * i / 7U) % 251U);
+    }
+    {
+        ZipStreamWriter writer(source_path);
+        writer.add("a.bin", payload);
+        writer.finish();
+    }
+    // An intact entry copies.
+    {
+        const ZipFileReader reader(source_path);
+        ZipStreamWriter writer(copy_path);
+        EXPECT_NO_THROW(writer.add_copy("a.bin", reader, "a.bin"));
+        writer.finish();
+    }
+
+    // Flip one byte in the middle of the stored data.
+    std::vector<std::uint8_t> bytes = file_bytes(source_path);
+    std::uint64_t data_start = 0;
+    std::uint64_t compressed = 0;
+    {
+        const ZipFileReader reader(source_path);
+        compressed = reader.raw_info("a.bin").compressed;
+        const std::string name = "a.bin";
+        const auto it = std::search(bytes.begin(), bytes.end(), name.begin(), name.end());
+        ASSERT_NE(it, bytes.end());
+        const auto name_at = static_cast<std::uint64_t>(it - bytes.begin());
+        const std::uint64_t extra_len = bytes[name_at - 2] | (bytes[name_at - 1] << 8U);
+        data_start = name_at + name.size() + extra_len;
+    }
+    ASSERT_GT(compressed, 16U);
+    bytes[static_cast<std::size_t>(data_start + compressed / 2)] ^= 0x55U;
+    {
+        std::ofstream out(source_path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+    }
+    const ZipFileReader damaged(source_path);
+    EXPECT_THROW(damaged.verify("a.bin"), ProjectIOError);
+    ZipStreamWriter writer((dir.path / "copy2.zip").string());
+    if (ZipStreamWriter::verifies_raw_copies()) {
+        EXPECT_THROW(writer.add_copy("a.bin", damaged, "a.bin"), ProjectIOError);
+        EXPECT_FALSE(writer.contains("a.bin")) << "a refused copy leaves no entry behind";
+    } else {
+        EXPECT_NO_THROW(writer.add_copy("a.bin", damaged, "a.bin"));
+    }
+    writer.finish();
 }
 
 }  // namespace alphashape

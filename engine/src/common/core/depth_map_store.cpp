@@ -373,6 +373,7 @@ DepthMapStore::DepthMapStore(DepthMapStore&& other) noexcept
       cache_permit_(std::move(other.cache_permit_)),
       owns_root_(other.owns_root_),
       band_hook_(std::move(other.band_hook_)),
+      lazy_(std::move(other.lazy_)),
       lru_(std::move(other.lru_)),
       cache_(std::move(other.cache_)),
       cache_bytes_(other.cache_bytes_) {
@@ -392,6 +393,7 @@ DepthMapStore& DepthMapStore::operator=(DepthMapStore&& other) noexcept {
         cache_permit_ = std::move(other.cache_permit_);
         owns_root_ = other.owns_root_;
         band_hook_ = std::move(other.band_hook_);
+        lazy_ = std::move(other.lazy_);
         lru_ = std::move(other.lru_);
         cache_ = std::move(other.cache_);
         cache_bytes_ = other.cache_bytes_;
@@ -438,6 +440,69 @@ int DepthMapStore::tile_height(const DepthMapInfo& mi, int ty) const {
     return std::min(mi.tile_size, mi.height - y0);
 }
 
+fs::path DepthMapStore::tile_file(std::int32_t camera_id, int tx, int ty) const {
+    ensure_tile(camera_id, tx, ty);
+    return tile_path(camera_id, tx, ty);
+}
+
+void DepthMapStore::set_lazy_tiles(LazyTileSource source) {
+    auto state = std::make_shared<LazyState>();
+    state->source = std::move(source);
+    lazy_ = std::move(state);
+}
+
+std::uint64_t DepthMapStore::lazy_tiles_extracted() const {
+    return lazy_ == nullptr ? 0 : lazy_->extracted.load();
+}
+
+void DepthMapStore::ensure_tile(std::int32_t camera_id, int tx, int ty) const {
+    if (lazy_ == nullptr || lazy_->done.load(std::memory_order_acquire)) {
+        return;
+    }
+    const fs::path path = tile_path(camera_id, tx, ty);
+    std::error_code ec;
+    if (fs::is_regular_file(path, ec)) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(lazy_->mutex);
+    if (fs::is_regular_file(path, ec) || !lazy_->source.has(camera_id, tx, ty)) {
+        return;
+    }
+    fs::create_directories(path.parent_path(), ec);
+    if (ec) {
+        throw ProjectIOError("depth map store: cannot create " + path.parent_path().string());
+    }
+    // Extracted beside the tile and renamed into place, so a reader on another
+    // thread never sees a half-written file.
+    const fs::path partial = path.string() + ".lazy";
+    try {
+        lazy_->source.fetch(camera_id, tx, ty, partial);
+        fs::rename(partial, path, ec);
+        if (ec) {
+            throw ProjectIOError("depth map store: cannot write " + path.string());
+        }
+    } catch (...) {
+        std::error_code remove_ec;
+        fs::remove(partial, remove_ec);
+        throw;
+    }
+    lazy_->extracted.fetch_add(1, std::memory_order_relaxed);
+}
+
+void DepthMapStore::extract_all_lazy_tiles() const {
+    if (lazy_ == nullptr || lazy_->done.load(std::memory_order_acquire)) {
+        return;
+    }
+    for (const DepthMapInfo& info : infos_) {
+        for (int ty = 0; ty < info.tile_rows; ++ty) {
+            for (int tx = 0; tx < info.tile_cols; ++tx) {
+                ensure_tile(info.camera_id, tx, ty);
+            }
+        }
+    }
+    lazy_->done.store(true, std::memory_order_release);
+}
+
 bool DepthMapStore::is_complete(std::int32_t camera_id) const {
     const DepthMapInfo* mi = find_info(camera_id);
     if (mi == nullptr) {
@@ -446,7 +511,12 @@ bool DepthMapStore::is_complete(std::int32_t camera_id) const {
     for (int ty = 0; ty < mi->tile_rows; ++ty) {
         for (int tx = 0; tx < mi->tile_cols; ++tx) {
             std::error_code ec;
-            if (!fs::is_regular_file(tile_path(camera_id, tx, ty), ec) || ec) {
+            if (fs::is_regular_file(tile_path(camera_id, tx, ty), ec) && !ec) {
+                continue;
+            }
+            // A tile still in the archive counts as present without extracting it.
+            if (lazy_ == nullptr || lazy_->done.load(std::memory_order_acquire) ||
+                !lazy_->source.has(camera_id, tx, ty)) {
                 return false;
             }
         }
@@ -585,6 +655,7 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
 
 std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& mi, int tx,
                                                           int ty) const {
+    ensure_tile(mi.camera_id, tx, ty);
     const fs::path path = tile_path(mi.camera_id, tx, ty);
     std::error_code ec;
     if (!fs::exists(path, ec)) {

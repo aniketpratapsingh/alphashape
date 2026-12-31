@@ -178,8 +178,16 @@ public:
     void add_stream(std::string name,
                     std::function<std::size_t(std::uint8_t*, std::size_t)>
                         producer) override;
+    /// Copy an entry's stored bytes without inflating or re-deflating them. The
+    /// local header is checked against the central directory first (same name,
+    /// method and, when the header records them, the same sizes), and the copy
+    /// verifies the entry's CRC-32 when verifies_raw_copies() is true.
     void add_copy(std::string name, const ZipSource& source,
                   const std::string& source_name) override;
+
+    /// Whether add_copy() inflates a copied entry to a null sink to check its
+    /// CRC-32 and sizes before copying it (see the cost note in zip.cpp).
+    static bool verifies_raw_copies();
 
     bool contains(const std::string& name) const override;
 
@@ -280,6 +288,12 @@ public:
     };
     RawInfo raw_info(const std::string& name) const;
 
+    /// Check the entry end to end without keeping its bytes: inflate it to a
+    /// null sink, comparing the CRC-32 and the uncompressed size with the
+    /// central directory. Throws ProjectIOError on a mismatch or a corrupt
+    /// stream.
+    void verify(const std::string& name) const;
+
     /// Hand the entry's stored bytes (compressed as they sit in the archive) to
     /// `on_chunk`, without inflating them or checking the CRC.
     void for_each_raw_chunk(
@@ -300,6 +314,8 @@ private:
     void parse_central_directory();
     const Entry& find(const std::string& name) const;
     std::uint64_t data_offset(const Entry& entry) const;
+    /// Cross-check `entry`'s local header with its central directory record.
+    void check_local_header(const Entry& entry) const;
     /// Stream `entry`'s uncompressed bytes to `on_chunk`, verifying the CRC and
     /// the uncompressed size.
     void stream_entry(
