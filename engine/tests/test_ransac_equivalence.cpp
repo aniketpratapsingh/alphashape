@@ -35,6 +35,7 @@ namespace rng = alphashape::rng;
 
 namespace {
 
+using alphashape::ValueError;
 using sfm::EssentialResult;
 using sfm::FundamentalOptions;
 using sfm::FundamentalResult;
