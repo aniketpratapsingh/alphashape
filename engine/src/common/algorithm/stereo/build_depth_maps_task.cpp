@@ -2037,8 +2037,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
                              << " ms, sweeps " << ms(pm.sweeps_ns) << " ms, finalise "
                              << ms(pm.finalise_ns) << " ms; candidates costed "
                              << pm.evaluated.load() << ", equal to the incumbent "
-                             << pm.skipped_incumbent.load() << ", repeated "
-                             << pm.skipped_repeat.load() << ", kernel "
+                             << pm.skipped_incumbent.load() << ", kernel "
                              << stereo::detail::cost_isa_name(stereo::detail::cost_active_isa());
     }
 

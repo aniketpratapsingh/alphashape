@@ -199,13 +199,6 @@ struct CostContext {
     bool use_soa = false;
 };
 
-/// Candidate planes costed for one pixel, kept so a plane that comes round again
-/// (neighbours that converged to the same floats) is not costed twice.
-struct TriedPlane {
-    double depth = 0.0;
-    Eigen::Vector3d normal = Eigen::Vector3d::Zero();
-};
-
 /// Per-pixel window state, reused by every candidate evaluation of one pixel
 /// (~10 candidates x N neighbours per iteration). `b_store` holds the window
 /// bearings, `ref_store` the reference window values (both fixed for the pixel),
@@ -222,14 +215,9 @@ struct WindowCache {
     /// M * b_q again, as three planes of n doubles per neighbour (x, y, z), for
     /// the vector kernel; empty when the kernel in use does not read it.
     std::vector<double> mb_soa;
-    /// Planes costed for the current pixel (reset by fill_window_cache).
-    static constexpr int kMaxTried = 16;
-    TriedPlane tried[kMaxTried];
-    int n_tried = 0;
     // Work counters of this thread's cache, folded into the phase timers.
     std::int64_t n_evaluated = 0;
     std::int64_t n_skipped_incumbent = 0;
-    std::int64_t n_skipped_repeat = 0;
     /// Reference window samples that are NOT masked (1) / masked (0), and how
     /// many survive. Only meaningful when `has_ref_mask`; otherwise every sample
     /// is live and n_live == n.
@@ -294,7 +282,6 @@ void fill_window_cache(const CostContext& ctx, WindowCache& wc, int px, int py) 
             wc.n_live -= live ? 0 : 1;
         }
     }
-    wc.n_tried = 0;
     Eigen::Vector3d* const mb = wc.mb_store.data();
     for (int j = 0; j < wc.n_neighbours; ++j) {
         const Eigen::Matrix3d& m = ctx.neighbours[si(j)].M;
@@ -438,20 +425,6 @@ void evaluate(const CostContext& ctx, WindowCache& wc, double rho, double depth,
         ++wc.n_skipped_incumbent;
         return;
     }
-    // A plane already costed for this pixel returns the very same cost, and the
-    // incumbent is never worse than any cost it has seen, so it cannot be
-    // strictly cheaper either.
-    for (int i = 0; i < wc.n_tried; ++i) {
-        if (wc.tried[i].depth == depth && wc.tried[i].normal == n) {
-            ++wc.n_skipped_repeat;
-            return;
-        }
-    }
-    if (wc.n_tried < WindowCache::kMaxTried) {
-        wc.tried[wc.n_tried].depth = depth;
-        wc.tried[wc.n_tried].normal = n;
-        ++wc.n_tried;
-    }
     ++wc.n_evaluated;
     const double c = multiview_cost(ctx, wc, rho, n);
     if (c < best.cost) {
@@ -579,7 +552,6 @@ void flush_counters(const WindowCache& local, PatchMatchPhaseTimes* times) {
     }
     times->evaluated.fetch_add(local.n_evaluated, std::memory_order_relaxed);
     times->skipped_incumbent.fetch_add(local.n_skipped_incumbent, std::memory_order_relaxed);
-    times->skipped_repeat.fetch_add(local.n_skipped_repeat, std::memory_order_relaxed);
 }
 
 /// The red-black search at one level. `plan.reference` and `plan.neighbours`
@@ -775,7 +747,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
     {
         const detail::CostIsa isa = detail::cost_active_isa();
         ctx.cost_fn = detail::neighbour_cost_for(isa);
-        ctx.use_soa = isa == detail::CostIsa::Avx2;
+        ctx.use_soa = isa != detail::CostIsa::Portable;
     }
 
     const double depth_min = options.depth_min;

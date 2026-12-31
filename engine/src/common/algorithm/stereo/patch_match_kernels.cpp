@@ -16,6 +16,15 @@
 #define ALPHASHAPE_COST_TARGET(spec) __attribute__((target(spec)))
 #endif
 
+#if defined(__aarch64__) && defined(__clang__)
+// The engine builds with FP contraction off, so the scalar definition rounds
+// every multiply and every add separately; the NEON tier does the same with
+// explicit separate operations. It is compiled for clang only, whose contraction
+// switch the build sets.
+#define ALPHASHAPE_COST_NEON 1
+#include <arm_neon.h>
+#endif
+
 #include "common/algorithm/match/hamming_kernels.hpp"
 
 namespace alphashape::stereo::detail {
@@ -331,8 +340,187 @@ double neighbour_cost_avx2(const NeighbourView& view, const float* ref, const do
 
 #endif  // ALPHASHAPE_COST_AVX2
 
+#if defined(ALPHASHAPE_COST_NEON)
+
+/// The same four-samples-at-a-time scheme as the AVX2 tier, for an unmasked
+/// Frame view: every multiply and add separate (the build never fuses them), the
+/// sums added lane by lane in sample order.
+double neighbour_cost_neon(const NeighbourView& view, const float* ref, const double* dq,
+                           const Eigen::Vector3d* mb, const double* mb_soa, int n_samples,
+                           int n_base, int min_valid, bool& voted_out) {
+    if (view.mask != nullptr || view.type != CameraType::Frame || mb_soa == nullptr) {
+        return neighbour_cost_portable(view, ref, dq, mb, mb_soa, n_samples, n_base, min_valid,
+                                       voted_out);
+    }
+    const double* const p = view.params;
+    const double f = p[0], cx = p[1], cy = p[2], b1 = p[3], b2 = p[4];
+    const double k1 = p[5], k2 = p[6], k3 = p[7], k4 = p[8];
+    const double p1 = p[9], p2 = p[10], p3 = p[11], p4 = p[12];
+    const bool undistorted = k1 == 0.0 && k2 == 0.0 && k3 == 0.0 && k4 == 0.0 && p1 == 0.0 &&
+                             p2 == 0.0 && p3 == 0.0 && p4 == 0.0;
+    const bool higher_order = p3 != 0.0 || p4 != 0.0;
+    const double half_w = static_cast<double>(view.width) * 0.5;
+    const double half_h = static_cast<double>(view.height) * 0.5;
+
+    const float64x2_t zero = vdupq_n_f64(0.0);
+    const float64x2_t one_d = vdupq_n_f64(1.0);
+    const float64x2_t two = vdupq_n_f64(2.0);
+    const float64x2_t eps = vdupq_n_f64(kCameraZEps);
+    const float64x2_t half = vdupq_n_f64(0.5);
+    const float64x2_t c_x = vdupq_n_f64(view.c.x());
+    const float64x2_t c_y = vdupq_n_f64(view.c.y());
+    const float64x2_t c_z = vdupq_n_f64(view.c.z());
+    const float64x2_t v_k1 = vdupq_n_f64(k1), v_k2 = vdupq_n_f64(k2);
+    const float64x2_t v_k3 = vdupq_n_f64(k3), v_k4 = vdupq_n_f64(k4);
+    const float64x2_t v_p1 = vdupq_n_f64(p1), v_p2 = vdupq_n_f64(p2);
+    const float64x2_t v_p3 = vdupq_n_f64(p3), v_p4 = vdupq_n_f64(p4);
+    const float64x2_t u_base = vdupq_n_f64(half_w + cx);
+    const float64x2_t v_base = vdupq_n_f64(half_h + cy);
+    const float64x2_t u_scale = vdupq_n_f64(f + b1);
+    const float64x2_t u_shear = vdupq_n_f64(b2);
+    const float64x2_t v_scale = vdupq_n_f64(f);
+    const float32x4_t lo = vdupq_n_f32(-0.5F);
+    const float32x4_t hi_x = vdupq_n_f32(view.max_x + 0.5F);
+    const float32x4_t hi_y = vdupq_n_f32(view.max_y + 0.5F);
+    const float32x4_t one_f = vdupq_n_f32(1.0F);
+
+    const double* const soa_x = mb_soa;
+    const double* const soa_y = mb_soa + n_samples;
+    const double* const soa_z = mb_soa + 2 * static_cast<std::ptrdiff_t>(n_samples);
+
+    // One pair of samples: validity (live depth, in front of the neighbour) and
+    // the sampling position, as the projection defines it.
+    struct Pair {
+        uint64x2_t ok;
+        float32x2_t sx;
+        float32x2_t sy;
+    };
+    const auto project_pair = [&](int k) -> Pair {
+        const float64x2_t depth = vld1q_f64(dq + k);
+        const uint64x2_t live = vcgtq_f64(depth, zero);
+        const float64x2_t xn = vaddq_f64(vmulq_f64(depth, vld1q_f64(soa_x + k)), c_x);
+        const float64x2_t yn = vaddq_f64(vmulq_f64(depth, vld1q_f64(soa_y + k)), c_y);
+        const float64x2_t zn = vaddq_f64(vmulq_f64(depth, vld1q_f64(soa_z + k)), c_z);
+        const uint64x2_t z_ok = vcgtq_f64(zn, eps);
+        const float64x2_t xs = vdivq_f64(xn, zn);
+        const float64x2_t ys = vdivq_f64(yn, zn);
+        float64x2_t xd = xs;
+        float64x2_t yd = ys;
+        if (!undistorted) {
+            const float64x2_t r2 = vaddq_f64(vmulq_f64(xs, xs), vmulq_f64(ys, ys));
+            const float64x2_t r4 = vmulq_f64(r2, r2);
+            const float64x2_t r6 = vmulq_f64(r4, r2);
+            const float64x2_t r8 = vmulq_f64(r4, r4);
+            // 1 + k1 r2 + k2 r4 + k3 r6 + k4 r8, added left to right.
+            float64x2_t radial = vaddq_f64(one_d, vmulq_f64(v_k1, r2));
+            radial = vaddq_f64(radial, vmulq_f64(v_k2, r4));
+            radial = vaddq_f64(radial, vmulq_f64(v_k3, r6));
+            radial = vaddq_f64(radial, vmulq_f64(v_k4, r8));
+            // (2 xs) xs and (2 ys) ys, then the tangential terms.
+            const float64x2_t xx = vmulq_f64(vmulq_f64(two, xs), xs);
+            const float64x2_t yy = vmulq_f64(vmulq_f64(two, ys), ys);
+            const float64x2_t q1 = higher_order ? vaddq_f64(v_p1, vmulq_f64(v_p3, r2)) : v_p1;
+            const float64x2_t q2 = higher_order ? vaddq_f64(v_p2, vmulq_f64(v_p4, r2)) : v_p2;
+            // xd = xs radial + q1 (r2 + 2 xs xs) + ((2 q2) xs) ys
+            xd = vaddq_f64(vaddq_f64(vmulq_f64(xs, radial), vmulq_f64(q1, vaddq_f64(r2, xx))),
+                           vmulq_f64(vmulq_f64(vmulq_f64(two, q2), xs), ys));
+            // yd = ys radial + q2 (r2 + 2 ys ys) + ((2 q1) xs) ys
+            yd = vaddq_f64(vaddq_f64(vmulq_f64(ys, radial), vmulq_f64(q2, vaddq_f64(r2, yy))),
+                           vmulq_f64(vmulq_f64(vmulq_f64(two, q1), xs), ys));
+        }
+        // u = (half_w + cx) + xd (f + b1) + yd b2;  v = (half_h + cy) + yd f.
+        const float64x2_t u =
+            vaddq_f64(vaddq_f64(u_base, vmulq_f64(xd, u_scale)), vmulq_f64(yd, u_shear));
+        const float64x2_t v = vaddq_f64(v_base, vmulq_f64(yd, v_scale));
+        Pair pair;
+        pair.ok = vandq_u64(live, z_ok);
+        pair.sx = vcvt_f32_f64(vsubq_f64(u, half));
+        pair.sy = vcvt_f32_f64(vsubq_f64(v, half));
+        return pair;
+    };
+
+    Sums sums;
+    int k = 0;
+    for (; k + 4 <= n_samples; k += 4) {
+        if (sums.valid_count + (n_samples - k) < min_valid) {
+            voted_out = false;
+            return kNoMatchCost;
+        }
+        const Pair a = project_pair(k);
+        const Pair b = project_pair(k + 2);
+        if ((vgetq_lane_u64(a.ok, 0) | vgetq_lane_u64(a.ok, 1) | vgetq_lane_u64(b.ok, 0) |
+             vgetq_lane_u64(b.ok, 1)) == 0) {
+            continue;
+        }
+        const float32x4_t sx = vcombine_f32(a.sx, b.sx);
+        const float32x4_t sy = vcombine_f32(a.sy, b.sy);
+        const uint32x4_t outside = vorrq_u32(
+            vorrq_u32(vcltq_f32(sx, lo), vcltq_f32(sy, lo)),
+            vorrq_u32(vcgtq_f32(sx, hi_x), vcgtq_f32(sy, hi_y)));
+        bool lane_ok[4] = {
+            vgetq_lane_u64(a.ok, 0) != 0 && vgetq_lane_u32(outside, 0) == 0,
+            vgetq_lane_u64(a.ok, 1) != 0 && vgetq_lane_u32(outside, 1) == 0,
+            vgetq_lane_u64(b.ok, 0) != 0 && vgetq_lane_u32(outside, 2) == 0,
+            vgetq_lane_u64(b.ok, 1) != 0 && vgetq_lane_u32(outside, 3) == 0,
+        };
+        if (!(lane_ok[0] || lane_ok[1] || lane_ok[2] || lane_ok[3])) {
+            continue;
+        }
+        // The bilinear taps: positions and weights in vectors, the four clamped
+        // loads per lane as the scalar sampler makes them.
+        const float32x4_t fx = vrndmq_f32(sx);
+        const float32x4_t fy = vrndmq_f32(sy);
+        const float32x4_t ax = vsubq_f32(sx, fx);
+        const float32x4_t ay = vsubq_f32(sy, fy);
+        int32_t xr[4], yr[4];
+        vst1q_s32(xr, vcvtq_s32_f32(fx));
+        vst1q_s32(yr, vcvtq_s32_f32(fy));
+        float t00[4], t10[4], t01[4], t11[4];
+        for (int lane = 0; lane < 4; ++lane) {
+            int xa = xr[lane] < 0 ? 0 : xr[lane];
+            int xb = xr[lane] + 1 < 0 ? 0 : xr[lane] + 1;
+            xa = xa > view.width - 1 ? view.width - 1 : xa;
+            xb = xb > view.width - 1 ? view.width - 1 : xb;
+            int ya = yr[lane] < 0 ? 0 : yr[lane];
+            int yb = yr[lane] + 1 < 0 ? 0 : yr[lane] + 1;
+            ya = ya > view.height - 1 ? view.height - 1 : ya;
+            yb = yb > view.height - 1 ? view.height - 1 : yb;
+            const float* const row_a = view.data + si(ya) * si(view.width);
+            const float* const row_b = view.data + si(yb) * si(view.width);
+            t00[lane] = row_a[xa];
+            t10[lane] = row_a[xb];
+            t01[lane] = row_b[xa];
+            t11[lane] = row_b[xb];
+        }
+        const float32x4_t wx = vsubq_f32(one_f, ax);
+        const float32x4_t wy = vsubq_f32(one_f, ay);
+        const float32x4_t v00 = vld1q_f32(t00);
+        const float32x4_t v10 = vld1q_f32(t10);
+        const float32x4_t v01 = vld1q_f32(t01);
+        const float32x4_t v11 = vld1q_f32(t11);
+        const float32x4_t top = vaddq_f32(vmulq_f32(v00, wx), vmulq_f32(v10, ax));
+        const float32x4_t bottom = vaddq_f32(vmulq_f32(v01, wx), vmulq_f32(v11, ax));
+        const float32x4_t value = vaddq_f32(vmulq_f32(top, wy), vmulq_f32(bottom, ay));
+        float sampled[4];
+        vst1q_f32(sampled, value);
+        for (int lane = 0; lane < 4; ++lane) {
+            if (lane_ok[lane]) {
+                sums.add(static_cast<double>(ref[si(k + lane)]),
+                         static_cast<double>(sampled[lane]));
+            }
+        }
+    }
+    if (accumulate_scalar(view, ref, dq, mb, k, n_samples, min_valid, sums)) {
+        voted_out = false;
+        return kNoMatchCost;
+    }
+    return finish_cost(view, sums, n_base, min_valid, voted_out);
+}
+
+#endif  // ALPHASHAPE_COST_NEON
+
 std::atomic<int>& isa_cap() {
-    static std::atomic<int> cap{static_cast<int>(CostIsa::Avx2)};
+    static std::atomic<int> cap{static_cast<int>(CostIsa::Neon)};
     return cap;
 }
 
@@ -344,6 +532,8 @@ const char* cost_isa_name(CostIsa isa) {
             return "portable";
         case CostIsa::Avx2:
             return "avx2";
+        case CostIsa::Neon:
+            return "neon";
     }
     return "portable";
 }
@@ -356,6 +546,9 @@ std::vector<CostIsa> cost_available_isas() {
             isas.push_back(CostIsa::Avx2);
         }
     }
+#endif
+#if defined(ALPHASHAPE_COST_NEON)
+    isas.push_back(CostIsa::Neon);
 #endif
     return isas;
 }
@@ -379,6 +572,11 @@ NeighbourCostFn neighbour_cost_for(CostIsa isa) {
 #if defined(ALPHASHAPE_COST_AVX2)
     if (isa == CostIsa::Avx2) {
         return neighbour_cost_avx2;
+    }
+#endif
+#if defined(ALPHASHAPE_COST_NEON)
+    if (isa == CostIsa::Neon) {
+        return neighbour_cost_neon;
     }
 #endif
     (void)isa;

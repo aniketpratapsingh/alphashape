@@ -57,6 +57,7 @@ inline std::size_t mask_pixel_index(int width, int height, float x, float y) {
 enum class CostIsa {
     Portable,  ///< plain loops, left to the compiler
     Avx2,      ///< x86-64 AVX2: four window samples at a time (no fused multiply-add)
+    Neon,      ///< arm64 NEON (clang): four window samples at a time, no fused multiply-add
 };
 
 const char* cost_isa_name(CostIsa isa);

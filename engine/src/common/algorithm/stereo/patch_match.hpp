@@ -79,7 +79,6 @@ struct PatchMatchPhaseTimes {
     std::atomic<std::int64_t> finalise_ns{0};  ///< cost cut-off and masked pixels
     std::atomic<std::int64_t> evaluated{0};    ///< candidate planes costed
     std::atomic<std::int64_t> skipped_incumbent{0};  ///< candidates equal to the current best
-    std::atomic<std::int64_t> skipped_repeat{0};     ///< candidates already costed for the pixel
 };
 
 struct PatchMatchOptions {

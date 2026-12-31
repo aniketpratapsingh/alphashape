@@ -33,7 +33,7 @@ DEPTH_LOG = """\
 [debug] BuildDepthMaps timing: stage repair 0 ms
 [debug] BuildDepthMaps timing: stage commit 20 ms
 [debug] BuildDepthMaps timing: stage total 11400 ms
-[debug] BuildDepthMaps timing: cpu search wall: total 8900 ms, setup 300 ms, init 600 ms, sweeps 7900 ms, finalise 10 ms; candidates costed 1000, equal to the incumbent 200, repeated 50, kernel avx2
+[debug] BuildDepthMaps timing: cpu search wall: total 8900 ms, setup 300 ms, init 600 ms, sweeps 7900 ms, finalise 10 ms; candidates costed 1000, equal to the incumbent 200, kernel avx2
 """
 
 
@@ -141,7 +141,7 @@ class DepthTimingTest(unittest.TestCase):
         self.assertEqual(depth["stages_ms"]["search"], 9000.0)
         self.assertEqual(depth["stages_ms"]["total"], 11400.0)
         self.assertEqual(depth["search"]["sweeps_ms"], 7900.0)
-        self.assertEqual(depth["search"]["skipped_repeat"], 50)
+        self.assertEqual(depth["search"]["skipped_incumbent"], 200)
         self.assertEqual(depth["search"]["kernel"], "avx2")
 
     def test_a_log_without_the_timers_has_no_depth_section_data(self):

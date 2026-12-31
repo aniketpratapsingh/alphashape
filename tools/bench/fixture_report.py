@@ -67,7 +67,7 @@ DEPTH_STAGE_LINE = re.compile(r"BuildDepthMaps timing: stage (\w+) " + _NUMBER +
 DEPTH_SEARCH_LINE = re.compile(
     r"BuildDepthMaps timing: cpu search wall: total " + _NUMBER + r" ms, setup " + _NUMBER
     + r" ms, init " + _NUMBER + r" ms, sweeps " + _NUMBER + r" ms, finalise " + _NUMBER
-    + r" ms; candidates costed (\d+), equal to the incumbent (\d+), repeated (\d+), kernel (\w+)"
+    + r" ms; candidates costed (\d+), equal to the incumbent (\d+), kernel (\w+)"
 )
 REGISTERED_LINE = re.compile(r"AlignCameras: registered (\d+)/(\d+) cameras, RMS " + _NUMBER + " px")
 
@@ -148,8 +148,7 @@ def parse_depth_log(text: str) -> dict:
                 "finalise_ms": float(match.group(5)),
                 "candidates_costed": int(match.group(6)),
                 "skipped_incumbent": int(match.group(7)),
-                "skipped_repeat": int(match.group(8)),
-                "kernel": match.group(9),
+                "kernel": match.group(8),
             }
     return out
 
@@ -185,8 +184,7 @@ def render_depth(depth: dict, stage_wall_s: float | None) -> list[str]:
         lines.append(f"| **search total** (includes pyramid build) | "
                      f"**{_fmt(search['total_ms'] / 1000.0, 2)}** |")
         lines += ["", f"Kernel `{search['kernel']}`; {search['candidates_costed']} candidate planes "
-                  f"costed, {search['skipped_incumbent']} skipped as equal to the incumbent, "
-                  f"{search['skipped_repeat']} skipped as already costed for the pixel.", ""]
+                  f"costed, {search['skipped_incumbent']} skipped as equal to the incumbent.", ""]
     return lines
 
 
