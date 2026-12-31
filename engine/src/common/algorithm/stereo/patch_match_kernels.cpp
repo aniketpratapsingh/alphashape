@@ -477,6 +477,12 @@ double neighbour_cost_neon(const NeighbourView& view, const float* ref, const do
         vst1q_s32(yr, vcvtq_s32_f32(fy));
         float t00[4], t10[4], t01[4], t11[4];
         for (int lane = 0; lane < 4; ++lane) {
+            if (!lane_ok[lane]) {
+                // Not a sample: its position may be anything (even a saturated
+                // integer), so it is never turned into an index.
+                t00[lane] = t10[lane] = t01[lane] = t11[lane] = 0.0F;
+                continue;
+            }
             int xa = xr[lane] < 0 ? 0 : xr[lane];
             int xb = xr[lane] + 1 < 0 ? 0 : xr[lane] + 1;
             xa = xa > view.width - 1 ? view.width - 1 : xa;
