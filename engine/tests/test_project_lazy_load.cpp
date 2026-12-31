@@ -30,6 +30,7 @@
 #include "base/io/zip.hpp"
 #include "base/platform/process.hpp"
 #include "base/platform/temp.hpp"
+#include "base/utils/error.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/core/lazy_asset.hpp"
@@ -474,6 +475,33 @@ TEST(LazyLoad, SubsetSaveOverTheSourceDecodesTheDroppedChunks) {
     const std::shared_ptr<Document> reloaded = ProjectIO::load(project.string());
     ASSERT_EQ(reloaded->workspace().chunks().size(), 1U);
     EXPECT_TRUE(*reloaded->active_chunk() == *original.workspace().chunks().front());
+}
+
+TEST(LazyLoad, DamagedPayloadIsReportedWhenFirstRead) {
+    TempDir dir;
+    const fs::path project = dir.path / "p.psz";
+    ProjectIO::save(build_document(), project.string());
+    ZipArchive archive = ZipArchive::parse(file_bytes(project));
+    std::string xml = archive.get_text("doc.xml");
+    const std::string needle = "<tracks count=\"1\"";
+    ASSERT_NE(xml.find(needle), std::string::npos);
+    xml.replace(xml.find(needle), needle.size(), "<tracks count=\"5\"");
+    archive.add("doc.xml", xml);
+    const std::vector<std::uint8_t> bytes = archive.serialise();
+    {
+        std::ofstream out(project, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+    }
+
+    // Opening succeeds; the damaged container fails where it is first read.
+    const std::shared_ptr<Document> loaded = ProjectIO::load(project.string());
+    EXPECT_THROW((void)loaded->active_chunk()->tie_points(), ProjectIOError);
+    // The rest of the project is unaffected.
+    EXPECT_EQ(loaded->active_chunk()->point_clouds().size(), kClouds);
+    // An eager load still refuses the project outright.
+    const ScopedLazyLoad eager(false);
+    EXPECT_THROW(ProjectIO::load(project.string()), ProjectIOError);
 }
 
 TEST(LazyLoad, ZipStreamWriterCopiesStoredBytes) {

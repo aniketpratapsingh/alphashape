@@ -49,13 +49,21 @@ protected:
         fs::remove_all(dir_, ec);
         fs::create_directories(dir_, ec);
         ASSERT_FALSE(ec) << ec.message();
+        // These tests check what loading a damaged project reports, so they load
+        // eagerly: a lazy load reports a damaged payload when it is first read
+        // (see test_project_lazy_load.cpp).
+        previous_lazy_ = ProjectIO::lazy_load();
+        ProjectIO::set_lazy_load(false);
     }
     void TearDown() override {
+        ProjectIO::set_lazy_load(previous_lazy_);
         std::error_code ec;
         fs::remove_all(dir_, ec);
     }
 
     std::string path(const std::string& name) const { return (fs::path(dir_) / name).string(); }
+
+    bool previous_lazy_ = true;
 
     static int counter_;
     std::string dir_;

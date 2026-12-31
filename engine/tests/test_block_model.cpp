@@ -353,12 +353,14 @@ TEST(BlockModel, BlockModelRoundTripsThroughTheProject) {
     document.set_path(project);
     ProjectIO::save(document, project);
     auto reloaded = ProjectIO::load(project);
-    fs::remove_all(dir, ec);
 
+    // The models are read from the project file when first used, so the files
+    // stay until the comparisons are done.
     ASSERT_NE(reloaded->active_chunk(), nullptr);
     EXPECT_EQ(reloaded->active_chunk()->model_groups(), before.model_groups());
     EXPECT_TRUE(*reloaded->active_chunk() == before);
     EXPECT_TRUE(reloaded->active_chunk()->validate().empty());
+    fs::remove_all(dir, ec);
 }
 
 TEST(BlockModel, TrimmingSoftnessRelaxesOnlyTheBoundary) {
