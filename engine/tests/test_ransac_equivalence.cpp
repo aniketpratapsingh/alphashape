@@ -487,8 +487,8 @@ struct Scene {
 Scene make_scene(std::size_t true_matches, std::size_t outliers, double noise_px,
                  std::uint64_t seed, bool interleave) {
     std::mt19937_64 gen(seed);
-    std::uniform_real_distribution<double> u(0.0, 1.0);
-    std::normal_distribution<double> nd(0.0, 1.0);
+    const auto u = [&gen]() { return rng::unit_interval(gen); };
+    const auto nd = [&gen]() { return rng::normal(gen); };
     const double focal = 800.0, cx = 320.0, cy = 240.0;
     const Eigen::Matrix3d R =
         Eigen::AngleAxisd(0.12, Eigen::Vector3d::UnitX()).toRotationMatrix() *
@@ -508,21 +508,35 @@ Scene make_scene(std::size_t true_matches, std::size_t outliers, double noise_px
     };
     std::vector<std::pair<Eigen::Vector2d, Eigen::Vector2d>> all;
     for (std::size_t i = 0; i < true_matches; ++i) {
-        const Eigen::Vector3d X((u(gen) - 0.5) * 6.0, (u(gen) - 0.5) * 4.0, 8.0 + 6.0 * u(gen));
-        const Eigen::Vector2d a = project(Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero(), X) +
-                                  Eigen::Vector2d(nd(gen), nd(gen)) * noise_px;
-        const Eigen::Vector2d b = project(R, t, X) + Eigen::Vector2d(nd(gen), nd(gen)) * noise_px;
+        const double xr = u();
+        const double yr = u();
+        const double zr = u();
+        const Eigen::Vector3d X((xr - 0.5) * 6.0, (yr - 0.5) * 4.0, 8.0 + 6.0 * zr);
+        const double na0 = nd();
+        const double na1 = nd();
+        const double nb0 = nd();
+        const double nb1 = nd();
+        const Eigen::Vector2d a =
+            project(Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero(), X) +
+            Eigen::Vector2d(na0, na1) * noise_px;
+        const Eigen::Vector2d b = project(R, t, X) + Eigen::Vector2d(nb0, nb1) * noise_px;
         all.emplace_back(a, b);
     }
     std::vector<std::pair<Eigen::Vector2d, Eigen::Vector2d>> bad;
     for (std::size_t i = 0; i < outliers; ++i) {
-        bad.emplace_back(Eigen::Vector2d(u(gen) * 640.0, u(gen) * 480.0),
-                         Eigen::Vector2d(u(gen) * 640.0, u(gen) * 480.0));
+        const double r0 = u();
+        const double r1 = u();
+        const double r2 = u();
+        const double r3 = u();
+        bad.emplace_back(Eigen::Vector2d(r0 * 640.0, r1 * 480.0),
+                         Eigen::Vector2d(r2 * 640.0, r3 * 480.0));
     }
     if (interleave) {
         std::vector<std::pair<Eigen::Vector2d, Eigen::Vector2d>> mixed = all;
         mixed.insert(mixed.end(), bad.begin(), bad.end());
-        std::shuffle(mixed.begin(), mixed.end(), gen);
+        for (std::size_t i = mixed.size(); i > 1; --i) {  // Fisher-Yates
+            std::swap(mixed[i - 1], mixed[rng::index_below(gen, i)]);
+        }
         all = mixed;
     } else {
         all.insert(all.end(), bad.begin(), bad.end());
