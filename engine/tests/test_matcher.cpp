@@ -494,5 +494,65 @@ TEST(MatcherEquivalence, ReportsThroughputPerIsa) {
 }
 
 
+// Sets larger than one key tile of the scan: sizes straddle the tile edge, with
+// ties and near-copies, on every ISA, several thread counts, and from inside an
+// enclosing parallel region (how MatchPhotos calls the matcher).
+TEST(MatcherEquivalence, MatchesReferenceAcrossKeyTiles) {
+    const MatcherGuard guard;
+    std::mt19937 rng(424242U);
+    std::vector<int> thread_counts{1, 3};
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+    thread_counts.push_back(6);
+#endif
+    const std::size_t sizes_b[] = {255, 256, 257, 511, 513, 700};
+    const std::size_t sizes_a[] = {1, 40, 301};
+    int trial = 0;
+    for (const std::size_t nb : sizes_b) {
+        for (const std::size_t na : sizes_a) {
+            std::vector<Descriptor> a;
+            std::vector<Descriptor> b;
+            if (trial % 3 == 1) {
+                a = tie_heavy_set(na, rng);
+                b = tie_heavy_set(nb, rng);
+            } else {
+                for (std::size_t i = 0; i < nb; ++i) b.push_back(make_descriptor(rng));
+                for (std::size_t i = 0; i < na; ++i) {
+                    a.push_back(flip_bits(b[rng() % nb], static_cast<int>(rng() % 90), rng));
+                }
+                b.push_back(b[rng() % b.size()]);  // an exact duplicate: a tie
+            }
+            MatchOptions options;
+            options.cross_check = (trial % 4) != 2;
+            options.max_distance = (trial % 5 == 0) ? 40 : 0;
+            ++trial;
+            const std::vector<KeypointMatch> expected = reference_match_descriptors(a, b, options);
+            for (const int threads : thread_counts) {
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+                omp_set_num_threads(threads);
+#endif
+                for (const HammingIsa isa : hamming_available_isas()) {
+                    hamming_set_isa_cap(isa);
+                    EXPECT_EQ(match_descriptors(a, b, options), expected)
+                        << "na " << na << " nb " << nb << " isa " << hamming_isa_name(isa)
+                        << " threads " << threads;
+                }
+            }
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+            // Called from inside a parallel region, as MatchPhotos does per pair.
+            omp_set_num_threads(4);
+            hamming_set_isa_cap(HammingIsa::Neon);
+            std::vector<std::vector<KeypointMatch>> nested(4);
+#pragma omp parallel for schedule(dynamic, 1)
+            for (int k = 0; k < 4; ++k) {
+                nested[static_cast<std::size_t>(k)] = match_descriptors(a, b, options);
+            }
+            for (const auto& got : nested) {
+                EXPECT_EQ(got, expected) << "nested, na " << na << " nb " << nb;
+            }
+#endif
+        }
+    }
+}
+
 }  // namespace
 }  // namespace alphashape::match

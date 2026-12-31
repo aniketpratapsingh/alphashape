@@ -214,11 +214,12 @@ std::vector<Stage> MatchPhotosTask::stages() const {
 
 namespace {
 
-/// One thread's worth of work items, so a batch keeps all cores busy while a
-/// cancellation is honoured at batch granularity (see DetectFeatures).
+/// Pair-matching work items per batch: a few per thread, so the dynamic
+/// schedule can balance pairs of unequal cost before the batch barrier, while a
+/// cancellation is still honoured at batch granularity (see DetectFeatures).
 std::ptrdiff_t batch_size() {
 #if defined(ALPHASHAPE_HAVE_OPENMP)
-    return std::max<std::ptrdiff_t>(1, static_cast<std::ptrdiff_t>(omp_get_max_threads()));
+    return std::max<std::ptrdiff_t>(1, 4 * static_cast<std::ptrdiff_t>(omp_get_max_threads()));
 #else
     return 1;
 #endif
@@ -847,102 +848,118 @@ void MatchPhotosTask::apply(Document& document, Params& params, const Progress& 
             }
         }
         if (estimated_lens_graph_is_sparse(estimated_incidences, estimated_cameras.size())) {
-            for (std::size_t i = 0; i < pair_count; ++i) {
+            // Pairs are independent and write only their own slots, so they run
+            // in parallel; errors are collected and rethrown in pair order.
+            std::vector<std::string> reverify_errors(pair_count);
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp parallel for schedule(dynamic, 1)
+#endif
+            for (std::ptrdiff_t pair_index = 0; pair_index < static_cast<std::ptrdiff_t>(pair_count);
+                 ++pair_index) {
+                const std::size_t i = static_cast<std::size_t>(pair_index);
                 if (estimated_pair[i] == 0) {
                     continue;
                 }
                 const match::CameraPair& pair = candidates[i];
-                const KeypointSet& set_a = *set_of.at(pair.a);
-                const KeypointSet& set_b = *set_of.at(pair.b);
-                const std::vector<KeypointMatch> putative = match::match_descriptors(
-                    set_a.descriptors, set_b.descriptors, match::MatchOptions{});
-                if (putative.size() < kMinPairInliers) {
-                    matched[i] = std::nullopt;
-                    reject_reason[i] = 1;
-                    continue;
-                }
-                std::vector<std::size_t> order(putative.size());
-                for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
-                std::vector<int> descriptor_distance(putative.size(), 0);
-                for (std::size_t k = 0; k < putative.size(); ++k) {
-                    descriptor_distance[k] = match::hamming(
-                        set_a.descriptors[putative[k].index_a],
-                        set_b.descriptors[putative[k].index_b]);
-                }
-                std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
-                    if (descriptor_distance[x] != descriptor_distance[y]) {
-                        return descriptor_distance[x] < descriptor_distance[y];
-                    }
-                    return x < y;
-                });
-                std::vector<Eigen::Vector2d> px_a(putative.size());
-                std::vector<Eigen::Vector2d> px_b(putative.size());
-                for (std::size_t k = 0; k < order.size(); ++k) {
-                    const KeypointMatch& m = putative[order[k]];
-                    px_a[k] = keypoint_to_pixel(set_a.keypoints[m.index_a]);
-                    px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
-                }
-                const Calibration& cal_a = sensor_of.at(pair.a)->calibration;
-                const Calibration& cal_b = sensor_of.at(pair.b)->calibration;
-                sfm::FundamentalOptions tight;
-                tight.threshold_px = std::max(
-                    sparse_estimated_lens_epipolar_threshold_px(cal_a.width, cal_a.height),
-                    sparse_estimated_lens_epipolar_threshold_px(cal_b.width, cal_b.height));
-                tight.seed = pair_seed(pair.a, pair.b);
-                tight.progressive = true;
-                const sfm::FundamentalResult geometric =
-                    sfm::estimate_fundamental_ransac(px_a, px_b, tight);
-                std::vector<std::uint8_t> inlier(putative.size(), 0);
-                for (std::size_t k = 0; k < order.size(); ++k) {
-                    inlier[order[k]] = geometric.inliers[k];
-                }
-                const std::size_t geometric_inliers =
-                    geometric.success ? geometric.inlier_count : std::size_t{0};
-                epipolar_inliers[i] = static_cast<std::uint32_t>(geometric_inliers);
-                if (geometric_inliers < kMinPairInliers) {
-                    matched[i] = std::nullopt;
-                    reject_reason[i] = 2;
-                    continue;
-                }
-                const Mask* mask_a =
-                    filter_mask ? mask::matching_mask(*chunk, pair.a, apply_masks) : nullptr;
-                const Mask* mask_b =
-                    filter_mask ? mask::matching_mask(*chunk, pair.b, apply_masks) : nullptr;
-                const Frame& frame_a = *frame_of.at(pair.a);
-                const Frame& frame_b = *frame_of.at(pair.b);
-                PairMatches result;
-                result.camera_a = pair.a;
-                result.camera_b = pair.b;
-                for (std::size_t k = 0; k < putative.size(); ++k) {
-                    if (inlier[k] == 0) {
+                try {
+                    const KeypointSet& set_a = *set_of.at(pair.a);
+                    const KeypointSet& set_b = *set_of.at(pair.b);
+                    const std::vector<KeypointMatch> putative = match::match_descriptors(
+                        set_a.descriptors, set_b.descriptors, match::MatchOptions{});
+                    if (putative.size() < kMinPairInliers) {
+                        matched[i] = std::nullopt;
+                        reject_reason[i] = 1;
                         continue;
                     }
-                    if (mask_a != nullptr) {
-                        const Keypoint& kp = set_a.keypoints[putative[k].index_a];
-                        if (mask::keypoint_near_mask_boundary(
-                                *mask_a, static_cast<double>(kp.x), static_cast<double>(kp.y),
-                                frame_a.width(), frame_a.height())) {
+                    std::vector<std::size_t> order(putative.size());
+                    for (std::size_t k = 0; k < order.size(); ++k) order[k] = k;
+                    std::vector<int> descriptor_distance(putative.size(), 0);
+                    for (std::size_t k = 0; k < putative.size(); ++k) {
+                        descriptor_distance[k] = match::hamming(
+                            set_a.descriptors[putative[k].index_a],
+                            set_b.descriptors[putative[k].index_b]);
+                    }
+                    std::sort(order.begin(), order.end(), [&](std::size_t x, std::size_t y) {
+                        if (descriptor_distance[x] != descriptor_distance[y]) {
+                            return descriptor_distance[x] < descriptor_distance[y];
+                        }
+                        return x < y;
+                    });
+                    std::vector<Eigen::Vector2d> px_a(putative.size());
+                    std::vector<Eigen::Vector2d> px_b(putative.size());
+                    for (std::size_t k = 0; k < order.size(); ++k) {
+                        const KeypointMatch& m = putative[order[k]];
+                        px_a[k] = keypoint_to_pixel(set_a.keypoints[m.index_a]);
+                        px_b[k] = keypoint_to_pixel(set_b.keypoints[m.index_b]);
+                    }
+                    const Calibration& cal_a = sensor_of.at(pair.a)->calibration;
+                    const Calibration& cal_b = sensor_of.at(pair.b)->calibration;
+                    sfm::FundamentalOptions tight;
+                    tight.threshold_px = std::max(
+                        sparse_estimated_lens_epipolar_threshold_px(cal_a.width, cal_a.height),
+                        sparse_estimated_lens_epipolar_threshold_px(cal_b.width, cal_b.height));
+                    tight.seed = pair_seed(pair.a, pair.b);
+                    tight.progressive = true;
+                    const sfm::FundamentalResult geometric =
+                        sfm::estimate_fundamental_ransac(px_a, px_b, tight);
+                    std::vector<std::uint8_t> inlier(putative.size(), 0);
+                    for (std::size_t k = 0; k < order.size(); ++k) {
+                        inlier[order[k]] = geometric.inliers[k];
+                    }
+                    const std::size_t geometric_inliers =
+                        geometric.success ? geometric.inlier_count : std::size_t{0};
+                    epipolar_inliers[i] = static_cast<std::uint32_t>(geometric_inliers);
+                    if (geometric_inliers < kMinPairInliers) {
+                        matched[i] = std::nullopt;
+                        reject_reason[i] = 2;
+                        continue;
+                    }
+                    const Mask* mask_a =
+                        filter_mask ? mask::matching_mask(*chunk, pair.a, apply_masks) : nullptr;
+                    const Mask* mask_b =
+                        filter_mask ? mask::matching_mask(*chunk, pair.b, apply_masks) : nullptr;
+                    const Frame& frame_a = *frame_of.at(pair.a);
+                    const Frame& frame_b = *frame_of.at(pair.b);
+                    PairMatches result;
+                    result.camera_a = pair.a;
+                    result.camera_b = pair.b;
+                    for (std::size_t k = 0; k < putative.size(); ++k) {
+                        if (inlier[k] == 0) {
                             continue;
                         }
-                    }
-                    if (mask_b != nullptr) {
-                        const Keypoint& kp = set_b.keypoints[putative[k].index_b];
-                        if (mask::keypoint_near_mask_boundary(
-                                *mask_b, static_cast<double>(kp.x), static_cast<double>(kp.y),
-                                frame_b.width(), frame_b.height())) {
-                            continue;
+                        if (mask_a != nullptr) {
+                            const Keypoint& kp = set_a.keypoints[putative[k].index_a];
+                            if (mask::keypoint_near_mask_boundary(
+                                    *mask_a, static_cast<double>(kp.x), static_cast<double>(kp.y),
+                                    frame_a.width(), frame_a.height())) {
+                                continue;
+                            }
                         }
+                        if (mask_b != nullptr) {
+                            const Keypoint& kp = set_b.keypoints[putative[k].index_b];
+                            if (mask::keypoint_near_mask_boundary(
+                                    *mask_b, static_cast<double>(kp.x), static_cast<double>(kp.y),
+                                    frame_b.width(), frame_b.height())) {
+                                continue;
+                            }
+                        }
+                        result.matches.push_back(putative[k]);
                     }
-                    result.matches.push_back(putative[k]);
+                    if (result.matches.size() < kMinPairInliers) {
+                        matched[i] = std::nullopt;
+                        reject_reason[i] = 3;
+                        continue;
+                    }
+                    sort_pairs_matches(result.matches);
+                    matched[i] = std::move(result);
+                    reject_reason[i] = 0;
+                } catch (const std::exception& e) {
+                    reverify_errors[i] = "camera pair (" + std::to_string(pair.a) + ", " +
+                                         std::to_string(pair.b) + "): " + e.what();
                 }
-                if (result.matches.size() < kMinPairInliers) {
-                    matched[i] = std::nullopt;
-                    reject_reason[i] = 3;
-                    continue;
-                }
-                sort_pairs_matches(result.matches);
-                matched[i] = std::move(result);
-                reject_reason[i] = 0;
+            }
+            for (const std::string& error : reverify_errors) {
+                if (!error.empty()) throw Error(error);
             }
             if (Log::enabled(LogLevel::Info)) {
                 log(LogLevel::Info)

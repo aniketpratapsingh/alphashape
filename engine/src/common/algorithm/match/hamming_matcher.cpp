@@ -29,6 +29,10 @@ constexpr std::size_t kBufferBytes = kWords * 8;  // 64 bytes, one pad byte
 
 using Packed = std::array<std::uint64_t, kWords>;
 
+// Keys per cache tile of the brute-force scan: 256 keys are 16 KiB, and the
+// matching column state is 3 KiB.
+constexpr std::size_t kKeyTile = 256;
+
 Packed pack(const Descriptor& descriptor) {
     // Copy the 63 stored bytes into a 64-byte zeroed buffer so the trailing
     // byte is 0, then reinterpret as 8 little-endian words. The buffer is
@@ -137,7 +141,11 @@ void two_nearest_both(const std::vector<Packed>& a, const std::vector<Packed>& b
 
     int team = 1;
 #if defined(ALPHASHAPE_HAVE_OPENMP)
-    team = std::max(1, omp_get_max_threads());
+    // Inside an enclosing parallel region (the per-pair loop of MatchPhotos)
+    // the inner region would run its chunks one after another on this thread;
+    // a single chunk gives the same result without the per-chunk column state
+    // and the merge.
+    team = omp_in_parallel() != 0 ? 1 : std::max(1, omp_get_max_threads());
 #endif
     if (static_cast<std::size_t>(team) > rows) team = static_cast<int>(rows);
     std::vector<std::vector<Nearest>> column_state(reverse ? static_cast<std::size_t>(team) : 0);
@@ -149,29 +157,38 @@ void two_nearest_both(const std::vector<Packed>& a, const std::vector<Packed>& b
         const std::size_t first = rows * static_cast<std::size_t>(t) / static_cast<std::size_t>(team);
         const std::size_t last =
             rows * static_cast<std::size_t>(t + 1) / static_cast<std::size_t>(team);
-        std::vector<std::uint16_t> distances(cols);
+        std::vector<std::uint16_t> distances(std::min(cols, kKeyTile));
         std::vector<Nearest>* columns = nullptr;
         if (reverse) {
             column_state[static_cast<std::size_t>(t)].assign(cols, Nearest{});
             columns = &column_state[static_cast<std::size_t>(t)];
         }
-        for (std::size_t i = first; i < last; ++i) {
-            hamming_row(a[i].data(), keys, cols, distances.data());
-            Nearest row;
-            const std::uint32_t query = static_cast<std::uint32_t>(i);
-            if (columns != nullptr) {
-                Nearest* column = columns->data();
-                for (std::size_t j = 0; j < cols; ++j) {
-                    const int d = distances[j];
-                    row.add(d, static_cast<std::uint32_t>(j));
-                    column[j].add(d, query);
+        // Key-blocked scan: a tile of keys (and its column state) stays in the
+        // L1 cache while every query of the chunk runs over it. Tiles ascend
+        // and each row's running state carries across them, so every row and
+        // every column still sees its candidates in ascending index order.
+        for (std::size_t tile = 0; tile < cols; tile += kKeyTile) {
+            const std::size_t count = std::min(kKeyTile, cols - tile);
+            const std::uint64_t* tile_keys = keys + tile * kWords;
+            for (std::size_t i = first; i < last; ++i) {
+                hamming_row(a[i].data(), tile_keys, count, distances.data());
+                Nearest row = forward[i];
+                const std::uint32_t query = static_cast<std::uint32_t>(i);
+                const std::uint32_t base = static_cast<std::uint32_t>(tile);
+                if (columns != nullptr) {
+                    Nearest* column = columns->data() + tile;
+                    for (std::size_t j = 0; j < count; ++j) {
+                        const int d = distances[j];
+                        row.add(d, base + static_cast<std::uint32_t>(j));
+                        column[j].add(d, query);
+                    }
+                } else {
+                    for (std::size_t j = 0; j < count; ++j) {
+                        row.add(distances[j], base + static_cast<std::uint32_t>(j));
+                    }
                 }
-            } else {
-                for (std::size_t j = 0; j < cols; ++j) {
-                    row.add(distances[j], static_cast<std::uint32_t>(j));
-                }
+                forward[i] = row;
             }
-            forward[i] = row;
         }
     }
 
