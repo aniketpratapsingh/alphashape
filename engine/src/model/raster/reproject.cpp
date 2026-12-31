@@ -926,6 +926,8 @@ struct ReprojectU8Stream::Impl {
 
     /// Source blocks are read this many pixels square.
     static constexpr int kBlock = 512;
+    /// Output rows resolved together (the band's lattice is shared by all of them).
+    static constexpr int kChunkRows = 64;
 
     const Band& band_at(int row0) {
         for (const Band& b : bands) {
@@ -955,69 +957,81 @@ struct ReprojectU8Stream::Impl {
         const Lattice lattice = build_lattice(projection, src_grid, target, row0, band_rows, step);
         const AxisCells cols = AxisCells::for_range(lattice.tx, 0, target.width);
         const AxisCells rows = AxisCells::for_range(lattice.ty, row0, band_rows);
-        // Pass 1: the source pixel of every target pixel (the same arithmetic as
-        // fill_band); -1 marks a pixel the source does not cover.
-        const std::size_t count = width * static_cast<std::size_t>(band_rows);
-        std::vector<std::int32_t> sx(count, -1);
-        std::vector<std::int32_t> sy(count, -1);
+        // The band's lattice is built once; its pixels are resolved a few rows at a
+        // time so the per-pixel bookkeeping stays small however wide the grid is.
         const std::int64_t blocks_x = (src_grid.width + kBlock - 1) / kBlock;
+        std::vector<std::int32_t> sx;
+        std::vector<std::int32_t> sy;
         std::vector<std::uint64_t> order;
-        order.reserve(count);
-        for (int k_row = 0; k_row < band_rows; ++k_row) {
-            const int row = row0 + k_row;
-            const int j = rows.node[static_cast<std::size_t>(k_row)];
-            const double fy = rows.fraction[static_cast<std::size_t>(k_row)];
-            for (int col = 0; col < target.width; ++col) {
-                const int i = cols.node[static_cast<std::size_t>(col)];
-                const double fx = cols.fraction[static_cast<std::size_t>(col)];
-                Eigen::Vector2d p = lattice_lookup(lattice, i, fx, j, fy);
-                if (cell_has_nan(lattice, i, j)) {
-                    p = exact_source_pixel(projection, src_grid, target, col, row);
-                }
-                if (!std::isfinite(p.x()) || !std::isfinite(p.y())) {
-                    continue;
-                }
-                const int scol = nearest_index(p.x());
-                const int srow = nearest_index(p.y());
-                if (!src_grid.contains_pixel(scol, srow)) {
-                    continue;
-                }
-                const std::size_t at = static_cast<std::size_t>(k_row) * width +
-                                       static_cast<std::size_t>(col);
-                sx[at] = scol;
-                sy[at] = srow;
-                const std::uint64_t key = static_cast<std::uint64_t>(
-                    static_cast<std::int64_t>(srow / kBlock) * blocks_x + scol / kBlock);
-                order.push_back((key << 32U) | static_cast<std::uint64_t>(at));
-            }
-        }
-        // Pass 2: group the pixels by source block and read each block once.
-        std::sort(order.begin(), order.end());
         std::vector<std::uint8_t> block;
-        std::size_t begin = 0;
-        while (begin < order.size()) {
-            const std::uint64_t key = order[begin] >> 32U;
-            std::size_t end = begin;
-            while (end < order.size() && (order[end] >> 32U) == key) {
-                ++end;
+        for (int c0 = 0; c0 < band_rows; c0 += kChunkRows) {
+            const int c1 = std::min(band_rows, c0 + kChunkRows);
+            const std::size_t base = static_cast<std::size_t>(c0) * width;
+            const std::size_t count = static_cast<std::size_t>(c1 - c0) * width;
+            // Pass 1: the source pixel of every target pixel (the same arithmetic as
+            // fill_band); the pixels the source does not cover stay out of `order`.
+            sx.assign(count, -1);
+            sy.assign(count, -1);
+            order.clear();
+            order.reserve(count);
+            for (int k_row = c0; k_row < c1; ++k_row) {
+                const int row = row0 + k_row;
+                const int j = rows.node[static_cast<std::size_t>(k_row)];
+                const double fy = rows.fraction[static_cast<std::size_t>(k_row)];
+                for (int col = 0; col < target.width; ++col) {
+                    const int i = cols.node[static_cast<std::size_t>(col)];
+                    const double fx = cols.fraction[static_cast<std::size_t>(col)];
+                    Eigen::Vector2d p = lattice_lookup(lattice, i, fx, j, fy);
+                    if (cell_has_nan(lattice, i, j)) {
+                        p = exact_source_pixel(projection, src_grid, target, col, row);
+                    }
+                    if (!std::isfinite(p.x()) || !std::isfinite(p.y())) {
+                        continue;
+                    }
+                    const int scol = nearest_index(p.x());
+                    const int srow = nearest_index(p.y());
+                    if (!src_grid.contains_pixel(scol, srow)) {
+                        continue;
+                    }
+                    const std::size_t at = static_cast<std::size_t>(k_row) * width +
+                                           static_cast<std::size_t>(col);
+                    sx[at - base] = scol;
+                    sy[at - base] = srow;
+                    const std::uint64_t key = static_cast<std::uint64_t>(
+                        static_cast<std::int64_t>(srow / kBlock) * blocks_x + scol / kBlock);
+                    order.push_back((key << 32U) | static_cast<std::uint64_t>(at));
+                }
             }
-            const int bx0 = static_cast<int>(static_cast<std::int64_t>(key) % blocks_x) * kBlock;
-            const int by0 = static_cast<int>(static_cast<std::int64_t>(key) / blocks_x) * kBlock;
-            const int bw = std::min(kBlock, src_grid.width - bx0);
-            const int bh = std::min(kBlock, src_grid.height - by0);
-            block.assign(static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh) * ch, 0);
-            read_source(bx0, by0, bw, bh, block.data());
-            for (std::size_t n = begin; n < end; ++n) {
-                const std::size_t at = static_cast<std::size_t>(order[n] & 0xFFFFFFFFU);
-                const std::size_t from =
-                    (static_cast<std::size_t>(sy[at] - by0) * static_cast<std::size_t>(bw) +
-                     static_cast<std::size_t>(sx[at] - bx0)) *
-                    ch;
-                std::copy(block.begin() + static_cast<std::ptrdiff_t>(from),
-                          block.begin() + static_cast<std::ptrdiff_t>(from + ch),
-                          band.begin() + static_cast<std::ptrdiff_t>(at * ch));
+            // Pass 2: group the pixels by source block and read each block once.
+            std::sort(order.begin(), order.end());
+            std::size_t begin = 0;
+            while (begin < order.size()) {
+                const std::uint64_t key = order[begin] >> 32U;
+                std::size_t end = begin;
+                while (end < order.size() && (order[end] >> 32U) == key) {
+                    ++end;
+                }
+                const int bx0 =
+                    static_cast<int>(static_cast<std::int64_t>(key) % blocks_x) * kBlock;
+                const int by0 =
+                    static_cast<int>(static_cast<std::int64_t>(key) / blocks_x) * kBlock;
+                const int bw = std::min(kBlock, src_grid.width - bx0);
+                const int bh = std::min(kBlock, src_grid.height - by0);
+                block.assign(static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh) * ch, 0);
+                read_source(bx0, by0, bw, bh, block.data());
+                for (std::size_t n = begin; n < end; ++n) {
+                    const std::size_t at = static_cast<std::size_t>(order[n] & 0xFFFFFFFFU);
+                    const std::size_t from =
+                        (static_cast<std::size_t>(sy[at - base] - by0) *
+                             static_cast<std::size_t>(bw) +
+                         static_cast<std::size_t>(sx[at - base] - bx0)) *
+                        ch;
+                    std::copy(block.begin() + static_cast<std::ptrdiff_t>(from),
+                              block.begin() + static_cast<std::ptrdiff_t>(from + ch),
+                              band.begin() + static_cast<std::ptrdiff_t>(at * ch));
+                }
+                begin = end;
             }
-            begin = end;
         }
         out_band.row0 = row0;
     }
