@@ -54,20 +54,11 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: >-
-            build-essential cmake ninja-build ccache
+            build-essential cmake ninja-build
             libeigen3-dev libceres-dev libproj-dev proj-data zlib1g-dev libjpeg-dev
             libpng-dev libtiff-dev pybind11-dev python3-dev
           attempt-timeout: "240"
           install-timeout: "420"
-
-      - name: Restore the compiler cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: .ccache
-          key: ab-ccache-${{ matrix.label }}-${{ github.sha }}
-          restore-keys: |
-            ab-ccache-${{ matrix.label }}-
-            bench-ccache-
 
       - name: Configure
         run: |
@@ -75,8 +66,7 @@ jobs:
             -DALPHASHAPE_BUILD_TESTS=OFF \
             -DALPHASHAPE_BUILD_PYTHON=ON \
             -DALPHASHAPE_BUILD_GUI=OFF \
-            -DALPHASHAPE_GPU=OFF \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DALPHASHAPE_GPU=OFF
 
       - name: Build the CLI
         run: cmake --build build --target alphashape-cli --parallel 4
@@ -120,7 +110,7 @@ jobs:
         run: echo "key=fixture-data-$(python3 tools/bench/run_bench.py --manifest-hash)" >> "$GITHUB_OUTPUT"
 
       - name: Restore the dataset cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: build/bench/cache
           key: ${{ steps.key.outputs.key }}-${{ env.FIXTURE }}
@@ -165,20 +155,12 @@ jobs:
         uses: ./.github/actions/apt-install
         with:
           packages: >-
-            build-essential cmake ninja-build ccache
+            build-essential cmake ninja-build
             libeigen3-dev libceres-dev libproj-dev proj-data zlib1g-dev libjpeg-dev
             libpng-dev libtiff-dev libgtest-dev pybind11-dev python3-dev
             libsqlite3-dev libcurl4-openssl-dev
           attempt-timeout: "240"
           install-timeout: "420"
-
-      - name: Restore the compiler cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
-        with:
-          path: .ccache
-          key: ab-scan-ccache-${{ github.sha }}
-          restore-keys: |
-            ab-scan-ccache-
 
       - name: Configure
         run: |
@@ -186,8 +168,7 @@ jobs:
             -DALPHASHAPE_BUILD_TESTS=ON \
             -DALPHASHAPE_BUILD_PYTHON=OFF \
             -DALPHASHAPE_BUILD_GUI=OFF \
-            -DALPHASHAPE_GPU=OFF \
-            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+            -DALPHASHAPE_GPU=OFF
 
       - name: Build the tests
         run: cmake --build build --target alphashape_tests --parallel 4
