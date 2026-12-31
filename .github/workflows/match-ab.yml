@@ -33,22 +33,12 @@ env:
   FIXTURE: odm-brighton-beach
 
 jobs:
-  build:
-    name: Build CLI (${{ matrix.label }})
+  build-head:
+    name: Build CLI (head)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: base
-            ref: main
-          - label: head
-            ref: ""
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: ${{ matrix.ref }}
 
       - name: Install build dependencies
         uses: ./.github/actions/apt-install
@@ -73,14 +63,51 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: ab-cli-${{ matrix.label }}
+          name: ab-cli-head
+          path: build/src/apps/cli/alphashape-cli
+          retention-days: 1
+          if-no-files-found: error
+
+  build-base:
+    name: Build CLI (base)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: main
+
+      - name: Install build dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            build-essential cmake ninja-build
+            libeigen3-dev libceres-dev libproj-dev proj-data zlib1g-dev libjpeg-dev
+            libpng-dev libtiff-dev pybind11-dev python3-dev
+          attempt-timeout: "240"
+          install-timeout: "420"
+
+      - name: Configure
+        run: |
+          cmake -S engine -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DALPHASHAPE_BUILD_TESTS=OFF \
+            -DALPHASHAPE_BUILD_PYTHON=ON \
+            -DALPHASHAPE_BUILD_GUI=OFF \
+            -DALPHASHAPE_GPU=OFF
+
+      - name: Build the CLI
+        run: cmake --build build --target alphashape-cli --parallel 4
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ab-cli-base
           path: build/src/apps/cli/alphashape-cli
           retention-days: 1
           if-no-files-found: error
 
   fixture:
     name: Interleaved fixture runs
-    needs: build
+    needs: [build-head, build-base]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
