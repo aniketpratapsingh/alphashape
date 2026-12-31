@@ -18,10 +18,12 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -29,6 +31,7 @@
 #include "base/platform/temp.hpp"
 #include "base/utils/error.hpp"
 #include "common/core/chunk.hpp"
+#include "common/core/lazy_asset.hpp"
 #include "common/core/sensor_film.hpp"
 #include "common/io/doc_xml.hpp"
 #include "common/core/frame.hpp"
@@ -340,6 +343,86 @@ void read_slot_identity(const XmlNode& e, Slot& slot) {
     slot.group_id = group != nullptr ? parse_i32(*group) : -1;
     slot.enabled = attr_or(e, "enabled", "true") != "false";
     read_meta(find_child(e, "meta"), slot.meta);
+}
+
+// -- writer: payloads that were never decoded --------------------------------
+
+/// Names the archive entry a carried-over attribute should point to in the new
+/// archive. `parent` is the record's parent (the record itself for the root),
+/// `index` the record's position among same-named siblings, `attr` the entry
+/// attribute being renamed.
+using CarryName = std::function<std::string(const LazyRecord& parent, const LazyRecord& node,
+                                            std::size_t index, const std::string& attr)>;
+
+/// True for an attribute whose value names an archive entry.
+bool is_entry_attr(const std::string& name) {
+    return name == "path" ||
+           (name.size() > 5 && name.compare(name.size() - 5, 5, "_path") == 0);
+}
+
+const std::string* record_attr(const LazyRecord& record, const std::string& name) {
+    for (const auto& attr : record.attrs) {
+        if (attr.first == name) {
+            return &attr.second;
+        }
+    }
+    return nullptr;
+}
+
+/// Copy one stored entry of the source archive into `sink` under a new name.
+void carry_entry(const ZipSource& archive, const std::string& from, const std::string& to,
+                 ZipSink& sink) {
+    if (sink.contains(to)) {
+        throw ProjectIOError("project archive: two entries named '" + to + "'");
+    }
+    sink.add_copy(to, archive, from);
+}
+
+/// Re-emit `node` (and its children) on `dst`, copying every entry it names.
+/// The record that results, with the new entry names, goes to `out`.
+void carry_node(const ZipSource& archive, const LazyRecord& parent, const LazyRecord& node,
+                std::size_t index, XmlNode& dst, LazyRecord& out, ZipSink& sink,
+                const CarryName& name) {
+    out.element = node.element;
+    for (const auto& attr : node.attrs) {
+        if (is_entry_attr(attr.first)) {
+            const std::string entry = name(parent, node, index, attr.first);
+            carry_entry(archive, attr.second, entry, sink);
+            set_attr(dst, attr.first, entry);
+            out.attrs.emplace_back(attr.first, entry);
+        } else {
+            set_attr(dst, attr.first, attr.second);
+            out.attrs.emplace_back(attr.first, attr.second);
+        }
+    }
+    std::map<std::string, std::size_t> seen;
+    for (const LazyRecord& child : node.children) {
+        XmlNode& child_dst = add_child(dst, child.element);
+        out.children.emplace_back();
+        carry_node(archive, node, child, seen[child.element]++, child_dst, out.children.back(),
+                   sink, name);
+    }
+}
+
+/// Write a payload that is still in the project archive: the stored description
+/// goes onto `e` and the stored entries are copied across as they are, so
+/// nothing is decoded or encoded. When the save replaces the archive the
+/// payload was read from, `context.rebind_log` makes the payload point at the
+/// new entry names afterwards.
+void carry_payload(const std::shared_ptr<LazyAsset>& lazy, XmlNode& e, ZipSink& sink,
+                   const IoContext& context, const CarryName& name) {
+    if (lazy == nullptr || lazy->records().empty()) {
+        throw ProjectIOError("a payload left in the archive has no stored description");
+    }
+    const LazyRecord& root = lazy->records().front();
+    LazyRecord updated;
+    lazy->source()->with_reader([&](const ZipSource& archive) {
+        carry_node(archive, root, root, 0, e, updated, sink, name);
+    });
+    LazyAsset::count_carried();
+    if (context.rebind_log != nullptr) {
+        context.rebind_log->items.push_back({lazy, {std::move(updated)}});
+    }
 }
 
 // -- writer: the chunk ------------------------------------------------------
@@ -699,8 +782,29 @@ void write_scalebars(const Chunk& chunk, XmlNode& node) {
     }
 }
 
-void write_tie_points(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
-    const TiePoints& tie_points = chunk.tie_points();
+void write_tie_points(const Chunk& chunk, XmlNode& node, ZipSink& sink,
+                      const IoContext& context) {
+    if (chunk.tie_points_pending()) {
+        XmlNode& container = add_child(node, "tie_points");
+        carry_payload(chunk.tie_points_lazy(), container, sink, context,
+                      [&chunk](const LazyRecord&, const LazyRecord& rec, std::size_t,
+                               const std::string& attr) {
+                          if (rec.element == "keypoint_set") {
+                              const std::string* camera = record_attr(rec, "camera_id");
+                              if (camera == nullptr) {
+                                  throw ProjectIOError("stored <keypoint_set> has no camera_id");
+                              }
+                              return keypoint_entry(chunk, parse_i32(*camera));
+                          }
+                          if (rec.element == "matches") {
+                              return matches_entry(chunk);
+                          }
+                          return attr == "covariance_path" ? track_covariance_entry(chunk)
+                                                           : tracks_entry(chunk);
+                      });
+        return;
+    }
+    const TiePoints& tie_points = chunk.tie_points_unloaded();
     // Only when there is something to say: an unpopulated chunk must not carry
     // an empty <tie_points>, so EmptyContainersAreOmitted holds.
     if (tie_points.keypoint_sets.empty() && tie_points.matches.empty() &&
@@ -750,15 +854,21 @@ void write_tie_points(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
 
 void write_depth_map_sets(const Chunk& chunk, XmlNode& node, ZipSink& sink,
                           const IoContext& context) {
-    if (chunk.depth_map_sets().empty() && chunk.depth_map_store() == nullptr) {
+    if (chunk.depth_map_sets_unloaded().empty() && chunk.depth_map_store() == nullptr) {
         return;
     }
     XmlNode& container = add_child(node, "depth_map_sets");
-    for (const DepthMapsAsset& asset : chunk.depth_map_sets()) {
+    for (const DepthMapsAsset& asset : chunk.depth_map_sets_unloaded()) {
         XmlNode& e = add_child(container, "depth_maps");
         write_slot_identity(asset, e);
         if (asset.id == chunk.active_depth_maps_id()) {
             set_attr(e, "active", "true");
+        }
+        if (asset.pending()) {
+            carry_payload(asset.lazy, e, sink, context,
+                          [&](const LazyRecord&, const LazyRecord&, std::size_t,
+                              const std::string&) { return depth_maps_entry(chunk, asset.id); });
+            continue;
         }
         if (asset.data != nullptr && !asset.data->empty()) {
             const std::string entry = depth_maps_entry(chunk, asset.id);
@@ -810,15 +920,21 @@ void write_depth_map_sets(const Chunk& chunk, XmlNode& node, ZipSink& sink,
 
 void write_point_clouds(const Chunk& chunk, XmlNode& node, ZipSink& sink,
                         const IoContext& context) {
-    if (chunk.point_clouds().empty()) {
+    if (chunk.point_clouds_unloaded().empty()) {
         return;
     }
     XmlNode& container = add_child(node, "dense_clouds");
-    for (const PointCloudAsset& asset : chunk.point_clouds()) {
+    for (const PointCloudAsset& asset : chunk.point_clouds_unloaded()) {
         XmlNode& e = add_child(container, "dense_cloud");
         write_slot_identity(asset, e);
         if (asset.id == chunk.active_point_cloud_id()) {
             set_attr(e, "active", "true");
+        }
+        if (asset.pending()) {
+            carry_payload(asset.lazy, e, sink, context,
+                          [&](const LazyRecord&, const LazyRecord&, std::size_t,
+                              const std::string&) { return point_cloud_entry(chunk, asset.id); });
+            continue;
         }
         if (asset.data != nullptr && !asset.data->empty()) {
             const std::string entry = point_cloud_entry(chunk, asset.id);
@@ -845,11 +961,11 @@ void write_point_clouds(const Chunk& chunk, XmlNode& node, ZipSink& sink,
 
 void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink,
                   const IoContext& context) {
-    if (chunk.models().empty() && chunk.model_groups().empty()) {
+    if (chunk.models_unloaded().empty() && chunk.model_groups().empty()) {
         return;
     }
     XmlNode& container = add_child(node, "models");
-    for (const ModelAsset& asset : chunk.models()) {
+    for (const ModelAsset& asset : chunk.models_unloaded()) {
         XmlNode& e = add_child(container, "model");
         write_slot_identity(asset, e);
         if (asset.id == chunk.active_model_id()) {
@@ -857,6 +973,25 @@ void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink,
         }
         if (asset.source_id >= 0) {
             set_attr(e, "source_id", std::to_string(asset.source_id));
+        }
+        if (asset.pending()) {
+            // The mesh, its texture pages and its texture maps all stay in the
+            // archive: only the entry names are recomputed.
+            carry_payload(
+                asset.lazy, e, sink, context,
+                [&](const LazyRecord& parent, const LazyRecord&, std::size_t index,
+                    const std::string&) {
+                    if (parent.element == "texture") {
+                        return texture_entry(chunk, asset.id, index);
+                    }
+                    if (parent.element == "texture_map") {
+                        const std::string* kind = record_attr(parent, "kind");
+                        return texture_map_entry(chunk, asset.id, kind != nullptr ? *kind : "",
+                                                 index);
+                    }
+                    return mesh_entry(chunk, asset.id);
+                });
+            continue;
         }
         if (asset.data != nullptr && !asset.data->empty()) {
             const Mesh& mesh = *asset.data;
@@ -922,15 +1057,29 @@ void write_models(const Chunk& chunk, XmlNode& node, ZipSink& sink,
 
 void write_elevations(const Chunk& chunk, XmlNode& node, ZipSink& sink,
                       const IoContext& context) {
-    if (chunk.elevations().empty()) {
+    if (chunk.elevations_unloaded().empty()) {
         return;
     }
     XmlNode& container = add_child(node, "elevations");
-    for (const ElevationAsset& asset : chunk.elevations()) {
+    for (const ElevationAsset& asset : chunk.elevations_unloaded()) {
         XmlNode& e = add_child(container, "elevation");
         write_slot_identity(asset, e);
         if (asset.id == chunk.active_elevation_id()) {
             set_attr(e, "active", "true");
+        }
+        if (asset.pending()) {
+            carry_payload(asset.lazy, e, sink, context,
+                          [&](const LazyRecord&, const LazyRecord&, std::size_t,
+                              const std::string& attr) {
+                              if (attr == "support_path") {
+                                  return elevation_support_entry(chunk, asset.id);
+                              }
+                              if (attr == "edited_path") {
+                                  return elevation_edited_entry(chunk, asset.id);
+                              }
+                              return elevation_entry(chunk, asset.id);
+                          });
+            continue;
         }
         if (asset.data == nullptr || asset.data->empty()) {
             continue;
@@ -989,15 +1138,29 @@ void write_elevations(const Chunk& chunk, XmlNode& node, ZipSink& sink,
 
 void write_orthomosaics(const Chunk& chunk, XmlNode& node, ZipSink& sink,
                         const IoContext& context) {
-    if (chunk.orthomosaics().empty()) {
+    if (chunk.orthomosaics_unloaded().empty()) {
         return;
     }
     XmlNode& container = add_child(node, "orthomosaics");
-    for (const OrthomosaicAsset& asset : chunk.orthomosaics()) {
+    for (const OrthomosaicAsset& asset : chunk.orthomosaics_unloaded()) {
         XmlNode& e = add_child(container, "orthomosaic");
         write_slot_identity(asset, e);
         if (asset.id == chunk.active_orthomosaic_id()) {
             set_attr(e, "active", "true");
+        }
+        if (asset.pending()) {
+            carry_payload(asset.lazy, e, sink, context,
+                          [&](const LazyRecord&, const LazyRecord&, std::size_t,
+                              const std::string& attr) {
+                              if (attr == "labels_path") {
+                                  return ortho_labels_entry(chunk, asset.id);
+                              }
+                              if (attr == "bands_path") {
+                                  return ortho_bands_entry(chunk, asset.id);
+                              }
+                              return ortho_entry(chunk, asset.id);
+                          });
+            continue;
         }
         if (asset.data == nullptr || asset.data->empty()) {
             continue;
@@ -1138,16 +1301,23 @@ void write_panorama(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
     set_attr(e, "height", std::to_string(panorama.data->height()));
 }
 
-void write_tiled_models(const Chunk& chunk, XmlNode& node, ZipSink& sink) {
-    if (chunk.tiled_models().empty()) {
+void write_tiled_models(const Chunk& chunk, XmlNode& node, ZipSink& sink,
+                        const IoContext& context) {
+    if (chunk.tiled_models_unloaded().empty()) {
         return;
     }
     XmlNode& container = add_child(node, "tiled_models");
-    for (const TiledModelAsset& asset : chunk.tiled_models()) {
+    for (const TiledModelAsset& asset : chunk.tiled_models_unloaded()) {
         XmlNode& e = add_child(container, "tiled_model");
         write_slot_identity(asset, e);
         if (asset.id == chunk.active_tiled_model_id()) {
             set_attr(e, "active", "true");
+        }
+        if (asset.pending()) {
+            carry_payload(asset.lazy, e, sink, context,
+                          [&](const LazyRecord&, const LazyRecord&, std::size_t,
+                              const std::string&) { return tiled_model_entry(chunk, asset.id); });
+            continue;
         }
         if (asset.data == nullptr || asset.data->payload.empty()) {
             continue;
@@ -1277,12 +1447,12 @@ void write_chunk(const Chunk& chunk, XmlNode& parent, ZipSink& sink,
     write_frames(chunk, node, sink, context);
     write_markers(chunk, node);
     write_scalebars(chunk, node);
-    write_tie_points(chunk, node, sink);
+    write_tie_points(chunk, node, sink, context);
     write_masks(chunk, node, sink);
     write_depth_map_sets(chunk, node, sink, context);
     write_point_clouds(chunk, node, sink, context);
     write_models(chunk, node, sink, context);
-    write_tiled_models(chunk, node, sink);
+    write_tiled_models(chunk, node, sink, context);
     write_elevations(chunk, node, sink, context);
     write_orthomosaics(chunk, node, sink, context);
     write_trajectories(chunk, node, sink);
@@ -1344,6 +1514,76 @@ std::vector<std::uint8_t> require_entry(const ZipSource& source,
         throw ProjectIOError("project.zip is missing '" + path + "'");
     }
     return source.read(path);
+}
+
+// -- reader: payloads left in the archive -------------------------------------
+
+/// The attributes an asset element carries for the slot itself; everything else
+/// on the element describes the payload.
+bool is_identity_attr(const std::string& name) {
+    return name == "id" || name == "label" || name == "group" || name == "enabled" ||
+           name == "active" || name == "source_id";
+}
+
+/// Reduce an element to the record a carry-over save needs (see LazyRecord).
+/// For an asset element (`slot`) the identity attributes and <meta> are left
+/// out: they are written from the slot, which may have changed since.
+LazyRecord lazy_record_of(const XmlNode& e, bool slot) {
+    LazyRecord out;
+    out.element = e.name;
+    for (const auto& attr : e.attrs) {
+        if (!slot || !is_identity_attr(attr.first)) {
+            out.attrs.push_back(attr);
+        }
+    }
+    for (const XmlNode& child : e.children) {
+        if (!slot || child.name != "meta") {
+            out.children.push_back(lazy_record_of(child, false));
+        }
+    }
+    return out;
+}
+
+/// The element a record describes, rebuilt for the decoders (which read it as
+/// they would read doc.xml).
+XmlNode xml_of(const LazyRecord& record) {
+    XmlNode node{record.element, {}, {}, {}};
+    node.attrs = record.attrs;
+    for (const LazyRecord& child : record.children) {
+        node.children.push_back(xml_of(child));
+    }
+    return node;
+}
+
+/// The camera ids of `chunk` as read so far, for the loader of a payload that
+/// refers to cameras.
+std::shared_ptr<const std::unordered_set<std::int32_t>> camera_id_set(const Chunk& chunk) {
+    auto ids = std::make_shared<std::unordered_set<std::int32_t>>();
+    for (const Camera& camera : chunk.cameras()) {
+        ids->insert(camera.id);
+    }
+    return ids;
+}
+
+/// The lazy state of asset element `e`: `decode(element, archive, context,
+/// slot)` runs on first access, with the archive reopened through the lazy
+/// source.
+template <class Slot, class Decode>
+std::shared_ptr<LazyAsset> make_lazy_slot(const IoContext& context, const XmlNode& e,
+                                          Decode decode) {
+    std::shared_ptr<LazySource> source = context.lazy_source;
+    IoContext loader_context = context;
+    return std::make_shared<LazyAsset>(
+        source, std::vector<LazyRecord>{lazy_record_of(e, true)},
+        [source, loader_context, decode](void* target,
+                                         const std::vector<LazyRecord>& records) {
+            Slot& slot = *static_cast<Slot*>(
+                static_cast<AssetSlot<typename Slot::value_type>*>(target));
+            const XmlNode element = xml_of(records.front());
+            source->with_reader([&](const ZipSource& archive) {
+                decode(element, archive, loader_context, slot);
+            });
+        });
 }
 
 void read_sensors(const XmlNode& node, Chunk& chunk, ReadReport* report) {
@@ -1810,19 +2050,10 @@ void read_scalebars(const XmlNode& node, Chunk& chunk, ReadReport* report) {
     }
 }
 
-void read_tie_points(const XmlNode& node, Chunk& chunk, const ZipSource& source,
-                     ReadReport* report) {
-    const XmlNode* tie_points = find_child(node, "tie_points");
-    if (tie_points == nullptr) {
-        return;
-    }
-    for (const XmlNode& e : tie_points->children) {
-        if (e.name != "keypoint_set" && e.name != "matches" && e.name != "tracks") {
-            throw ProjectIOError("doc.xml: unknown <tie_points> child <" + e.name + ">");
-        }
+void decode_tie_points(const XmlNode& tie_points, const ZipSource& source, TiePoints& out) {
+    for (const XmlNode& e : tie_points.children) {
         const std::string path = require_attr(e, "path");
         if (e.name == "keypoint_set") {
-            warn_unknown_attrs(e, {"camera_id", "count", "path"}, report);
             KeypointSet set;
             set.camera_id = parse_i32(require_attr(e, "camera_id"));
             sidecar::decode_keypoints(require_entry(source, path), set);
@@ -1831,35 +2062,70 @@ void read_tie_points(const XmlNode& node, Chunk& chunk, const ZipSource& source,
                 throw ProjectIOError("keypoint count mismatch for camera " +
                                      std::to_string(set.camera_id));
             }
-            chunk.tie_points().keypoint_sets.push_back(std::move(set));
+            out.keypoint_sets.push_back(std::move(set));
         } else if (e.name == "matches") {
-            warn_unknown_attrs(e, {"pairs", "path"}, report);
-            chunk.tie_points().matches =
-                sidecar::decode_matches(require_entry(source, path));
-            if (chunk.tie_points().matches.size() !=
+            out.matches = sidecar::decode_matches(require_entry(source, path));
+            if (out.matches.size() !=
                 static_cast<std::size_t>(parse_ll(require_attr(e, "pairs")))) {
                 throw ProjectIOError("matches count mismatch in doc.xml");
             }
         } else {
-            warn_unknown_attrs(e, {"count", "path", "covariance_path"}, report);
-            chunk.tie_points().tracks =
-                sidecar::decode_tracks(require_entry(source, path));
-            if (chunk.tie_points().tracks.size() !=
+            out.tracks = sidecar::decode_tracks(require_entry(source, path));
+            if (out.tracks.size() !=
                 static_cast<std::size_t>(parse_ll(require_attr(e, "count")))) {
                 throw ProjectIOError("tracks count mismatch in doc.xml");
             }
             if (const std::string* cov_path = find_attr(e, "covariance_path")) {
                 const std::vector<std::optional<Eigen::Matrix3f>> covariance =
                     sidecar::decode_track_covariance(require_entry(source, *cov_path));
-                if (covariance.size() != chunk.tie_points().tracks.size()) {
+                if (covariance.size() != out.tracks.size()) {
                     throw ProjectIOError("track covariance count mismatch in doc.xml");
                 }
                 for (std::size_t i = 0; i < covariance.size(); ++i) {
-                    chunk.tie_points().tracks[i].covariance = covariance[i];
+                    out.tracks[i].covariance = covariance[i];
                 }
             }
         }
     }
+}
+
+void read_tie_points(const XmlNode& node, Chunk& chunk, const ZipSource& source,
+                     ReadReport* report, const IoContext& context) {
+    const XmlNode* tie_points = find_child(node, "tie_points");
+    if (tie_points == nullptr) {
+        return;
+    }
+    for (const XmlNode& e : tie_points->children) {
+        if (e.name != "keypoint_set" && e.name != "matches" && e.name != "tracks") {
+            throw ProjectIOError("doc.xml: unknown <tie_points> child <" + e.name + ">");
+        }
+        require_attr(e, "path");
+        if (e.name == "keypoint_set") {
+            warn_unknown_attrs(e, {"camera_id", "count", "path"}, report);
+        } else if (e.name == "matches") {
+            warn_unknown_attrs(e, {"pairs", "path"}, report);
+        } else {
+            warn_unknown_attrs(e, {"count", "path", "covariance_path"}, report);
+        }
+    }
+    if (context.lazy_source != nullptr && !tie_points->children.empty()) {
+        // Left in the archive: the loader decodes the whole container on first
+        // access and runs the cross-checks the eager path runs below.
+        std::shared_ptr<LazySource> lazy_source = context.lazy_source;
+        auto camera_ids = camera_id_set(chunk);
+        chunk.set_tie_points_lazy(std::make_shared<LazyAsset>(
+            lazy_source, std::vector<LazyRecord>{lazy_record_of(*tie_points, false)},
+            [lazy_source, camera_ids](void* target, const std::vector<LazyRecord>& records) {
+                TiePoints& out = *static_cast<TiePoints*>(target);
+                const XmlNode element = xml_of(records.front());
+                lazy_source->with_reader([&](const ZipSource& archive) {
+                    decode_tie_points(element, archive, out);
+                });
+                sidecar::validate_tie_points_payload(out, *camera_ids);
+            }));
+        return;
+    }
+    decode_tie_points(*tie_points, source, chunk.tie_points_unloaded());
     // Cross-check every invariant once the whole container is assembled, using
     // the exact validator the writer runs.
     sidecar::validate_tie_points(chunk);
@@ -1910,12 +2176,55 @@ void read_masks(const XmlNode& node, Chunk& chunk, const ZipSource& source,
 
 // -- assets ----------------------------------------------------------------
 
+void validate_depth_maps_payload_of(const DepthMapsAsset& slot,
+                                    const std::unordered_set<std::int32_t>& camera_ids) {
+    sidecar::validate_depth_maps_payload(*slot.data, camera_ids);
+}
+
+/// The attribute warnings for a model's texture pages, raised when the model is
+/// left in the archive (the decoder that raises them otherwise runs later).
+void warn_model_texture_attrs(const XmlNode& e, ReadReport* report) {
+    if (const XmlNode* texture = find_child(e, "texture")) {
+        warn_unknown_attrs(*texture, {"pages"}, report);
+        for (const XmlNode* page : find_children(*texture, "page")) {
+            warn_unknown_attrs(*page, {"path"}, report);
+        }
+    }
+    for (const XmlNode* map_node : find_children(e, "texture_map")) {
+        warn_unknown_attrs(*map_node, {"kind", "pages", "range_lo", "range_hi"}, report);
+        for (const XmlNode* page : find_children(*map_node, "page")) {
+            warn_unknown_attrs(*page, {"path"}, report);
+        }
+    }
+}
+
+void decode_depth_maps(const XmlNode& e, const ZipSource& source, const IoContext& context, DepthMapsAsset& slot) {
+    if (const std::string* path = find_attr(e, "path")) {
+        // A large entry is inflated straight to a scratch file and decoded
+        // from it, so the encoded bytes are never held as one buffer beside
+        // the decoded product. Below the threshold the in-memory path runs.
+        if (context.stream_threshold != 0 &&
+            source.entry_size(*path) >= context.stream_threshold) {
+            sidecar::ScopedScratchFile scratch("depth_maps_read", context.scratch_dir);
+            source.extract_to_file(*path, scratch.path());
+            *slot.data = sidecar::decode_depth_maps_file(scratch.path());
+        } else {
+            *slot.data = sidecar::decode_depth_maps(require_entry(source, *path));
+        }
+        if (slot.data->size() !=
+            static_cast<std::size_t>(parse_ll(require_attr(e, "count")))) {
+            throw ProjectIOError("depth map count mismatch in doc.xml");
+        }
+    }
+}
+
 void read_depth_map_sets(const XmlNode& node, Chunk& chunk, const ZipSource& source,
                          ReadReport* report, const IoContext& context) {
     const XmlNode* container = find_child(node, "depth_map_sets");
     if (container == nullptr) {
         return;
     }
+    const auto camera_ids = context.lazy_source != nullptr ? camera_id_set(chunk) : nullptr;
     for (const XmlNode& e : container->children) {
         if (e.name == "depth_map_store") {
             warn_unknown_attrs(e, {"path", "count"}, report);
@@ -1976,29 +2285,43 @@ void read_depth_map_sets(const XmlNode& node, Chunk& chunk, const ZipSource& sou
                            report);
         DepthMapsAsset slot;
         read_slot_identity(e, slot);
-        if (const std::string* path = find_attr(e, "path")) {
-            // A large entry is inflated straight to a scratch file and decoded
-            // from it, so the encoded bytes are never held as one buffer beside
-            // the decoded product. Below the threshold the in-memory path runs.
-            if (context.stream_threshold != 0 &&
-                source.entry_size(*path) >= context.stream_threshold) {
-                sidecar::ScopedScratchFile scratch("depth_maps_read", context.scratch_dir);
-                source.extract_to_file(*path, scratch.path());
-                *slot.data = sidecar::decode_depth_maps_file(scratch.path());
-            } else {
-                *slot.data = sidecar::decode_depth_maps(require_entry(source, *path));
-            }
-            if (slot.data->size() !=
-                static_cast<std::size_t>(parse_ll(require_attr(e, "count")))) {
-                throw ProjectIOError("depth map count mismatch in doc.xml");
-            }
+        if (context.lazy_source != nullptr && find_attr(e, "path") != nullptr) {
+            slot.lazy = make_lazy_slot<DepthMapsAsset>(
+                context, e,
+                [camera_ids](const XmlNode& element, const ZipSource& archive,
+                     const IoContext& loader_context, DepthMapsAsset& loaded) {
+                    decode_depth_maps(element, archive, loader_context, loaded);
+                    validate_depth_maps_payload_of(loaded, *camera_ids);
+                });
+        } else {
+            decode_depth_maps(e, source, context, slot);
         }
         if (attr_or(e, "active", "false") == "true") {
             chunk.set_active_depth_maps_id(slot.id);
         }
-        chunk.depth_map_sets().push_back(std::move(slot));
+        chunk.depth_map_sets_unloaded().push_back(std::move(slot));
     }
     sidecar::validate_dense(chunk);
+}
+
+void decode_point_cloud(const XmlNode& e, const ZipSource& source, const IoContext& context, PointCloudAsset& slot) {
+    if (const std::string* path = find_attr(e, "path")) {
+        if (context.stream_threshold != 0 &&
+            source.entry_size(*path) >= context.stream_threshold) {
+            sidecar::ScopedScratchFile scratch("point_cloud_read", context.scratch_dir);
+            source.extract_to_file(*path, scratch.path());
+            // A cloud this large loads into an on-disk store rather than
+            // memory; the store is owned by the returned cloud.
+            *slot.data = sidecar::decode_point_cloud_file_streaming(
+                scratch.path(), context.stream_threshold, context.project_dir);
+        } else {
+            *slot.data = sidecar::decode_point_cloud(require_entry(source, *path));
+        }
+        if (slot.data->size() !=
+            static_cast<std::size_t>(parse_ll(require_attr(e, "count")))) {
+            throw ProjectIOError("point cloud count mismatch in doc.xml");
+        }
+    }
 }
 
 void read_point_clouds(const XmlNode& node, Chunk& chunk, const ZipSource& source,
@@ -2015,29 +2338,79 @@ void read_point_clouds(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
                            report);
         PointCloudAsset slot;
         read_slot_identity(e, slot);
-        if (const std::string* path = find_attr(e, "path")) {
-            if (context.stream_threshold != 0 &&
-                source.entry_size(*path) >= context.stream_threshold) {
-                sidecar::ScopedScratchFile scratch("point_cloud_read", context.scratch_dir);
-                source.extract_to_file(*path, scratch.path());
-                // A cloud this large loads into an on-disk store rather than
-                // memory; the store is owned by the returned cloud.
-                *slot.data = sidecar::decode_point_cloud_file_streaming(
-                    scratch.path(), context.stream_threshold, context.project_dir);
-            } else {
-                *slot.data = sidecar::decode_point_cloud(require_entry(source, *path));
-            }
-            if (slot.data->size() !=
-                static_cast<std::size_t>(parse_ll(require_attr(e, "count")))) {
-                throw ProjectIOError("point cloud count mismatch in doc.xml");
-            }
+        if (context.lazy_source != nullptr && find_attr(e, "path") != nullptr) {
+            slot.lazy = make_lazy_slot<PointCloudAsset>(
+                context, e,
+                [](const XmlNode& element, const ZipSource& archive,
+                     const IoContext& loader_context, PointCloudAsset& loaded) {
+                    decode_point_cloud(element, archive, loader_context, loaded);
+                    sidecar::validate_point_cloud_payload(*loaded.data);
+                });
+        } else {
+            decode_point_cloud(e, source, context, slot);
         }
         if (attr_or(e, "active", "false") == "true") {
             chunk.set_active_point_cloud_id(slot.id);
         }
-        chunk.point_clouds().push_back(std::move(slot));
+        chunk.point_clouds_unloaded().push_back(std::move(slot));
     }
     sidecar::validate_dense(chunk);
+}
+
+void decode_model(const XmlNode& e, const ZipSource& source, const IoContext& context, ModelAsset& slot, ReadReport* report) {
+    if (const std::string* path = find_attr(e, "path")) {
+        if (context.stream_threshold != 0 &&
+            source.entry_size(*path) >= context.stream_threshold) {
+            sidecar::ScopedScratchFile scratch("mesh_read", context.scratch_dir);
+            source.extract_to_file(*path, scratch.path());
+            *slot.data = sidecar::decode_mesh_file(scratch.path());
+        } else {
+            *slot.data = sidecar::decode_mesh(require_entry(source, *path));
+        }
+        if (slot.data->faces.size() !=
+                static_cast<std::size_t>(parse_ll(require_attr(e, "faceCount"))) ||
+            slot.data->vertices.size() !=
+                static_cast<std::size_t>(parse_ll(require_attr(e, "vertexCount")))) {
+            throw ProjectIOError("mesh counts mismatch in doc.xml");
+        }
+    }
+    if (const XmlNode* texture = find_child(e, "texture")) {
+        warn_unknown_attrs(*texture, {"pages"}, report);
+        const long long pages = parse_ll(attr_or(*texture, "pages", "0"));
+        if (pages < 0) {
+            throw ProjectIOError("mesh texture count is negative in doc.xml");
+        }
+        std::vector<const XmlNode*> page_nodes = find_children(*texture, "page");
+        if (static_cast<long long>(page_nodes.size()) != pages) {
+            throw ProjectIOError("doc.xml: <texture> page count does not match");
+        }
+        for (const XmlNode* page : page_nodes) {
+            warn_unknown_attrs(*page, {"path"}, report);
+            const std::vector<std::uint8_t> bytes =
+                require_entry(source, require_attr(*page, "path"));
+            slot.textures.push_back(
+                image_detail::png_decode(bytes.data(), bytes.size()));
+        }
+    }
+    for (const XmlNode* map_node : find_children(e, "texture_map")) {
+        warn_unknown_attrs(*map_node, {"kind", "pages", "range_lo", "range_hi"}, report);
+        TextureMap map;
+        map.kind = require_attr(*map_node, "kind");
+        map.range_lo = static_cast<float>(parse_double(attr_or(*map_node, "range_lo", "0")));
+        map.range_hi = static_cast<float>(parse_double(attr_or(*map_node, "range_hi", "0")));
+        const std::vector<const XmlNode*> page_map_nodes = find_children(*map_node, "page");
+        if (static_cast<long long>(page_map_nodes.size()) !=
+            parse_ll(attr_or(*map_node, "pages", "0"))) {
+            throw ProjectIOError("doc.xml: <texture_map> page count does not match");
+        }
+        for (const XmlNode* page : page_map_nodes) {
+            warn_unknown_attrs(*page, {"path"}, report);
+            const std::vector<std::uint8_t> bytes =
+                require_entry(source, require_attr(*page, "path"));
+            map.pages.push_back(image_detail::png_decode(bytes.data(), bytes.size()));
+        }
+        slot.maps.push_back(std::move(map));
+    }
 }
 
 void read_models(const XmlNode& node, Chunk& chunk, const ZipSource& source,
@@ -2066,69 +2439,79 @@ void read_models(const XmlNode& node, Chunk& chunk, const ZipSource& source,
         if (const std::string* source_id = find_attr(e, "source_id")) {
             slot.source_id = parse_ll(*source_id);
         }
-        if (const std::string* path = find_attr(e, "path")) {
-            if (context.stream_threshold != 0 &&
-                source.entry_size(*path) >= context.stream_threshold) {
-                sidecar::ScopedScratchFile scratch("mesh_read", context.scratch_dir);
-                source.extract_to_file(*path, scratch.path());
-                *slot.data = sidecar::decode_mesh_file(scratch.path());
-            } else {
-                *slot.data = sidecar::decode_mesh(require_entry(source, *path));
-            }
-            if (slot.data->faces.size() !=
-                    static_cast<std::size_t>(parse_ll(require_attr(e, "faceCount"))) ||
-                slot.data->vertices.size() !=
-                    static_cast<std::size_t>(parse_ll(require_attr(e, "vertexCount")))) {
-                throw ProjectIOError("mesh counts mismatch in doc.xml");
-            }
-        }
-        if (const XmlNode* texture = find_child(e, "texture")) {
-            warn_unknown_attrs(*texture, {"pages"}, report);
-            const long long pages = parse_ll(attr_or(*texture, "pages", "0"));
-            if (pages < 0) {
-                throw ProjectIOError("mesh texture count is negative in doc.xml");
-            }
-            std::vector<const XmlNode*> page_nodes = find_children(*texture, "page");
-            if (static_cast<long long>(page_nodes.size()) != pages) {
-                throw ProjectIOError("doc.xml: <texture> page count does not match");
-            }
-            for (const XmlNode* page : page_nodes) {
-                warn_unknown_attrs(*page, {"path"}, report);
-                const std::vector<std::uint8_t> bytes =
-                    require_entry(source, require_attr(*page, "path"));
-                slot.textures.push_back(
-                    image_detail::png_decode(bytes.data(), bytes.size()));
-            }
-        }
-        for (const XmlNode* map_node : find_children(e, "texture_map")) {
-            warn_unknown_attrs(*map_node, {"kind", "pages", "range_lo", "range_hi"}, report);
-            TextureMap map;
-            map.kind = require_attr(*map_node, "kind");
-            map.range_lo = static_cast<float>(parse_double(attr_or(*map_node, "range_lo", "0")));
-            map.range_hi = static_cast<float>(parse_double(attr_or(*map_node, "range_hi", "0")));
-            const std::vector<const XmlNode*> page_map_nodes = find_children(*map_node, "page");
-            if (static_cast<long long>(page_map_nodes.size()) !=
-                parse_ll(attr_or(*map_node, "pages", "0"))) {
-                throw ProjectIOError("doc.xml: <texture_map> page count does not match");
-            }
-            for (const XmlNode* page : page_map_nodes) {
-                warn_unknown_attrs(*page, {"path"}, report);
-                const std::vector<std::uint8_t> bytes =
-                    require_entry(source, require_attr(*page, "path"));
-                map.pages.push_back(image_detail::png_decode(bytes.data(), bytes.size()));
-            }
-            slot.maps.push_back(std::move(map));
+        if (context.lazy_source != nullptr && find_attr(e, "path") != nullptr) {
+            warn_model_texture_attrs(e, report);
+            slot.lazy = make_lazy_slot<ModelAsset>(
+                context, e,
+                [](const XmlNode& element, const ZipSource& archive,
+                     const IoContext& loader_context, ModelAsset& loaded) {
+                    decode_model(element, archive, loader_context, loaded, nullptr);
+                    sidecar::validate_mesh_payload(*loaded.data);
+                    sidecar::validate_model_textures_payload(loaded);
+                    sidecar::validate_texture_maps_payload(loaded);
+                });
+        } else {
+            decode_model(e, source, context, slot, report);
         }
         if (attr_or(e, "active", "false") == "true") {
             chunk.set_active_model_id(slot.id);
         }
-        chunk.models().push_back(std::move(slot));
+        chunk.models_unloaded().push_back(std::move(slot));
     }
     sidecar::validate_mesh(chunk);
     sidecar::validate_model_textures(chunk);
     sidecar::validate_texture_maps(chunk);
 }
 
+
+void decode_elevation(const XmlNode& e, const ZipSource& source, const IoContext& context, ElevationAsset& slot) {
+    if (const std::string* path = find_attr(e, "path")) {
+        // Extract the GeoTIFF straight to a scratch file and decode it from
+        // there, so the whole raster is never held as a second copy.
+        sidecar::ScopedScratchFile scratch("dem_read", context.scratch_dir);
+        source.extract_to_file(*path, scratch.path());
+        Elevation dem = sidecar::decode_elevation_file_streaming(
+            scratch.path(), context.stream_threshold, context.project_dir);
+        dem.source = attr_or(e, "source_data", std::string());
+        const RasterGrid& g = dem.raster.grid;
+        if (g.width != parse_int(require_attr(e, "width")) ||
+            g.height != parse_int(require_attr(e, "height"))) {
+            throw ProjectIOError(
+                "doc.xml: <elevation> dimensions do not match the GeoTIFF");
+        }
+        const auto origin =
+            parse_pair(require_attr(e, "origin"), "<elevation> origin");
+        const auto pixel_size =
+            parse_pair(require_attr(e, "pixel_size"), "<elevation> pixel_size");
+        if (origin.first != g.origin_x || origin.second != g.origin_y ||
+            pixel_size.first != g.pixel_size_x ||
+            pixel_size.second != g.pixel_size_y) {
+            throw ProjectIOError(
+                "doc.xml: <elevation> georeferencing does not match the GeoTIFF");
+        }
+        if (parse_int(require_attr(e, "epsg")) != dem.epsg()) {
+            throw ProjectIOError(
+                "doc.xml: <elevation> epsg does not match the GeoTIFF");
+        }
+        // The WKT is optional: an EPSG-only element (any older project)
+        // leaves `dem.crs` as the decoded code, which is the same CRS.
+        dem.crs.wkt = attr_or(e, "crs_wkt", std::string());
+        dem.nodata =
+            static_cast<float>(parse_double(require_attr(e, "nodataValue")));
+        dem.interpolation = attr_or(e, "interpolation", std::string());
+        // The support mask is optional: an absent entry means every valid
+        // cell was supported (an old project, or a DEM with no fill).
+        if (const std::string* support_path = find_attr(e, "support_path")) {
+            dem.support = sidecar::decode_elevation_support(
+                require_entry(source, *support_path), g.width, g.height);
+        }
+        if (const std::string* edited_path = find_attr(e, "edited_path")) {
+            dem.edited = sidecar::decode_elevation_support(
+                require_entry(source, *edited_path), g.width, g.height);
+        }
+        *slot.data = std::move(dem);
+    }
+}
 
 void read_elevations(const XmlNode& node, Chunk& chunk, const ZipSource& source,
                      ReadReport* report, const IoContext& context) {
@@ -2145,58 +2528,87 @@ void read_elevations(const XmlNode& node, Chunk& chunk, const ZipSource& source,
                            report);
         ElevationAsset slot;
         read_slot_identity(e, slot);
-        if (const std::string* path = find_attr(e, "path")) {
-            // Extract the GeoTIFF straight to a scratch file and decode it from
-            // there, so the whole raster is never held as a second copy.
-            sidecar::ScopedScratchFile scratch("dem_read", context.scratch_dir);
-            source.extract_to_file(*path, scratch.path());
-            Elevation dem = sidecar::decode_elevation_file_streaming(
-                scratch.path(), context.stream_threshold, context.project_dir);
-            dem.source = attr_or(e, "source_data", std::string());
-            const RasterGrid& g = dem.raster.grid;
-            if (g.width != parse_int(require_attr(e, "width")) ||
-                g.height != parse_int(require_attr(e, "height"))) {
-                throw ProjectIOError(
-                    "doc.xml: <elevation> dimensions do not match the GeoTIFF");
-            }
-            const auto origin =
-                parse_pair(require_attr(e, "origin"), "<elevation> origin");
-            const auto pixel_size =
-                parse_pair(require_attr(e, "pixel_size"), "<elevation> pixel_size");
-            if (origin.first != g.origin_x || origin.second != g.origin_y ||
-                pixel_size.first != g.pixel_size_x ||
-                pixel_size.second != g.pixel_size_y) {
-                throw ProjectIOError(
-                    "doc.xml: <elevation> georeferencing does not match the GeoTIFF");
-            }
-            if (parse_int(require_attr(e, "epsg")) != dem.epsg()) {
-                throw ProjectIOError(
-                    "doc.xml: <elevation> epsg does not match the GeoTIFF");
-            }
-            // The WKT is optional: an EPSG-only element (any older project)
-            // leaves `dem.crs` as the decoded code, which is the same CRS.
-            dem.crs.wkt = attr_or(e, "crs_wkt", std::string());
-            dem.nodata =
-                static_cast<float>(parse_double(require_attr(e, "nodataValue")));
-            dem.interpolation = attr_or(e, "interpolation", std::string());
-            // The support mask is optional: an absent entry means every valid
-            // cell was supported (an old project, or a DEM with no fill).
-            if (const std::string* support_path = find_attr(e, "support_path")) {
-                dem.support = sidecar::decode_elevation_support(
-                    require_entry(source, *support_path), g.width, g.height);
-            }
-            if (const std::string* edited_path = find_attr(e, "edited_path")) {
-                dem.edited = sidecar::decode_elevation_support(
-                    require_entry(source, *edited_path), g.width, g.height);
-            }
-            *slot.data = std::move(dem);
+        if (context.lazy_source != nullptr && find_attr(e, "path") != nullptr) {
+            slot.lazy = make_lazy_slot<ElevationAsset>(
+                context, e,
+                [](const XmlNode& element, const ZipSource& archive,
+                     const IoContext& loader_context, ElevationAsset& loaded) {
+                    decode_elevation(element, archive, loader_context, loaded);
+                    sidecar::validate_elevation_payload(*loaded.data);
+                });
+        } else {
+            decode_elevation(e, source, context, slot);
         }
         if (attr_or(e, "active", "false") == "true") {
             chunk.set_active_elevation_id(slot.id);
         }
-        chunk.elevations().push_back(std::move(slot));
+        chunk.elevations_unloaded().push_back(std::move(slot));
     }
     sidecar::validate_products(chunk);
+}
+
+void decode_orthomosaic(const XmlNode& e, const ZipSource& source, const IoContext& context, OrthomosaicAsset& slot) {
+    if (const std::string* path = find_attr(e, "path")) {
+        // Extract the GeoTIFF straight to a scratch file and decode it from
+        // there, so the whole raster is never held as a second copy.
+        sidecar::ScopedScratchFile scratch("ortho_read", context.scratch_dir);
+        source.extract_to_file(*path, scratch.path());
+        Orthomosaic mosaic = sidecar::decode_orthomosaic_file_streaming(
+            scratch.path(), context.stream_threshold, context.project_dir);
+        mosaic.surface = attr_or(e, "blendingMode", std::string());
+        const RasterGrid& g = mosaic.raster.grid;
+        if (g.width != parse_int(require_attr(e, "width")) ||
+            g.height != parse_int(require_attr(e, "height"))) {
+            throw ProjectIOError(
+                "doc.xml: <orthomosaic> dimensions do not match the GeoTIFF");
+        }
+        const auto origin =
+            parse_pair(require_attr(e, "origin"), "<orthomosaic> origin");
+        const auto pixel_size =
+            parse_pair(require_attr(e, "pixel_size"), "<orthomosaic> pixel_size");
+        if (origin.first != g.origin_x || origin.second != g.origin_y ||
+            pixel_size.first != g.pixel_size_x ||
+            pixel_size.second != g.pixel_size_y) {
+            throw ProjectIOError(
+                "doc.xml: <orthomosaic> georeferencing does not match the GeoTIFF");
+        }
+        if (parse_int(require_attr(e, "epsg")) != mosaic.epsg()) {
+            throw ProjectIOError(
+                "doc.xml: <orthomosaic> epsg does not match the GeoTIFF");
+        }
+        mosaic.crs.wkt = attr_or(e, "crs_wkt", std::string());
+        // The labels are inflated in chunks straight into the label vector,
+        // so the entry is never materialised as a whole byte buffer.
+        const std::string labels_path = require_attr(e, "labels_path");
+        if (!source.contains(labels_path)) {
+            throw ProjectIOError("project.zip is missing '" + labels_path + "'");
+        }
+        sidecar::OrthoLabelsStreamDecoder decoder(g.width, g.height);
+        source.for_each_chunk(
+            labels_path,
+            [&decoder](const std::uint8_t* p, std::size_t n) {
+                decoder.consume(p, n);
+            });
+        mosaic.labels = decoder.finish();
+        // The optional 16-bit spectral bands. Absent for an ordinary
+        // orthomosaic, which then loads with no bands exactly as before.
+        if (const std::string* bands_path = find_attr(e, "bands_path")) {
+            if (!source.contains(*bands_path)) {
+                throw ProjectIOError("project.zip is missing '" + *bands_path + "'");
+            }
+            sidecar::ScopedScratchFile bands_scratch("ortho_bands_read",
+                                                     context.scratch_dir);
+            source.extract_to_file(*bands_path, bands_scratch.path());
+            sidecar::decode_ortho_bands_file(bands_scratch.path(), mosaic);
+            if (const std::string* count = find_attr(e, "band_count")) {
+                if (parse_int(*count) != mosaic.band_count()) {
+                    throw ProjectIOError(
+                        "doc.xml: <orthomosaic> band_count does not match the bands GeoTIFF");
+                }
+            }
+        }
+        *slot.data = std::move(mosaic);
+    }
 }
 
 void read_orthomosaics(const XmlNode& node, Chunk& chunk, const ZipSource& source,
@@ -2213,71 +2625,21 @@ void read_orthomosaics(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
                            report);
         OrthomosaicAsset slot;
         read_slot_identity(e, slot);
-        if (const std::string* path = find_attr(e, "path")) {
-            // Extract the GeoTIFF straight to a scratch file and decode it from
-            // there, so the whole raster is never held as a second copy.
-            sidecar::ScopedScratchFile scratch("ortho_read", context.scratch_dir);
-            source.extract_to_file(*path, scratch.path());
-            Orthomosaic mosaic = sidecar::decode_orthomosaic_file_streaming(
-                scratch.path(), context.stream_threshold, context.project_dir);
-            mosaic.surface = attr_or(e, "blendingMode", std::string());
-            const RasterGrid& g = mosaic.raster.grid;
-            if (g.width != parse_int(require_attr(e, "width")) ||
-                g.height != parse_int(require_attr(e, "height"))) {
-                throw ProjectIOError(
-                    "doc.xml: <orthomosaic> dimensions do not match the GeoTIFF");
-            }
-            const auto origin =
-                parse_pair(require_attr(e, "origin"), "<orthomosaic> origin");
-            const auto pixel_size =
-                parse_pair(require_attr(e, "pixel_size"), "<orthomosaic> pixel_size");
-            if (origin.first != g.origin_x || origin.second != g.origin_y ||
-                pixel_size.first != g.pixel_size_x ||
-                pixel_size.second != g.pixel_size_y) {
-                throw ProjectIOError(
-                    "doc.xml: <orthomosaic> georeferencing does not match the GeoTIFF");
-            }
-            if (parse_int(require_attr(e, "epsg")) != mosaic.epsg()) {
-                throw ProjectIOError(
-                    "doc.xml: <orthomosaic> epsg does not match the GeoTIFF");
-            }
-            mosaic.crs.wkt = attr_or(e, "crs_wkt", std::string());
-            // The labels are inflated in chunks straight into the label vector,
-            // so the entry is never materialised as a whole byte buffer.
-            const std::string labels_path = require_attr(e, "labels_path");
-            if (!source.contains(labels_path)) {
-                throw ProjectIOError("project.zip is missing '" + labels_path + "'");
-            }
-            sidecar::OrthoLabelsStreamDecoder decoder(g.width, g.height);
-            source.for_each_chunk(
-                labels_path,
-                [&decoder](const std::uint8_t* p, std::size_t n) {
-                    decoder.consume(p, n);
+        if (context.lazy_source != nullptr && find_attr(e, "path") != nullptr) {
+            slot.lazy = make_lazy_slot<OrthomosaicAsset>(
+                context, e,
+                [](const XmlNode& element, const ZipSource& archive,
+                     const IoContext& loader_context, OrthomosaicAsset& loaded) {
+                    decode_orthomosaic(element, archive, loader_context, loaded);
+                    sidecar::validate_ortho_payload(*loaded.data);
                 });
-            mosaic.labels = decoder.finish();
-            // The optional 16-bit spectral bands. Absent for an ordinary
-            // orthomosaic, which then loads with no bands exactly as before.
-            if (const std::string* bands_path = find_attr(e, "bands_path")) {
-                if (!source.contains(*bands_path)) {
-                    throw ProjectIOError("project.zip is missing '" + *bands_path + "'");
-                }
-                sidecar::ScopedScratchFile bands_scratch("ortho_bands_read",
-                                                         context.scratch_dir);
-                source.extract_to_file(*bands_path, bands_scratch.path());
-                sidecar::decode_ortho_bands_file(bands_scratch.path(), mosaic);
-                if (const std::string* count = find_attr(e, "band_count")) {
-                    if (parse_int(*count) != mosaic.band_count()) {
-                        throw ProjectIOError(
-                            "doc.xml: <orthomosaic> band_count does not match the bands GeoTIFF");
-                    }
-                }
-            }
-            *slot.data = std::move(mosaic);
+        } else {
+            decode_orthomosaic(e, source, context, slot);
         }
         if (attr_or(e, "active", "false") == "true") {
             chunk.set_active_orthomosaic_id(slot.id);
         }
-        chunk.orthomosaics().push_back(std::move(slot));
+        chunk.orthomosaics_unloaded().push_back(std::move(slot));
     }
     sidecar::validate_products(chunk);
 }
@@ -2388,8 +2750,18 @@ void read_panorama(const XmlNode& node, Chunk& chunk, const ZipSource& source,
     chunk.panorama() = std::move(panorama);
 }
 
+void decode_tiled_model(const XmlNode& e, const ZipSource& source, TiledModelAsset& slot) {
+    if (const std::string* path = find_attr(e, "path")) {
+        *slot.data = sidecar::decode_tiled_model(require_entry(source, *path));
+        if (slot.data->payload.size() !=
+            static_cast<std::size_t>(parse_ll(require_attr(e, "size")))) {
+            throw ProjectIOError("doc.xml: <tiled_model> size does not match");
+        }
+    }
+}
+
 void read_tiled_models(const XmlNode& node, Chunk& chunk, const ZipSource& source,
-                       ReadReport* report) {
+                       ReadReport* report, const IoContext& context) {
     const XmlNode* container = find_child(node, "tiled_models");
     if (container == nullptr) {
         return;
@@ -2401,17 +2773,20 @@ void read_tiled_models(const XmlNode& node, Chunk& chunk, const ZipSource& sourc
                            report);
         TiledModelAsset slot;
         read_slot_identity(e, slot);
-        if (const std::string* path = find_attr(e, "path")) {
-            *slot.data = sidecar::decode_tiled_model(require_entry(source, *path));
-            if (slot.data->payload.size() !=
-                static_cast<std::size_t>(parse_ll(require_attr(e, "size")))) {
-                throw ProjectIOError("doc.xml: <tiled_model> size does not match");
-            }
+        if (context.lazy_source != nullptr && find_attr(e, "path") != nullptr) {
+            slot.lazy = make_lazy_slot<TiledModelAsset>(
+                context, e,
+                [](const XmlNode& element, const ZipSource& archive, const IoContext&,
+                   TiledModelAsset& loaded) {
+                    decode_tiled_model(element, archive, loaded);
+                });
+        } else {
+            decode_tiled_model(e, source, slot);
         }
         if (attr_or(e, "active", "false") == "true") {
             chunk.set_active_tiled_model_id(slot.id);
         }
-        chunk.tiled_models().push_back(std::move(slot));
+        chunk.tiled_models_unloaded().push_back(std::move(slot));
     }
 }
 
@@ -2472,12 +2847,12 @@ void read_chunk(const XmlNode& node, Workspace& workspace, const ZipSource& sour
     warn_missing_frame_files(chunk.frames(), report);
     docxml_detail::read_markers(node, chunk, report);
     docxml_detail::read_scalebars(node, chunk, report);
-    docxml_detail::read_tie_points(node, chunk, source, report);
+    docxml_detail::read_tie_points(node, chunk, source, report, context);
     docxml_detail::read_masks(node, chunk, source, report);
     docxml_detail::read_depth_map_sets(node, chunk, source, report, context);
     docxml_detail::read_point_clouds(node, chunk, source, report, context);
     docxml_detail::read_models(node, chunk, source, report, context);
-    docxml_detail::read_tiled_models(node, chunk, source, report);
+    docxml_detail::read_tiled_models(node, chunk, source, report, context);
     docxml_detail::read_elevations(node, chunk, source, report, context);
     docxml_detail::read_orthomosaics(node, chunk, source, report, context);
     docxml_detail::read_trajectories(node, chunk, source, report);
@@ -2508,12 +2883,12 @@ void read_chunk(const XmlNode& node, Workspace& workspace, const ZipSource& sour
     if (const std::string* next_id = find_attr(node, "next_id")) {
         chunk.set_next_id(parse_i32(*next_id));
     }
-    for (const auto& asset : chunk.elevations()) chunk.reserve_id(asset.id);
-    for (const auto& asset : chunk.orthomosaics()) chunk.reserve_id(asset.id);
-    for (const auto& asset : chunk.models()) chunk.reserve_id(asset.id);
-    for (const auto& asset : chunk.point_clouds()) chunk.reserve_id(asset.id);
-    for (const auto& asset : chunk.depth_map_sets()) chunk.reserve_id(asset.id);
-    for (const auto& asset : chunk.tiled_models()) chunk.reserve_id(asset.id);
+    for (const auto& asset : chunk.elevations_unloaded()) chunk.reserve_id(asset.id);
+    for (const auto& asset : chunk.orthomosaics_unloaded()) chunk.reserve_id(asset.id);
+    for (const auto& asset : chunk.models_unloaded()) chunk.reserve_id(asset.id);
+    for (const auto& asset : chunk.point_clouds_unloaded()) chunk.reserve_id(asset.id);
+    for (const auto& asset : chunk.depth_map_sets_unloaded()) chunk.reserve_id(asset.id);
+    for (const auto& asset : chunk.tiled_models_unloaded()) chunk.reserve_id(asset.id);
     if (chunk.panorama().has_value()) chunk.reserve_id(chunk.panorama()->id);
     for (const auto& marker : chunk.markers()) chunk.reserve_id(marker.id);
     for (const auto& group : chunk.marker_groups()) chunk.reserve_id(group.id);
@@ -2526,23 +2901,23 @@ void read_chunk(const XmlNode& node, Workspace& workspace, const ZipSource& sour
 
     // A hand-written project may omit the "active" flag; then the first asset
     // of each kind becomes active rather than leaving an invalid -1 behind.
-    if (chunk.active_depth_maps_id() == -1 && !chunk.depth_map_sets().empty()) {
-        chunk.set_active_depth_maps_id(chunk.depth_map_sets().front().id);
+    if (chunk.active_depth_maps_id() == -1 && !chunk.depth_map_sets_unloaded().empty()) {
+        chunk.set_active_depth_maps_id(chunk.depth_map_sets_unloaded().front().id);
     }
-    if (chunk.active_point_cloud_id() == -1 && !chunk.point_clouds().empty()) {
-        chunk.set_active_point_cloud_id(chunk.point_clouds().front().id);
+    if (chunk.active_point_cloud_id() == -1 && !chunk.point_clouds_unloaded().empty()) {
+        chunk.set_active_point_cloud_id(chunk.point_clouds_unloaded().front().id);
     }
-    if (chunk.active_model_id() == -1 && !chunk.models().empty()) {
-        chunk.set_active_model_id(chunk.models().front().id);
+    if (chunk.active_model_id() == -1 && !chunk.models_unloaded().empty()) {
+        chunk.set_active_model_id(chunk.models_unloaded().front().id);
     }
-    if (chunk.active_elevation_id() == -1 && !chunk.elevations().empty()) {
-        chunk.set_active_elevation_id(chunk.elevations().front().id);
+    if (chunk.active_elevation_id() == -1 && !chunk.elevations_unloaded().empty()) {
+        chunk.set_active_elevation_id(chunk.elevations_unloaded().front().id);
     }
-    if (chunk.active_orthomosaic_id() == -1 && !chunk.orthomosaics().empty()) {
-        chunk.set_active_orthomosaic_id(chunk.orthomosaics().front().id);
+    if (chunk.active_orthomosaic_id() == -1 && !chunk.orthomosaics_unloaded().empty()) {
+        chunk.set_active_orthomosaic_id(chunk.orthomosaics_unloaded().front().id);
     }
-    if (chunk.active_tiled_model_id() == -1 && !chunk.tiled_models().empty()) {
-        chunk.set_active_tiled_model_id(chunk.tiled_models().front().id);
+    if (chunk.active_tiled_model_id() == -1 && !chunk.tiled_models_unloaded().empty()) {
+        chunk.set_active_tiled_model_id(chunk.tiled_models_unloaded().front().id);
     }
 
     sidecar::validate_m11_containers(chunk);

@@ -41,8 +41,10 @@
 #include <string>
 #include <vector>
 
+#include "base/io/lazy_source.hpp"
 #include "base/io/zip.hpp"
 #include "common/core/document.hpp"
+#include "common/core/lazy_asset.hpp"
 
 namespace alphashape {
 
@@ -82,6 +84,16 @@ struct IoContext {
     /// the product takes the in-memory path, so a small project's bytes and
     /// peak memory are unchanged. Zero disables streaming (always in memory).
     std::uint64_t stream_threshold = std::uint64_t(256) << 20;  // 256 MiB
+    /// Reading: when set, the archive being read is a file that outlives the
+    /// read, and the heavy payloads (tie points, depth maps, clouds, meshes,
+    /// DEMs, orthomosaics, tiled models) are left in it and decoded on first
+    /// access instead of being decoded now. Null decodes everything eagerly,
+    /// which is what an in-memory archive needs.
+    std::shared_ptr<LazySource> lazy_source;
+    /// Writing: when set, receives every payload the writer carried over from
+    /// its source archive, so the caller can re-point it once the new archive is
+    /// in place.
+    std::shared_ptr<LazyRebindLog> rebind_log;
 };
 
 /// Write doc.xml and every binary sidecar into `sink`.

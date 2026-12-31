@@ -85,6 +85,12 @@ public:
     /// Does the work. Throws on failure.
     virtual void apply(Document& document, Params& params, const Progress& progress) = 0;
 
+    /// True when the task never modifies the document: it only reads the
+    /// project and writes files elsewhere (the exports). run_task() leaves the
+    /// document's revision alone for such a task, so a caller can skip saving.
+    /// The default is the safe answer: a task is assumed to modify.
+    virtual bool read_only() const { return false; }
+
     /// True when the task reserves memory from core::current_budget() before
     /// large allocations. Purely informational: the runner publishes the budget
     /// to every task regardless, so a task that ignores this still runs.

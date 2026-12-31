@@ -2354,122 +2354,144 @@ std::vector<std::shared_ptr<Frame>> decode_frames(const std::vector<std::uint8_t
 // after assembling the container, so a file the reader would reject can never
 // be written and everything written is readable.
 // ---------------------------------------------------------------------------
+void validate_depth_maps_payload(const std::vector<DepthMap>& maps,
+                                 const std::unordered_set<std::int32_t>& camera_ids) {
+    for (std::size_t i = 0; i < maps.size(); ++i) {
+        const DepthMap& map = maps[i];
+        if (camera_ids.find(map.camera_id) == camera_ids.end()) {
+            throw ProjectIOError("depth map " + std::to_string(i) +
+                                 " references camera " +
+                                 std::to_string(map.camera_id) +
+                                 " which is not in the chunk");
+        }
+        if (map.width < 0 || map.height < 0) {
+            throw ProjectIOError("depth map " + std::to_string(i) +
+                                 " has negative dimensions");
+        }
+        if (!is_power_of_two(map.downscale)) {
+            throw ProjectIOError("depth map " + std::to_string(i) +
+                                 " downscale is not a power of two");
+        }
+        const std::uint64_t pixels = static_cast<std::uint64_t>(map.width) *
+                                     static_cast<std::uint64_t>(map.height);
+        if (map.depths.size() != pixels) {
+            throw ProjectIOError("depth map " + std::to_string(i) +
+                                 ": depths size does not match width*height");
+        }
+        if (!map.normals.empty() && map.normals.size() != pixels * 3U) {
+            throw ProjectIOError("depth map " + std::to_string(i) +
+                                 ": normals size is not 3*width*height");
+        }
+        if (!map.confidence.empty() && map.confidence.size() != pixels) {
+            throw ProjectIOError("depth map " + std::to_string(i) +
+                                 ": confidence size does not match width*height");
+        }
+    }
+}
+
+void validate_point_cloud_payload(const PointCloud& cloud) {
+    const std::size_t n = cloud.points.size();
+    if (!cloud.normals.empty() && cloud.normals.size() != n) {
+        throw ProjectIOError("point cloud: normals size does not match the point count");
+    }
+    if (!cloud.colours.empty() && cloud.colours.size() != n * 3U) {
+        throw ProjectIOError("point cloud: colours size is not 3 bytes per point");
+    }
+    if (!cloud.confidence.empty() && cloud.confidence.size() != n) {
+        throw ProjectIOError(
+            "point cloud: confidence size does not match the point count");
+    }
+}
+
+// The validators below walk the containers WITHOUT decoding: a payload still in
+// the project archive was validated by the loader that will decode it (see the
+// lazy loaders in doc_xml_v2.cpp), so it is skipped here.
 void validate_dense(const Chunk& chunk) {
     std::unordered_set<std::int32_t> camera_ids;
     camera_ids.reserve(chunk.cameras().size());
     for (const Camera& camera : chunk.cameras()) {
         camera_ids.insert(camera.id);
     }
-    for (const DepthMapsAsset& asset : chunk.depth_map_sets()) {
+    for (const DepthMapsAsset& asset : chunk.depth_map_sets_unloaded()) {
         if (asset.data == nullptr) {
             throw ProjectIOError("depth-map set " + std::to_string(asset.id) +
                                  " has a null payload");
         }
-        const std::vector<DepthMap>& maps = *asset.data;
-        for (std::size_t i = 0; i < maps.size(); ++i) {
-            const DepthMap& map = maps[i];
-            if (camera_ids.find(map.camera_id) == camera_ids.end()) {
-                throw ProjectIOError("depth map " + std::to_string(i) +
-                                     " references camera " +
-                                     std::to_string(map.camera_id) +
-                                     " which is not in the chunk");
-            }
-            if (map.width < 0 || map.height < 0) {
-                throw ProjectIOError("depth map " + std::to_string(i) +
-                                     " has negative dimensions");
-            }
-            if (!is_power_of_two(map.downscale)) {
-                throw ProjectIOError("depth map " + std::to_string(i) +
-                                     " downscale is not a power of two");
-            }
-            const std::uint64_t pixels = static_cast<std::uint64_t>(map.width) *
-                                         static_cast<std::uint64_t>(map.height);
-            if (map.depths.size() != pixels) {
-                throw ProjectIOError("depth map " + std::to_string(i) +
-                                     ": depths size does not match width*height");
-            }
-            if (!map.normals.empty() && map.normals.size() != pixels * 3U) {
-                throw ProjectIOError("depth map " + std::to_string(i) +
-                                     ": normals size is not 3*width*height");
-            }
-            if (!map.confidence.empty() && map.confidence.size() != pixels) {
-                throw ProjectIOError("depth map " + std::to_string(i) +
-                                     ": confidence size does not match width*height");
-            }
+        if (asset.pending()) {
+            continue;
         }
+        validate_depth_maps_payload(*asset.data, camera_ids);
     }
 
-    for (const PointCloudAsset& asset : chunk.point_clouds()) {
+    for (const PointCloudAsset& asset : chunk.point_clouds_unloaded()) {
         if (asset.data == nullptr) {
             throw ProjectIOError("point cloud " + std::to_string(asset.id) +
                                  " has a null payload");
         }
-        const PointCloud& cloud = *asset.data;
-        const std::size_t n = cloud.points.size();
-        if (!cloud.normals.empty() && cloud.normals.size() != n) {
-            throw ProjectIOError("point cloud: normals size does not match the point count");
+        if (asset.pending()) {
+            continue;
         }
-        if (!cloud.colours.empty() && cloud.colours.size() != n * 3U) {
-            throw ProjectIOError("point cloud: colours size is not 3 bytes per point");
+        validate_point_cloud_payload(*asset.data);
+    }
+}
+
+void validate_mesh_payload(const Mesh& mesh) {
+    const std::size_t n = mesh.vertices.size();
+    if (!mesh.colours.empty() && mesh.colours.size() != n * 3U) {
+        throw ProjectIOError("mesh: colours size is not 3 bytes per vertex");
+    }
+    if (!mesh.confidence.empty() && mesh.confidence.size() != n) {
+        throw ProjectIOError("mesh: confidence size does not match the vertex count");
+    }
+    // uv_faces is either empty or one triple per face — never a partial list.
+    if (!mesh.uv_faces.empty() && mesh.uv_faces.size() != mesh.faces.size()) {
+        throw ProjectIOError("mesh: uv_faces size does not match the face count");
+    }
+    if (!mesh.uv_page.empty() && mesh.uv_page.size() != mesh.faces.size()) {
+        throw ProjectIOError("mesh: uv_page size does not match the face count");
+    }
+    for (const std::int32_t page : mesh.uv_page) {
+        if (page < 0) {
+            throw ProjectIOError("mesh: uv_page holds a negative page index");
         }
-        if (!cloud.confidence.empty() && cloud.confidence.size() != n) {
-            throw ProjectIOError(
-                "point cloud: confidence size does not match the point count");
+    }
+    for (std::size_t i = 0; i < mesh.uv_faces.size(); ++i) {
+        const Eigen::Vector3i& uv = mesh.uv_faces[i];
+        for (int k = 0; k < 3; ++k) {
+            const int index = uv[k];
+            if (index < 0 || static_cast<std::size_t>(index) >= mesh.uvs.size()) {
+                throw ProjectIOError("mesh: uv_faces[" + std::to_string(i) +
+                                     "] has an index out of range of the uv pool");
+            }
+        }
+    }
+    for (std::size_t i = 0; i < mesh.faces.size(); ++i) {
+        const Eigen::Vector3i& f = mesh.faces[i];
+        if (f.x() < 0 || f.y() < 0 || f.z() < 0 ||
+            static_cast<std::size_t>(f.x()) >= n ||
+            static_cast<std::size_t>(f.y()) >= n ||
+            static_cast<std::size_t>(f.z()) >= n) {
+            throw ProjectIOError("mesh: face " + std::to_string(i) +
+                                 " has a vertex index out of range");
         }
     }
 }
 
 void validate_mesh(const Chunk& chunk) {
-    for (const ModelAsset& asset : chunk.models()) {
+    for (const ModelAsset& asset : chunk.models_unloaded()) {
         if (asset.data == nullptr) {
             throw ProjectIOError("model " + std::to_string(asset.id) +
                                  " has a null payload");
         }
-        const Mesh& mesh = *asset.data;
-        const std::size_t n = mesh.vertices.size();
-        if (!mesh.colours.empty() && mesh.colours.size() != n * 3U) {
-            throw ProjectIOError("mesh: colours size is not 3 bytes per vertex");
+        if (asset.pending()) {
+            continue;
         }
-        if (!mesh.confidence.empty() && mesh.confidence.size() != n) {
-            throw ProjectIOError("mesh: confidence size does not match the vertex count");
-        }
-        // uv_faces is either empty or one triple per face — never a partial list.
-        if (!mesh.uv_faces.empty() && mesh.uv_faces.size() != mesh.faces.size()) {
-            throw ProjectIOError("mesh: uv_faces size does not match the face count");
-        }
-        if (!mesh.uv_page.empty() && mesh.uv_page.size() != mesh.faces.size()) {
-            throw ProjectIOError("mesh: uv_page size does not match the face count");
-        }
-        for (const std::int32_t page : mesh.uv_page) {
-            if (page < 0) {
-                throw ProjectIOError("mesh: uv_page holds a negative page index");
-            }
-        }
-        for (std::size_t i = 0; i < mesh.uv_faces.size(); ++i) {
-            const Eigen::Vector3i& uv = mesh.uv_faces[i];
-            for (int k = 0; k < 3; ++k) {
-                const int index = uv[k];
-                if (index < 0 || static_cast<std::size_t>(index) >= mesh.uvs.size()) {
-                    throw ProjectIOError("mesh: uv_faces[" + std::to_string(i) +
-                                         "] has an index out of range of the uv pool");
-                }
-            }
-        }
-        for (std::size_t i = 0; i < mesh.faces.size(); ++i) {
-            const Eigen::Vector3i& f = mesh.faces[i];
-            if (f.x() < 0 || f.y() < 0 || f.z() < 0 ||
-                static_cast<std::size_t>(f.x()) >= n ||
-                static_cast<std::size_t>(f.y()) >= n ||
-                static_cast<std::size_t>(f.z()) >= n) {
-                throw ProjectIOError("mesh: face " + std::to_string(i) +
-                                     " has a vertex index out of range");
-            }
-        }
+        validate_mesh_payload(*asset.data);
     }
 }
 
-void validate_model_textures(const Chunk& chunk) {
-    for (const ModelAsset& asset : chunk.models()) {
+void validate_model_textures_payload(const ModelAsset& asset) {
+    {
         for (std::size_t page = 0; page < asset.textures.size(); ++page) {
             if (page < asset.page_stores.size() && asset.page_stores[page]) {
                 continue;  // a disk-backed page was validated when it was baked
@@ -2495,8 +2517,16 @@ void validate_model_textures(const Chunk& chunk) {
     }
 }
 
-void validate_texture_maps(const Chunk& chunk) {
-    for (const ModelAsset& asset : chunk.models()) {
+void validate_model_textures(const Chunk& chunk) {
+    for (const ModelAsset& asset : chunk.models_unloaded()) {
+        if (!asset.pending()) {
+            validate_model_textures_payload(asset);
+        }
+    }
+}
+
+void validate_texture_maps_payload(const ModelAsset& asset) {
+    {
         for (const TextureMap& map : asset.maps) {
             for (const Image& image : map.pages) {
                 const std::uint64_t expected =
@@ -2513,92 +2543,105 @@ void validate_texture_maps(const Chunk& chunk) {
     }
 }
 
-void validate_products(const Chunk& chunk) {
-    for (const ElevationAsset& asset : chunk.elevations()) {
-        if (asset.data == nullptr) {
-            throw ProjectIOError("elevation " + std::to_string(asset.id) +
-                                 " has a null payload");
-        }
-        const Elevation& elevation = *asset.data;
-        if (elevation.empty()) {
-            continue;
-        }
-        validate_raster_grid(elevation.raster.grid, "elevation");
-        if (elevation.raster.channels != 1) {
-            throw ProjectIOError("elevation: the raster must have exactly one channel");
-        }
-        const std::uint64_t expected =
-            static_cast<std::uint64_t>(elevation.raster.grid.width) *
-            static_cast<std::uint64_t>(elevation.raster.grid.height);
-        // A store-backed DEM keeps its heights on disk, so `raster.data` is
-        // empty by design; only an in-memory DEM must match width*height.
-        if (elevation.store == nullptr && elevation.raster.data.size() != expected) {
-            throw ProjectIOError("elevation: heights size does not match width*height");
-        }
-        if (!std::isfinite(elevation.nodata)) {
-            throw ProjectIOError("elevation: nodata must be finite");
-        }
-        if (!elevation.support.empty() &&
-            elevation.support.size() != static_cast<std::size_t>(expected)) {
-            throw ProjectIOError(
-                "elevation: support mask size does not match width*height");
-        }
-        if (elevation.crs.epsg < 0) {
-            throw ProjectIOError("elevation: epsg must be >= 0");
-        }
-    }
-
-    for (const OrthomosaicAsset& asset : chunk.orthomosaics()) {
-        if (asset.data == nullptr) {
-            throw ProjectIOError("orthomosaic " + std::to_string(asset.id) +
-                                 " has a null payload");
-        }
-        const Orthomosaic& ortho = *asset.data;
-        if (ortho.empty()) {
-            continue;
-        }
-        validate_raster_grid(ortho.raster.grid, "orthomosaic");
-        if (ortho.raster.channels != 4) {
-            throw ProjectIOError("orthomosaic: the raster must be RGBA (4 channels)");
-        }
-        const std::uint64_t pixels =
-            static_cast<std::uint64_t>(ortho.raster.grid.width) *
-            static_cast<std::uint64_t>(ortho.raster.grid.height);
-        if (ortho.store_backed()) {
-            if (ortho.store->grid() != ortho.raster.grid || ortho.store->channels() != 4) {
-                throw ProjectIOError("orthomosaic: the store does not match the raster grid");
-            }
-        } else if (ortho.raster.data.size() != pixels * 4U) {
-            throw ProjectIOError("orthomosaic: pixel size does not match width*height*4");
-        }
-        if (ortho.labels.size() != pixels) {
-            throw ProjectIOError("orthomosaic: label count does not match width*height");
-        }
-        if (ortho.crs.epsg < 0) {
-            throw ProjectIOError("orthomosaic: epsg must be >= 0");
-        }
-        for (const GeoRaster<std::uint16_t>& band : ortho.bands) {
-            if (band.grid.width != ortho.raster.grid.width ||
-                band.grid.height != ortho.raster.grid.height) {
-                throw ProjectIOError("orthomosaic: a band's grid does not match the display "
-                                     "raster");
-            }
-            if (band.channels != 1 || band.data.size() != pixels) {
-                throw ProjectIOError("orthomosaic: a band must be single-channel and match "
-                                     "width*height");
-            }
+void validate_texture_maps(const Chunk& chunk) {
+    for (const ModelAsset& asset : chunk.models_unloaded()) {
+        if (!asset.pending()) {
+            validate_texture_maps_payload(asset);
         }
     }
 }
 
-void validate_tie_points(const Chunk& chunk) {
-    const TiePoints& tie_points = chunk.tie_points();
-
-    std::unordered_set<std::int32_t> camera_ids;
-    camera_ids.reserve(chunk.cameras().size());
-    for (const Camera& camera : chunk.cameras()) {
-        camera_ids.insert(camera.id);
+void validate_elevation_payload(const Elevation& elevation) {
+    if (elevation.empty()) {
+        return;
     }
+    validate_raster_grid(elevation.raster.grid, "elevation");
+    if (elevation.raster.channels != 1) {
+        throw ProjectIOError("elevation: the raster must have exactly one channel");
+    }
+    const std::uint64_t expected =
+        static_cast<std::uint64_t>(elevation.raster.grid.width) *
+        static_cast<std::uint64_t>(elevation.raster.grid.height);
+    // A store-backed DEM keeps its heights on disk, so `raster.data` is
+    // empty by design; only an in-memory DEM must match width*height.
+    if (elevation.store == nullptr && elevation.raster.data.size() != expected) {
+        throw ProjectIOError("elevation: heights size does not match width*height");
+    }
+    if (!std::isfinite(elevation.nodata)) {
+        throw ProjectIOError("elevation: nodata must be finite");
+    }
+    if (!elevation.support.empty() &&
+        elevation.support.size() != static_cast<std::size_t>(expected)) {
+        throw ProjectIOError(
+            "elevation: support mask size does not match width*height");
+    }
+    if (elevation.crs.epsg < 0) {
+        throw ProjectIOError("elevation: epsg must be >= 0");
+    }
+
+}
+
+void validate_ortho_payload(const Orthomosaic& ortho) {
+    if (ortho.empty()) {
+        return;
+    }
+    validate_raster_grid(ortho.raster.grid, "orthomosaic");
+    if (ortho.raster.channels != 4) {
+        throw ProjectIOError("orthomosaic: the raster must be RGBA (4 channels)");
+    }
+    const std::uint64_t pixels =
+        static_cast<std::uint64_t>(ortho.raster.grid.width) *
+        static_cast<std::uint64_t>(ortho.raster.grid.height);
+    if (ortho.store_backed()) {
+        if (ortho.store->grid() != ortho.raster.grid || ortho.store->channels() != 4) {
+            throw ProjectIOError("orthomosaic: the store does not match the raster grid");
+        }
+    } else if (ortho.raster.data.size() != pixels * 4U) {
+        throw ProjectIOError("orthomosaic: pixel size does not match width*height*4");
+    }
+    if (ortho.labels.size() != pixels) {
+        throw ProjectIOError("orthomosaic: label count does not match width*height");
+    }
+    if (ortho.crs.epsg < 0) {
+        throw ProjectIOError("orthomosaic: epsg must be >= 0");
+    }
+    for (const GeoRaster<std::uint16_t>& band : ortho.bands) {
+        if (band.grid.width != ortho.raster.grid.width ||
+            band.grid.height != ortho.raster.grid.height) {
+            throw ProjectIOError("orthomosaic: a band's grid does not match the display "
+                                 "raster");
+        }
+        if (band.channels != 1 || band.data.size() != pixels) {
+            throw ProjectIOError("orthomosaic: a band must be single-channel and match "
+                                 "width*height");
+        }
+    }
+}
+
+void validate_products(const Chunk& chunk) {
+    for (const ElevationAsset& asset : chunk.elevations_unloaded()) {
+        if (asset.data == nullptr) {
+            throw ProjectIOError("elevation " + std::to_string(asset.id) +
+                                 " has a null payload");
+        }
+        if (!asset.pending()) {
+            validate_elevation_payload(*asset.data);
+        }
+    }
+
+    for (const OrthomosaicAsset& asset : chunk.orthomosaics_unloaded()) {
+        if (asset.data == nullptr) {
+            throw ProjectIOError("orthomosaic " + std::to_string(asset.id) +
+                                 " has a null payload");
+        }
+        if (!asset.pending()) {
+            validate_ortho_payload(*asset.data);
+        }
+    }
+}
+
+void validate_tie_points_payload(const TiePoints& tie_points,
+                                 const std::unordered_set<std::int32_t>& camera_ids) {
     // A camera with no KeypointSet at all has none, so it is treated as size 0
     // — every match/track index then fails the range check, which is correct.
     std::unordered_map<std::int32_t, std::size_t> keypoint_counts;
@@ -2684,6 +2727,19 @@ void validate_tie_points(const Chunk& chunk) {
             }
         }
     }
+}
+
+void validate_tie_points(const Chunk& chunk) {
+    // A container still in the project archive is validated by its loader.
+    if (chunk.tie_points_pending()) {
+        return;
+    }
+    std::unordered_set<std::int32_t> camera_ids;
+    camera_ids.reserve(chunk.cameras().size());
+    for (const Camera& camera : chunk.cameras()) {
+        camera_ids.insert(camera.id);
+    }
+    validate_tie_points_payload(chunk.tie_points_unloaded(), camera_ids);
 }
 
 void validate_m11_containers(const Chunk& chunk) {
@@ -2850,13 +2906,13 @@ void validate_m11_containers(const Chunk& chunk) {
     }
 
     // Tiled models and the panorama: payloads exist, ids sorted unique.
-    for (std::size_t i = 0; i < chunk.tiled_models().size(); ++i) {
-        const TiledModelAsset& asset = chunk.tiled_models()[i];
+    for (std::size_t i = 0; i < chunk.tiled_models_unloaded().size(); ++i) {
+        const TiledModelAsset& asset = chunk.tiled_models_unloaded()[i];
         if (asset.data == nullptr) {
             throw ProjectIOError("tiled model " + std::to_string(asset.id) +
                                  " has a null payload");
         }
-        if (i != 0 && chunk.tiled_models()[i - 1].id >= asset.id) {
+        if (i != 0 && chunk.tiled_models_unloaded()[i - 1].id >= asset.id) {
             throw ProjectIOError(
                 "tiled models are not sorted by id or are duplicated");
         }
@@ -2886,12 +2942,12 @@ void validate_m11_containers(const Chunk& chunk) {
         throw ProjectIOError(std::string("active ") + kind + " id " +
                              std::to_string(active_id) + " names nothing");
     };
-    check_active(chunk.depth_map_sets(), chunk.active_depth_maps_id(), "depth-map set");
-    check_active(chunk.point_clouds(), chunk.active_point_cloud_id(), "point cloud");
-    check_active(chunk.models(), chunk.active_model_id(), "model");
-    check_active(chunk.elevations(), chunk.active_elevation_id(), "elevation");
-    check_active(chunk.orthomosaics(), chunk.active_orthomosaic_id(), "orthomosaic");
-    check_active(chunk.tiled_models(), chunk.active_tiled_model_id(), "tiled model");
+    check_active(chunk.depth_map_sets_unloaded(), chunk.active_depth_maps_id(), "depth-map set");
+    check_active(chunk.point_clouds_unloaded(), chunk.active_point_cloud_id(), "point cloud");
+    check_active(chunk.models_unloaded(), chunk.active_model_id(), "model");
+    check_active(chunk.elevations_unloaded(), chunk.active_elevation_id(), "elevation");
+    check_active(chunk.orthomosaics_unloaded(), chunk.active_orthomosaic_id(), "orthomosaic");
+    check_active(chunk.tiled_models_unloaded(), chunk.active_tiled_model_id(), "tiled model");
 
     // Ids must be unique across every container (one allocator feeds them all).
     std::unordered_set<std::int32_t> seen;
@@ -2901,12 +2957,12 @@ void validate_m11_containers(const Chunk& chunk) {
                                  " is used by more than one " + kind);
         }
     };
-    for (const auto& slot : chunk.depth_map_sets()) take(slot.id, "depth-map set");
-    for (const auto& slot : chunk.point_clouds()) take(slot.id, "point cloud");
-    for (const auto& slot : chunk.models()) take(slot.id, "model");
-    for (const auto& slot : chunk.elevations()) take(slot.id, "elevation");
-    for (const auto& slot : chunk.orthomosaics()) take(slot.id, "orthomosaic");
-    for (const auto& slot : chunk.tiled_models()) take(slot.id, "tiled model");
+    for (const auto& slot : chunk.depth_map_sets_unloaded()) take(slot.id, "depth-map set");
+    for (const auto& slot : chunk.point_clouds_unloaded()) take(slot.id, "point cloud");
+    for (const auto& slot : chunk.models_unloaded()) take(slot.id, "model");
+    for (const auto& slot : chunk.elevations_unloaded()) take(slot.id, "elevation");
+    for (const auto& slot : chunk.orthomosaics_unloaded()) take(slot.id, "orthomosaic");
+    for (const auto& slot : chunk.tiled_models_unloaded()) take(slot.id, "tiled model");
     if (chunk.panorama().has_value()) take(chunk.panorama()->id, "panorama");
     for (const auto& marker : chunk.markers()) take(marker.id, "marker");
     for (const auto& group : chunk.marker_groups()) take(group.id, "marker group");

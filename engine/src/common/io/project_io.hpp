@@ -15,9 +15,14 @@
 //
 // A path ending in .psz is the single-file form: one zip holding
 // exactly the entries project.zip holds, so a .psz and a directory project
-// carry the same document. Nothing is streamed: a .psz is parsed fully into
-// memory on load, which is the same bound the in-memory ZipArchive already
-// implies.
+// carry the same document.
+//
+// Opening a project reads doc.xml and the small containers and leaves the heavy
+// payloads in the archive; each is decoded the first time something reads it
+// (see common/core/lazy_asset.hpp). Saving a project writes a payload that was
+// never read by copying its stored bytes, so opening and re-saving a large
+// project costs about what the unread payloads' compressed size costs to copy,
+// not what decoding and encoding them costs.
 
 #include <cstdint>
 #include <memory>
@@ -54,6 +59,16 @@ struct ProjectIO {
     /// exercise the streaming path on a small product.
     static void set_stream_threshold(std::uint64_t bytes);
     static std::uint64_t stream_threshold();
+
+    /// Whether load() leaves the heavy payloads (tie points, depth maps, dense
+    /// clouds, meshes and their textures, DEMs, orthomosaics, tiled models) in
+    /// the archive until something reads them. On by default; turning it off
+    /// decodes everything while loading, which is what a caller that wants
+    /// every error up front can ask for. The environment variable
+    /// ALPHASHAPE_EAGER_LOAD=1 does the same without a code change. A loaded
+    /// project is identical either way; only when the work happens differs.
+    static void set_lazy_load(bool enabled);
+    static bool lazy_load();
 };
 
 }  // namespace alphashape

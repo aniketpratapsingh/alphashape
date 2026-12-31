@@ -32,6 +32,8 @@
 
 namespace alphashape {
 
+class ZipSource;
+
 struct ZipEntry {
     std::string name;
     std::vector<std::uint8_t> data;
@@ -71,6 +73,13 @@ public:
                                 producer) = 0;
 
     virtual bool contains(const std::string& name) const = 0;
+
+    /// Add an entry named `name` whose content is the entry `source_name` of
+    /// `source`. The default reads the entry whole; a streaming writer fed by a
+    /// file-backed reader copies the entry's stored (still compressed) bytes
+    /// without inflating or re-deflating them.
+    virtual void add_copy(std::string name, const ZipSource& source,
+                          const std::string& source_name);
 };
 
 /// Something a document reader can pull entries from. ZipArchive (in memory)
@@ -169,6 +178,8 @@ public:
     void add_stream(std::string name,
                     std::function<std::size_t(std::uint8_t*, std::size_t)>
                         producer) override;
+    void add_copy(std::string name, const ZipSource& source,
+                  const std::string& source_name) override;
 
     bool contains(const std::string& name) const override;
 
@@ -259,6 +270,22 @@ public:
         const override;
 
     const std::vector<std::string>& names() const { return names_; }
+
+    /// How an entry is stored, from the central directory.
+    struct RawInfo {
+        std::uint16_t method = 0;       ///< 0 = stored, 8 = deflate
+        std::uint32_t crc = 0;          ///< CRC-32 of the uncompressed bytes
+        std::uint64_t compressed = 0;
+        std::uint64_t uncompressed = 0;
+    };
+    RawInfo raw_info(const std::string& name) const;
+
+    /// Hand the entry's stored bytes (compressed as they sit in the archive) to
+    /// `on_chunk`, without inflating them or checking the CRC.
+    void for_each_raw_chunk(
+        const std::string& name,
+        const std::function<void(const std::uint8_t*, std::size_t)>& on_chunk)
+        const;
 
 private:
     struct Entry {

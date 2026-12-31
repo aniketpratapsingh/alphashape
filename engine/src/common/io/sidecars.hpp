@@ -30,6 +30,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "common/core/chunk.hpp"
@@ -334,6 +335,21 @@ void validate_model_textures(const Chunk& chunk);
 /// Same checks for the normal / occlusion / displacement map pages.
 void validate_texture_maps(const Chunk& chunk);
 void validate_products(const Chunk& chunk);
+
+/// The payload-level halves of the validators above. The chunk-level validators
+/// skip a payload that is still in the project archive; the loader that decodes
+/// it later runs these on the decoded payload. `camera_ids` is the set of
+/// camera ids of the chunk the payload belongs to.
+void validate_depth_maps_payload(const std::vector<DepthMap>& maps,
+                                 const std::unordered_set<std::int32_t>& camera_ids);
+void validate_point_cloud_payload(const PointCloud& cloud);
+void validate_mesh_payload(const Mesh& mesh);
+void validate_model_textures_payload(const ModelAsset& asset);
+void validate_texture_maps_payload(const ModelAsset& asset);
+void validate_elevation_payload(const Elevation& elevation);
+void validate_ortho_payload(const Orthomosaic& ortho);
+void validate_tie_points_payload(const TiePoints& tie_points,
+                                 const std::unordered_set<std::int32_t>& camera_ids);
 
 /// Structural invariants of the multi-instance containers (masks, shapes, trajectories,
 /// frames, markers, groups, scalebars, panoramas, tiled models). The v2 writer

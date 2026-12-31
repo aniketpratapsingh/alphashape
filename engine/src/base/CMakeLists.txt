@@ -11,6 +11,7 @@ add_library(alphashape_base STATIC
     utils/http.cpp
     utils/rss_sampler.cpp
     io/zip.cpp
+    io/lazy_source.cpp
     io/scratch_dir.cpp
     io/geotiff_tags.cpp
     io/pdf.cpp

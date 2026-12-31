@@ -13,6 +13,7 @@ add_library(alphashape_core STATIC
     core/frame.cpp
     core/reflectance_panel.cpp
     core/assets.cpp
+    core/lazy_asset.cpp
     core/chunk_ops.cpp
     core/chunk_geometry.cpp
     core/frame_stats.cpp

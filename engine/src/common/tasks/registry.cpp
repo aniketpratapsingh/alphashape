@@ -84,6 +84,9 @@ void run_task(const TaskRegistry& registry, Document& document, const std::strin
     const core::ScopedCurrentBudget budget_scope(&core::MemoryBudget::global());
 
     entry.task->apply(document, params, progress);
+    if (!entry.task->read_only()) {
+        document.mark_modified();
+    }
 
     if (chunk != nullptr) {
         record_task_params(chunk->meta(), task_name, params);

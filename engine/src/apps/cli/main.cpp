@@ -422,6 +422,10 @@ int run_project(const std::string& project, const std::string& task_name,
         params.set(key, alphashape::parse_param_value(spec->type, text));
     }
 
+    // A command that changes nothing (an export, say) must leave the project
+    // file alone: the revision moves only when the task modified the document.
+    const std::uint64_t revision_before = document->revision();
+
     const bool tty = alphashape::platform::is_tty(alphashape::platform::Stream::Stderr);
     alphashape::Progress progress = make_progress(tty);
     const bool cancellation_opt_in = time_budget_seconds > 0.0 || save_on_cancel;
@@ -469,6 +473,12 @@ int run_project(const std::string& project, const std::string& task_name,
         std::fprintf(stderr, "\n");
     }
 
+    // An explicit --chunks asks for a (sub)set of chunks to be written, so that
+    // still saves; otherwise an unchanged document is not rewritten.
+    if (document->revision() == revision_before && chunk_ids.empty()) {
+        (void)save_path_for(project, save_layout);  // a bad --save-layout is still an error
+        return 0;
+    }
     document->save(save_path_for(project, save_layout), chunk_ids);
     return 0;
 }
