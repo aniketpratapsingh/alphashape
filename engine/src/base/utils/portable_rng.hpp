@@ -124,4 +124,29 @@ void distinct_indices(Engine& engine, std::size_t count, std::size_t pick,
     }
 }
 
+/// Same draws and same output as distinct_indices, without re-initialising the
+/// whole scratch each call. The scratch must hold the identity (scratch[i] == i
+/// for every i < count) on entry; it is put back to the identity before
+/// returning, so a sampler fills it once and then costs O(pick) per call.
+template <class Engine>
+void distinct_indices_resident(Engine& engine, std::size_t count, std::size_t pick,
+                               std::size_t* out, std::size_t* scratch) {
+    std::size_t touched[16];  // pick <= 16 (the samplers draw 3 to 8)
+    for (std::size_t i = 0; i < pick; ++i) {
+        const std::size_t j = i + index_below(engine, count - i);
+        const std::size_t swap = scratch[i];
+        scratch[i] = scratch[j];
+        scratch[j] = swap;
+        out[i] = scratch[i];
+        touched[i] = j;
+    }
+    // Undo in reverse order: each step swapped positions i and touched[i].
+    for (std::size_t i = pick; i-- > 0;) {
+        const std::size_t j = touched[i];
+        const std::size_t swap = scratch[i];
+        scratch[i] = scratch[j];
+        scratch[j] = swap;
+    }
+}
+
 }  // namespace alphashape::rng

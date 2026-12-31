@@ -81,6 +81,34 @@ Eigen::Matrix3d fit_normalized(const std::vector<Eigen::Vector2d>& n1,
     return enforce_rank_two(F);
 }
 
+/// Eight-point solve on the samples n1[idx[j]], n2[idx[j]]. Builds the same
+/// 8x9 system, in the same row order, as fit_normalized over the gathered
+/// samples, without gathering them into temporary vectors first.
+Eigen::Matrix3d fit_normalized_indexed(const std::vector<Eigen::Vector2d>& n1,
+                                       const std::vector<Eigen::Vector2d>& n2,
+                                       const std::array<std::size_t, 8>& idx) {
+    Eigen::MatrixXd A(8, 9);
+    for (std::size_t j = 0; j < 8; ++j) {
+        const double x1 = n1[idx[j]].x(), y1 = n1[idx[j]].y();
+        const double x2 = n2[idx[j]].x(), y2 = n2[idx[j]].y();
+        A.row(static_cast<Eigen::Index>(j)) << x1 * x2, y1 * x2, x2, x1 * y2, y1 * y2, y2, x1, y1,
+            1.0;
+    }
+    const Eigen::JacobiSVD<Eigen::MatrixXd> svd(A, Eigen::ComputeFullV);
+    const Eigen::VectorXd vec = svd.matrixV().col(8);
+    Eigen::Matrix3d F;
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            F(static_cast<Eigen::Index>(r), static_cast<Eigen::Index>(c)) =
+                vec(static_cast<Eigen::Index>(r * 3 + c));
+        }
+    }
+    if (F.norm() < 1e-15) {
+        return Eigen::Matrix3d::Zero();
+    }
+    return enforce_rank_two(F);
+}
+
 }  // namespace
 
 double fundamental_error_px(const Eigen::Matrix3d& F, const Eigen::Vector2d& p1,
@@ -126,29 +154,43 @@ FundamentalResult estimate_fundamental_ransac(const std::vector<Eigen::Vector2d>
     }
 
     const double threshold = options.threshold_px;
-    const auto score = [&](const Eigen::Matrix3d& F, std::size_t& count, double& sum,
-                           std::vector<std::uint8_t>& mask) {
+    // Scores F against every correspondence. Returns false, leaving count/sum
+    // partial, as soon as even counting every remaining point as an inlier
+    // could not reach `needed`: such a hypothesis can neither beat nor tie the
+    // incumbent, so the search outcome is the same as scoring it in full.
+    // The per-point arithmetic is the full scorer's; the second view's line is
+    // only formed when the first view's distance is still under the threshold,
+    // since the error is the larger of the two distances.
+    const auto score = [&](const Eigen::Matrix3d& F, std::size_t needed, std::size_t& count,
+                           double& sum, std::vector<std::uint8_t>& mask) {
         mask.assign(m, 0);
         count = 0;
         sum = 0.0;
         for (std::size_t i = 0; i < m; ++i) {
+            if (count + (m - i) < needed) return false;
             const Eigen::Vector3d l2 = F * h1[i];
-            const Eigen::Vector3d l1 = F.transpose() * h2[i];
             const double n1l = std::hypot(l2.x(), l2.y());
+            if (n1l <= 1e-15) continue;
+            const double d2 = std::abs(h2[i].dot(l2)) / n1l;
+            if (d2 >= threshold) continue;
+            const Eigen::Vector3d l1 = F.transpose() * h2[i];
             const double n2l = std::hypot(l1.x(), l1.y());
-            if (n1l <= 1e-15 || n2l <= 1e-15) continue;
-            const double e = std::max(std::abs(h2[i].dot(l2)) / n1l,
-                                      std::abs(h1[i].dot(l1)) / n2l);
+            if (n2l <= 1e-15) continue;
+            const double e = std::max(d2, std::abs(h1[i].dot(l1)) / n2l);
             if (e < threshold) {
                 mask[i] = 1;
                 ++count;
                 sum += e;
             }
         }
+        return true;
     };
 
     std::mt19937_64 rng(options.seed);
+    // Identity scratch for the resident sampler (restored after every draw).
     std::vector<std::size_t> order(m, 0);
+    for (std::size_t i = 0; i < m; ++i) order[i] = i;
+    std::vector<std::uint8_t> trial_mask;
     std::array<std::size_t, 8> idx{};
     Eigen::Matrix3d best_F = Eigen::Matrix3d::Zero();
     std::vector<std::uint8_t> best_mask(m, 0);
@@ -165,24 +207,18 @@ FundamentalResult estimate_fundamental_ransac(const std::vector<Eigen::Vector2d>
                              static_cast<double>(std::max(1, options.max_iterations / 2));
             pool = std::min(m, 8 + static_cast<std::size_t>(t * static_cast<double>(m - 8)));
         }
-        rng::distinct_indices(rng, pool, 8, idx.data(), order.data());
-        std::vector<Eigen::Vector2d> s1(8), s2(8);
-        for (int j = 0; j < 8; ++j) {
-            s1[static_cast<std::size_t>(j)] = n1[idx[static_cast<std::size_t>(j)]];
-            s2[static_cast<std::size_t>(j)] = n2[idx[static_cast<std::size_t>(j)]];
-        }
-        const Eigen::Matrix3d Fn = fit_normalized(s1, s2, nullptr);
+        rng::distinct_indices_resident(rng, pool, 8, idx.data(), order.data());
+        const Eigen::Matrix3d Fn = fit_normalized_indexed(n1, n2, idx);
         if (Fn.isZero(0.0)) continue;
         const Eigen::Matrix3d F = T2.transpose() * Fn * T1;
         std::size_t count = 0;
         double sum = 0.0;
-        std::vector<std::uint8_t> mask;
-        score(F, count, sum, mask);
+        if (!score(F, best_count, count, sum, trial_mask)) continue;
         if (count > best_count || (count == best_count && sum < best_sum)) {
             best_count = count;
             best_sum = sum;
             best_F = F;
-            best_mask = mask;
+            best_mask.swap(trial_mask);
             const double w = static_cast<double>(count) / static_cast<double>(m);
             const double w8 = w * w * w * w * w * w * w * w;
             int needed = options.max_iterations;
@@ -211,15 +247,13 @@ FundamentalResult estimate_fundamental_ransac(const std::vector<Eigen::Vector2d>
     std::size_t count = best_count;
     double sum = best_sum;
     for (int round = 0; round < 3; ++round) {
-        auto n1_sub = n1;
-        auto n2_sub = n2;
-        const Eigen::Matrix3d Fn = fit_normalized(n1_sub, n2_sub, &inliers);
+        const Eigen::Matrix3d Fn = fit_normalized(n1, n2, &inliers);
         if (Fn.isZero(0.0)) break;
         const Eigen::Matrix3d refit = T2.transpose() * Fn * T1;
         std::size_t new_count = 0;
         double new_sum = 0.0;
         std::vector<std::uint8_t> new_mask;
-        score(refit, new_count, new_sum, new_mask);
+        score(refit, 0, new_count, new_sum, new_mask);
         if (new_count < count || (new_count == count && !(new_sum < sum))) break;
         F = refit;
         inliers = std::move(new_mask);
