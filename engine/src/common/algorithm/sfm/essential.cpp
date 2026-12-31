@@ -7,6 +7,7 @@
 
 #include "common/algorithm/sfm/essential.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -250,20 +251,48 @@ EssentialResult estimate_essential_ransac(const std::vector<Eigen::Vector3d>& b1
 
     std::mt19937_64 rng(options.seed);
 
-    const auto run_model = [&](const Eigen::Matrix3d& E, std::size_t& count,
-                               double& sum_err) -> std::vector<std::uint8_t> {
-        std::vector<std::uint8_t> inl(m, 0);
+    // For a threshold under one radian, an angle error whose sine is clearly
+    // above sin(thresh) cannot be below thresh (asin is increasing); the margin
+    // dwarfs the rounding error of the sine, so this only skips points the full
+    // angle test would reject anyway.
+    const bool can_prereject = thresh < 1.0;
+    const double reject_sine = std::sin(thresh) * 1.000001 + 1e-12;
+
+    // Scores E into `inl`. Returns false once even counting every remaining
+    // point as an inlier cannot reach `needed` (the incumbent's count): such a
+    // model neither beats nor ties it, so skipping the rest changes nothing.
+    // Inlier errors are computed exactly as epipolar_angle_error does.
+    const auto run_model = [&](const Eigen::Matrix3d& E, std::size_t needed, std::size_t& count,
+                               double& sum_err, std::vector<std::uint8_t>& inl) -> bool {
+        inl.assign(m, 0);
         count = 0;
         sum_err = 0.0;
         for (std::size_t i = 0; i < m; ++i) {
-            const double e = epipolar_angle_error(E, b1[i], b2[i]);
+            if (count + (m - i) < needed) return false;
+            const Eigen::Vector3d n1_raw = E * b1[i];
+            double a1 = kPi / 2.0;
+            if (n1_raw.norm() > 1e-300) {
+                const Eigen::Vector3d n1 = n1_raw.normalized();
+                const double sn = std::min(1.0, std::abs(b2[i].dot(n1)));
+                if (can_prereject && sn > reject_sine) continue;
+                a1 = std::asin(sn);
+            }
+            if (a1 >= thresh) continue;  // the error is the larger of the two angles
+            const Eigen::Vector3d n2_raw = E.transpose() * b2[i];
+            double a2 = kPi / 2.0;
+            if (n2_raw.norm() > 1e-300) {
+                const Eigen::Vector3d n2 = n2_raw.normalized();
+                const double sn = std::min(1.0, std::abs(b1[i].dot(n2)));
+                a2 = std::asin(sn);
+            }
+            const double e = std::max(a1, a2);
             if (e < thresh) {
                 inl[i] = 1;
                 ++count;
                 sum_err += e;
             }
         }
-        return inl;
+        return true;
     };
 
     Eigen::Matrix3d best_E = Eigen::Matrix3d::Zero();
@@ -277,11 +306,13 @@ EssentialResult estimate_essential_ransac(const std::vector<Eigen::Vector3d>& b1
     // implementation-defined, so the same seed drew different samples under
     // libstdc++ and libc++ (see base/utils/portable_rng.hpp).
     std::vector<std::size_t> order(m, 0);
+    for (std::size_t i = 0; i < m; ++i) order[i] = i;  // resident sampler scratch
+    std::vector<std::uint8_t> trial;
 
     while (iterations < k && iterations < max_iter) {
         ++iterations;
         std::array<std::size_t, 5> idx{};
-        rng::distinct_indices(rng, m, 5, idx.data(), order.data());
+        rng::distinct_indices_resident(rng, m, 5, idx.data(), order.data());
         std::array<Eigen::Vector3d, 5> s1{};
         std::array<Eigen::Vector3d, 5> s2{};
         for (int j = 0; j < 5; ++j) {
@@ -294,14 +325,14 @@ EssentialResult estimate_essential_ransac(const std::vector<Eigen::Vector3d>& b1
         for (const Eigen::Matrix3d& E : models) {
             std::size_t count = 0;
             double sum_err = 0.0;
-            std::vector<std::uint8_t> inl = run_model(E, count, sum_err);
+            if (!run_model(E, best_count, count, sum_err, trial)) continue;
             const bool better =
                 count > best_count || (count == best_count && sum_err < best_sum);
             if (count > 0 && better) {
                 best_count = count;
                 best_sum = sum_err;
                 best_E = E;
-                best_inliers = inl;
+                best_inliers.swap(trial);
 
                 const double w = static_cast<double>(count) / static_cast<double>(m);
                 const double w5 = w * w * w * w * w;
@@ -347,10 +378,11 @@ EssentialResult estimate_essential_ransac(const std::vector<Eigen::Vector3d>& b1
         }
         std::size_t count = 0;
         double sum_err = 0.0;
-        std::vector<std::uint8_t> inl = run_model(refit, count, sum_err);
+        std::vector<std::uint8_t> inl;
+        run_model(refit, 0, count, sum_err, inl);
         if (count >= prev) {
             result.E = refit;
-            result.inliers = inl;
+            result.inliers = std::move(inl);
         }
     }
 
