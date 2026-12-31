@@ -1,14 +1,26 @@
 #include "common/algorithm/feature/dog_detector.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <numbers>
+
+#if defined(__x86_64__) || defined(_M_X64)
+#define ALPHASHAPE_BLUR_X86 1
+#include <immintrin.h>
+#endif
+#if defined(ALPHASHAPE_BLUR_X86) && (defined(__GNUC__) || defined(__clang__))
+#define ALPHASHAPE_BLUR_TARGET(spec) __attribute__((target(spec)))
+#else
+#define ALPHASHAPE_BLUR_TARGET(spec)
+#endif
 
 #include <Eigen/Dense>
 
 #include "base/utils/error.hpp"
 #include "base/utils/omp.hpp"
 #include "common/algorithm/feature/dog_gpu.hpp"
+#include "common/algorithm/match/hamming_kernels.hpp"
 #include "gpu/gpu.hpp"
 
 namespace alphashape {
@@ -20,18 +32,20 @@ constexpr float kTwoPi = 2.0F * std::numbers::pi_v<float>;
 FloatImage downsample_half_impl(const FloatImage& in) {
     FloatImage out(std::max(1, in.width() / 2), std::max(1, in.height() / 2));
     for (int y = 0; y < out.height(); ++y) {
-        for (int x = 0; x < out.width(); ++x) {
-            out.at(x, y) = in.at(2 * x, 2 * y);
-        }
+        const float* row = in.pixels().data() + static_cast<std::size_t>(2 * y) * static_cast<std::size_t>(in.width());
+        float* dst = out.pixels().data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(out.width());
+        for (int x = 0; x < out.width(); ++x) dst[x] = row[2 * x];
     }
     return out;
 }
 
 FloatImage subtract(const FloatImage& a, const FloatImage& b) {
     FloatImage out(a.width(), a.height());
-    for (std::size_t i = 0; i < out.pixels().size(); ++i) {
-        out.pixels()[i] = a.pixels()[i] - b.pixels()[i];
-    }
+    const float* __restrict pa = a.pixels().data();
+    const float* __restrict pb = b.pixels().data();
+    float* __restrict po = out.pixels().data();
+    const std::size_t n = out.pixels().size();
+    for (std::size_t i = 0; i < n; ++i) po[i] = pa[i] - pb[i];
     return out;
 }
 
@@ -47,6 +61,67 @@ bool is_extremum(const std::vector<FloatImage>& dogs, int s, int x, int y, float
         }
     }
     return true;
+}
+
+
+// ---- row kernels for the separable blur --------------------------------------
+// out[x] = sum over j (ascending) of kernel[j] * src[j][x], starting from 0.0F.
+// Each output pixel adds its taps one multiply-add at a time in tap order, so
+// every implementation below returns the same bits as the scalar definition.
+
+using WeightedSumFn = void (*)(const float* const* src, const float* kernel, int taps, int width,
+                               float* out);
+
+void weighted_sum_portable(const float* const* src, const float* kernel, int taps, int width,
+                           float* __restrict out) {
+    for (int x = 0; x < width; ++x) out[x] = 0.0F;
+    for (int j = 0; j < taps; ++j) {
+        const float weight = kernel[j];
+        const float* __restrict s = src[j];
+        for (int x = 0; x < width; ++x) out[x] += weight * s[x];
+    }
+}
+
+#if defined(ALPHASHAPE_BLUR_X86) && !defined(__FMA__)
+// Separate multiply and add (no fused multiply-add): the plain scalar build
+// rounds the product before the sum, and so must this one.
+ALPHASHAPE_BLUR_TARGET("avx2")
+void weighted_sum_avx2(const float* const* src, const float* kernel, int taps, int width,
+                       float* out) {
+    int x = 0;
+    for (; x + 16 <= width; x += 16) {
+        __m256 acc0 = _mm256_setzero_ps();
+        __m256 acc1 = _mm256_setzero_ps();
+        for (int j = 0; j < taps; ++j) {
+            const __m256 weight = _mm256_set1_ps(kernel[j]);
+            const float* s = src[j] + x;
+            acc0 = _mm256_add_ps(acc0, _mm256_mul_ps(weight, _mm256_loadu_ps(s)));
+            acc1 = _mm256_add_ps(acc1, _mm256_mul_ps(weight, _mm256_loadu_ps(s + 8)));
+        }
+        _mm256_storeu_ps(out + x, acc0);
+        _mm256_storeu_ps(out + x + 8, acc1);
+    }
+    for (; x + 8 <= width; x += 8) {
+        __m256 acc = _mm256_setzero_ps();
+        for (int j = 0; j < taps; ++j) {
+            acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_set1_ps(kernel[j]), _mm256_loadu_ps(src[j] + x)));
+        }
+        _mm256_storeu_ps(out + x, acc);
+    }
+    for (; x < width; ++x) {
+        float acc = 0.0F;
+        for (int j = 0; j < taps; ++j) acc += kernel[j] * src[j][x];
+        out[x] = acc;
+    }
+}
+WeightedSumFn weighted_sum_avx2_entry() { return weighted_sum_avx2; }
+#else
+WeightedSumFn weighted_sum_avx2_entry() { return weighted_sum_portable; }
+#endif
+
+std::atomic<int>& blur_cap() {
+    static std::atomic<int> cap{static_cast<int>(BlurIsa::Avx2)};
+    return cap;
 }
 
 }  // namespace
@@ -93,44 +168,81 @@ std::vector<float> dog_level_sigmas(const DogParams& params) {
 
 FloatImage dog_downsample_half(const FloatImage& in) { return downsample_half_impl(in); }
 
-FloatImage gaussian_blur(const FloatImage& image, float sigma) {
+std::vector<BlurIsa> gaussian_blur_available_isas() {
+    std::vector<BlurIsa> isas{BlurIsa::Portable};
+#if defined(ALPHASHAPE_BLUR_X86) && !defined(__FMA__)
+    for (const match::HammingIsa isa : match::hamming_available_isas()) {
+        if (isa == match::HammingIsa::Avx2) isas.push_back(BlurIsa::Avx2);
+    }
+#endif
+    return isas;
+}
+
+BlurIsa gaussian_blur_set_isa_cap(BlurIsa isa) {
+    return static_cast<BlurIsa>(blur_cap().exchange(static_cast<int>(isa)));
+}
+
+BlurIsa gaussian_blur_active_isa() {
+    const int cap = blur_cap().load();
+    BlurIsa best = BlurIsa::Portable;
+    for (const BlurIsa isa : gaussian_blur_available_isas()) {
+        if (static_cast<int>(isa) <= cap && static_cast<int>(isa) > static_cast<int>(best)) best = isa;
+    }
+    return best;
+}
+
+FloatImage gaussian_blur_isa(BlurIsa isa, const FloatImage& image, float sigma) {
     if (sigma <= 0.0F || image.empty()) {
         return image;
     }
     const std::vector<float> kernel = gaussian_kernel(sigma);
     const int radius = static_cast<int>(kernel.size() / 2);
+    const int taps = static_cast<int>(kernel.size());
+    const int w = image.width();
+    const int h = image.height();
+    const WeightedSumFn sum_rows = isa == BlurIsa::Avx2 ? weighted_sum_avx2_entry() : weighted_sum_portable;
 
     // Both passes are parallel over output rows: each row reads (never writes)
-    // its neighbours and writes only its own output row, so every pixel is
-    // computed by exactly the same sequence of operations as the serial
-    // version and the result is bit-identical.
-    FloatImage tmp(image.width(), image.height());
+    // its neighbours and writes only its own output row, and every pixel adds
+    // its taps in the same order as the one-pixel-at-a-time definition
+    // (acc = 0; acc += kernel[i] * sample[i], i ascending), so the result is
+    // bit-identical whatever the thread count or instruction set.
+    FloatImage tmp(w, h);
+    FloatImage out(w, h);
 #if defined(ALPHASHAPE_HAVE_OPENMP)
-#pragma omp parallel for schedule(static)
+#pragma omp parallel
 #endif
-    for (int y = 0; y < image.height(); ++y) {
-        for (int x = 0; x < image.width(); ++x) {
-            float acc = 0.0F;
-            for (int i = -radius; i <= radius; ++i) {
-                acc += kernel[static_cast<std::size_t>(i + radius)] * image.at_clamped(x + i, y);
-            }
-            tmp.at(x, y) = acc;
+    {
+        std::vector<float> pad(static_cast<std::size_t>(w + 2 * radius));
+        std::vector<const float*> src(static_cast<std::size_t>(taps));
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp for schedule(static)
+#endif
+        for (int y = 0; y < h; ++y) {
+            const float* row = image.pixels().data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w);
+            // Edge-clamped copy of the row, so every tap is a plain load.
+            std::fill_n(pad.begin(), radius, row[0]);
+            std::copy_n(row, w, pad.begin() + radius);
+            std::fill_n(pad.begin() + radius + w, radius, row[w - 1]);
+            for (int j = 0; j < taps; ++j) src[static_cast<std::size_t>(j)] = pad.data() + j;
+            sum_rows(src.data(), kernel.data(), taps, w, tmp.pixels().data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w));
         }
-    }
-    FloatImage out(image.width(), image.height());
 #if defined(ALPHASHAPE_HAVE_OPENMP)
-#pragma omp parallel for schedule(static)
+#pragma omp for schedule(static)
 #endif
-    for (int y = 0; y < image.height(); ++y) {
-        for (int x = 0; x < image.width(); ++x) {
-            float acc = 0.0F;
-            for (int i = -radius; i <= radius; ++i) {
-                acc += kernel[static_cast<std::size_t>(i + radius)] * tmp.at_clamped(x, y + i);
+        for (int y = 0; y < h; ++y) {
+            for (int j = 0; j < taps; ++j) {
+                const int yy = std::clamp(y + j - radius, 0, h - 1);
+                src[static_cast<std::size_t>(j)] = tmp.pixels().data() + static_cast<std::size_t>(yy) * static_cast<std::size_t>(w);
             }
-            out.at(x, y) = acc;
+            sum_rows(src.data(), kernel.data(), taps, w, out.pixels().data() + static_cast<std::size_t>(y) * static_cast<std::size_t>(w));
         }
     }
     return out;
+}
+
+FloatImage gaussian_blur(const FloatImage& image, float sigma) {
+    return gaussian_blur_isa(gaussian_blur_active_isa(), image, sigma);
 }
 
 DogDetector::DogDetector(DogParams params) : params_(params) {
@@ -173,7 +285,7 @@ ScaleSpace DogDetector::build_scale_space_cpu(const FloatImage& luminance) const
     for (int o = 0; o < octaves; ++o) {
         std::vector<FloatImage> levels;
         levels.reserve(static_cast<std::size_t>(s_count + 3));
-        levels.push_back(base);
+        levels.push_back(std::move(base));  // base is reassigned below
         for (int i = 1; i < s_count + 3; ++i) {
             levels.push_back(gaussian_blur(levels.back(), sigmas[static_cast<std::size_t>(i)]));
         }

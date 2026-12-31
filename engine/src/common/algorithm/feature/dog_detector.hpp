@@ -88,6 +88,26 @@ std::vector<Detection> detect_in_window(const DogDetector& detector, const Scale
 /// the result does not depend on the thread count.
 FloatImage gaussian_blur(const FloatImage& image, float sigma);
 
+/// Instruction-set tiers of the blur row kernels. Every tier returns the same
+/// bits; the choice only changes speed.
+enum class BlurIsa {
+    Portable,  ///< plain loops, left to the compiler's vectoriser
+    Avx2,      ///< x86-64 AVX2 (separate multiply and add, never fused)
+};
+
+/// Tiers this CPU can run, always starting with Portable.
+std::vector<BlurIsa> gaussian_blur_available_isas();
+
+/// The tier gaussian_blur() uses: the best available one unless capped.
+BlurIsa gaussian_blur_active_isa();
+
+/// Restrict dispatch to at most `isa`; returns the previous cap. Test hook,
+/// not thread-safe against concurrent blurs.
+BlurIsa gaussian_blur_set_isa_cap(BlurIsa isa);
+
+/// gaussian_blur() on one specific tier (which must be available).
+FloatImage gaussian_blur_isa(BlurIsa isa, const FloatImage& image, float sigma);
+
 /// The normalised 1-D kernel gaussian_blur uses: 2 * radius + 1 weights with
 /// radius = max(1, ceil(3 * sigma)). Shared with the device path so both sides
 /// weight pixels with the very same floats.
