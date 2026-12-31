@@ -164,8 +164,14 @@ void MemoryBudget::release(std::uint64_t bytes) {
 }
 
 MemoryBudget& MemoryBudget::global() {
-    static MemoryBudget instance;
-    return instance;
+    // Never destroyed. Stores and volumes hold permits on this budget and give them
+    // back from their destructors; a document that outlives main() (a static fixture,
+    // an application singleton) is torn down during static destruction, after a
+    // function-local static first used later than that document would already be gone,
+    // and releasing a permit then locked a destroyed mutex ("mutex lock failed: Invalid
+    // argument"). The process reclaims the few bytes at exit.
+    static MemoryBudget* const instance = new MemoryBudget();
+    return *instance;
 }
 
 void MemoryBudget::set_global_limit(std::uint64_t bytes) {
