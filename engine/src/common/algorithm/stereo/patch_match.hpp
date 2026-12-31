@@ -6,6 +6,7 @@
 // is a per-pixel depth (distance along the bearing, see DepthMap), an optional
 // normal, and the final cost.
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <vector>
@@ -65,6 +66,21 @@ struct PMView {
 /// CancelledError); both the CPU and the GPU implementation let it propagate
 /// unchanged, which discards the half-swept map.
 using SweepProgress = std::function<void(double fraction)>;
+
+/// Optional wall-clock and work counters of a CPU search, summed over every call
+/// that is handed the same instance (cameras, tiles, pyramid levels). Timing
+/// only: nothing here changes what is computed. Times are nanoseconds of wall
+/// clock; the work counters are summed over threads.
+struct PatchMatchPhaseTimes {
+    std::atomic<std::int64_t> total_ns{0};     ///< whole run_patch_match calls
+    std::atomic<std::int64_t> setup_ns{0};     ///< bearings, window values, neighbour packing
+    std::atomic<std::int64_t> init_ns{0};      ///< texture gate and first hypotheses
+    std::atomic<std::int64_t> sweeps_ns{0};    ///< red-black propagation and refinement
+    std::atomic<std::int64_t> finalise_ns{0};  ///< cost cut-off and masked pixels
+    std::atomic<std::int64_t> evaluated{0};    ///< candidate planes costed
+    std::atomic<std::int64_t> skipped_incumbent{0};  ///< candidates equal to the current best
+    std::atomic<std::int64_t> skipped_repeat{0};     ///< candidates already costed for the pixel
+};
 
 struct PatchMatchOptions {
     double depth_min = 0.0;
@@ -141,6 +157,8 @@ struct PatchMatchOptions {
     /// Optional per-sweep progress. Not part of a map's identity and never
     /// persisted; empty means "report nothing".
     SweepProgress on_sweep;
+    /// Where to add this search's phase timers; null (the default) records none.
+    PatchMatchPhaseTimes* phase_times = nullptr;
 };
 
 /// Aggregate one pixel's per-neighbour costs for the multi-view term.

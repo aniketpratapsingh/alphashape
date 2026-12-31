@@ -25,6 +25,18 @@ LOG = """\
 """
 
 
+DEPTH_LOG = """\
+[debug] BuildDepthMaps timing: stage select 12.5 ms
+[debug] BuildDepthMaps timing: stage decode 800 ms
+[debug] BuildDepthMaps timing: stage search 9000 ms
+[debug] BuildDepthMaps timing: stage filter 1500 ms
+[debug] BuildDepthMaps timing: stage repair 0 ms
+[debug] BuildDepthMaps timing: stage commit 20 ms
+[debug] BuildDepthMaps timing: stage total 11400 ms
+[debug] BuildDepthMaps timing: cpu search wall: total 8900 ms, setup 300 ms, init 600 ms, sweeps 7900 ms, finalise 10 ms; candidates costed 1000, equal to the incumbent 200, repeated 50, kernel avx2
+"""
+
+
 def manifest(floor: int) -> dict:
     return {"datasets": {"d": {"gate": {"min_cameras_registered": floor}}}}
 
@@ -121,6 +133,26 @@ class GateTest(unittest.TestCase):
         text = fixture_report.render(fixture_report.evaluate("d", manifest(16), metrics(16, 16), LOG, 4))
         self.assertIn("Gate: PASS", text)
         self.assertIn("geometric verification (RANSAC)", text)
+
+
+class DepthTimingTest(unittest.TestCase):
+    def test_every_depth_line_is_read(self):
+        depth = fixture_report.parse_depth_log(DEPTH_LOG)
+        self.assertEqual(depth["stages_ms"]["search"], 9000.0)
+        self.assertEqual(depth["stages_ms"]["total"], 11400.0)
+        self.assertEqual(depth["search"]["sweeps_ms"], 7900.0)
+        self.assertEqual(depth["search"]["skipped_repeat"], 50)
+        self.assertEqual(depth["search"]["kernel"], "avx2")
+
+    def test_a_log_without_the_timers_has_no_depth_section_data(self):
+        self.assertEqual(fixture_report.parse_depth_log("[info] nothing\n"), {"stages_ms": {}})
+
+    def test_the_report_has_the_depth_breakdown(self):
+        result = fixture_report.evaluate("d", manifest(16), metrics(16, 16), LOG + DEPTH_LOG, 4)
+        text = fixture_report.render(result)
+        self.assertIn("### BuildDepthMaps breakdown", text)
+        self.assertIn("red-black sweeps", text)
+        self.assertIn("Kernel `avx2`", text)
 
 
 class RepositoryManifestTest(unittest.TestCase):
