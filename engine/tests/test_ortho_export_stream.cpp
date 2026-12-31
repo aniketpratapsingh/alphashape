@@ -571,13 +571,13 @@ TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
     // source-profile tree. One copy of the output grid is already more than the
     // bound, so any materialising step shows.
     constexpr int kSide = 6000;
-    // One copy of the 6449x6449 output grid is 160 MiB and the source another 137 MiB,
-    // so a step that materialised either would exceed these. The reprojected COG is
-    // looser: the Cloud-Optimized writer holds a band per level and the allocator on
-    // macOS keeps freed bands resident (measured 143-155 MB there before the
-    // reprojection resolved its pixels in 64-row chunks).
-    constexpr double kCogBoundMb = 160.0;
-    constexpr double kTileBoundMb = 96.0;
+    // Measured on CI after the reprojection resolved its pixels in 64-row chunks
+    // (RSS growth, MB): reprojected COG 105.5 (macOS), 95.9 (Linux), 50.6 (Windows);
+    // Mercator tree 36.8 max; source tree 15.8 max. The bounds are about 1.3x (COG)
+    // and 1.5x (trees) the largest of those, well under one copy of the 6449x6449
+    // output grid (160 MiB), which a materialising step would add on its own.
+    constexpr double kCogBoundMb = 140.0;
+    constexpr double kTileBoundMb = 56.0;
     auto scratch = std::make_shared<ScratchDir>(fs::path{}, "export-stream-large-rp");
     const Orthomosaic ortho = store_ortho(kSide, kSide, scratch, 512, kUtm32);
     ASSERT_TRUE(ortho.store_backed());
