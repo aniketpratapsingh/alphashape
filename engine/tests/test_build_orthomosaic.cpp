@@ -2225,6 +2225,62 @@ TEST(OrthoBlockPlan, ColourPassOfALargeFlightIsNotChargedAtAllCamerasDeep) {
     EXPECT_DOUBLE_EQ(plan_ortho_blocks(unknown).estimated_colour_bytes, all_cameras_deep);
 }
 
+TEST(OrthoBlockPlan, LayoutOfARunThatFittedBeforeNeverMoves) {
+    // A blocked mosaic is not pixel-identical to a differently blocked one, so
+    // plan_ortho_blocks() may only differ from the all-cameras colour plan where
+    // that plan coarsens. Everywhere it does not, the plans must be equal field
+    // for field, over a spread of budgets, grids and flights.
+    std::size_t kept = 0;
+    std::size_t replanned = 0;
+    for (const int side : {3000, 8000, 12000}) {
+        for (const int cameras : {12, 60, 214}) {
+            for (const double budget_gib : {0.5, 1.0, 1.9, 3.0, 6.0, 16.0}) {
+                for (const bool store : {false, true}) {
+                    OrthoBlockPlanInput input;
+                    input.grid_width = side;
+                    input.grid_height = side * 3 / 4;
+                    input.photo_cells = 5472.0 * 3648.0;
+                    input.has_node_map = true;
+                    input.fill_holes = true;
+                    input.colour_correction = true;
+                    input.store_backed_output = store;
+                    const int columns = std::max(1, static_cast<int>(std::sqrt(cameras)));
+                    for (int k = 0; k < cameras; ++k) {
+                        ortho::TileBounds box;
+                        box.width = std::min(input.grid_width, side / 6);
+                        box.height = std::min(input.grid_height, side / 8);
+                        box.x0 = std::min(input.grid_width - box.width,
+                                          (k % columns) * (input.grid_width / columns));
+                        box.y0 = std::min(input.grid_height - box.height,
+                                          (k / columns) * (input.grid_height / columns));
+                        input.camera_boxes.push_back(box);
+                        input.footprint_cells += static_cast<double>(box.width) * box.height;
+                    }
+                    input.camera_count = cameras;
+                    input.budget_bytes = static_cast<std::uint64_t>(budget_gib * 1073741824.0);
+                    const OrthoBlockPlan legacy = plan_ortho_blocks_all_cameras_colour(input);
+                    const OrthoBlockPlan plan = plan_ortho_blocks(input);
+                    if (legacy.coarsened) {
+                        ++replanned;
+                        continue;
+                    }
+                    ++kept;
+                    EXPECT_FALSE(plan.coarsened);
+                    EXPECT_EQ(plan.block_cells, legacy.block_cells);
+                    EXPECT_EQ(plan.margin_cells, legacy.margin_cells);
+                    EXPECT_EQ(plan.columns, legacy.columns);
+                    EXPECT_EQ(plan.rows, legacy.rows);
+                    EXPECT_EQ(plan.levels, legacy.levels);
+                    EXPECT_EQ(plan.photo_cache_bytes, legacy.photo_cache_bytes);
+                    EXPECT_DOUBLE_EQ(plan.estimated_peak_bytes, legacy.estimated_peak_bytes);
+                }
+            }
+        }
+    }
+    std::printf("[OrthoBlockPlan.Layout] unchanged %zu, replanned %zu\n", kept, replanned);
+    EXPECT_GT(kept, 20U);
+}
+
 TEST(OrthoBlockPlan, CoarsensOnlyWhenTheMinimumBlockCannotFit) {
     // 64 MB is far too little for the owner case at any block size: the planner
     // must say so rather than pretend a 512 block fits, which is what makes the

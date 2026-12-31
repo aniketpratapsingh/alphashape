@@ -2886,7 +2886,8 @@ int max_window_cameras(int grid_width, int grid_height, int block_cells, int mar
 
 namespace {
 
-OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input) {
+OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input,
+                                      bool bounded_colour_depth) {
     const std::uint64_t width = static_cast<std::uint64_t>(std::max(0, input.grid_width));
     const std::uint64_t height = static_cast<std::uint64_t>(std::max(0, input.grid_height));
     const std::uint64_t output_cells = width * height;
@@ -2898,9 +2899,11 @@ OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input) {
         input.colour_correction
             ? estimate_colour_pass_peak_bytes(
                   input.camera_count,
-                  static_cast<double>(colour_pass_overlap_depth(
-                      input.grid_width, input.grid_height, input.camera_boxes,
-                      input.camera_count))) +
+                  bounded_colour_depth
+                      ? static_cast<double>(colour_pass_overlap_depth(
+                            input.grid_width, input.grid_height, input.camera_boxes,
+                            input.camera_count))
+                      : static_cast<double>(input.camera_count)) +
                   std::max(0.0, input.colour_surface_bytes)
             : 0.0;
 
@@ -3105,18 +3108,37 @@ OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input) {
 
 }  // namespace
 
-OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
-    OrthoBlockPlan plan = plan_ortho_blocks_impl(input);
+OrthoBlockPlan plan_ortho_blocks_all_cameras_colour(const OrthoBlockPlanInput& input) {
+    OrthoBlockPlan plan = plan_ortho_blocks_impl(input, /*bounded_colour_depth=*/false);
     plan.estimated_surface_bytes = std::max(0.0, input.surface_resident_bytes);
     plan.estimated_colour_bytes =
         input.colour_correction
-            ? estimate_colour_pass_peak_bytes(
-                  input.camera_count,
-                  static_cast<double>(colour_pass_overlap_depth(
-                      input.grid_width, input.grid_height, input.camera_boxes,
-                      input.camera_count))) +
+            ? estimate_colour_pass_peak_bytes(input.camera_count) +
                   std::max(0.0, input.colour_surface_bytes)
             : 0.0;
+    return plan;
+}
+
+OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
+    // The block layout is chosen from the estimate, and a blocked mosaic is not
+    // pixel-identical to a differently blocked one (the pyramid blend's clamped
+    // margins differ), so the layout of every run that fitted before must not move.
+    // Plan with the all-cameras colour charge first; it is kept whenever it fits.
+    OrthoBlockPlan plan = plan_ortho_blocks_all_cameras_colour(input);
+    if (!plan.coarsened || !input.colour_correction || input.camera_boxes.empty()) {
+        return plan;
+    }
+    // That charge alone left no fitting layout: replan with the colour pass charged
+    // at the overlap depth it can actually reach. Only runs that would have been
+    // coarsened or refused are affected.
+    plan = plan_ortho_blocks_impl(input, /*bounded_colour_depth=*/true);
+    plan.estimated_surface_bytes = std::max(0.0, input.surface_resident_bytes);
+    plan.estimated_colour_bytes =
+        estimate_colour_pass_peak_bytes(
+            input.camera_count,
+            static_cast<double>(colour_pass_overlap_depth(
+                input.grid_width, input.grid_height, input.camera_boxes, input.camera_count))) +
+        std::max(0.0, input.colour_surface_bytes);
     return plan;
 }
 

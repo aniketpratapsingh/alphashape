@@ -330,6 +330,12 @@ int colour_pass_overlap_depth(int grid_width, int grid_height,
 /// shrinks the margin overhead quadratically.
 OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input);
 
+/// The plan with the colour pass charged as if every camera saw every sampled
+/// point. plan_ortho_blocks() returns exactly this whenever it does not coarsen
+/// (so the layout of a run that fitted before never moves) and replans with the
+/// overlap-bounded charge only for a run this plan would coarsen or refuse.
+OrthoBlockPlan plan_ortho_blocks_all_cameras_colour(const OrthoBlockPlanInput& input);
+
 /// The largest per-window rectified-tile footprint, in cells, over every block
 /// of a `columns` x `rows` layout of a `grid_width` x `grid_height` grid with
 /// blocks of `block_cells` and `margin_cells` of overlap. A block's window is

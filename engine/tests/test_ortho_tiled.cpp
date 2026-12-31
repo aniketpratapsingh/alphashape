@@ -531,6 +531,99 @@ TEST(OrthoTiled, TiledMatchesWhole) {
         << "label differences must stay within the halo of a band boundary";
 }
 
+namespace {
+/// Where two builds of the same scene differ: by distance to the nearest block
+/// border of `side`, and by whether the cell is within 8 cells of an uncovered
+/// cell (the edge of the mosaic). Printed so the cause of a layout dependence is
+/// evidence, not a guess.
+void report_layout_difference(const std::string& name, const GeoRaster<std::uint8_t>& a,
+                              const GeoRaster<std::uint8_t>& b, int side) {
+    const int w = a.grid.width;
+    const int h = a.grid.height;
+    constexpr int kBins = 5;
+    const int edges[kBins] = {2, 8, 32, 96, 1 << 30};
+    std::array<std::size_t, kBins> total{};
+    std::array<std::size_t, kBins> differ{};
+    std::array<int, kBins> worst{};
+    std::size_t near_edge_total = 0;
+    std::size_t near_edge_differ = 0;
+    std::size_t interior_total = 0;
+    std::size_t interior_differ = 0;
+    const auto alpha = [&](int c, int r) {
+        return a.data[(static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
+                       static_cast<std::size_t>(c)) * 4 + 3];
+    };
+    for (int r = 0; r < h; ++r) {
+        for (int c = 0; c < w; ++c) {
+            if (alpha(c, r) == 0) {
+                continue;
+            }
+            const std::size_t i = (static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
+                                   static_cast<std::size_t>(c)) * 4;
+            int diff = 0;
+            for (std::size_t k = 0; k < 3; ++k) {
+                diff = std::max(diff, std::abs(static_cast<int>(a.data[i + k]) -
+                                               static_cast<int>(b.data[i + k])));
+            }
+            const int dx = std::min(c % side, side - c % side);
+            const int dy = std::min(r % side, side - r % side);
+            const int d = std::min(dx, dy);
+            int bin = 0;
+            while (d >= edges[bin]) {
+                ++bin;
+            }
+            ++total[static_cast<std::size_t>(bin)];
+            differ[static_cast<std::size_t>(bin)] += diff > 0 ? 1U : 0U;
+            worst[static_cast<std::size_t>(bin)] = std::max(worst[static_cast<std::size_t>(bin)], diff);
+            bool near_edge = false;
+            for (int rr = std::max(0, r - 8); rr <= std::min(h - 1, r + 8) && !near_edge; ++rr) {
+                for (int cc = std::max(0, c - 8); cc <= std::min(w - 1, c + 8); ++cc) {
+                    if (alpha(cc, rr) == 0) {
+                        near_edge = true;
+                        break;
+                    }
+                }
+            }
+            if (c < 8 || r < 8 || c >= w - 8 || r >= h - 8) {
+                near_edge = true;
+            }
+            (near_edge ? near_edge_total : interior_total) += 1;
+            (near_edge ? near_edge_differ : interior_differ) += diff > 0 ? 1U : 0U;
+        }
+    }
+    std::cout << "[ortho-tiled] LayoutDiff " << name << " (border distance bins <2,<8,<32,<96,rest):";
+    for (int bin = 0; bin < kBins; ++bin) {
+        std::cout << " [" << differ[static_cast<std::size_t>(bin)] << "/"
+                  << total[static_cast<std::size_t>(bin)] << " worst "
+                  << worst[static_cast<std::size_t>(bin)] << "]";
+    }
+    std::cout << "; near mosaic edge " << near_edge_differ << "/" << near_edge_total
+              << ", elsewhere " << interior_differ << "/" << interior_total << "\n";
+}
+}  // namespace
+
+TEST(OrthoTiled, LayoutDifferenceIsCharacterised) {
+    // Evidence for where a blocked mosaic differs from a single-piece one (and
+    // from another block layout): only printed, the equality contracts live in
+    // TiledMatchesWhole. Compares mosaic and average blending so the blend is
+    // isolated from seam selection, visibility and colour sampling.
+    Scene scene{SceneSpec{}};
+    for (const std::string blending : {"mosaic", "average"}) {
+        const auto build = [&](const std::string& mode, std::int64_t block) {
+            Params params = ortho_params(kSmallCell, mode, false, block, 256);
+            params.set("blending_mode", ParamValue{blending});
+            scene.build(params);
+            return newest_asset(scene).data->materialise();
+        };
+        const GeoRaster<std::uint8_t> whole = build("off", 0);
+        const GeoRaster<std::uint8_t> b192 = build("off", 192);
+        const GeoRaster<std::uint8_t> b256 = build("off", 256);
+        report_layout_difference(blending + " whole vs 192", whole, b192, 192);
+        report_layout_difference(blending + " whole vs 256", whole, b256, 256);
+        report_layout_difference(blending + " 192 vs 256", b192, b256, 192);
+    }
+}
+
 TEST(OrthoTiled, OddPrimeBlockSideUsesValidStoreTiles) {
     // block_size accepts any positive side; a prime side has no multiple-of-16
     // divisor, so the store falls back to a valid 512-cell tile and the output
