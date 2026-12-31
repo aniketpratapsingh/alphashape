@@ -1000,7 +1000,8 @@ TEST(ZipRawCopyVerifyCost, CopyChecksTheLocalHeaderAndThePayload) {
         const auto it = std::search(bytes.begin(), bytes.end(), name.begin(), name.end());
         ASSERT_NE(it, bytes.end());
         const auto name_at = static_cast<std::uint64_t>(it - bytes.begin());
-        const std::uint64_t extra_len = bytes[name_at - 2] | (bytes[name_at - 1] << 8U);
+        const std::uint64_t extra_len = static_cast<std::uint64_t>(bytes[name_at - 2]) |
+                                        (static_cast<std::uint64_t>(bytes[name_at - 1]) << 8U);
         data_start = name_at + name.size() + extra_len;
     }
     ASSERT_GT(compressed, 16U);
