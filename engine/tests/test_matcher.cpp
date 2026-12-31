@@ -3,6 +3,8 @@
 // distance, and thread-count determinism.
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <bit>
 #include <chrono>
 #include <cstdio>
@@ -552,6 +554,188 @@ TEST(MatcherEquivalence, MatchesReferenceAcrossKeyTiles) {
                 EXPECT_EQ(got, expected) << "nested, na " << na << " nb " << nb;
             }
 #endif
+        }
+    }
+}
+
+// The one-pass scan as it was before the key-blocked, block-skipping version,
+// kept verbatim (apart from the names) as the baseline for equivalence and for
+// a same-machine timing comparison.
+struct LegacyNearest {
+    int best = std::numeric_limits<int>::max();
+    int second = std::numeric_limits<int>::max();
+    std::uint32_t index = 0;
+    void add(int d, std::uint32_t candidate) {
+        if (d < best) {
+            second = best;
+            best = d;
+            index = candidate;
+        } else if (d < second) {
+            second = d;
+        }
+    }
+};
+
+void legacy_merge(LegacyNearest& earlier, const LegacyNearest& later) {
+    if (later.best < earlier.best) {
+        earlier.second = std::min(later.second, earlier.best);
+        earlier.best = later.best;
+        earlier.index = later.index;
+    } else {
+        earlier.second = std::min(earlier.second, later.best);
+    }
+}
+
+using LegacyPacked = std::array<std::uint64_t, kHammingWords>;
+
+LegacyPacked legacy_pack(const Descriptor& descriptor) {
+    std::array<std::uint8_t, kHammingWords * 8> buffer{};
+    std::memcpy(buffer.data(), descriptor.bytes.data(), Descriptor::kBytes);
+    LegacyPacked words{};
+    std::memcpy(words.data(), buffer.data(), buffer.size());
+    return words;
+}
+
+void legacy_two_nearest_both(const std::vector<LegacyPacked>& a, const std::vector<LegacyPacked>& b,
+                             bool reverse, int team, std::vector<LegacyNearest>& forward,
+                             std::vector<LegacyNearest>& backward) {
+    const std::size_t rows = a.size();
+    const std::size_t cols = b.size();
+    forward.assign(rows, LegacyNearest{});
+    if (reverse) backward.assign(cols, LegacyNearest{});
+    const std::uint64_t* keys = b.empty() ? nullptr : b.front().data();
+    if (static_cast<std::size_t>(team) > rows) team = static_cast<int>(rows);
+    std::vector<std::vector<LegacyNearest>> column_state(
+        reverse ? static_cast<std::size_t>(team) : 0);
+    for (int t = 0; t < team; ++t) {
+        const std::size_t first = rows * static_cast<std::size_t>(t) / static_cast<std::size_t>(team);
+        const std::size_t last =
+            rows * static_cast<std::size_t>(t + 1) / static_cast<std::size_t>(team);
+        std::vector<std::uint16_t> distances(cols);
+        std::vector<LegacyNearest>* columns = nullptr;
+        if (reverse) {
+            column_state[static_cast<std::size_t>(t)].assign(cols, LegacyNearest{});
+            columns = &column_state[static_cast<std::size_t>(t)];
+        }
+        for (std::size_t i = first; i < last; ++i) {
+            hamming_row(a[i].data(), keys, cols, distances.data());
+            LegacyNearest row;
+            const std::uint32_t query = static_cast<std::uint32_t>(i);
+            if (columns != nullptr) {
+                LegacyNearest* column = columns->data();
+                for (std::size_t j = 0; j < cols; ++j) {
+                    const int d = distances[j];
+                    row.add(d, static_cast<std::uint32_t>(j));
+                    column[j].add(d, query);
+                }
+            } else {
+                for (std::size_t j = 0; j < cols; ++j) {
+                    row.add(distances[j], static_cast<std::uint32_t>(j));
+                }
+            }
+            forward[i] = row;
+        }
+    }
+    if (reverse) {
+        for (std::size_t t = 0; t < column_state.size(); ++t) {
+            for (std::size_t j = 0; j < cols; ++j) {
+                if (t == 0) {
+                    backward[j] = column_state[0][j];
+                } else {
+                    legacy_merge(backward[j], column_state[t][j]);
+                }
+            }
+        }
+    }
+}
+
+std::vector<KeypointMatch> legacy_accepted(const std::vector<LegacyNearest>& nearest,
+                                           const MatchOptions& options) {
+    std::vector<KeypointMatch> result;
+    for (std::size_t i = 0; i < nearest.size(); ++i) {
+        const bool ratio_ok = static_cast<float>(nearest[i].best) <
+                              options.ratio * static_cast<float>(nearest[i].second);
+        const bool cap_ok = options.max_distance <= 0 || nearest[i].best <= options.max_distance;
+        if (ratio_ok && cap_ok) {
+            result.push_back(KeypointMatch{static_cast<std::uint32_t>(i), nearest[i].index});
+        }
+    }
+    return result;
+}
+
+std::vector<KeypointMatch> legacy_match_descriptors(const std::vector<Descriptor>& a,
+                                                    const std::vector<Descriptor>& b,
+                                                    const MatchOptions& options, int team) {
+    if (a.empty() || b.empty()) return {};
+    std::vector<LegacyPacked> packed_a;
+    std::vector<LegacyPacked> packed_b;
+    for (const Descriptor& d : a) packed_a.push_back(legacy_pack(d));
+    for (const Descriptor& d : b) packed_b.push_back(legacy_pack(d));
+    std::vector<LegacyNearest> forward_nearest;
+    std::vector<LegacyNearest> reverse_nearest;
+    legacy_two_nearest_both(packed_a, packed_b, options.cross_check, team, forward_nearest,
+                            reverse_nearest);
+    std::vector<KeypointMatch> forward;
+    if (b.size() >= 2) forward = legacy_accepted(forward_nearest, options);
+    if (!options.cross_check) return forward;
+    std::vector<KeypointMatch> reverse;
+    if (a.size() >= 2) reverse = legacy_accepted(reverse_nearest, options);
+    std::unordered_set<std::uint64_t> reverse_keys;
+    for (const KeypointMatch& m : reverse) {
+        reverse_keys.insert((static_cast<std::uint64_t>(m.index_a) << 32) | m.index_b);
+    }
+    std::vector<KeypointMatch> mutual;
+    for (const KeypointMatch& m : forward) {
+        if (reverse_keys.contains((static_cast<std::uint64_t>(m.index_b) << 32) | m.index_a)) {
+            mutual.push_back(m);
+        }
+    }
+    return mutual;
+}
+
+TEST(MatcherEquivalence, MatchesPreviousOnePassAndReportsSpeedup) {
+    const MatcherGuard guard;
+    std::mt19937 rng(8675309U);
+    constexpr std::size_t kCount = 2500;
+    std::vector<Descriptor> b;
+    for (std::size_t i = 0; i < kCount; ++i) b.push_back(make_descriptor(rng));
+    std::vector<Descriptor> a;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        if (i % 2 == 0) {
+            const std::size_t source = rng() % kCount;
+            const int flips = static_cast<int>(rng() % 70);
+            a.push_back(flip_bits(b[source], flips, rng));
+        } else {
+            a.push_back(make_descriptor(rng));
+        }
+    }
+    MatchOptions options;
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+    omp_set_num_threads(1);
+#endif
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    const std::vector<KeypointMatch> expected = legacy_match_descriptors(a, b, options, 1);
+    const double legacy_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    EXPECT_GT(expected.size(), 100U);
+    for (const HammingIsa isa : hamming_available_isas()) {
+        hamming_set_isa_cap(isa);
+        const auto start = Clock::now();
+        const std::vector<KeypointMatch> got = match_descriptors(a, b, options);
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        std::printf("[ matcher  ] %-7s blocked: %.1f ms, previous one-pass (best kernel): %.1f ms, "
+                    "%.2fx\n",
+                    hamming_isa_name(isa), ms, legacy_ms,
+                    legacy_ms / ms);
+        EXPECT_EQ(got, expected) << hamming_isa_name(isa);
+    }
+    // The previous scan is also the baseline for other chunk counts and cross-check off.
+    hamming_set_isa_cap(HammingIsa::Neon);
+    for (const int chunks : {1, 4}) {
+        for (const bool cross : {true, false}) {
+            options.cross_check = cross;
+            EXPECT_EQ(match_descriptors(a, b, options),
+                      legacy_match_descriptors(a, b, options, chunks));
         }
     }
 }
