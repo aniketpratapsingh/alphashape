@@ -193,6 +193,8 @@ jobs:
             echo
             echo '```'
             find build/bench -path '*/products/*' -type f | sort | xargs -r sha256sum
+            find build/bench -path '*/products/*' -name '*.ply' -type f | sort \
+              | xargs -r -n1 python3 -I tools/bench/ply_digest.py
             echo '```'
           } | tee build/bench/product-digests.md | tee -a "$GITHUB_STEP_SUMMARY"
 
