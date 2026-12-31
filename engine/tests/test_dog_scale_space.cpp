@@ -76,11 +76,13 @@ bool same_bits(const FloatImage& a, const FloatImage& b) {
            std::memcmp(a.pixels().data(), b.pixels().data(), a.pixels().size() * sizeof(float)) == 0;
 }
 
+/// Uniform in [0, 1) straight from the engine (portable across standard libraries).
+float unit(std::mt19937& rng) { return static_cast<float>(rng() & 0xFFFFFFU) / 16777216.0F; }
+
 FloatImage noise_image(int w, int h, unsigned seed) {
     std::mt19937 rng(seed);
-    std::uniform_real_distribution<float> dist(0.0F, 1.0F);
     FloatImage image(w, h);
-    for (float& p : image.pixels()) p = dist(rng);
+    for (float& p : image.pixels()) p = unit(rng);
     return image;
 }
 
@@ -88,7 +90,6 @@ FloatImage noise_image(int w, int h, unsigned seed) {
 /// photograph rather than white noise.
 FloatImage photo_like_image(int w, int h) {
     std::mt19937 rng(7);
-    std::uniform_real_distribution<float> noise(-0.03F, 0.03F);
     FloatImage image(w, h);
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
@@ -101,7 +102,7 @@ FloatImage photo_like_image(int w, int h) {
             const float dx = fx - 0.6F * static_cast<float>(w);
             const float dy = fy - 0.4F * static_cast<float>(h);
             v += 0.3F * std::exp(-(dx * dx + dy * dy) / 200.0F);
-            image.at(x, y) = std::clamp(v + noise(rng), 0.0F, 1.0F);
+            image.at(x, y) = std::clamp(v + (unit(rng) - 0.5F) * 0.06F, 0.0F, 1.0F);
         }
     }
     return image;
