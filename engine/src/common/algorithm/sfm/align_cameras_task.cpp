@@ -752,6 +752,12 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
                             << " reference excluded from the georeference fit (residual "
                             << rejected.second << " m); the camera stays registered";
     }
+    if (geo_report.references_unreadable) {
+        // Never fall back to reading the references as ellipsoidal: the chunk
+        // stays in its local frame until the reference CRS can be converted.
+        log(LogLevel::Warn) << "AlignCameras: not georeferenced, the camera references cannot "
+                               "be converted: " << geo_report.reason;
+    }
     if (Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "AlignCameras: registered " << result.registered << "/"
                             << input_ids.size() << " cameras, RMS " << result.final_rms_px << " px";
@@ -760,7 +766,7 @@ void AlignCamerasTask::apply(Document& document, Params& params, const Progress&
                                 << geo_report.references_used << "/" << geo_report.references_total
                                 << " references, RMS " << geo_report.rms_error_m << " m";
             log(LogLevel::Info) << "AlignCameras: " << heights_text;
-        } else {
+        } else if (!geo_report.references_unreadable) {
             log(LogLevel::Info) << "AlignCameras: not georeferenced (" << geo_report.reason << ")";
         }
         if (stale.any()) {

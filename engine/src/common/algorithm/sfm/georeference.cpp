@@ -283,6 +283,7 @@ GeoreferenceReport georeference_chunk(Chunk& chunk) {
         camera_geodetic = reference::geodetic_camera_locations(chunk);
     } catch (const Error& error) {
         report.reason = error.what();
+        report.references_unreadable = true;
         return report;
     }
     std::vector<const Camera*> candidates;
@@ -615,6 +616,7 @@ GeoreferenceReport update_transform(Chunk& chunk) {
         marker_geodetic = reference::geodetic_marker_references(chunk);
     } catch (const Error& error) {
         report.reason = error.what();
+        report.references_unreadable = true;
         return report;
     }
     for (std::size_t i = 0; i < chunk.cameras().size(); ++i) {

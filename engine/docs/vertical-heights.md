@@ -66,3 +66,27 @@ CRS instead of the ellipsoidal marker. Notes:
 * A DEM exported with `palette` is a picture, not heights, and is not labelled.
 * The older `vertical_epsg` parameter still sets the vertical code explicitly and
   wins over the automatic one.
+
+## References that carry orthometric heights
+
+Camera and marker references are converted to ellipsoidal heights when the
+chunk is aligned or the references are converted, using the vertical datum the
+reference CRS declares.
+
+* **Declare the datum.** A reference CRS that is only horizontal (for example
+  `EPSG:7854`, or `EPSG:4326`) has no vertical datum, so its heights are read as
+  ellipsoidal. If the numbers are really orthometric (AHD, EGM96, NAVD88, ...),
+  the label will say ellipsoidal while the values are not, and the whole block
+  sits `N` metres off vertically with no message. Give the reference a
+  **compound CRS** instead: the horizontal CRS plus the vertical one, for
+  example `EPSG:7854+5711` (MGA zone 54 with AHD) or `EPSG:4326+5773` (WGS 84
+  with EGM96). In Python, `Chunk.camera_crs` / `marker_crs` take the same text.
+* **A missing grid is an error.** Orthometric to ellipsoidal needs the geoid
+  grid. PROJ will build the pipeline without it and shift nothing, so the engine
+  asks PROJ whether the grid is installed and, if it is not, refuses with a
+  message naming the grid. `VerticalTransform`, `ConvertReference` and the
+  georeference step all do this; `AlignCameras` logs the reason at warning level
+  and leaves the chunk un-georeferenced. Get the grid with
+  `projsync --file <grid name>` (or install `proj-data`) and put it in a
+  directory on `PROJ_DATA` or in the engine's data directory; nothing is
+  downloaded automatically.

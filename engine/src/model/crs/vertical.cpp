@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <optional>
@@ -347,6 +348,36 @@ std::pair<CoordinateSystem, CoordinateSystem> compound_pair(const CoordinateSyst
 
 }  // namespace
 
+/// Second line of defence after `require_operation_grids`: PROJ's own answer
+/// about grid availability can disagree with what it then applies, so for each
+/// side that has a vertical datum, a geographic-to-geographic compound pair is
+/// sampled at points spread over the globe. When a geoid is expected (a candidate
+/// operation reads a grid) it must move at least one of them; a zero shift
+/// everywhere means PROJ dropped the grid and heights would silently not change.
+void require_geoid_applied(const CoordinateSystem& side, const VerticalCrs& vertical) {
+    if (vertical.kind == VerticalCrs::Kind::Ellipsoidal) {
+        return;
+    }
+    const CoordinateSystem geographic = CoordinateSystem::from_epsg(4979);
+    const auto [orthometric, ellipsoidal] = compound_pair(geographic.with_vertical(vertical), geographic);
+    if (!operation_uses_grid(orthometric, ellipsoidal)) {
+        return;
+    }
+    const CrsTransform probe = CrsTransform::create(orthometric, ellipsoidal);
+    for (const auto& [lon, lat] : {std::pair{10.0, 45.0}, std::pair{-100.0, 40.0},
+                                   std::pair{100.0, -30.0}, std::pair{-60.0, -15.0},
+                                   std::pair{20.0, 0.0}}) {
+        const std::optional<CrsPoint> moved = probe.forward(CrsPoint{lon, lat, 0.0});
+        if (moved && std::isfinite(moved->z) && std::abs(moved->z) > 1e-6) {
+            return;
+        }
+    }
+    throw Error("PROJ applies no geoid shift between \"" + vertical.name + "\" and the ellipsoid "
+                "for \"" + side.name() + "\": the geoid grid is not found, so heights would "
+                "silently not change. Get the grid with `projsync` (or install proj-data) and "
+                "put it in a directory on PROJ_DATA or in the engine's data directory");
+}
+
 VerticalTransform VerticalTransform::compound(const CoordinateSystem& src,
                                               const CoordinateSystem& dst,
                                               const TransformOptions& options) {
@@ -373,6 +404,9 @@ VerticalTransform VerticalTransform::compound(const CoordinateSystem& src,
     auto impl = std::make_shared<Impl>();
     impl->mode = Impl::Mode::Compound;
     const auto [src_compound, dst_compound] = compound_pair(src, dst);
+    require_operation_grids(src_compound, dst_compound);
+    require_geoid_applied(src, src_vertical);
+    require_geoid_applied(dst, dst_vertical);
     impl->compound = CrsTransform::create(src_compound, dst_compound, options);
     // The offsets are applied around PROJ's pipeline, so which side has a
     // vertical datum at all is recorded here as well.
