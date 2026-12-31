@@ -399,6 +399,9 @@ int run_project(const std::string& project, const std::string& task_name,
     alphashape::TaskRegistry& registry = alphashape::builtin_registry();
     const alphashape::TaskEntry& entry = registry.require(task_name);  // throws if unknown
 
+    // A short-lived process whose project file stays put: leave the heavy
+    // payloads in the archive until a task reads them.
+    alphashape::ProjectIO::set_lazy_load(true);
     auto document = alphashape::ProjectIO::load(project);
     // Sweep this project's scratch trees from processes that are gone. The
     // parent is not created here, so a project without scratch stays untouched.

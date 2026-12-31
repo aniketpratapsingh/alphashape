@@ -71,6 +71,21 @@ fs::path archive_of(const fs::path& project) {
     return fs::path(base.string() + ".files") / "project.zip";
 }
 
+class ScopedLazyLoad;
+
+class LazyLoad : public ::testing::Test {
+protected:
+    // Lazy loading is opt-in for library callers; these tests opt in.
+    void SetUp() override {
+        previous_ = ProjectIO::lazy_load();
+        ProjectIO::set_lazy_load(true);
+    }
+    void TearDown() override { ProjectIO::set_lazy_load(previous_); }
+
+private:
+    bool previous_ = false;
+};
+
 class ScopedLazyLoad {
 public:
     explicit ScopedLazyLoad(bool enabled) : previous_(ProjectIO::lazy_load()) {
@@ -282,7 +297,7 @@ public:
 
 }  // namespace
 
-TEST(LazyLoad, OpenAndReadOnlyCommandDecodeNothing) {
+TEST_F(LazyLoad, OpenAndReadOnlyCommandDecodeNothing) {
     TempDir dir;
     const fs::path project = dir.path / "p.psx";
     ProjectIO::save(build_document(), project.string());
@@ -326,7 +341,7 @@ TEST(LazyLoad, OpenAndReadOnlyCommandDecodeNothing) {
     EXPECT_EQ(fs::last_write_time(archive_of(project)), mtime_before);
 }
 
-TEST(LazyLoad, FirstAccessDecodesOnlyThatKind) {
+TEST_F(LazyLoad, FirstAccessDecodesOnlyThatKind) {
     TempDir dir;
     const fs::path project = dir.path / "p.psx";
     const Document original = build_document();
@@ -354,7 +369,7 @@ TEST(LazyLoad, FirstAccessDecodesOnlyThatKind) {
     EXPECT_EQ(LazyAsset::payloads_loaded(), kHeavyPayloads);
 }
 
-TEST(LazyLoad, LazyAndEagerLoadsAgree) {
+TEST_F(LazyLoad, LazyAndEagerLoadsAgree) {
     TempDir dir;
     const fs::path project = dir.path / "p.psx";
     ProjectIO::save(build_document(), project.string());
@@ -370,7 +385,7 @@ TEST(LazyLoad, LazyAndEagerLoadsAgree) {
     EXPECT_TRUE(*eager->active_chunk() == *lazy->active_chunk());
 }
 
-TEST(LazyLoad, SaveCopiesUntouchedPayloadsAndKeepsThemLoadable) {
+TEST_F(LazyLoad, SaveCopiesUntouchedPayloadsAndKeepsThemLoadable) {
     for (const char* extension : {".psx", ".psz"}) {
         SCOPED_TRACE(extension);
         TempDir dir;
@@ -428,7 +443,7 @@ TEST(LazyLoad, SaveCopiesUntouchedPayloadsAndKeepsThemLoadable) {
     }
 }
 
-TEST(LazyLoad, SaveAsLeavesTheSourceUsable) {
+TEST_F(LazyLoad, SaveAsLeavesTheSourceUsable) {
     TempDir dir;
     const fs::path project = dir.path / "a.psx";
     const Document original = build_document();
@@ -447,7 +462,7 @@ TEST(LazyLoad, SaveAsLeavesTheSourceUsable) {
     EXPECT_TRUE(*loaded->active_chunk() == *original.active_chunk());
 }
 
-TEST(LazyLoad, SubsetSaveOverTheSourceDecodesTheDroppedChunks) {
+TEST_F(LazyLoad, SubsetSaveOverTheSourceDecodesTheDroppedChunks) {
     TempDir dir;
     const fs::path project = dir.path / "two.psx";
     Document original = build_document();
@@ -477,7 +492,7 @@ TEST(LazyLoad, SubsetSaveOverTheSourceDecodesTheDroppedChunks) {
     EXPECT_TRUE(*reloaded->active_chunk() == *original.workspace().chunks().front());
 }
 
-TEST(LazyLoad, DamagedPayloadIsReportedWhenFirstRead) {
+TEST_F(LazyLoad, DamagedPayloadIsReportedWhenFirstRead) {
     TempDir dir;
     const fs::path project = dir.path / "p.psz";
     ProjectIO::save(build_document(), project.string());
@@ -504,7 +519,7 @@ TEST(LazyLoad, DamagedPayloadIsReportedWhenFirstRead) {
     EXPECT_THROW(ProjectIO::load(project.string()), ProjectIOError);
 }
 
-TEST(LazyLoad, ZipStreamWriterCopiesStoredBytes) {
+TEST_F(LazyLoad, ZipStreamWriterCopiesStoredBytes) {
     TempDir dir;
     const std::string source_path = (dir.path / "source.zip").string();
     const std::string copy_path = (dir.path / "copy.zip").string();
@@ -538,7 +553,7 @@ TEST(LazyLoad, ZipStreamWriterCopiesStoredBytes) {
     EXPECT_EQ(a.uncompressed, b.uncompressed);
 }
 
-TEST(LazyLoad, CliReadOnlyCommandLeavesTheProjectAlone) {
+TEST_F(LazyLoad, CliReadOnlyCommandLeavesTheProjectAlone) {
     constexpr const char* kCli =
 #if defined(ALPHASHAPE_CLI_EXE)
         ALPHASHAPE_CLI_EXE;

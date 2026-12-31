@@ -30,7 +30,7 @@ namespace {
 std::atomic<std::uint64_t> g_stream_threshold{std::uint64_t(256) << 20};
 
 /// Whether load() leaves heavy payloads in the archive; see ProjectIO::lazy_load.
-std::atomic<bool> g_lazy_load{true};
+std::atomic<bool> g_lazy_load{false};
 
 constexpr const char* kManifestMagic = "alphashape-project";
 constexpr const char* kFilesKey = "files=";
@@ -355,7 +355,7 @@ std::shared_ptr<Document> ProjectIO::load(const std::string& path, ReadReport* r
     context.scratch_dir = project_cache_directory(path);
     context.stream_threshold = g_stream_threshold.load();
     std::shared_ptr<Document> document;
-    if (g_lazy_load.load() && platform::get_env("ALPHASHAPE_EAGER_LOAD") != "1") {
+    if (g_lazy_load.load() || platform::get_env("ALPHASHAPE_LAZY_LOAD") == "1") {
         // The archive stays reachable through the source, so the heavy payloads
         // can be decoded (or copied by a save) after this call returns.
         context.lazy_source = LazySource::open(platform::path_to_utf8(zip_path));
