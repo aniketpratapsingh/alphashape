@@ -212,8 +212,10 @@ ViewKit make_view(std::mt19937& rng, Lens lens, bool masked) {
     v.params[10] = calib.p2;
     v.params[11] = calib.p3;
     v.params[12] = calib.p4;
-    v.c = Eigen::Vector3d(uniform(rng, -1.0, 1.0), uniform(rng, -1.0, 1.0),
-                          uniform(rng, -0.2, 0.2));
+    const double cx_shift = uniform(rng, -1.0, 1.0);
+    const double cy_shift = uniform(rng, -1.0, 1.0);
+    const double cz_shift = uniform(rng, -0.2, 0.2);
+    v.c = Eigen::Vector3d(cx_shift, cy_shift, cz_shift);
     v.mask = masked ? kit.mask.data() : nullptr;
     return kit;
 }
@@ -239,9 +241,14 @@ void check_lens(Lens lens, bool masked, std::uint32_t seed) {
         for (int k = 0; k < n; ++k) {
             const std::size_t i = static_cast<std::size_t>(k);
             ref[i] = static_cast<float>(uniform(rng, 0.0, 1.0));
-            dq[i] = rng() % 11U == 0U ? uniform(rng, -2.0, 0.0) : uniform(rng, 3.0, 12.0);
-            mb[i] = Eigen::Vector3d(uniform(rng, -spread, spread), uniform(rng, -spread, spread),
-                                    uniform(rng, 0.7, 1.1));
+            const bool behind = rng() % 11U == 0U;
+            const double depth_behind = uniform(rng, -2.0, 0.0);
+            const double depth_ahead = uniform(rng, 3.0, 12.0);
+            dq[i] = behind ? depth_behind : depth_ahead;
+            const double bx = uniform(rng, -spread, spread);
+            const double by = uniform(rng, -spread, spread);
+            const double bz = uniform(rng, 0.7, 1.1);
+            mb[i] = Eigen::Vector3d(bx, by, bz);
         }
         if (trial % 7 == 0) {
             std::fill(ref.begin(), ref.end(), 0.25F);  // a flat reference window
