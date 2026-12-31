@@ -36,6 +36,7 @@ add_executable(alphashape_tests
     test_five_point.cpp
     test_fundamental.cpp
     test_matcher.cpp
+    test_dog_scale_space.cpp
     test_descriptor_tree.cpp
     test_preselection.cpp
     test_tracks.cpp
