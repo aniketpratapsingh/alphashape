@@ -8,6 +8,7 @@
 #include <bit>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <unordered_set>
 #include <cstdint>
@@ -607,6 +608,9 @@ void legacy_two_nearest_both(const std::vector<LegacyPacked>& a, const std::vect
     if (static_cast<std::size_t>(team) > rows) team = static_cast<int>(rows);
     std::vector<std::vector<LegacyNearest>> column_state(
         reverse ? static_cast<std::size_t>(team) : 0);
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp parallel for schedule(static, 1) num_threads(team)
+#endif
     for (int t = 0; t < team; ++t) {
         const std::size_t first = rows * static_cast<std::size_t>(t) / static_cast<std::size_t>(team);
         const std::size_t last =
@@ -738,6 +742,91 @@ TEST(MatcherEquivalence, MatchesPreviousOnePassAndReportsSpeedup) {
                       legacy_match_descriptors(a, b, options, chunks));
         }
     }
+}
+
+// Old-versus-new scan timing on realistic sizes, printed for the benchmark
+// workflow. It only runs when ALPHASHAPE_MATCHER_BENCH is set, so the normal
+// suite is unaffected. Every timing is the best of several repeats, and each
+// comparison also checks that both scans return the same matches.
+TEST(MatcherBench, OldVersusNewScan) {
+    if (std::getenv("ALPHASHAPE_MATCHER_BENCH") == nullptr) {
+        GTEST_SKIP() << "set ALPHASHAPE_MATCHER_BENCH=1 to run";
+    }
+    const MatcherGuard guard;
+    std::mt19937 rng(31415U);
+    constexpr std::size_t kCount = 8000;
+    std::vector<Descriptor> b;
+    for (std::size_t i = 0; i < kCount; ++i) b.push_back(make_descriptor(rng));
+    std::vector<Descriptor> a;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        if (i % 2 == 0) {
+            const std::size_t source = rng() % kCount;
+            const int flips = static_cast<int>(rng() % 70);
+            a.push_back(flip_bits(b[source], flips, rng));
+        } else {
+            a.push_back(make_descriptor(rng));
+        }
+    }
+    const MatchOptions options;
+    using Clock = std::chrono::steady_clock;
+    const auto millis = [](Clock::time_point from) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+    };
+    constexpr int kRepeats = 5;
+    std::printf("[ bench    ] %zu x %zu descriptors, best of %d, kernel %s\n", kCount, kCount,
+                kRepeats, hamming_isa_name(hamming_active_isa()));
+
+    const std::vector<KeypointMatch> expected = legacy_match_descriptors(a, b, options, 1);
+    for (const int threads : {1, 2, 4}) {
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+        omp_set_num_threads(threads);
+#endif
+        double old_ms = 1e30;
+        double new_ms = 1e30;
+        for (int r = 0; r < kRepeats; ++r) {
+            auto t0 = Clock::now();
+            const std::vector<KeypointMatch> old_result =
+                legacy_match_descriptors(a, b, options, threads);
+            old_ms = std::min(old_ms, millis(t0));
+            t0 = Clock::now();
+            const std::vector<KeypointMatch> new_result = match_descriptors(a, b, options);
+            new_ms = std::min(new_ms, millis(t0));
+            EXPECT_EQ(old_result, expected);
+            EXPECT_EQ(new_result, expected);
+        }
+        std::printf("[ bench    ] one pair, %d thread(s): old %.1f ms / new %.1f ms = %.2fx\n",
+                    threads, old_ms, new_ms, old_ms / new_ms);
+    }
+
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+    // How MatchPhotos calls it: one pair per thread inside a parallel region.
+    constexpr int kThreads = 4;
+    constexpr int kPairs = 8;
+    omp_set_num_threads(kThreads);
+    double old_ms = 1e30;
+    double new_ms = 1e30;
+    for (int r = 0; r < 3; ++r) {
+        std::vector<std::vector<KeypointMatch>> results(kPairs);
+        auto t0 = Clock::now();
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int k = 0; k < kPairs; ++k) {
+            results[static_cast<std::size_t>(k)] =
+                legacy_match_descriptors(a, b, options, omp_get_max_threads());
+        }
+        old_ms = std::min(old_ms, millis(t0));
+        for (const auto& got : results) EXPECT_EQ(got, expected);
+        t0 = Clock::now();
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int k = 0; k < kPairs; ++k) {
+            results[static_cast<std::size_t>(k)] = match_descriptors(a, b, options);
+        }
+        new_ms = std::min(new_ms, millis(t0));
+        for (const auto& got : results) EXPECT_EQ(got, expected);
+    }
+    std::printf("[ bench    ] %d pairs on %d threads (nested, as in MatchPhotos): old %.1f ms / "
+                "new %.1f ms = %.2fx\n",
+                kPairs, kThreads, old_ms, new_ms, old_ms / new_ms);
+#endif
 }
 
 }  // namespace

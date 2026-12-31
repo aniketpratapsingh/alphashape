@@ -764,6 +764,80 @@ TEST(MatchPhotos, SparseEstimatedLensBlockUsesTheTightReverify) {
         << "the fixture must distinguish the tight and loose thresholds";
 }
 
+// The tight re-verification runs its pairs in parallel into index-addressed
+// slots, and the first pass batches four pairs per thread. Neither may change a
+// result: run the sparse scene and the eight-image sequence (every camera an
+// estimated lens, so both passes run) on 1, 2 and 8 threads, require identical
+// tie points, and compare each sparse-scene pair with an independent serial
+// recomputation at the tight cap.
+TEST(MatchPhotos, SparseReverifyAndBatchingAreThreadCountIndependent) {
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+    const double tight = sparse_estimated_lens_epipolar_threshold_px(4896, 3672);
+    const auto run_scene = [tight](int threads, std::size_t& serial_mismatches) {
+        omp_set_num_threads(threads);
+        Document document = make_scene_document();
+        Chunk& chunk = *document.active_chunk();
+        for (Camera& camera : chunk.cameras()) camera.meta.set("image/focal_estimated", "1");
+        chunk.sensors()[0].calibration.width = 4896;
+        chunk.sensors()[0].calibration.height = 3672;
+        run_match_photos(document);
+        for (const PairMatches& pair : chunk.tie_points().matches) {
+            const std::vector<KeypointMatch> expected =
+                expected_estimated_matches(chunk, pair, tight);
+            if (expected.size() != pair.matches.size()) {
+                ++serial_mismatches;
+                continue;
+            }
+            for (std::size_t k = 0; k < expected.size(); ++k) {
+                if (expected[k].index_a != pair.matches[k].index_a ||
+                    expected[k].index_b != pair.matches[k].index_b) {
+                    ++serial_mismatches;
+                    break;
+                }
+            }
+        }
+        return chunk.tie_points();
+    };
+    std::size_t mismatches = 0;
+    const TiePoints one = run_scene(1, mismatches);
+    const TiePoints two = run_scene(2, mismatches);
+    const TiePoints eight = run_scene(8, mismatches);
+    EXPECT_EQ(mismatches, 0U) << "a stored pair differs from the serial tight-cap recomputation";
+    ASSERT_EQ(one.matches.size(), 3U);
+    EXPECT_TRUE(estimated_lens_graph_is_sparse(2U * one.matches.size(), 3U))
+        << "the scene must take the sparse re-verification path";
+    EXPECT_TRUE(one == two);
+    EXPECT_TRUE(one == eight);
+
+    const std::vector<std::string> files = {
+        fixture("seq_0.jpg"), fixture("seq_1.jpg"), fixture("seq_2.jpg"), fixture("seq_3.jpg"),
+        fixture("seq_4.jpg"), fixture("seq_5.jpg"), fixture("seq_6.jpg"), fixture("seq_7.jpg")};
+    const auto run_sequence = [&files](int threads) {
+        omp_set_num_threads(threads);
+        Document document;
+        Chunk& chunk = document.workspace().add_chunk("Chunk 1");
+        document.set_active_chunk_id(chunk.id());
+        Params add = make_params(builtin_registry().require("AddPhotos"));
+        add.set("filenames", ParamValue{files});
+        run_task(builtin_registry(), document, "AddPhotos", add);
+        for (Camera& camera : document.active_chunk()->cameras()) {
+            camera.meta.set("image/focal_estimated", "1");
+        }
+        run_match_photos(document, 10000);
+        return document.active_chunk()->tie_points();
+    };
+    const TiePoints sequence_one = run_sequence(1);
+    const TiePoints sequence_two = run_sequence(2);
+    const TiePoints sequence_eight = run_sequence(8);
+    omp_set_num_threads(omp_get_max_threads());
+    EXPECT_FALSE(sequence_one.matches.empty());
+    EXPECT_TRUE(sequence_one == sequence_two);
+    EXPECT_TRUE(sequence_one == sequence_eight);
+#else
+    GTEST_SKIP() << "OpenMP not available";
+#endif
+}
+
 // A dense estimated-lens block keeps the image-size threshold and must not run
 // the tight re-verify. The synthetic block has nine cameras on an arc, all 36
 // pairs verified with 150 correspondences each: mean incidence is exactly 8

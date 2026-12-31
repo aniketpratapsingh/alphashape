@@ -1,0 +1,206 @@
+name: MatchPhotos A/B
+
+# Same-runner comparison of the default branch and the checked-out ref: the
+# interleaved fixture runs share one machine, so its speed cancels out of the
+# head/base ratio, and a unit-test binary prints the old-versus-new Hamming scan
+# timing on 8000 x 8000 descriptors. A measurement, never a gate.
+#
+#   gh workflow run match-ab.yml --ref <branch>
+#
+# A push that changes this workflow or its script on a branch other than main
+# also runs it (a dispatch needs the file on the default branch first).
+
+on:
+  push:
+    branches-ignore: [main]
+    paths:
+      - ".github/workflows/match-ab.yml"
+      - "tools/bench/match_ab_summary.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: match-ab-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ALPHASHAPE_GPU: "0"
+  ALPHASHAPE_PERF_ASSERTS: "0"
+  OMP_NUM_THREADS: "4"
+  OMP_WAIT_POLICY: passive
+  FIXTURE: odm-brighton-beach
+
+jobs:
+  build:
+    name: Build CLI (${{ matrix.label }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: base
+            ref: main
+          - label: head
+            ref: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+
+      - name: Install build dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            build-essential cmake ninja-build ccache
+            libeigen3-dev libceres-dev libproj-dev proj-data zlib1g-dev libjpeg-dev
+            libpng-dev libtiff-dev pybind11-dev python3-dev
+          attempt-timeout: "240"
+          install-timeout: "420"
+
+      - name: Restore the compiler cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .ccache
+          key: ab-ccache-${{ matrix.label }}-${{ github.sha }}
+          restore-keys: |
+            ab-ccache-${{ matrix.label }}-
+            bench-ccache-
+
+      - name: Configure
+        run: |
+          cmake -S engine -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DALPHASHAPE_BUILD_TESTS=OFF \
+            -DALPHASHAPE_BUILD_PYTHON=ON \
+            -DALPHASHAPE_BUILD_GUI=OFF \
+            -DALPHASHAPE_GPU=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build the CLI
+        run: cmake --build build --target alphashape-cli --parallel 4
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: ab-cli-${{ matrix.label }}
+          path: build/src/apps/cli/alphashape-cli
+          retention-days: 1
+          if-no-files-found: error
+
+  fixture:
+    name: Interleaved fixture runs
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: ab-cli-*
+          path: build/ab/bin
+
+      - name: Install runtime dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            libceres4t64 libproj25 proj-data
+            libtiff6 libjpeg-turbo8 libpng16-16t64 p7zip-full
+          attempt-timeout: "240"
+          install-timeout: "420"
+
+      - name: Install the metrics dependencies
+        run: |
+          python3 -m pip install --disable-pip-version-check --break-system-packages \
+            -r tools/bench/requirements.txt
+
+      - name: Compute the cache key
+        id: key
+        run: echo "key=fixture-data-$(python3 tools/bench/run_bench.py --manifest-hash)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the dataset cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: build/bench/cache
+          key: ${{ steps.key.outputs.key }}-${{ env.FIXTURE }}
+          restore-keys: |
+            ${{ steps.key.outputs.key }}-
+
+      - name: Run base, head, head, base, base, head
+        env:
+          ALPHASHAPE_LOG_LEVEL: debug
+        run: |
+          chmod +x build/ab/bin/*/alphashape-cli
+          # The runner is shared with other jobs, so the order alternates and the
+          # summary compares medians of runs taken minutes apart on this machine.
+          for run in base-1 head-1 head-2 base-2 base-3 head-3; do
+            label=${run%-*}
+            echo "::group::$run"
+            ALPHASHAPE_CLI="$PWD/build/ab/bin/ab-cli-$label/alphashape-cli" \
+              python3 tools/bench/run_bench.py --dataset "$FIXTURE" --work "build/ab/$run" \
+              --json "build/ab/$run/metrics.json" || echo "::warning::run $run failed"
+            echo "::endgroup::"
+          done
+
+      - name: Summarise
+        run: python3 tools/bench/match_ab_summary.py build/ab | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        if: always()
+        with:
+          name: ab-logs
+          path: build/ab/*/cli.log
+          retention-days: 14
+          if-no-files-found: warn
+
+  scan:
+    name: Old versus new Hamming scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install build dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: >-
+            build-essential cmake ninja-build ccache
+            libeigen3-dev libceres-dev libproj-dev proj-data zlib1g-dev libjpeg-dev
+            libpng-dev libtiff-dev libgtest-dev pybind11-dev python3-dev
+            libsqlite3-dev libcurl4-openssl-dev
+          attempt-timeout: "240"
+          install-timeout: "420"
+
+      - name: Restore the compiler cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: .ccache
+          key: ab-scan-ccache-${{ github.sha }}
+          restore-keys: |
+            ab-scan-ccache-
+
+      - name: Configure
+        run: |
+          cmake -S engine -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DALPHASHAPE_BUILD_TESTS=ON \
+            -DALPHASHAPE_BUILD_PYTHON=OFF \
+            -DALPHASHAPE_BUILD_GUI=OFF \
+            -DALPHASHAPE_GPU=OFF \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+
+      - name: Build the tests
+        run: cmake --build build --target alphashape_tests --parallel 4
+
+      - name: Time the scans
+        env:
+          ALPHASHAPE_MATCHER_BENCH: "1"
+          ALPHASHAPE_GPU: "0"
+        run: |
+          bin=$(find build -name alphashape_tests -type f -perm -u+x | head -n1)
+          {
+            echo "### Hamming scan: old versus new"
+            echo '```'
+            "$bin" --gtest_filter='MatcherBench.*:MatcherEquivalence.*' | grep -E "bench|matcher|OK|FAILED|PASSED"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
