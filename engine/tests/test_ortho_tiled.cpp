@@ -1572,6 +1572,88 @@ static void run_memory_case(std::int64_t block_size, bool assert_model, double r
 #endif
 }
 
+TEST(OrthoTiled, ManyCameraFlightKeepsFullResolutionUnderATightBudget) {
+    // A 96-photograph flight with the default (affine) colour model under a
+    // 900 MiB budget. The colour pass used to be charged as if all 96 cameras saw
+    // every sampled point (96 x 200000 sightings plus the observation list,
+    // about 1 GB), which alone exceeded the budget at every resolution, so the
+    // automatic run was refused or coarsened although the photographs overlap
+    // only a handful deep and the tiled pipeline needs far less. It must now
+    // build at the same resolution as an unconstrained run, with the same
+    // pixels, and stay inside the budget.
+    SceneSpec spec;
+    spec.cols = 12;
+    spec.rows = 8;
+    spec.image_width = 480;
+    spec.image_height = 360;
+    spec.focal = 500.0;
+    spec.height = 60.0;
+    spec.spacing_x = 25.0;
+    spec.spacing_y = 20.0;
+    spec.dem_extent_x = 345.0;
+    spec.dem_extent_y = 195.0;
+    spec.dem_cell = 1.0;
+    Scene scene{spec};
+    ASSERT_EQ(scene.chunk->cameras().size(), 96U);
+
+    const std::uint64_t limit_mb = 900;
+    ASSERT_GT(estimate_colour_pass_peak_bytes(96), static_cast<double>(limit_mb) * 1048576.0)
+        << "the scenario is only meaningful when the all-cameras colour charge exceeds the budget";
+
+    const auto make = [] {
+        Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+        params.set("refine_seamlines", ParamValue{false});  // seams are not the subject
+        return params;
+    };
+
+    double reference_cell = 0.0;
+    GeoRaster<std::uint8_t> reference_raster;
+    {
+        ScopedBudget budget("8192");
+        Params params = make();
+        scene.build(params);
+        const Orthomosaic& ortho = *newest_asset(scene).data;
+        reference_cell = ortho.raster.grid.pixel_size_x;
+        reference_raster = ortho.materialise();
+    }
+    ASSERT_GT(reference_cell, 0.0);
+
+    std::vector<std::string> warnings;
+    std::uint64_t peak = 0;
+    std::uint64_t baseline = 0;
+    {
+        ScopedBudget budget(std::to_string(limit_mb));
+        ScopedLogSink sink(LogLevel::Warn, [&warnings](LogLevel level, const std::string& message) {
+            if (level == LogLevel::Warn) {
+                warnings.push_back(message);
+            }
+        });
+        base::RssSampler sampler(std::chrono::milliseconds(25), 65536);
+        baseline = platform::current_resident_set_bytes();
+        Params params = make();
+        ASSERT_NO_THROW(scene.build(params)) << "the full-resolution run must not be refused";
+        peak = std::max(sampler.peak(), platform::current_resident_set_bytes());
+        sampler.stop();
+    }
+    const Orthomosaic& ortho = *newest_asset(scene).data;
+    EXPECT_DOUBLE_EQ(ortho.raster.grid.pixel_size_x, reference_cell)
+        << "the budget must not coarsen a run the tiled pipeline can build";
+    for (const std::string& warning : warnings) {
+        EXPECT_EQ(warning.find("building at"), std::string::npos) << warning;
+    }
+    const GeoRaster<std::uint8_t> got = ortho.materialise();
+    EXPECT_EQ(got.grid, reference_raster.grid);
+    EXPECT_TRUE(got.data == reference_raster.data)
+        << "the budget-limited build differs from the unconstrained one";
+    const double growth_mb = to_mb(peak) - to_mb(baseline);
+    std::cout << "[ortho-tiled] ManyCamera: " << got.grid.width << "x" << got.grid.height
+              << " cells at " << reference_cell << " m, growth " << growth_mb << " MB of "
+              << limit_mb << " MB\n";
+#if !defined(ALPHASHAPE_SANITIZED_BUILD)
+    EXPECT_LE(growth_mb, static_cast<double>(limit_mb));
+#endif
+}
+
 TEST(OrthoTiled, MemoryBounded) {
     // The planner's own block size (0 = automatic).
     run_memory_case(0, true);

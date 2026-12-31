@@ -1304,6 +1304,22 @@ TEST(BuildOrthomosaic, AutomaticResolutionIsCoarsenedToFitTheBudget) {
     EXPECT_NE(warnings.find("budget"), std::string::npos) << warnings;
 }
 
+TEST(BuildOrthomosaic, CoarseningWarningNamesTheReasonAndTheNumbers) {
+    // The last-resort coarsening must say WHY at Warning level: the budget, the
+    // predicted peak of the smallest plan and which part of it was the largest.
+    OrthoSetup& s = setup();
+    ScopedMemoryBudget budget("8");
+    ScopedLogCapture capture;
+    Params params = ortho_params();  // resolution 0 = automatic
+    ASSERT_NO_THROW(run_task(builtin_registry(), s.document, "BuildOrthomosaic", params));
+    const std::string warnings = capture.text(LogLevel::Warn);
+    EXPECT_NE(warnings.find("does not fit even in its smallest blocks"), std::string::npos)
+        << warnings;
+    EXPECT_NE(warnings.find("predicted peak"), std::string::npos) << warnings;
+    EXPECT_NE(warnings.find("largest part:"), std::string::npos) << warnings;
+    EXPECT_NE(warnings.find("block working set"), std::string::npos) << warnings;
+}
+
 TEST(BuildOrthomosaic, ExplicitResolutionIsStillRefusedWhenItCannotFit) {
     // An EXPLICIT cell is the user's decision: the task must not silently build
     // at another scale. It keeps the existing actionable refusal.
@@ -2130,6 +2146,83 @@ TEST(OrthoBlockPlan, OwnerCaseFitsUnderTwoGigabytes) {
         << "the estimate must count the window's own stages";
     EXPECT_GT(plan.estimated_fill_bytes, assembled)
         << "the assembled-grid fill_holes must be counted too";
+}
+
+TEST(OrthoBlockPlan, ColourPassOverlapDepthIsMeasuredFromTheBoxes) {
+    // Two overlapping boxes and one disjoint one: the deepest point is covered
+    // twice. Unknown footprints (no boxes) fall back to every camera.
+    std::vector<ortho::TileBounds> boxes(3);
+    boxes[0].x0 = 0;
+    boxes[0].y0 = 0;
+    boxes[0].width = 600;
+    boxes[0].height = 600;
+    boxes[1].x0 = 400;
+    boxes[1].y0 = 400;
+    boxes[1].width = 600;
+    boxes[1].height = 600;
+    boxes[2].x0 = 900;
+    boxes[2].y0 = 0;
+    boxes[2].width = 100;
+    boxes[2].height = 100;
+    EXPECT_EQ(colour_pass_overlap_depth(1000, 1000, boxes, 3), 2);
+    EXPECT_EQ(colour_pass_overlap_depth(1000, 1000, {}, 3), 3);
+    // Never above the camera count, never below one.
+    EXPECT_EQ(colour_pass_overlap_depth(1000, 1000, boxes, 1), 1);
+    // The estimate grows with the depth and is bounded by the all-cameras figure.
+    EXPECT_LT(estimate_colour_pass_peak_bytes(214, 4.0), estimate_colour_pass_peak_bytes(214, 12.0));
+    EXPECT_DOUBLE_EQ(estimate_colour_pass_peak_bytes(214, 1000.0),
+                     estimate_colour_pass_peak_bytes(214));
+}
+
+TEST(OrthoBlockPlan, ColourPassOfALargeFlightIsNotChargedAtAllCamerasDeep) {
+    // 214 photographs over a 12000 x 9000 grid, each footprint 1000 x 750 cells at
+    // a 900 x 700 spacing, so a point is covered by a handful of photographs. The
+    // colour pass used to be charged as if every one of the 214 saw every sampled
+    // point (214 x 200000 sightings, about 2 GB), which left no room for the run
+    // under a 1.9 GB budget at ANY resolution; its real working set follows the
+    // overlap depth and the plan must say so.
+    OrthoBlockPlanInput input;
+    input.grid_width = 12000;
+    input.grid_height = 9000;
+    input.photo_cells = 5472.0 * 3648.0;
+    input.has_node_map = true;
+    input.fill_holes = true;
+    input.colour_correction = true;
+    input.store_backed_output = true;
+    for (int row = 0; row < 14 && static_cast<int>(input.camera_boxes.size()) < 214; ++row) {
+        for (int col = 0; col < 16 && static_cast<int>(input.camera_boxes.size()) < 214; ++col) {
+            ortho::TileBounds box;
+            box.width = 1000;
+            box.height = 750;
+            box.x0 = std::min(input.grid_width - box.width, col * 740);
+            box.y0 = std::min(input.grid_height - box.height, row * 640);
+            input.camera_boxes.push_back(box);
+            input.footprint_cells += static_cast<double>(box.width) * box.height;
+        }
+    }
+    input.camera_count = static_cast<int>(input.camera_boxes.size());
+    ASSERT_EQ(input.camera_count, 214);
+    input.budget_bytes = 1900ULL * 1000ULL * 1000ULL;
+
+    const double all_cameras_deep = estimate_colour_pass_peak_bytes(input.camera_count);
+    ASSERT_GT(all_cameras_deep + 3.0 * input.photo_cells,
+              static_cast<double>(input.budget_bytes))
+        << "the scenario is only meaningful when the old charge alone exhausts the budget";
+
+    const OrthoBlockPlan plan = plan_ortho_blocks(input);
+    std::printf("[OrthoBlockPlan.ColourDepth] block=%d peak=%.0f MB colour=%.0f MB (old %.0f MB) "
+                "coarsened=%d\n",
+                plan.block_cells, plan.estimated_peak_bytes / 1e6,
+                plan.estimated_colour_bytes / 1e6, all_cameras_deep / 1e6, plan.coarsened ? 1 : 0);
+    EXPECT_FALSE(plan.coarsened) << "the full-resolution run must fit its budget";
+    EXPECT_LE(plan.estimated_peak_bytes, static_cast<double>(input.budget_bytes));
+    EXPECT_LT(plan.estimated_colour_bytes, 0.5 * all_cameras_deep);
+    EXPECT_GT(plan.estimated_colour_bytes, 0.0);
+
+    // Unknown footprints keep the loose bound: nothing is hidden by default.
+    OrthoBlockPlanInput unknown = input;
+    unknown.camera_boxes.clear();
+    EXPECT_DOUBLE_EQ(plan_ortho_blocks(unknown).estimated_colour_bytes, all_cameras_deep);
 }
 
 TEST(OrthoBlockPlan, CoarsensOnlyWhenTheMinimumBlockCannotFit) {
