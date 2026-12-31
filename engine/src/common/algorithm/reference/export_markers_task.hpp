@@ -17,6 +17,7 @@ namespace alphashape {
 class ExportMarkersTask : public AbstractTask {
 public:
     std::string name() const override { return "ExportMarkers"; }
+    bool read_only() const override { return true; }
     void declare_params(Params& params) const override;
     TargetType target_type() const override { return TargetType::Chunk; }
     std::vector<Stage> stages() const override;

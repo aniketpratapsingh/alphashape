@@ -123,6 +123,14 @@ public:
     Meta& meta() { return meta_; }
     const Meta& meta() const { return meta_; }
 
+    /// How many modifying operations have run against this document. A front
+    /// end that saves after a command compares it before and after: unchanged
+    /// means nothing needs writing. run_task() bumps it for every task that is
+    /// not read_only(); code that edits a document by other means calls
+    /// mark_modified().
+    std::uint64_t revision() const { return revision_; }
+    void mark_modified() { ++revision_; }
+
     /// Format version written into doc.xml. Bumping this is how a future
     /// reader detects an older file. Version 2 is the multi-instance layout (every
     /// container, all assets, per-chunk archive paths); version 1 files are
@@ -153,6 +161,7 @@ private:
     std::int32_t active_chunk_id_ = -1;
     CRS global_crs_;
     Meta meta_;
+    std::uint64_t revision_ = 0;
 };
 
 }  // namespace alphashape

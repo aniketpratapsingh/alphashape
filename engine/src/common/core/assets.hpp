@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "common/core/lazy_asset.hpp"
 #include "common/core/types.hpp"
 #include "image/image.hpp"
 #include "model/mesh/mesh.hpp"
@@ -61,8 +62,26 @@ struct AssetSlot {
     bool enabled = true;
     Meta meta;
     std::shared_ptr<T> data = std::make_shared<T>();
+    /// Set when the payload was left in the project archive at load. `data` is
+    /// then an empty placeholder until ensure_loaded() decodes it; the Chunk
+    /// accessors call that, so only the project reader and writer (which use
+    /// the Chunk::*_unloaded() views) ever see a placeholder. The state stays
+    /// attached after the load, so slot copies agree on what was decoded.
+    std::shared_ptr<LazyAsset> lazy;
+
+    /// True while the payload is still in the archive.
+    bool pending() const { return lazy != nullptr && !lazy->loaded(); }
+
+    /// Decode the payload now if it is still in the archive.
+    void ensure_loaded() const {
+        if (lazy != nullptr) {
+            lazy->ensure(const_cast<AssetSlot*>(this));
+        }
+    }
 
     bool operator==(const AssetSlot& other) const {
+        ensure_loaded();
+        other.ensure_loaded();
         if (id != other.id || label != other.label ||
             group_id != other.group_id || enabled != other.enabled) {
             return false;
@@ -78,6 +97,14 @@ struct AssetSlot {
 
     bool operator!=(const AssetSlot& other) const { return !(*this == other); }
 };
+
+/// Decode every payload of `slots` that is still in the project archive.
+template <class Slot>
+void ensure_all_loaded(const std::vector<Slot>& slots) {
+    for (const Slot& slot : slots) {
+        slot.ensure_loaded();
+    }
+}
 
 using PointCloudAsset = AssetSlot<PointCloud>;
 using DepthMapsAsset = AssetSlot<std::vector<DepthMap>>;

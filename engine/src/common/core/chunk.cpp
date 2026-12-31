@@ -67,6 +67,9 @@ std::string default_asset_label(const std::vector<Slot>& existing, const char* k
 /// its own payload object here.
 template <class Slot>
 std::vector<Slot> clone_slots(const std::vector<Slot>& source) {
+    // A payload still in the project archive is decoded first: the copy is a
+    // loaded, independent chunk and carries no archive state.
+    ensure_all_loaded(source);
     std::vector<Slot> out = source;
     for (auto& slot : out) {
         if (slot.data) {
@@ -74,6 +77,7 @@ std::vector<Slot> clone_slots(const std::vector<Slot>& source) {
         } else {
             slot.data = std::make_shared<typename Slot::value_type>();
         }
+        slot.lazy.reset();
     }
     return out;
 }
@@ -128,7 +132,8 @@ void Chunk::copy_from(const Chunk& other) {
     sensors_ = other.sensors_;
     cameras_ = other.cameras_;
     frames_ = other.frames_;
-    tie_points_ = other.tie_points_;
+    tie_points_ = other.tie_points();
+    tie_points_lazy_.reset();
 
     point_clouds_ = clone_slots(other.point_clouds_);
     active_point_cloud_id_ = other.active_point_cloud_id_;
@@ -255,6 +260,7 @@ const Orthomosaic& empty_orthomosaic() {
 /// creates its slot.
 template <class Slot>
 typename Slot::value_type& payload_of(Slot& slot) {
+    slot.ensure_loaded();
     if (!slot.data) {
         slot.data = std::make_shared<typename Slot::value_type>();
     }
@@ -443,6 +449,7 @@ std::vector<DepthMap>& Chunk::depth_maps() {
 }
 
 const std::vector<DepthMap>& Chunk::depth_maps() const {
+    ensure_all_loaded(depth_map_sets_);
     const DepthMapsAsset* slot = find_slot(depth_map_sets_, active_depth_maps_id_);
     // A slot whose payload was unloaded (data == nullptr) reads as empty, like a missing one.
     return slot == nullptr || !slot->data ? empty_depth_maps() : *slot->data;
@@ -464,6 +471,7 @@ PointCloud& Chunk::point_cloud() {
 }
 
 const PointCloud& Chunk::point_cloud() const {
+    ensure_all_loaded(point_clouds_);
     const PointCloudAsset* slot = find_slot(point_clouds_, active_point_cloud_id_);
     if (slot == nullptr || !slot->data) {
         return empty_point_cloud();
@@ -485,11 +493,13 @@ Mesh& Chunk::model() {
 }
 
 const Mesh& Chunk::model() const {
+    ensure_all_loaded(models_);
     const ModelAsset* slot = find_slot(models_, active_model_id_);
     return slot == nullptr || !slot->data ? empty_model() : *slot->data;
 }
 
 std::vector<Image>& Chunk::model_textures() {
+    ensure_all_loaded(models_);
     if (models_.empty()) {
         add_model();
     }
@@ -502,6 +512,7 @@ std::vector<Image>& Chunk::model_textures() {
 }
 
 const std::vector<Image>& Chunk::model_textures() const {
+    ensure_all_loaded(models_);
     // The texture pages live in the slot, not in its mesh payload, so they stay readable when
     // the mesh was unloaded; only a missing slot reads as empty.
     const ModelAsset* slot = find_slot(models_, active_model_id_);
@@ -516,11 +527,13 @@ const std::vector<Image>& Chunk::model_textures() const {
 }
 
 std::size_t Chunk::model_texture_page_count() const {
+    ensure_all_loaded(models_);
     const ModelAsset* slot = find_slot(models_, active_model_id_);
     return slot == nullptr ? 0 : slot->textures.size();
 }
 
 void Chunk::drop_model_textures() {
+    ensure_all_loaded(models_);
     ModelAsset* slot = find_slot(models_, active_model_id_);
     if (slot != nullptr) {
         slot->textures.clear();
@@ -529,14 +542,17 @@ void Chunk::drop_model_textures() {
 }
 
 ModelAsset* Chunk::active_model_slot() {
+    ensure_all_loaded(models_);
     return find_slot(models_, active_model_id_);
 }
 
 const ModelAsset* Chunk::active_model_slot() const {
+    ensure_all_loaded(models_);
     return find_slot(models_, active_model_id_);
 }
 
 std::vector<TextureMap>& Chunk::model_texture_maps() {
+    ensure_all_loaded(models_);
     if (models_.empty()) {
         add_model();
     }
@@ -548,6 +564,7 @@ std::vector<TextureMap>& Chunk::model_texture_maps() {
 }
 
 const std::vector<TextureMap>& Chunk::model_texture_maps() const {
+    ensure_all_loaded(models_);
     static const std::vector<TextureMap> none;
     const ModelAsset* slot = find_slot(models_, active_model_id_);
     return slot == nullptr ? none : slot->maps;
@@ -565,6 +582,7 @@ Elevation& Chunk::elevation() {
 }
 
 const Elevation& Chunk::elevation() const {
+    ensure_all_loaded(elevations_);
     const ElevationAsset* slot = find_slot(elevations_, active_elevation_id_);
     return slot == nullptr || !slot->data ? empty_elevation() : *slot->data;
 }
@@ -794,6 +812,7 @@ Orthomosaic& Chunk::orthomosaic() {
 }
 
 const Orthomosaic& Chunk::orthomosaic() const {
+    ensure_all_loaded(orthomosaics_);
     const OrthomosaicAsset* slot = find_slot(orthomosaics_, active_orthomosaic_id_);
     return slot == nullptr || !slot->data ? empty_orthomosaic() : *slot->data;
 }
@@ -825,6 +844,15 @@ std::size_t TiePoints::total_keypoints() const {
 }
 
 bool Chunk::operator==(const Chunk& other) const {
+    for (const Chunk* chunk : {this, &other}) {
+        chunk->ensure_tie_points();
+        ensure_all_loaded(chunk->point_clouds_);
+        ensure_all_loaded(chunk->models_);
+        ensure_all_loaded(chunk->depth_map_sets_);
+        ensure_all_loaded(chunk->elevations_);
+        ensure_all_loaded(chunk->orthomosaics_);
+        ensure_all_loaded(chunk->tiled_models_);
+    }
     if (id_ != other.id_ || label_ != other.label_) {
         return false;
     }

@@ -1019,6 +1019,33 @@ void ZipStreamWriter::add_stream(
     add_stream_impl(std::move(name), std::move(producer), kMethodDeflate);
 }
 
+void ZipSink::add_copy(std::string name, const ZipSource& source,
+                       const std::string& source_name) {
+    add(std::move(name), source.read(source_name));
+}
+
+void ZipStreamWriter::add_copy(std::string name, const ZipSource& source,
+                               const std::string& source_name) {
+    const auto* reader = dynamic_cast<const ZipFileReader*>(&source);
+    if (reader == nullptr) {
+        ZipSink::add_copy(std::move(name), source, source_name);
+        return;
+    }
+    const ZipFileReader::RawInfo info = reader->raw_info(source_name);
+    if (info.method != kMethodStore && info.method != kMethodDeflate) {
+        ZipSink::add_copy(std::move(name), source, source_name);
+        return;
+    }
+    OpenEntry e = begin_entry(name, info.method);
+    reader->for_each_raw_chunk(source_name, [this](const std::uint8_t* data, std::size_t n) {
+        write_bytes(data, n);
+    });
+    e.crc = info.crc;
+    e.compressed = info.compressed;
+    e.uncompressed = info.uncompressed;
+    end_entry(e);
+}
+
 bool ZipStreamWriter::contains(const std::string& name) const {
     for (const auto& entry : entries_) {
         if (entry.name == name) {
@@ -1354,6 +1381,40 @@ void ZipFileReader::stream_entry(
     }
     if (static_cast<std::uint32_t>(crc) != entry.crc) {
         throw ProjectIOError("zip: CRC mismatch for '" + entry.name + "'");
+    }
+}
+
+ZipFileReader::RawInfo ZipFileReader::raw_info(const std::string& name) const {
+    const Entry& entry = find(name);
+    RawInfo info;
+    info.method = entry.method;
+    info.crc = entry.crc;
+    info.compressed = entry.compressed;
+    info.uncompressed = entry.uncompressed;
+    return info;
+}
+
+void ZipFileReader::for_each_raw_chunk(
+    const std::string& name,
+    const std::function<void(const std::uint8_t*, std::size_t)>& on_chunk) const {
+    const Entry& entry = find(name);
+    const std::uint64_t data_off = data_offset(entry);
+    file_.clear();
+    file_.seekg(static_cast<std::streamoff>(data_off));
+    if (!file_) {
+        throw ProjectIOError("zip: seek failed");
+    }
+    std::vector<std::uint8_t> buffer(kStreamChunk);
+    std::uint64_t remaining = entry.compressed;
+    while (remaining > 0) {
+        const std::size_t n = static_cast<std::size_t>(
+            std::min<std::uint64_t>(remaining, buffer.size()));
+        file_.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(n));
+        if (static_cast<std::size_t>(file_.gcount()) != n) {
+            throw ProjectIOError("zip: truncated archive");
+        }
+        on_chunk(buffer.data(), n);
+        remaining -= n;
     }
 }
 

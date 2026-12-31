@@ -471,26 +471,74 @@ public:
     std::vector<std::shared_ptr<Frame>>& frames() { return frames_; }
     const std::vector<std::shared_ptr<Frame>>& frames() const { return frames_; }
 
-    TiePoints& tie_points() { return tie_points_; }
-    const TiePoints& tie_points() const { return tie_points_; }
+    TiePoints& tie_points() {
+        ensure_tie_points();
+        return tie_points_;
+    }
+    const TiePoints& tie_points() const {
+        ensure_tie_points();
+        return tie_points_;
+    }
+
+    // -- lazily loaded payloads --------------------------------------------
+    // A project opened from disk leaves its heavy payloads (tie points, depth
+    // maps, dense clouds, meshes with their textures, DEMs, orthomosaics, tiled
+    // models) in the archive. Every accessor above and below that can reach one
+    // decodes it first, so callers never see the difference. The *_unloaded()
+    // views return the container WITHOUT decoding: a slot may then be pending()
+    // and its payload is an empty placeholder. Only the project reader and
+    // writer use them, to describe a payload that was never decoded.
+    TiePoints& tie_points_unloaded() { return tie_points_; }
+    const TiePoints& tie_points_unloaded() const { return tie_points_; }
+    const std::shared_ptr<LazyAsset>& tie_points_lazy() const { return tie_points_lazy_; }
+    void set_tie_points_lazy(std::shared_ptr<LazyAsset> lazy) {
+        tie_points_lazy_ = std::move(lazy);
+    }
+    bool tie_points_pending() const {
+        return tie_points_lazy_ != nullptr && !tie_points_lazy_->loaded();
+    }
 
     // -- multi-instance asset containers -----------------------------------
     // Every kind is kept sorted by id with unique ids drawn from allocate_id().
     // Exactly one asset per kind is "active": the one the legacy single-slot
     // accessors below return. The active id is -1 iff the vector is empty.
 
-    std::vector<PointCloudAsset>& point_clouds() { return point_clouds_; }
-    const std::vector<PointCloudAsset>& point_clouds() const { return point_clouds_; }
+    std::vector<PointCloudAsset>& point_clouds() {
+        ensure_all_loaded(point_clouds_);
+        return point_clouds_;
+    }
+    const std::vector<PointCloudAsset>& point_clouds() const {
+        ensure_all_loaded(point_clouds_);
+        return point_clouds_;
+    }
+    std::vector<PointCloudAsset>& point_clouds_unloaded() { return point_clouds_; }
+    const std::vector<PointCloudAsset>& point_clouds_unloaded() const { return point_clouds_; }
     std::int32_t active_point_cloud_id() const { return active_point_cloud_id_; }
     void set_active_point_cloud_id(std::int32_t id) { active_point_cloud_id_ = id; }
 
-    std::vector<ModelAsset>& models() { return models_; }
-    const std::vector<ModelAsset>& models() const { return models_; }
+    std::vector<ModelAsset>& models() {
+        ensure_all_loaded(models_);
+        return models_;
+    }
+    const std::vector<ModelAsset>& models() const {
+        ensure_all_loaded(models_);
+        return models_;
+    }
+    std::vector<ModelAsset>& models_unloaded() { return models_; }
+    const std::vector<ModelAsset>& models_unloaded() const { return models_; }
     std::int32_t active_model_id() const { return active_model_id_; }
     void set_active_model_id(std::int32_t id) { active_model_id_ = id; }
 
-    std::vector<DepthMapsAsset>& depth_map_sets() { return depth_map_sets_; }
+    std::vector<DepthMapsAsset>& depth_map_sets() {
+        ensure_all_loaded(depth_map_sets_);
+        return depth_map_sets_;
+    }
     const std::vector<DepthMapsAsset>& depth_map_sets() const {
+        ensure_all_loaded(depth_map_sets_);
+        return depth_map_sets_;
+    }
+    std::vector<DepthMapsAsset>& depth_map_sets_unloaded() { return depth_map_sets_; }
+    const std::vector<DepthMapsAsset>& depth_map_sets_unloaded() const {
         return depth_map_sets_;
     }
     std::int32_t active_depth_maps_id() const { return active_depth_maps_id_; }
@@ -507,13 +555,29 @@ public:
         depth_map_store_ = std::move(store);
     }
 
-    std::vector<ElevationAsset>& elevations() { return elevations_; }
-    const std::vector<ElevationAsset>& elevations() const { return elevations_; }
+    std::vector<ElevationAsset>& elevations() {
+        ensure_all_loaded(elevations_);
+        return elevations_;
+    }
+    const std::vector<ElevationAsset>& elevations() const {
+        ensure_all_loaded(elevations_);
+        return elevations_;
+    }
+    std::vector<ElevationAsset>& elevations_unloaded() { return elevations_; }
+    const std::vector<ElevationAsset>& elevations_unloaded() const { return elevations_; }
     std::int32_t active_elevation_id() const { return active_elevation_id_; }
     void set_active_elevation_id(std::int32_t id) { active_elevation_id_ = id; }
 
-    std::vector<OrthomosaicAsset>& orthomosaics() { return orthomosaics_; }
+    std::vector<OrthomosaicAsset>& orthomosaics() {
+        ensure_all_loaded(orthomosaics_);
+        return orthomosaics_;
+    }
     const std::vector<OrthomosaicAsset>& orthomosaics() const {
+        ensure_all_loaded(orthomosaics_);
+        return orthomosaics_;
+    }
+    std::vector<OrthomosaicAsset>& orthomosaics_unloaded() { return orthomosaics_; }
+    const std::vector<OrthomosaicAsset>& orthomosaics_unloaded() const {
         return orthomosaics_;
     }
     std::int32_t active_orthomosaic_id() const { return active_orthomosaic_id_; }
@@ -641,8 +705,18 @@ public:
     std::optional<PanoramaAsset>& panorama() { return panorama_; }
     const std::optional<PanoramaAsset>& panorama() const { return panorama_; }
 
-    std::vector<TiledModelAsset>& tiled_models() { return tiled_models_; }
-    const std::vector<TiledModelAsset>& tiled_models() const { return tiled_models_; }
+    std::vector<TiledModelAsset>& tiled_models() {
+        ensure_all_loaded(tiled_models_);
+        return tiled_models_;
+    }
+    const std::vector<TiledModelAsset>& tiled_models() const {
+        ensure_all_loaded(tiled_models_);
+        return tiled_models_;
+    }
+    std::vector<TiledModelAsset>& tiled_models_unloaded() { return tiled_models_; }
+    const std::vector<TiledModelAsset>& tiled_models_unloaded() const {
+        return tiled_models_;
+    }
 
     /// Id of the tiled model shown by default, or -1 when there is none.
     /// Invariant: -1 iff `tiled_models()` is empty; otherwise it names an
@@ -746,6 +820,12 @@ public:
 private:
     void copy_from(const Chunk& other);
 
+    void ensure_tie_points() const {
+        if (tie_points_lazy_ != nullptr) {
+            tie_points_lazy_->ensure(const_cast<TiePoints*>(&tie_points_));
+        }
+    }
+
     std::int32_t id_ = -1;
     std::string label_;
 
@@ -753,6 +833,8 @@ private:
     std::vector<Camera> cameras_;
     std::vector<std::shared_ptr<Frame>> frames_;
     TiePoints tie_points_;
+    /// Set while the tie points are still in the project archive (see above).
+    std::shared_ptr<LazyAsset> tie_points_lazy_;
 
     std::vector<PointCloudAsset> point_clouds_;
     std::int32_t active_point_cloud_id_ = -1;

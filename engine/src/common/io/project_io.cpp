@@ -13,6 +13,8 @@
 #include "base/io/zip.hpp"
 #include "base/platform/env.hpp"
 #include "base/utils/error.hpp"
+#include "base/io/lazy_source.hpp"
+#include "common/core/lazy_asset.hpp"
 #include "common/io/doc_xml.hpp"
 
 namespace alphashape {
@@ -26,6 +28,9 @@ namespace {
 /// plain atomic so a test can lower it without threading a parameter through
 /// every caller; the default keeps ordinary projects on the in-memory path.
 std::atomic<std::uint64_t> g_stream_threshold{std::uint64_t(256) << 20};
+
+/// Whether load() leaves heavy payloads in the archive; see ProjectIO::lazy_load.
+std::atomic<bool> g_lazy_load{false};
 
 constexpr const char* kManifestMagic = "alphashape-project";
 constexpr const char* kFilesKey = "files=";
@@ -123,6 +128,46 @@ std::string project_directory(const fs::path& project) {
     return absolute_directory(directory);
 }
 
+/// The archive a save to `project` writes: the project itself for the
+/// single-file form, otherwise "<base>.files/project.zip".
+fs::path archive_path_for(const fs::path& project) {
+    if (project.extension() == ".psz") {
+        return project;
+    }
+    return platform::path_from_utf8(platform::path_to_utf8(strip_extension(project)) +
+                                    ".files") /
+           "project.zip";
+}
+
+/// Point every payload a save carried over at the entry names the new archive
+/// gave it, for the payloads that were read from the archive the save replaced.
+void apply_rebinds(const LazyRebindLog& log, const fs::path& archive) {
+    const std::string target = platform::path_to_utf8(archive);
+    for (const LazyRebind& item : log.items) {
+        if (item.asset->source() != nullptr && item.asset->source()->is_file(target)) {
+            item.asset->records() = item.records;
+        }
+    }
+}
+
+/// True when `chunk` still has a payload in the archive `archive`.
+bool has_payload_in(const Chunk& chunk, const std::string& archive) {
+    const auto in_archive = [&archive](const std::shared_ptr<LazyAsset>& lazy) {
+        return lazy != nullptr && !lazy->loaded() && lazy->source() != nullptr &&
+               lazy->source()->is_file(archive);
+    };
+    if (chunk.tie_points_pending() && in_archive(chunk.tie_points_lazy())) {
+        return true;
+    }
+    const auto any = [&in_archive](const auto& slots) {
+        return std::any_of(slots.begin(), slots.end(),
+                           [&in_archive](const auto& slot) { return in_archive(slot.lazy); });
+    };
+    return any(chunk.point_clouds_unloaded()) || any(chunk.models_unloaded()) ||
+           any(chunk.depth_map_sets_unloaded()) || any(chunk.elevations_unloaded()) ||
+           any(chunk.orthomosaics_unloaded()) || any(chunk.tiled_models_unloaded());
+}
+
 }  // namespace
 
 void ProjectIO::save(const Document& document, const std::string& path,
@@ -156,6 +201,9 @@ void ProjectIO::save(const Document& document, const std::string& path,
     }
     context.absolute_paths = absolute_paths;
     context.stream_threshold = g_stream_threshold.load();
+    // Payloads that were never decoded are copied from the archive they were
+    // read from; the log lets them follow the file if this save replaces it.
+    context.rebind_log = std::make_shared<LazyRebindLog>();
 
     if (single_file) {
         // One archive carrying exactly what project.zip carries: doc.xml plus
@@ -163,6 +211,7 @@ void ProjectIO::save(const Document& document, const std::string& path,
         write_archive_atomically(project, [&](ZipStreamWriter& writer) {
             write_document(view, writer, Document::kFormatVersion, context);
         });
+        apply_rebinds(*context.rebind_log, project);
         return;
     }
 
@@ -188,6 +237,7 @@ void ProjectIO::save(const Document& document, const std::string& path,
         }
         throw;
     }
+    apply_rebinds(*context.rebind_log, zip_path);
 
     std::ostringstream manifest;
     manifest << kManifestMagic << ' ' << Document::kFormatVersion << '\n'
@@ -250,6 +300,24 @@ void Document::save(const std::string& path,
                     });
     subset.set_active_chunk_id(active_kept ? active_chunk_id_ : first_kept);
 
+    // Saving over the archive some dropped chunk's payloads still live in
+    // would leave them with nothing to load from: decode them first.
+    const std::string archive = platform::path_to_utf8(archive_path_for(platform::path_from_utf8(path)));
+    for (const std::shared_ptr<Chunk>& chunk : workspace().chunks()) {
+        const std::int32_t id = chunk->id();
+        if (std::find(chunk_ids.begin(), chunk_ids.end(), id) != chunk_ids.end() ||
+            !has_payload_in(*chunk, archive)) {
+            continue;
+        }
+        (void)chunk->tie_points();
+        (void)chunk->point_clouds();
+        (void)chunk->models();
+        (void)chunk->depth_map_sets();
+        (void)chunk->elevations();
+        (void)chunk->orthomosaics();
+        (void)chunk->tiled_models();
+    }
+
     ProjectIO::save(subset, path, absolute_paths);
 }
 
@@ -286,8 +354,18 @@ std::shared_ptr<Document> ProjectIO::load(const std::string& path, ReadReport* r
     context.project_dir = project_directory(project);
     context.scratch_dir = project_cache_directory(path);
     context.stream_threshold = g_stream_threshold.load();
-    ZipFileReader reader(platform::path_to_utf8(zip_path));
-    auto document = read_document(reader, report, context);
+    std::shared_ptr<Document> document;
+    if (g_lazy_load.load() || platform::get_env("ALPHASHAPE_LAZY_LOAD") == "1") {
+        // The archive stays reachable through the source, so the heavy payloads
+        // can be decoded (or copied by a save) after this call returns.
+        context.lazy_source = LazySource::open(platform::path_to_utf8(zip_path));
+        context.lazy_source->with_reader([&](const ZipSource& reader) {
+            document = read_document(reader, report, context);
+        });
+    } else {
+        ZipFileReader reader(platform::path_to_utf8(zip_path));
+        document = read_document(reader, report, context);
+    }
     document->set_path(path);
 
     // The storage flag describes how the file was written. Consume it so a
@@ -308,6 +386,14 @@ void ProjectIO::set_stream_threshold(std::uint64_t bytes) {
 
 std::uint64_t ProjectIO::stream_threshold() {
     return g_stream_threshold.load();
+}
+
+void ProjectIO::set_lazy_load(bool enabled) {
+    g_lazy_load.store(enabled);
+}
+
+bool ProjectIO::lazy_load() {
+    return g_lazy_load.load();
 }
 
 }  // namespace alphashape
