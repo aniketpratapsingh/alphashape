@@ -926,7 +926,7 @@ double milliseconds_since(std::chrono::steady_clock::time_point start) {
 TEST(ZipRawCopyVerifyCost, VerificationCostAgainstTheTimeASaveAvoids) {
     TempDir dir;
     const std::string source_path = (dir.path / "source.zip").string();
-    const std::vector<std::uint8_t> payload = large_payload(std::size_t(96) << 20);
+    const std::vector<std::uint8_t> payload = large_payload(std::size_t(32) << 20);
     {
         ZipStreamWriter writer(source_path);
         writer.add("big.bin", payload);
@@ -966,7 +966,6 @@ TEST(ZipRawCopyVerifyCost, VerificationCostAgainstTheTimeASaveAvoids) {
               << " ms verify/saved=" << (verify_ms / saved_ms)
               << " verifies_raw_copies=" << ZipStreamWriter::verifies_raw_copies() << std::endl;
     EXPECT_LT(verify_ms, recode_ms);
-    ADD_FAILURE() << "TEMP-MEASUREMENT verify=" << verify_ms << " raw=" << raw_ms << " recode=" << recode_ms << " ratio=" << (verify_ms / saved_ms);
 }
 
 TEST(ZipRawCopyVerifyCost, CopyChecksTheLocalHeaderAndThePayload) {

@@ -1054,6 +1054,11 @@ void ZipStreamWriter::add_copy(std::string name, const ZipSource& source,
 // inflate pass over the entry (to a null sink). ZipRawCopyVerifyCost in
 // test_project_lazy_load.cpp times that pass against the work the copy saves on
 // a large payload; the constant below records the outcome of that measurement.
+// On a CI Linux x86-64 runner with a 96 MiB DEM-like payload (80 MiB deflated),
+// verifying took 0.75-0.98 s against 10.1-11.9 s for inflate plus re-deflate
+// alone (the raw read is 10 ms): 7-8% of the time the copy saves, before the
+// payload's own decode and encode are counted. That is under the 10% bar, so
+// every raw copy is verified.
 namespace {
 constexpr bool kVerifyRawCopies = true;
 }  // namespace
