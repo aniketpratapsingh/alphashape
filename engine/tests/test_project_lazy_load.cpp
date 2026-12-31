@@ -966,6 +966,7 @@ TEST(ZipRawCopyVerifyCost, VerificationCostAgainstTheTimeASaveAvoids) {
               << " ms verify/saved=" << (verify_ms / saved_ms)
               << " verifies_raw_copies=" << ZipStreamWriter::verifies_raw_copies() << std::endl;
     EXPECT_LT(verify_ms, recode_ms);
+    ADD_FAILURE() << "TEMP-MEASUREMENT verify=" << verify_ms << " raw=" << raw_ms << " recode=" << recode_ms << " ratio=" << (verify_ms / saved_ms);
 }
 
 TEST(ZipRawCopyVerifyCost, CopyChecksTheLocalHeaderAndThePayload) {
