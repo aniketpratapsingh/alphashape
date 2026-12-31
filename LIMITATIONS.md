@@ -166,18 +166,41 @@ block writes whole tiles without a tile read-modify-write.
   `"auto"` stays in memory.
 - **Consumers that need every pixel materialise the grid** (with a logged
   warning): colourisation from the orthomosaic, pansharpening, raster
-  transforms, exports that reproject (`projection` / `crs` / `resolution`) or use
-  a tile format (`gpkg`, `mbtiles`, `tiles`, `kmz`; these build whole zoom levels
-  of a resampled copy), the Python `data` and `pixels()` accessors, the GUI
-  preview and raster calculator. `ExportOrthomosaic` to a GeoTIFF in the
-  orthomosaic's own CRS streams from the store whatever the layout (tiled or
-  strips, any compression, alpha or RGB, `cog`, `overview_levels`, `bigtiff`,
-  world file) and writes the same bytes as an in-memory orthomosaic; the
-  Cloud-Optimized layout holds one band of `tile_size` rows per level and spills
-  the reduced levels to scratch files next to the output. Project save streams
-  from the store too; loading a saved orthomosaic whose RGBA payload is at least the project
-  stream threshold (256 MiB by default) streams it into a store too, and a
-  smaller one loads into memory.
+  transforms, the `ExportRaster` task's orthomosaic export, the Python `data`
+  and `pixels()` accessors, the GUI preview and raster calculator.
+  `ExportOrthomosaic` streams from the store in every format and with every
+  option, so its memory does not grow with the orthomosaic:
+  - A GeoTIFF streams whatever the layout (tiled or strips, any compression,
+    alpha or RGB, `cog`, `overview_levels`, `bigtiff`, world file) and writes
+    the same bytes as an in-memory orthomosaic; the Cloud-Optimized layout
+    holds one band of `tile_size` rows per level and spills the reduced levels
+    to scratch files next to the output.
+  - An export that reprojects (`projection` / `crs` / `resolution`) produces
+    its output grid one 256-row band at a time: each band takes the source
+    pixels it needs from the store (in 512 x 512-pixel blocks, so a rotated
+    grid does not pull in a skewed window the size of the raster) and uses the
+    same per-band lattice of exact transforms as the in-memory reprojection, so
+    the pixels, and the bytes of a GeoTIFF, are the same. A band costs about
+    16 bytes per pixel of its width (the source pixel index of each output
+    pixel plus a sort key), two bands are kept, so memory grows with the width
+    of the output grid, not its area.
+  - The tile formats (`gpkg`, `mbtiles`, `tiles`, `kmz`) cut the highest zoom
+    one row of tiles at a time and build each coarser zoom from the finer one
+    through a scratch file in the system scratch directory (about a third more
+    disk than the highest zoom's raw RGBA, and the finer file is deleted as
+    soon as the next is built). The tiles reach the container writer in the
+    same order as before. A KMZ keeps its encoded tiles in scratch files until
+    the archive is written. The pyramid still refuses a highest zoom of more
+    than 2 billion cells, as the in-memory one does.
+  - Still held in memory: the width of one row of tiles at the highest zoom
+    (`tile_size` rows of that zoom's RGBA, so a very wide pyramid costs
+    `tile_size` x width x 4 bytes), a tile pyramid on a global profile of a
+    reprojected export reads the reprojection's full-width rows 512 at a time,
+    and a GeoPackage or MBTiles container is a SQLite database that grows to
+    the size of its tiles on disk.
+  Project save streams from the store too; loading a saved orthomosaic whose RGBA
+  payload is at least the project stream threshold (256 MiB by default) streams
+  it into a store too, and a smaller one loads into memory.
 - **A store-backed DEM is read window by window, with exceptions.** The build
   streams the store for the height range, the 99th-percentile height and the
   median height, measures the automatic cell through a 16 MiB tile cache, and

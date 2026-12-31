@@ -85,6 +85,14 @@ PyramidProducer ortho_producer(const GeoRaster<std::uint8_t>& raster,
     };
 }
 
+PyramidProducer ortho_stream_producer(const RasterGrid& grid, const U8WindowReader& read_source,
+                                      const std::optional<crs::CoordinateSystem>& engine,
+                                      int epsg, const TileOptions& options) {
+    return [&grid, &read_source, &engine, epsg, options](const TileSink& sink) {
+        return write_tile_pyramid_streaming(grid, read_source, engine, epsg, options, sink);
+    };
+}
+
 PyramidProducer dem_producer(const GeoRaster<float>& raster, float nodata,
                              const std::optional<crs::CoordinateSystem>& engine, int epsg,
                              const TileOptions& options) {
@@ -248,6 +256,18 @@ void export_orthomosaic_format(const std::string& format, const std::string& pat
     const std::optional<crs::CoordinateSystem> engine = engine_crs(crs);
     const TileOptions options = tile_options(params, format, false);
     const PyramidProducer produce = ortho_producer(raster, engine, crs.epsg, options);
+    const PyramidInfo info = write_container(format, path, produce, params, crs, engine, options);
+    log_pyramid(task, format, info, path);
+}
+
+void export_orthomosaic_format_streaming(const std::string& format, const std::string& path,
+                                         const RasterGrid& grid,
+                                         const U8WindowReader& read_source, const CRS& crs,
+                                         const Params& params, const char* task) {
+    require_tile_dir_or_file(path, task);
+    const std::optional<crs::CoordinateSystem> engine = engine_crs(crs);
+    const TileOptions options = tile_options(params, format, false);
+    const PyramidProducer produce = ortho_stream_producer(grid, read_source, engine, crs.epsg, options);
     const PyramidInfo info = write_container(format, path, produce, params, crs, engine, options);
     log_pyramid(task, format, info, path);
 }

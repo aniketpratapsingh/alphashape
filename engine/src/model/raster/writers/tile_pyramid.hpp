@@ -31,6 +31,7 @@
 
 #include "model/crs/coordinate_system.hpp"
 #include "model/raster/geo_raster.hpp"
+#include "model/raster/reproject.hpp"
 
 namespace alphashape {
 
@@ -141,6 +142,17 @@ using PyramidProducer = std::function<PyramidInfo(const TileSink&)>;
 PyramidInfo write_tile_pyramid(const GeoRaster<std::uint8_t>& ortho,
                                const std::optional<crs::CoordinateSystem>& src_crs, int src_epsg,
                                const TileOptions& options, const TileSink& sink);
+
+/// The same pyramid as the in-memory `write_tile_pyramid` above (identical tiles in
+/// the identical order) for an RGBA orthomosaic that is read through `read_source`
+/// instead of held whole: the highest zoom is produced and cut a row of tiles at a
+/// time, and each coarser zoom is built from the finer one through a scratch file,
+/// so memory stays at a few rows of tiles whatever the size of the raster.
+/// `read_source` fills a window of the source (zero outside the grid).
+PyramidInfo write_tile_pyramid_streaming(const RasterGrid& grid, const U8WindowReader& read_source,
+                                         const std::optional<crs::CoordinateSystem>& src_crs,
+                                         int src_epsg, const TileOptions& options,
+                                         const TileSink& sink);
 
 /// Cuts an elevation raster into terrain-RGB PNG tiles. Cells equal to `nodata`
 /// (or not finite) are transparent.

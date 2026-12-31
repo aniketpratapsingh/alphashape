@@ -901,6 +901,183 @@ GeoRaster<std::uint8_t> reproject(const GeoRaster<std::uint8_t>& src,
                             static_cast<std::uint8_t>(0));
 }
 
+// ---------------------------------------------------------------------------
+// ReprojectU8Stream
+// ---------------------------------------------------------------------------
+
+struct ReprojectU8Stream::Impl {
+    RasterGrid src_grid;
+    int channels = 4;
+    U8WindowReader read_source;
+    RasterGrid target;
+    Projection projection;
+    bool copy = false;
+    int step = 0;
+    /// The two most recent bands: a tiled consumer walks one tile row after another
+    /// and a tile can straddle two bands, so one band alone would be recomputed for
+    /// every tile.
+    struct Band {
+        int row0 = -1;
+        int rows = 0;
+        std::vector<std::uint8_t> data;
+    };
+    Band bands[2];
+    int evict = 0;
+
+    /// Source blocks are read this many pixels square.
+    static constexpr int kBlock = 512;
+
+    const Band& band_at(int row0) {
+        for (const Band& b : bands) {
+            if (b.row0 == row0) {
+                return b;
+            }
+        }
+        Band& slot = bands[evict];
+        evict = 1 - evict;
+        compute_band(row0, slot);
+        return slot;
+    }
+
+    void compute_band(int row0, Band& out_band) {
+        const std::size_t width = static_cast<std::size_t>(target.width);
+        const std::size_t ch = static_cast<std::size_t>(channels);
+        out_band.row0 = -1;  // invalid until it is whole
+        const int band_rows = std::min(kBandRows, target.height - row0);
+        out_band.rows = band_rows;
+        std::vector<std::uint8_t>& band = out_band.data;
+        band.assign(width * static_cast<std::size_t>(band_rows) * ch, 0);
+        if (copy) {
+            read_source(0, row0, target.width, band_rows, band.data());
+            out_band.row0 = row0;
+            return;
+        }
+        const Lattice lattice = build_lattice(projection, src_grid, target, row0, band_rows, step);
+        const AxisCells cols = AxisCells::for_range(lattice.tx, 0, target.width);
+        const AxisCells rows = AxisCells::for_range(lattice.ty, row0, band_rows);
+        // Pass 1: the source pixel of every target pixel (the same arithmetic as
+        // fill_band); -1 marks a pixel the source does not cover.
+        const std::size_t count = width * static_cast<std::size_t>(band_rows);
+        std::vector<std::int32_t> sx(count, -1);
+        std::vector<std::int32_t> sy(count, -1);
+        const std::int64_t blocks_x = (src_grid.width + kBlock - 1) / kBlock;
+        std::vector<std::uint64_t> order;
+        order.reserve(count);
+        for (int k_row = 0; k_row < band_rows; ++k_row) {
+            const int row = row0 + k_row;
+            const int j = rows.node[static_cast<std::size_t>(k_row)];
+            const double fy = rows.fraction[static_cast<std::size_t>(k_row)];
+            for (int col = 0; col < target.width; ++col) {
+                const int i = cols.node[static_cast<std::size_t>(col)];
+                const double fx = cols.fraction[static_cast<std::size_t>(col)];
+                Eigen::Vector2d p = lattice_lookup(lattice, i, fx, j, fy);
+                if (cell_has_nan(lattice, i, j)) {
+                    p = exact_source_pixel(projection, src_grid, target, col, row);
+                }
+                if (!std::isfinite(p.x()) || !std::isfinite(p.y())) {
+                    continue;
+                }
+                const int scol = nearest_index(p.x());
+                const int srow = nearest_index(p.y());
+                if (!src_grid.contains_pixel(scol, srow)) {
+                    continue;
+                }
+                const std::size_t at = static_cast<std::size_t>(k_row) * width +
+                                       static_cast<std::size_t>(col);
+                sx[at] = scol;
+                sy[at] = srow;
+                const std::uint64_t key = static_cast<std::uint64_t>(
+                    static_cast<std::int64_t>(srow / kBlock) * blocks_x + scol / kBlock);
+                order.push_back((key << 32U) | static_cast<std::uint64_t>(at));
+            }
+        }
+        // Pass 2: group the pixels by source block and read each block once.
+        std::sort(order.begin(), order.end());
+        std::vector<std::uint8_t> block;
+        std::size_t begin = 0;
+        while (begin < order.size()) {
+            const std::uint64_t key = order[begin] >> 32U;
+            std::size_t end = begin;
+            while (end < order.size() && (order[end] >> 32U) == key) {
+                ++end;
+            }
+            const int bx0 = static_cast<int>(static_cast<std::int64_t>(key) % blocks_x) * kBlock;
+            const int by0 = static_cast<int>(static_cast<std::int64_t>(key) / blocks_x) * kBlock;
+            const int bw = std::min(kBlock, src_grid.width - bx0);
+            const int bh = std::min(kBlock, src_grid.height - by0);
+            block.assign(static_cast<std::size_t>(bw) * static_cast<std::size_t>(bh) * ch, 0);
+            read_source(bx0, by0, bw, bh, block.data());
+            for (std::size_t n = begin; n < end; ++n) {
+                const std::size_t at = static_cast<std::size_t>(order[n] & 0xFFFFFFFFU);
+                const std::size_t from =
+                    (static_cast<std::size_t>(sy[at] - by0) * static_cast<std::size_t>(bw) +
+                     static_cast<std::size_t>(sx[at] - bx0)) *
+                    ch;
+                std::copy(block.begin() + static_cast<std::ptrdiff_t>(from),
+                          block.begin() + static_cast<std::ptrdiff_t>(from + ch),
+                          band.begin() + static_cast<std::ptrdiff_t>(at * ch));
+            }
+            begin = end;
+        }
+        out_band.row0 = row0;
+    }
+};
+
+ReprojectU8Stream::ReprojectU8Stream(const RasterGrid& src_grid, int channels,
+                                     U8WindowReader read_source,
+                                     const crsc::CoordinateSystem& src_crs,
+                                     const crsc::CoordinateSystem& dst_crs,
+                                     const RasterGrid& target, const ReprojectOptions& options)
+    : impl_(std::make_unique<Impl>()) {
+    require_consistent(src_grid, channels,
+                       static_cast<std::size_t>(src_grid.width) *
+                           static_cast<std::size_t>(src_grid.height) *
+                           static_cast<std::size_t>(std::max(channels, 0)));
+    require_transformable_pair(src_crs, dst_crs);
+    if (target.width <= 0 || target.height <= 0) {
+        throw ValueError("reproject: the target raster has no cells");
+    }
+    if (!(target.pixel_size_x > 0.0) || !(target.pixel_size_y > 0.0)) {
+        throw ValueError("reproject: the target grid has a non-positive cell size");
+    }
+    if (!read_source) {
+        throw ValueError("reproject: the streaming reprojection needs a source reader");
+    }
+    impl_->src_grid = src_grid;
+    impl_->channels = channels;
+    impl_->read_source = std::move(read_source);
+    impl_->target = target;
+    impl_->projection = make_projection(src_crs, dst_crs);
+    impl_->copy = impl_->projection.identity && src_grid == target;
+    if (!impl_->copy) {
+        impl_->step = choose_step(impl_->projection, src_grid, target, options.lattice_step);
+    }
+}
+
+ReprojectU8Stream::~ReprojectU8Stream() = default;
+
+const RasterGrid& ReprojectU8Stream::target() const { return impl_->target; }
+
+void ReprojectU8Stream::read_rows(int row0, int rows, std::uint8_t* out) {
+    Impl& s = *impl_;
+    if (row0 < 0 || rows < 0 || row0 + rows > s.target.height || out == nullptr) {
+        throw ValueError("reproject: the requested rows lie outside the target grid");
+    }
+    const std::size_t row_bytes =
+        static_cast<std::size_t>(s.target.width) * static_cast<std::size_t>(s.channels);
+    while (rows > 0) {
+        const int band_start = (row0 / kBandRows) * kBandRows;
+        const Impl::Band& band = s.band_at(band_start);
+        const int skip = row0 - band_start;
+        const int take = std::min(rows, band.rows - skip);
+        const std::uint8_t* from = band.data.data() + static_cast<std::size_t>(skip) * row_bytes;
+        std::copy(from, from + static_cast<std::size_t>(take) * row_bytes, out);
+        out += static_cast<std::size_t>(take) * row_bytes;
+        row0 += take;
+        rows -= take;
+    }
+}
+
 }  // namespace alphashape
 
 #else  // !ALPHASHAPE_USE_PROJ
@@ -959,6 +1136,20 @@ GeoRaster<std::uint8_t> reproject(const GeoRaster<std::uint8_t>&,
                                   const ReprojectOptions&) {
     require_proj();
 }
+
+struct ReprojectU8Stream::Impl {};
+
+ReprojectU8Stream::ReprojectU8Stream(const RasterGrid&, int, U8WindowReader,
+                                     const crs::CoordinateSystem&, const crs::CoordinateSystem&,
+                                     const RasterGrid&, const ReprojectOptions&) {
+    require_proj();
+}
+
+ReprojectU8Stream::~ReprojectU8Stream() = default;
+
+const RasterGrid& ReprojectU8Stream::target() const { require_proj(); }
+
+void ReprojectU8Stream::read_rows(int, int, std::uint8_t*) { require_proj(); }
 
 }  // namespace alphashape
 

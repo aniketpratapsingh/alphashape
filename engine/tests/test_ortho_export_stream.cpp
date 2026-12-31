@@ -8,6 +8,8 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <system_error>
@@ -16,13 +18,19 @@
 
 #include <gtest/gtest.h>
 
+#if defined(ALPHASHAPE_USE_SQLITE3)
+#include <sqlite3.h>
+#endif
+
 #include "base/io/scratch_dir.hpp"
+#include "base/io/zip.hpp"
 #include "base/platform/memory.hpp"
 #include "base/platform/temp.hpp"
 #include "base/utils/rss_sampler.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/tasks/registry.hpp"
+#include "image/io/codec.hpp"
 #include "model/raster/geo_raster.hpp"
 #include "model/raster/geotiff.hpp"
 #include "model/raster/tiled_raster_store.hpp"
@@ -54,8 +62,9 @@ void pattern(int x, int y, std::uint8_t* px) {
     px[3] = hole ? std::uint8_t{0} : static_cast<std::uint8_t>(x % 7 == 0 ? 128 : 255);
 }
 
-Orthomosaic memory_ortho(int w, int h) {
+Orthomosaic memory_ortho(int w, int h, int epsg = 0) {
     Orthomosaic ortho;
+    ortho.set_epsg(epsg);
     ortho.raster.grid = make_grid(w, h);
     ortho.raster.channels = 4;
     ortho.raster.data.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4U);
@@ -70,7 +79,8 @@ Orthomosaic memory_ortho(int w, int h) {
     return ortho;
 }
 
-Orthomosaic store_ortho(int w, int h, std::shared_ptr<ScratchDir> scratch, int tile_size = 128) {
+Orthomosaic store_ortho(int w, int h, std::shared_ptr<ScratchDir> scratch, int tile_size = 128,
+                        int epsg = 0) {
     TiledRasterOptions<std::uint8_t> options;
     options.tile_size = tile_size;
     options.channels = 4;
@@ -95,6 +105,7 @@ Orthomosaic store_ortho(int w, int h, std::shared_ptr<ScratchDir> scratch, int t
         store->write_window(0, y0, w, rows, band.data());
     }
     Orthomosaic ortho;
+    ortho.set_epsg(epsg);
     ortho.raster.grid = make_grid(w, h);
     ortho.raster.channels = 4;
     ortho.store = store;
@@ -261,6 +272,365 @@ TEST(OrthoExportStream, LargeStoreExportStaysBounded) {
 #endif
     fs::remove_all(dir, ec);
 }
+
+#if defined(ALPHASHAPE_USE_PROJ)
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// Reprojected exports and the tile formats stream too.
+// ---------------------------------------------------------------------------
+
+constexpr int kUtm32 = 32632;
+
+/// One export target: the ortho's own CRS at a new cell, another UTM zone (the
+/// grid is rotated against the source's, so a band reads a skewed source window),
+/// Web Mercator by its legacy code, and geographic coordinates.
+struct ExportTarget {
+    const char* name;
+    std::int64_t projection;
+    const char* crs;
+    double resolution;
+};
+
+std::vector<ExportTarget> target_matrix() {
+    return {
+        {"same_crs_same_cell", 0, "EPSG:32632", 0.0},
+        {"same_crs_new_cell", 0, "EPSG:32632", 0.4},
+        {"utm33", 0, "EPSG:32633", 0.0},
+        {"utm33_cell", 0, "EPSG:32633", 0.3},
+        {"mercator_code", 3857, "", 0.0},
+        {"geographic", 0, "EPSG:4326", 0.0},
+    };
+}
+
+void apply_target(Params& params, const ExportTarget& target) {
+    if (target.projection != 0) {
+        params.set("projection", ParamValue{target.projection});
+    }
+    if (std::string(target.crs) != "") {
+        params.set("crs", ParamValue{std::string{target.crs}});
+    }
+    if (target.resolution > 0.0) {
+        params.set("resolution", ParamValue{target.resolution});
+    }
+}
+
+fs::path make_temp_dir(const char* prefix) {
+    const fs::path dir = fs::path(platform::unique_temp_path(prefix, ""));
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    return dir;
+}
+
+/// Every file under `root` (relative path -> bytes).
+std::map<std::string, std::vector<char>> read_tree(const fs::path& root) {
+    std::map<std::string, std::vector<char>> files;
+    for (const auto& entry : fs::recursive_directory_iterator(root)) {
+        if (entry.is_regular_file()) {
+            files[fs::relative(entry.path(), root).generic_string()] =
+                read_bytes(entry.path().string());
+        }
+    }
+    return files;
+}
+
+#if defined(ALPHASHAPE_USE_SQLITE3)
+/// Rows of a query as text, blobs hex-free: the raw bytes under a "b:" prefix.
+std::vector<std::string> query_rows(const std::string& path, const std::string& sql) {
+    sqlite3* db = nullptr;
+    EXPECT_EQ(sqlite3_open_v2(path.c_str(), &db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+    std::vector<std::string> rows;
+    sqlite3_stmt* stmt = nullptr;
+    if (db != nullptr && sqlite3_prepare_v2(db, sql.c_str(), -1, &stmt, nullptr) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            std::string row;
+            for (int c = 0; c < sqlite3_column_count(stmt); ++c) {
+                if (sqlite3_column_type(stmt, c) == SQLITE_BLOB) {
+                    const auto* p = static_cast<const char*>(sqlite3_column_blob(stmt, c));
+                    row += "b:" + std::string(p, p + sqlite3_column_bytes(stmt, c));
+                } else {
+                    const auto* t = sqlite3_column_text(stmt, c);
+                    row += t == nullptr ? "NULL" : reinterpret_cast<const char*>(t);
+                }
+                row += '|';
+            }
+            rows.push_back(std::move(row));
+        }
+    } else {
+        ADD_FAILURE() << "cannot run " << sql;
+    }
+    sqlite3_finalize(stmt);
+    sqlite3_close(db);
+    return rows;
+}
+#endif
+
+struct TileCase {
+    const char* name;
+    const char* format;  // tiles, gpkg, mbtiles, kmz
+    std::vector<std::pair<const char*, ParamValue>> values;
+};
+
+std::vector<TileCase> tile_cases() {
+    const auto i = [](std::int64_t v) { return ParamValue{v}; };
+    const auto s = [](const char* v) { return ParamValue{std::string{v}}; };
+    const auto b = [](bool v) { return ParamValue{v}; };
+    return {
+        {"tiles_mercator", "tiles", {{"global_profile", s("mercator")}, {"tile_levels", i(3)}}},
+        {"tiles_source", "tiles", {{"global_profile", s("source")}, {"tile_size", i(64)},
+                                   {"tile_levels", i(4)}}},
+        {"tiles_geodetic_jpeg", "tiles", {{"global_profile", s("geodetic")},
+                                          {"tile_format", s("jpeg")}, {"jpeg_quality", i(70)},
+                                          {"tile_levels", i(3)}}},
+        {"tiles_tms_no_meta", "tiles", {{"global_profile", s("source")}, {"tile_size", i(48)},
+                                        {"tile_scheme", s("tms")}, {"tile_metadata", b(false)},
+                                        {"tile_levels", i(3)}}},
+        {"tiles_max_zoom", "tiles", {{"global_profile", s("source")}, {"tile_size", i(32)},
+                                     {"max_zoom", i(3)}, {"tile_levels", i(2)}}},
+        {"gpkg_source", "gpkg", {{"global_profile", s("source")}, {"tile_size", i(64)},
+                                 {"tile_levels", i(3)}}},
+        {"gpkg_mercator", "gpkg", {{"global_profile", s("mercator")}, {"tile_levels", i(2)}}},
+        {"mbtiles_mercator", "mbtiles", {{"global_profile", s("mercator")},
+                                         {"tile_levels", i(3)}, {"layer_name", s("ortho")}}},
+        {"mbtiles_jpeg", "mbtiles", {{"global_profile", s("mercator")},
+                                     {"tile_format", s("jpeg")}, {"tile_levels", i(2)}}},
+        {"kmz_geodetic", "kmz", {{"tile_levels", i(3)}}},
+        {"kmz_mercator_depth", "kmz", {{"global_profile", s("mercator")}, {"tile_levels", i(3)},
+                                       {"folder_depth", i(2)}}},
+    };
+}
+
+void expect_same_output(const std::string& format, const std::string& a, const std::string& b) {
+    if (format == "tiles") {
+        // A directory of tiles has no non-deterministic bytes: every file is equal.
+        const auto left = read_tree(a);
+        const auto right = read_tree(b);
+        ASSERT_FALSE(left.empty());
+        ASSERT_EQ(left.size(), right.size());
+        for (const auto& [name, bytes] : left) {
+            const auto it = right.find(name);
+            ASSERT_TRUE(it != right.end()) << name;
+            EXPECT_TRUE(bytes == it->second) << name << " differs";
+        }
+    } else if (format == "kmz") {
+        // Zip entries carry a modification time, so the archives are compared by
+        // entry name and decoded content.
+        const ZipArchive left = ZipArchive::parse(image_detail::read_file_bytes(a));
+        const ZipArchive right = ZipArchive::parse(image_detail::read_file_bytes(b));
+        ASSERT_EQ(left.entries().size(), right.entries().size());
+        for (const ZipEntry& entry : left.entries()) {
+            ASSERT_TRUE(right.contains(entry.name)) << entry.name;
+            EXPECT_TRUE(entry.data == right.read(entry.name)) << entry.name << " differs";
+        }
+        ASSERT_TRUE(left.contains("doc.kml"));
+    } else {
+#if defined(ALPHASHAPE_USE_SQLITE3)
+        // SQLite files carry creation timestamps (the GeoPackage's last_change
+        // default) and page layout, so the decoded tiles and metadata are compared.
+        const std::string tiles =
+            "SELECT zoom_level, tile_column, tile_row, tile_data FROM tiles "
+            "ORDER BY zoom_level, tile_column, tile_row";
+        const auto left = query_rows(a, tiles);
+        EXPECT_FALSE(left.empty());
+        EXPECT_TRUE(left == query_rows(b, tiles));
+        if (format == "mbtiles") {
+            const std::string meta = "SELECT name, value FROM metadata ORDER BY name";
+            EXPECT_TRUE(query_rows(a, meta) == query_rows(b, meta));
+        } else {
+            for (const char* sql :
+                 {"SELECT table_name, zoom_level, matrix_width, matrix_height, tile_width, "
+                  "tile_height, pixel_x_size, pixel_y_size FROM gpkg_tile_matrix ORDER BY "
+                  "zoom_level",
+                  "SELECT table_name, srs_id, min_x, min_y, max_x, max_y FROM "
+                  "gpkg_tile_matrix_set",
+                  "SELECT table_name, data_type, identifier, min_x, min_y, max_x, max_y, srs_id "
+                  "FROM gpkg_contents",
+                  "SELECT srs_name, srs_id, organization, definition FROM gpkg_spatial_ref_sys "
+                  "ORDER BY srs_id"}) {
+                EXPECT_TRUE(query_rows(a, sql) == query_rows(b, sql)) << sql;
+            }
+        }
+#else
+        GTEST_SKIP() << "built without SQLite";
+#endif
+    }
+}
+
+}  // namespace
+
+TEST(OrthoExportStream, ReprojectedGeoTiffsEqualTheWholeRasterPath) {
+    // 701x533 cells at 0.25 m: the reprojected grids span several 256-row bands.
+    constexpr int kW = 701;
+    constexpr int kH = 533;
+    auto scratch = std::make_shared<ScratchDir>(fs::path{}, "export-stream-reproject");
+    const Orthomosaic store = store_ortho(kW, kH, scratch, 128, kUtm32);
+    const Orthomosaic memory = memory_ortho(kW, kH, kUtm32);
+    auto store_doc = document_with(store);
+    auto memory_doc = document_with(memory);
+    const fs::path dir = make_temp_dir("alphashape_export_stream_rp_");
+
+    const std::set<std::string> layouts = {"default",     "strips",      "rgb",
+                                           "world_file",  "bigtiff",     "cog",
+                                           "cog_lzw_rgb", "overviews2",  "overviews_auto",
+                                           "overviews_strips", "tile48_lzw"};
+    for (const ExportTarget& target : target_matrix()) {
+        for (const Option& option : option_matrix()) {
+            if (layouts.count(option.name) == 0) {
+                continue;
+            }
+            SCOPED_TRACE(std::string(target.name) + " / " + option.name);
+            const std::string streamed = (dir / "stream.tif").string();
+            const std::string whole = (dir / "whole.tif").string();
+            fs::remove(streamed);
+            fs::remove(whole);
+
+            Orthomosaic::reset_materialise_count();
+            Params streamed_params = make_params(builtin_registry().require("ExportOrthomosaic"));
+            apply(streamed_params, option, streamed);
+            apply_target(streamed_params, target);
+            run_task(builtin_registry(), *store_doc, "ExportOrthomosaic", streamed_params);
+            EXPECT_EQ(Orthomosaic::materialise_count(), 0U) << "the export materialised the store";
+
+            Params whole_params = make_params(builtin_registry().require("ExportOrthomosaic"));
+            apply(whole_params, option, whole);
+            apply_target(whole_params, target);
+            run_task(builtin_registry(), *memory_doc, "ExportOrthomosaic", whole_params);
+
+            const std::vector<char> a = read_bytes(streamed);
+            const std::vector<char> b = read_bytes(whole);
+            ASSERT_FALSE(a.empty());
+            EXPECT_EQ(a.size(), b.size());
+            EXPECT_TRUE(a == b) << "streamed and whole-raster files differ";
+            const fs::path tfw_a = fs::path(streamed).replace_extension(".tfw");
+            const fs::path tfw_b = fs::path(whole).replace_extension(".tfw");
+            ASSERT_EQ(fs::exists(tfw_a), fs::exists(tfw_b));
+            if (fs::exists(tfw_a)) {
+                EXPECT_TRUE(read_bytes(tfw_a.string()) == read_bytes(tfw_b.string()));
+                fs::remove(tfw_a);
+                fs::remove(tfw_b);
+            }
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(OrthoExportStream, TileFormatsEqualTheWholeRasterPath) {
+    constexpr int kW = 401;
+    constexpr int kH = 333;
+    auto scratch = std::make_shared<ScratchDir>(fs::path{}, "export-stream-tiles");
+    const Orthomosaic store = store_ortho(kW, kH, scratch, 128, kUtm32);
+    const Orthomosaic memory = memory_ortho(kW, kH, kUtm32);
+    auto store_doc = document_with(store);
+    auto memory_doc = document_with(memory);
+    const fs::path dir = make_temp_dir("alphashape_export_stream_tiles_");
+
+    // The stored CRS, then a reprojection (another zone, rotated) in front of the
+    // pyramid. The source profile cuts the target's own plane.
+    const std::vector<ExportTarget> targets = {
+        {"own", 0, "", 0.0},
+        {"utm33", 0, "EPSG:32633", 0.0},
+        {"recell", 0, "EPSG:32632", 0.5},
+    };
+    for (const ExportTarget& target : targets) {
+        for (const TileCase& tile : tile_cases()) {
+            SCOPED_TRACE(std::string(target.name) + " / " + tile.name);
+            const bool is_tree = std::string(tile.format) == "tiles";
+            const std::string suffix = is_tree ? "" : std::string(".") + tile.format;
+            const std::string streamed = (dir / ("stream_" + std::string(tile.name) + suffix)).string();
+            const std::string whole = (dir / ("whole_" + std::string(tile.name) + suffix)).string();
+            for (const std::string& path : {streamed, whole}) {
+                std::error_code ec;
+                fs::remove_all(path, ec);
+            }
+            const auto run = [&](Document& doc, const std::string& path) {
+                Params params = make_params(builtin_registry().require("ExportOrthomosaic"));
+                params.set("path", ParamValue{path});
+                params.set("format", ParamValue{std::string{tile.format}});
+                for (const auto& [key, value] : tile.values) {
+                    params.set(key, value);
+                }
+                apply_target(params, target);
+                run_task(builtin_registry(), doc, "ExportOrthomosaic", params);
+            };
+            Orthomosaic::reset_materialise_count();
+            run(*store_doc, streamed);
+            EXPECT_EQ(Orthomosaic::materialise_count(), 0U) << "the export materialised the store";
+            run(*memory_doc, whole);
+            expect_same_output(tile.format, streamed, whole);
+        }
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
+    // A 6000x6000 store (144 MiB of RGBA) exported reprojected as a Cloud-Optimized
+    // GeoTIFF with overviews, then as an XYZ tile tree on Web Mercator, and as a
+    // source-profile tree. One copy of the output grid is already more than the
+    // bound, so any materialising step shows.
+    constexpr int kSide = 6000;
+    constexpr double kBoundMb = 96.0;
+    auto scratch = std::make_shared<ScratchDir>(fs::path{}, "export-stream-large-rp");
+    const Orthomosaic ortho = store_ortho(kSide, kSide, scratch, 512, kUtm32);
+    ASSERT_TRUE(ortho.store_backed());
+    auto document = document_with(ortho);
+    const fs::path dir = make_temp_dir("alphashape_export_stream_big_rp_");
+
+    struct Run {
+        const char* name;
+        std::vector<std::pair<const char*, ParamValue>> values;
+        std::string path;
+    };
+    const auto s = [](const char* v) { return ParamValue{std::string{v}}; };
+    const auto i = [](std::int64_t v) { return ParamValue{v}; };
+    std::vector<Run> runs = {
+        {"reprojected COG",
+         {{"crs", s("EPSG:32633")}, {"overview_levels", i(-1)}, {"compression", s("lzw")}},
+         (dir / "large.tif").string()},
+        {"mercator tiles",
+         {{"format", s("tiles")}, {"global_profile", s("mercator")}, {"tile_levels", i(3)}},
+         (dir / "mercator").string()},
+        {"source tiles",
+         {{"format", s("tiles")}, {"global_profile", s("source")}, {"tile_levels", i(4)}},
+         (dir / "source").string()},
+    };
+    for (const Run& run : runs) {
+        Params params = make_params(builtin_registry().require("ExportOrthomosaic"));
+        params.set("path", ParamValue{run.path});
+        for (const auto& [key, value] : run.values) {
+            params.set(key, value);
+        }
+        Orthomosaic::reset_materialise_count();
+        const std::uint64_t baseline = platform::current_resident_set_bytes();
+        std::uint64_t peak = 0;
+        {
+            base::RssSampler sampler(std::chrono::milliseconds(10), 65536);
+            run_task(builtin_registry(), *document, "ExportOrthomosaic", params);
+            peak = std::max(sampler.peak(), platform::current_resident_set_bytes());
+            sampler.stop();
+        }
+        const double growth_mb =
+            (static_cast<double>(peak) - static_cast<double>(baseline)) / (1024.0 * 1024.0);
+        std::cout << "[ortho-export-stream] " << run.name << ": " << kSide << "x" << kSide
+                  << " cells, RSS growth " << growth_mb << " MB (bound " << kBoundMb << " MB)\n";
+        EXPECT_EQ(Orthomosaic::materialise_count(), 0U) << run.name;
+        EXPECT_FALSE(ortho.materialised_cache) << run.name;
+        ASSERT_TRUE(fs::exists(run.path)) << run.name;
+#if defined(ALPHASHAPE_SANITIZED_BUILD)
+        (void)growth_mb;
+#else
+        EXPECT_LE(growth_mb, kBoundMb) << run.name << " grew the resident set by " << growth_mb
+                                       << " MB";
+#endif
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
+
+#endif  // ALPHASHAPE_USE_PROJ
 
 TEST(OrthoExportStream, VerticalGeoKeysMatchOnTheCloudOptimizedPath) {
     // The writer-level streamed and whole-raster Cloud-Optimized writers lay the
