@@ -517,7 +517,9 @@ TEST(MatcherEquivalence, MatchesReferenceAcrossKeyTiles) {
             } else {
                 for (std::size_t i = 0; i < nb; ++i) b.push_back(make_descriptor(rng));
                 for (std::size_t i = 0; i < na; ++i) {
-                    a.push_back(flip_bits(b[rng() % nb], static_cast<int>(rng() % 90), rng));
+                    const std::size_t source = rng() % nb;
+                    const int flips = static_cast<int>(rng() % 90);
+                    a.push_back(flip_bits(b[source], flips, rng));
                 }
                 b.push_back(b[rng() % b.size()]);  // an exact duplicate: a tie
             }
