@@ -37,6 +37,7 @@ add_executable(alphashape_tests
     test_fundamental.cpp
     test_ransac_equivalence.cpp
     test_matcher.cpp
+    test_dog_scale_space.cpp
     test_descriptor_tree.cpp
     test_preselection.cpp
     test_tracks.cpp
