@@ -6,6 +6,134 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **AlignCameras: re-resect or disable cameras with an outlier pose (opt-in).**
+  Two new parameters, `fix_pose_outliers` and `disable_pose_outliers`, both off
+  by default so default outputs are unchanged. In a small, weakly connected
+  block a camera can register with a grossly wrong pose (a reference residual
+  of tens of metres) and its depth map then pollutes the dense cloud. A camera
+  is a pose outlier when its median reprojection error exceeds
+  `max(8 px, median + 5 * 1.4826 * MAD)` of the per-camera errors (no
+  reprojection action is taken when more than a quarter of the block exceeds
+  it), or when the georeference screen flagged its reference and its pose is
+  not supported by the images either (it reprojects over the bound, has too few
+  tie points to verify, or re-resection finds a clearly better pose). A flagged
+  camera whose pose reprojects well is a bad tag, not a bad pose: it is left
+  as it is and logged at info level. `fix_pose_outliers` re-resects an outlier
+  from its tie points triangulated from the other cameras (robust PnP, then a
+  local refinement) and keeps the new pose only if the error at least halves
+  and the inlier count clearly grows; `disable_pose_outliers` disables an
+  outlier that was not repaired, so depth maps, the dense cloud, the mesh and
+  the ortho leave it out. Tracks the camera sees are triangulated again from
+  the remaining cameras. Every action is logged at warning level and recorded
+  in the chunk meta as `align/pose_outlier/<label>`. Available in the CLI
+  (`--set`), Python (`run_task` keywords) and the Align Cameras dialog.
+
+- **`alphashape-cli --version` / `-V` and `alphashape.__version__`.** The CLI prints
+  `alphashape-cli <version>` and exits 0 (it used to print the usage text and
+  exit 64); the Python module exposes the same string as `alphashape.__version__`
+  (equal to `alphashape.app.version`).
+
+- **CLI: `ALPHASHAPE_LOG_LEVEL`.** Set it to `debug` (or `trace`) to print the
+  engine's finer diagnostics. MatchPhotos now logs, at Debug level, the wall time
+  of each of its stages and a split of detection (decode, scale space, extrema,
+  selection, description) and of matching (descriptor matching, geometric
+  verification). Unset, the output and the results are unchanged.
+
+- **Vertical reference of DEM and LAS outputs.** `ExportDem` and
+  `ExportPointCloud` (LAS/LAZ) now state which heights they hold: the vertical
+  GeoKeys of the DEM GeoTIFF (4096 type, 4097 citation, 4099 units) and the LAS
+  GeoKey or WKT records say "ellipsoidal (WGS 84)", or name the vertical CRS for a
+  compound CRS. Pixel values, coordinates and horizontal keys are unchanged.
+  `AlignCameras`, `BuildDem` and the export logs print `heights: ...`; Python
+  `chunk.heights` and the GUI Properties pane show the same line.
+
+- **Opt-in orthometric export.** `ExportDem` and `ExportPointCloud` take
+  `vertical_crs` (an EPSG vertical CRS such as `EGM96`) or `geoid_grid` (a geoid
+  GeoTIFF) and write `H = h - N`. A missing grid or a point outside the geoid is
+  an error, never `N = 0`. See `engine/docs/vertical-heights.md`.
+
+### Changed
+
+- **Feature detection: faster scale-space build.** The Gaussian pyramid blur
+  now works on whole rows with vector instructions (AVX2 on x86-64, chosen at
+  run time from the CPU; the compiler's vectoriser elsewhere), reuses the
+  first level of each octave without copying it and walks the difference
+  images and the octave downsample through plain row pointers. Every pyramid
+  level, keypoint and descriptor is bit-for-bit unchanged.
+
+- **`alphashape-cli` opens and closes large projects cheaply.** The CLI now
+  loads a project lazily: doc.xml and the small containers are read, while tie
+  points, depth-map sets, dense clouds, meshes with their texture pages, DEMs,
+  orthomosaics and tiled models stay in the project archive and are decoded the
+  first time a task reads them, so every task sees identical data. A save
+  writes a payload that was never read by copying its stored (compressed) bytes
+  instead of decoding and re-encoding it, and the CLI no longer rewrites the
+  project after a task that does not modify it (the exports): tasks report this
+  through a new `read_only()` flag and `Document::revision()` tells a front end
+  whether anything changed. A damaged payload is now reported when it is first
+  read rather than while opening. Library callers (Python, GUI) keep the eager
+  load; they opt in with `ProjectIO::set_lazy_load(true)` or
+  `ALPHASHAPE_LAZY_LOAD=1`, and then must keep the project file in place while
+  the document is in use.
+
+- **Photo matching: faster descriptor matching.** The brute-force matcher
+  now uses hardware popcount (AVX2 or popcnt on x86-64, NEON on arm64),
+  chosen at run time from the CPU, so release binaries still run on older
+  processors. The forward and cross-check searches also share one pass over
+  the distance matrix instead of computing it twice. Every match list, its
+  order and every tie-break are unchanged.
+
+- **Photo matching: faster geometric verification.** The fundamental and
+  essential RANSAC loops used to verify each candidate pair now stop scoring a
+  hypothesis as soon as it can no longer beat the best one so far, skip the
+  second-view error for points already rejected by the first, and draw samples
+  without re-initialising the index table on every iteration. The chosen model,
+  inlier set and iteration count for a given seed are unchanged.
+
+- **Reference conversion from the local engineering frame.** Converting the
+  references of a chunk that is not georeferenced still fails, but the message now
+  says what to do: georeference the chunk first, or set the camera/marker
+  reference CRS.
+
+- **ExportOrthomosaic: streamed from a store-backed orthomosaic.** A GeoTIFF
+  export of an out-of-core orthomosaic no longer loads the whole grid for the
+  Cloud-Optimized layout, `cog` or `overview_levels`: the tiles and each reduced
+  level are written band by band (peak memory no longer grows with the raster;
+  a 21296x19705 export that peaked at 2.4 GB now stays near the build's
+  footprint). The file is byte-identical to the one an in-memory orthomosaic
+  writes. Overviews with the default tiled layout are now the Cloud-Optimized
+  tiled layout on both paths (a store-backed export used to write them as strips
+  unless `strip_height` was set). Exports that reproject and the tile formats
+  still materialise the grid once.
+
+### Fixed
+
+- **No abort at exit when a project outlives `main()`.** The process-wide memory
+  budget was an ordinary function-local static, so a document or store that was
+  destroyed during static destruction (a fixture or application singleton that
+  first used the budget after it was created) handed its cache permit back to a
+  budget that was already gone and the process died with `mutex lock failed:
+  Invalid argument` after all work had finished. The budget now lives for the
+  whole process.
+
+- **A missing geoid grid is now an error everywhere.** PROJ builds a compound
+  (horizontal + vertical) pipeline without the geoid grid and then applies no
+  height shift, so camera and marker references in orthometric heights (for
+  example EPSG:7854 + AHD, or WGS 84 + EGM96) were silently read as ellipsoidal,
+  putting a block tens of metres off. `VerticalTransform::compound`,
+  `ConvertReference` and the georeference step now fail with a message naming
+  the grid and how to get it; `AlignCameras` logs it as a warning and leaves the
+  chunk un-georeferenced. Behaviour with the grid installed is unchanged.
+
+- **Project open: large DEM and orthomosaic.** Loading a DEM or orthomosaic
+  above the streaming threshold wrote every on-disk store tile once for each
+  smaller GeoTIFF tile that overlapped it, re-encoding the same tile up to
+  four times. The GeoTIFF windows are now gathered into whole store-tile rows
+  and each tile is written once. The loaded pixels and every saved file are
+  unchanged.
+
 ## [0.8.0] - 2026-12-29
 
 ### Added
