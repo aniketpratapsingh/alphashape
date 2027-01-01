@@ -1,0 +1,92 @@
+site_name: alphashape
+site_description: Open-source photogrammetry - photos in, 3D models and maps out
+site_url: https://aniketpratapsingh.github.io/alphashape/
+repo_url: https://github.com/aniketpratapsingh/alphashape
+repo_name: aniketpratapsingh/alphashape
+docs_dir: docs
+site_dir: site
+strict: true
+
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+hooks:
+  - docs/hooks.py
+
+# Build tooling that lives in docs/ but is not part of the site.
+exclude_docs: |
+  hooks.py
+  requirements.txt
+  __pycache__/
+  assets/screenshots/.gitkeep
+  assets/screenshots/placeholders.txt
+
+validation:
+  omitted_files: warn
+  absolute_links: warn
+  unrecognized_links: warn
+  anchors: warn
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.superfences
+  - pymdownx.details
+  - pymdownx.tabbed:
+      alternate_style: true
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Install: getting-started/install.md
+      - First project in the app: getting-started/first-project-gui.md
+      - First project on the command line: getting-started/first-project-cli.md
+  - User guide:
+      - Overview: guide/index.md
+      - Importing photos: guide/photos.md
+      - Alignment: guide/alignment.md
+      - Markers and ground control: guide/markers-and-gcps.md
+      - Depth maps and point cloud: guide/dense.md
+      - Mesh and texture: guide/mesh-and-texture.md
+      - Elevation model (DEM): guide/dem.md
+      - Orthomosaic: guide/orthomosaic.md
+      - Exports: guide/exports.md
+      - Coordinate systems: guide/coordinate-systems.md
+      - Heights and geoids: guide/vertical-heights.md
+      - GeoTIFF options: guide/geotiff-export.md
+      - Ground-control validation: guide/gcp-validation.md
+      - Large projects: guide/large-projects.md
+      - Memory and scratch space: guide/memory-and-scratch.md
+      - Keyboard shortcuts: guide/keyboard-shortcuts.md
+  - Reference:
+      - Command line: reference/cli.md
+      - Python scripting: reference/python.md
+      - Project format: reference/project-files.md
+      - Project container: reference/project-format.md
+      - doc.xml vocabulary: reference/project-format-v2.md
+      - Scale validation: reference/scale-validation.md
+  - Limitations:
+      - Known limitations: limitations/known-limitations.md
+      - Out-of-core and resume: limitations/large-projects.md
+  - Changelog: changelog.md

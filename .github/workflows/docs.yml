@@ -1,0 +1,70 @@
+name: Docs
+
+# The user manual at https://aniketpratapsingh.github.io/alphashape/.
+#
+# Pull requests that touch the manual build it strictly and check its links. A push to main
+# (and a manual or weekly run, which also refreshes the screenshots) builds it again and deploys
+# it to GitHub Pages. The repository's Pages source must be set to "GitHub Actions" once
+# (Settings > Pages); nothing here changes repository settings.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "mkdocs.yml"
+      - "engine/docs/**"
+      - "engine/LIMITATIONS.md"
+      - "LIMITATIONS.md"
+      - "CHANGELOG.md"
+      - "tools/docs/**"
+      - ".github/workflows/docs.yml"
+      - ".github/workflows/docs-build.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+      - "mkdocs.yml"
+      - "engine/docs/**"
+      - "engine/LIMITATIONS.md"
+      - "LIMITATIONS.md"
+      - "CHANGELOG.md"
+      - "tools/docs/**"
+      - ".github/workflows/docs.yml"
+      - ".github/workflows/docs-build.yml"
+  schedule:
+    - cron: "17 5 * * 1"   # Mondays: pick up fresh screenshots
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build manual
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/docs-build.yml
+    with:
+      publish: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1

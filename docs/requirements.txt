@@ -1,0 +1,4 @@
+# Pinned documentation toolchain. `pip install -r docs/requirements.txt`, then
+# `mkdocs build --strict` from the repository root.
+mkdocs==1.6.1
+mkdocs-material==9.7.7

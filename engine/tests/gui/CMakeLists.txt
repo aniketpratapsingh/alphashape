@@ -18,6 +18,7 @@ add_executable(alphashape_gui_tests
     test_main.cpp
     harness.cpp
     test_main_window.cpp
+    test_docs_screenshots.cpp
     test_accessibility.cpp
     test_command_line.cpp
     test_theme.cpp

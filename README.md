@@ -372,6 +372,8 @@ design/         design system and GUI mockups
 
 ## Documentation
 
+- **[User manual](https://aniketpratapsingh.github.io/alphashape/)** — installing, a first project in the
+  app and on the command line, a guide to every stage, the command-line and Python references.
 - [`engine/LIMITATIONS.md`](engine/LIMITATIONS.md) — what is missing or approximate in this
   release, and what would fix it.
 - [`engine/docs/crs-guide.md`](engine/docs/crs-guide.md) — the coordinate-system layer:

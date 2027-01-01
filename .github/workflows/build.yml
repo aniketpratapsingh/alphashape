@@ -1082,6 +1082,30 @@ jobs:
           ctest --test-dir build --parallel 4 --timeout 3600 --repeat until-pass:2 "${args[@]}" 2>&1 | tee ctest.log
           exit "${PIPESTATUS[0]}"
 
+      # The user manual's screenshots. One lane renders them from the GUI tests' own window (the
+      # test is skipped unless the directory variable is set); the docs workflow picks the
+      # artifact up. It can never fail the build: a missing image only leaves a placeholder.
+      - name: Capture documentation screenshots
+        if: matrix.lane == 'light-1-of-4'
+        continue-on-error: true
+        env:
+          QT_QPA_PLATFORM: offscreen
+          ALPHASHAPE_NO_UPDATE_CHECK: "1"
+          ALPHASHAPE_DOCS_SCREENSHOT_DIR: ${{ github.workspace }}/docs-screenshots
+        run: |
+          bin=$(find build -name alphashape_gui_tests -type f | head -n1)
+          cd "$(dirname "$bin")"
+          "$PWD/$(basename "$bin")" --gtest_filter='DocsScreenshots.*'
+          ls -l "$ALPHASHAPE_DOCS_SCREENSHOT_DIR"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: matrix.lane == 'light-1-of-4' && always()
+        with:
+          name: docs-screenshots
+          path: docs-screenshots/*.png
+          retention-days: 30
+          if-no-files-found: ignore
+
       - name: Skip summary
         if: always()
         run: |
