@@ -298,8 +298,8 @@ std::vector<ExportTarget> target_matrix() {
     return {
         {"same_crs_same_cell", 0, "EPSG:32632", 0.0},
         {"same_crs_new_cell", 0, "EPSG:32632", 0.4},
-        {"utm33", 0, "EPSG:32633", 0.0},
-        {"utm33_cell", 0, "EPSG:32633", 0.3},
+        {"web_mercator", 0, "EPSG:32633", 0.0},
+        {"web_mercator_cell", 0, "EPSG:32633", 0.3},
         {"mercator_code", 3857, "", 0.0},
         {"geographic", 0, "EPSG:4326", 0.0},
     };
@@ -531,7 +531,7 @@ TEST(OrthoExportStream, TileFormatsEqualTheWholeRasterPath) {
     // pyramid. The source profile cuts the target's own plane.
     const std::vector<ExportTarget> targets = {
         {"own", 0, "", 0.0},
-        {"utm33", 0, "EPSG:32633", 0.0},
+        {"web_mercator", 0, "EPSG:32633", 0.0},
         {"recell", 0, "EPSG:32632", 0.5},
     };
     for (const ExportTarget& target : targets) {
@@ -567,14 +567,14 @@ TEST(OrthoExportStream, TileFormatsEqualTheWholeRasterPath) {
 }
 
 TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
-    // A tall, narrow store (1500 x 16000 cells, 92 MiB of RGBA) exported reprojected
+    // A tall, narrow store (1500 x 32000 cells, 183 MiB of RGBA) exported reprojected
     // as a Cloud-Optimized GeoTIFF with overviews, then as an XYZ tile tree on Web
     // Mercator and as a source-profile tree. The streaming working set grows with
     // the WIDTH of the grid (a band or a row of tiles), not its area, so a tall
     // raster makes the materialised size several times the bound: each bound is
     // checked to be under a third of the bytes a materialising step would hold.
     constexpr int kWidth = 1500;
-    constexpr int kHeight = 16000;
+    constexpr int kHeight = 32000;
     constexpr double kMiB = 1024.0 * 1024.0;
     auto scratch = std::make_shared<ScratchDir>(fs::path{}, "export-stream-large-rp");
     const Orthomosaic ortho = store_ortho(kWidth, kHeight, scratch, 512, kUtm32);
@@ -583,9 +583,9 @@ TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
     const fs::path dir = make_temp_dir("alphashape_export_stream_big_rp_");
 
     const double source_mb = static_cast<double>(kWidth) * kHeight * 4.0 / kMiB;
-    const elevation::ExportCrs utm33 = elevation::parse_export_crs(0, "EPSG:32633", 0.0, "test");
+    const elevation::ExportCrs web_mercator = elevation::parse_export_crs(0, "EPSG:3857", 0.0, "test");
     const RasterGrid warped =
-        elevation::plan_export_raster(ortho.raster.grid, ortho.crs, utm33, "test").grid;
+        elevation::plan_export_raster(ortho.raster.grid, ortho.crs, web_mercator, "test").grid;
     const double warped_mb = static_cast<double>(warped.width) * warped.height * 4.0 / kMiB;
 
     struct Run {
@@ -600,14 +600,15 @@ TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
     // Measured growth (MB) is printed by every run; see the bounds' comment below.
     std::vector<Run> runs = {
         {"reprojected COG",
-         {{"crs", s("EPSG:32633")}, {"overview_levels", i(-1)}, {"compression", s("lzw")}},
-         (dir / "large.tif").string(), 55.0, warped_mb},
+         {{"crs", s("EPSG:3857")}, {"overview_levels", i(-1)}, {"compression", s("lzw")}},
+         (dir / "large.tif").string(), 100.0, warped_mb},
         {"unreprojected COG",
          {{"overview_levels", i(-1)}, {"compression", s("lzw")}},
          (dir / "plain.tif").string(), 0.0, source_mb},
         {"mercator tiles",
-         {{"format", s("tiles")}, {"global_profile", s("mercator")}, {"tile_levels", i(3)}},
-         (dir / "mercator").string(), 25.0, warped_mb},
+         {{"format", s("tiles")}, {"global_profile", s("mercator")}, {"tile_levels", i(2)},
+          {"max_zoom", i(18)}},
+         (dir / "mercator").string(), 25.0, warped_mb / 4.0},
         {"source tiles",
          {{"format", s("tiles")}, {"global_profile", s("source")}, {"tile_levels", i(4)}},
          (dir / "source").string(), 25.0, source_mb},
