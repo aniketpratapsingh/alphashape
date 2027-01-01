@@ -47,6 +47,15 @@ jobs:
             exit 1
           fi
 
+  # The manual must build strictly and link-check clean before anything is published.
+  docs:
+    name: Manual builds
+    needs: verify
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/docs-build.yml
+
   build:
     needs: verify
     uses: ./.github/workflows/build.yml
@@ -57,7 +66,7 @@ jobs:
 
   publish:
     name: Publish release
-    needs: build
+    needs: [build, docs]
     # Serialise publishes per tag: a re-run replaces the draft under this tag.
     concurrency:
       group: publish-${{ inputs.tag }}

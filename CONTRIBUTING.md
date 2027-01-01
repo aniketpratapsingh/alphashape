@@ -34,6 +34,24 @@ Release prep: run `python3 -I tools/release/assemble_changelog.py` before dating
 `## [Unreleased]` section of `CHANGELOG.md`. It folds the fragments in and deletes them; the
 release workflow refuses a tag while fragments remain.
 
+Release gate for the manual: the user manual (`docs/` and `mkdocs.yml`, published at
+<https://aniketpratapsingh.github.io/alphashape/>) must build strictly and pass its link check
+before a release. The reusable `.github/workflows/docs-build.yml` runs
+`mkdocs build --strict` and `tools/docs/check_links.py`; `release.yml` and `preview.yml` require
+it (their publish job waits for it, and it builds the commit the workflow was started on, normally
+`main`), so a broken page or link stops the release. Check it before
+tagging with `gh workflow run docs.yml` or locally (below).
+
+Working on the manual: `pip install -r docs/requirements.txt`, then `python3 -I
+tools/docs/prepare_screenshots.py` (fills the screenshot folder with placeholders) and
+`mkdocs serve` or `mkdocs build --strict` from the repository root. The pages under
+`docs/` are written for users; the engine guides, `LIMITATIONS.md` and `CHANGELOG.md` are
+included from where they live (see `docs/hooks.py`), so fix those files, not copies. Screenshots
+come from the `DocsScreenshots` GUI test, which writes PNGs only when
+`ALPHASHAPE_DOCS_SCREENSHOT_DIR` is set; the Linux test lane of `build.yml` runs it and uploads the
+`docs-screenshots` artifact that the docs build picks up. Publishing needs the repository's
+Pages source set to "GitHub Actions" (Settings > Pages); the workflow never changes settings.
+
 ### Releasing the Python wheels
 
 `.github/workflows/wheels.yml` builds the PyPI wheels (`alphashape-photogrammetry`, import name

@@ -1,0 +1,81 @@
+name: Docs build
+
+# Builds the user manual (MkDocs + Material) strictly and checks its links. Reusable so that
+# docs.yml (pull requests, deploys), release.yml and preview.yml run exactly the same build: a
+# release does not go out while the manual fails to build or carries a broken link. It builds the
+# commit the calling workflow runs on (no ref input: checking out a caller-supplied ref here would
+# let that ref's code run next to this job's artifact upload).
+#
+# Screenshots: the GUI tests' DocsScreenshots test renders them in the Linux test lane of build.yml
+# and uploads the `docs-screenshots` artifact. This job takes the newest one from a successful CI
+# run on main. When there is none (an expired artifact, a fork without access) the pages get
+# grey placeholders and the job summary says so; the build never fails for that.
+
+on:
+  workflow_call:
+    inputs:
+      publish:
+        description: Upload the built site as the GitHub Pages artifact
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build manual
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read   # download the screenshot artifact of a CI run
+    env:
+      # Material prints a long notice about MkDocs 2.0 on every build; the version is pinned.
+      NO_MKDOCS_2_WARNING: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install MkDocs
+        run: python -m pip install --disable-pip-version-check -r docs/requirements.txt
+
+      - name: Fetch the latest screenshots
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p shots
+          for id in $(gh run list -R "$REPO" --workflow ci.yml --branch main --status success \
+                        --limit 20 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$id" -R "$REPO" -n docs-screenshots -D shots 2>/dev/null; then
+              echo "screenshots from CI run $id"
+              ls -l shots
+              break
+            fi
+          done
+
+      - name: Place screenshots
+        run: |
+          python3 -I tools/docs/prepare_screenshots.py --from shots | tee screenshots.txt
+          {
+            echo "### Screenshots"
+            echo '```'
+            cat screenshots.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build (strict)
+        run: mkdocs build --strict
+
+      - name: Check links in the built site
+        run: python3 -I tools/docs/check_links.py site
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
+        if: inputs.publish
+        with:
+          path: site

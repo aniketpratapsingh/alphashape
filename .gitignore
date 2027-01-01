@@ -6,6 +6,7 @@ tools/*
 !tools/*.sh
 !tools/sample/
 !tools/bench/
+!tools/docs/
 !tools/markers/
 !tools/release/
 !tools/scale/
@@ -36,3 +37,8 @@ NOTES-*.md
 *.orig
 *.rej
 *-e
+
+# Documentation build output; screenshots are rendered by CI (tools/docs/prepare_screenshots.py)
+/site/
+docs/assets/screenshots/*.png
+docs/assets/screenshots/placeholders.txt
