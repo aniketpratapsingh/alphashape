@@ -87,11 +87,24 @@ def main(argv=None) -> int:
         rows.append(("fuse", threads, export(cli, args.project, args.work / f"fuse{i}.ply", threads, log)))
     for i, text in enumerate(t for t in args.depth_threads.split(",") if t):
         threads = int(text)
-        run(cli, args.project, "BuildDepthMaps", threads, log)
+        run(cli, args.project, "BuildDepthMaps", threads, log, settings("BuildDepthMaps"))
         run(cli, args.project, "BuildPointCloud", threads, log, settings("BuildPointCloud"))
         rows.append(("depth", threads, export(cli, args.project, args.work / f"depth{i}.ply", threads, log)))
 
-    lines = ["### Point cloud determinism", "", "```",
+    cpu = "unknown"
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            if line.startswith("model name"):
+                cpu = line.split(":", 1)[1].strip()
+                break
+    except OSError:
+        pass
+    try:
+        from run_bench import pose_hash  # noqa: PLC0415
+        poses = pose_hash(args.project)
+    except Exception:  # noqa: BLE001 - the digest is evidence, not a requirement
+        poses = None
+    lines = ["### Point cloud determinism", "", f"CPU: {cpu}; camera pose hash: {poses}", "", "```",
              f"{'repeat':<10}{'threads':>8}  {'vertices':>9}  {'file sha256':<16}  {'points sha256':<16}  same"]
     differs = 0
     for kind, threads, d in rows:
