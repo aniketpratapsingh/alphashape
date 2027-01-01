@@ -594,6 +594,43 @@ public:
     ElevationAsset& add_elevation(std::string label = "");
     OrthomosaicAsset& add_orthomosaic(std::string label = "");
 
+    // -- per-slot access ---------------------------------------------------
+    // The whole-vector accessors above decode every slot of a kind. These decode
+    // only the slot asked for, so a command that reads one DEM does not pay for
+    // every DEM in the chunk. Each returns nullptr when no slot has that id
+    // (-1 never matches); the active_*_slot() forms follow the active id.
+    PointCloudAsset* point_cloud_slot(std::int32_t id);
+    const PointCloudAsset* point_cloud_slot(std::int32_t id) const;
+    DepthMapsAsset* depth_maps_slot(std::int32_t id);
+    const DepthMapsAsset* depth_maps_slot(std::int32_t id) const;
+    ModelAsset* model_slot(std::int32_t id);
+    const ModelAsset* model_slot(std::int32_t id) const;
+    ElevationAsset* elevation_slot(std::int32_t id);
+    const ElevationAsset* elevation_slot(std::int32_t id) const;
+    OrthomosaicAsset* orthomosaic_slot(std::int32_t id);
+    const OrthomosaicAsset* orthomosaic_slot(std::int32_t id) const;
+    TiledModelAsset* tiled_model_slot(std::int32_t id);
+    const TiledModelAsset* tiled_model_slot(std::int32_t id) const;
+
+    PointCloudAsset* active_point_cloud_slot() { return point_cloud_slot(active_point_cloud_id_); }
+    const PointCloudAsset* active_point_cloud_slot() const {
+        return point_cloud_slot(active_point_cloud_id_);
+    }
+    DepthMapsAsset* active_depth_maps_slot() { return depth_maps_slot(active_depth_maps_id_); }
+    const DepthMapsAsset* active_depth_maps_slot() const {
+        return depth_maps_slot(active_depth_maps_id_);
+    }
+    ElevationAsset* active_elevation_slot() { return elevation_slot(active_elevation_id_); }
+    const ElevationAsset* active_elevation_slot() const {
+        return elevation_slot(active_elevation_id_);
+    }
+    OrthomosaicAsset* active_orthomosaic_slot() {
+        return orthomosaic_slot(active_orthomosaic_id_);
+    }
+    const OrthomosaicAsset* active_orthomosaic_slot() const {
+        return orthomosaic_slot(active_orthomosaic_id_);
+    }
+
     // -- legacy single-slot accessors (return the ACTIVE asset) ------------
     // Signatures are unchanged so existing call sites keep compiling. When the
     // container is empty the const overload returns a shared empty singleton;

@@ -4887,7 +4887,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             ortho::collect_seam_constraints(*chunk, frame, grid, options.seamlines_layer);
         if (options.seamlines_base >= 0) {
             const OrthomosaicAsset* base_asset =
-                find_asset(chunk->orthomosaics(), options.seamlines_base);
+                chunk->orthomosaic_slot(options.seamlines_base);
             if (base_asset == nullptr || !base_asset->data || base_asset->data->empty()) {
                 throw ValueError("BuildOrthomosaic: seamlines_base " +
                                  std::to_string(options.seamlines_base) +

@@ -894,6 +894,9 @@ void write_depth_map_sets(const Chunk& chunk, XmlNode& node, ZipSink& sink,
     // is byte-identical when no store is present.
     if (chunk.depth_map_store() != nullptr) {
         const DepthMapStore& store = *chunk.depth_map_store();
+        // Tiles still in the archive this project was opened from are extracted
+        // now, while that archive is intact: a save may replace it.
+        store.extract_all_lazy_tiles();
         XmlNode& e = add_child(container, "depth_map_store");
         const std::string dir = depth_store_dir(chunk);
         const std::string manifest_entry = dir + kDepthStoreManifestName;
@@ -2258,6 +2261,39 @@ void read_depth_map_sets(const XmlNode& node, Chunk& chunk, const ZipSource& sou
                 throw ProjectIOError("depth map store manifest has an unexpected path");
             }
             const std::string dir = path.substr(0, path.size() - name.size());
+            if (context.lazy_source != nullptr) {
+                // Leave the tiles in the archive. The store extracts each one to
+                // its scratch file the first time it is read, so a project whose
+                // depth maps are never touched pays for the manifest only.
+                auto present = std::make_shared<std::unordered_set<std::string>>();
+                for (const DepthMapInfo& info : store.maps()) {
+                    for (int ty = 0; ty < info.tile_rows; ++ty) {
+                        for (int tx = 0; tx < info.tile_cols; ++tx) {
+                            std::string tile_entry =
+                                depth_store_tile_entry(dir, info.camera_id, tx, ty);
+                            if (source.contains(tile_entry)) {
+                                present->insert(std::move(tile_entry));
+                            }
+                        }
+                    }
+                }
+                const std::shared_ptr<LazySource> archive = context.lazy_source;
+                LazyTileSource tiles;
+                tiles.has = [present, dir](std::int32_t camera_id, int tx, int ty) {
+                    return present->count(depth_store_tile_entry(dir, camera_id, tx, ty)) != 0;
+                };
+                tiles.fetch = [archive, dir](std::int32_t camera_id, int tx, int ty,
+                                             const std::filesystem::path& dest) {
+                    const std::string tile_entry = depth_store_tile_entry(dir, camera_id, tx, ty);
+                    archive->with_reader([&](const ZipSource& reader) {
+                        reader.extract_to_file(tile_entry, dest.string());
+                    });
+                };
+                store.set_lazy_tiles(std::move(tiles));
+                chunk.set_depth_map_store(
+                    std::make_shared<const DepthMapStore>(std::move(store)));
+                continue;
+            }
             for (const DepthMapInfo& info : store.maps()) {
                 for (int ty = 0; ty < info.tile_rows; ++ty) {
                     for (int tx = 0; tx < info.tile_cols; ++tx) {

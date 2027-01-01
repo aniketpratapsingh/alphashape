@@ -362,7 +362,7 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
     if (is_elevation) {
         const std::int32_t wanted =
             asset_id < 0 ? chunk->active_elevation_id() : static_cast<std::int32_t>(asset_id);
-        source_dem = find_asset(chunk->elevations(), wanted);
+        source_dem = chunk->elevation_slot(wanted);
         if (source_dem == nullptr && asset_id >= 0) {
             throw ValueError("TransformRaster: no elevation asset with id " +
                              std::to_string(asset_id) + " in this chunk");
@@ -392,7 +392,7 @@ void TransformRasterTask::apply(Document& document, Params& params, const Progre
     } else {
         const std::int32_t wanted =
             asset_id < 0 ? chunk->active_orthomosaic_id() : static_cast<std::int32_t>(asset_id);
-        source_ortho = find_asset(chunk->orthomosaics(), wanted);
+        source_ortho = chunk->orthomosaic_slot(wanted);
         if (source_ortho == nullptr && asset_id >= 0) {
             throw ValueError("TransformRaster: no orthomosaic asset with id " +
                              std::to_string(asset_id) + " in this chunk");

@@ -45,7 +45,7 @@ GeoRaster<float> load_pan(const std::string& path, const Chunk& chunk) {
         return pan;
     }
     const std::int32_t wanted = chunk.active_orthomosaic_id();
-    const OrthomosaicAsset* asset = find_asset(chunk.orthomosaics(), wanted);
+    const OrthomosaicAsset* asset = chunk.orthomosaic_slot(wanted);
     if (asset == nullptr || !asset->data || asset->data->empty()) {
         throw Error("PansharpenOrthomosaic: no panchromatic path and no orthomosaic to use");
     }

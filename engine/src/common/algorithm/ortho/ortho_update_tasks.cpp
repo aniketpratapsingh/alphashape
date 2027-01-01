@@ -76,7 +76,7 @@ const OrthomosaicAsset* select_base(const Chunk& chunk, const std::string& task,
     }
     const std::int32_t wanted =
         asset_id < 0 ? chunk.active_orthomosaic_id() : static_cast<std::int32_t>(asset_id);
-    const OrthomosaicAsset* asset = find_asset(chunk.orthomosaics(), wanted);
+    const OrthomosaicAsset* asset = chunk.orthomosaic_slot(wanted);
     if (asset == nullptr && asset_id >= 0) {
         throw ValueError(task + ": no orthomosaic asset with id " + std::to_string(asset_id) +
                          " in this chunk");

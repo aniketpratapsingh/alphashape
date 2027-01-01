@@ -1036,6 +1036,9 @@ void ZipStreamWriter::add_copy(std::string name, const ZipSource& source,
         ZipSink::add_copy(std::move(name), source, source_name);
         return;
     }
+    if (verifies_raw_copies()) {
+        reader->verify(source_name);
+    }
     OpenEntry e = begin_entry(name, info.method);
     reader->for_each_raw_chunk(source_name, [this](const std::uint8_t* data, std::size_t n) {
         write_bytes(data, n);
@@ -1045,6 +1048,22 @@ void ZipStreamWriter::add_copy(std::string name, const ZipSource& source,
     e.uncompressed = info.uncompressed;
     end_entry(e);
 }
+
+// A raw copy skips the decode and the re-deflate a normal save pays for, but it
+// also skips the CRC-32 check every ordinary read performs. Verifying costs one
+// inflate pass over the entry (to a null sink). ZipRawCopyVerifyCost in
+// test_project_lazy_load.cpp times that pass against the work the copy saves on
+// a large payload; the constant below records the outcome of that measurement.
+// On a CI Linux x86-64 runner with a 96 MiB DEM-like payload (80 MiB deflated),
+// verifying took 0.75-0.98 s against 10.1-11.9 s for inflate plus re-deflate
+// alone (the raw read is 10 ms): 7-8% of the time the copy saves, before the
+// payload's own decode and encode are counted. That is under the 10% bar, so
+// every raw copy is verified.
+namespace {
+constexpr bool kVerifyRawCopies = true;
+}  // namespace
+
+bool ZipStreamWriter::verifies_raw_copies() { return kVerifyRawCopies; }
 
 bool ZipStreamWriter::contains(const std::string& name) const {
     for (const auto& entry : entries_) {
@@ -1394,10 +1413,55 @@ ZipFileReader::RawInfo ZipFileReader::raw_info(const std::string& name) const {
     return info;
 }
 
+void ZipFileReader::verify(const std::string& name) const {
+    stream_entry(find(name), [](const std::uint8_t*, std::size_t) {});
+}
+
+void ZipFileReader::check_local_header(const Entry& entry) const {
+    const std::vector<std::uint8_t> header = read_at(file_, entry.offset, 30);
+    if (read32_at(header, 0) != kLocalHeaderSig) {
+        throw ProjectIOError("zip: bad local header for '" + entry.name + "'");
+    }
+    const std::uint16_t flags = read16_at(header, 6);
+    if (read16_at(header, 8) != entry.method) {
+        throw ProjectIOError("zip: local header method differs from the central directory for '" +
+                             entry.name + "'");
+    }
+    if (read16_at(header, 26) != entry.name.size()) {
+        throw ProjectIOError("zip: local header name differs from the central directory for '" +
+                             entry.name + "'");
+    }
+    // Sizes are in the local header unless a data descriptor follows the data
+    // (bit 3) or they live in the Zip64 extra (0xFFFFFFFF).
+    if ((flags & 0x08U) != 0) {
+        return;
+    }
+    std::uint64_t local_compressed = read32_at(header, 18);
+    if (local_compressed == 0xFFFFFFFFU) {
+        // The Zip64 extra, when the header carries one, holds the real sizes:
+        // uncompressed then compressed.
+        const std::uint16_t extra_len = read16_at(header, 28);
+        if (extra_len < 4 + 16) {
+            return;
+        }
+        const std::vector<std::uint8_t> extra =
+            read_at(file_, entry.offset + 30 + entry.name.size(), extra_len);
+        if (read16_at(extra, 0) != 0x0001U || read16_at(extra, 2) < 16) {
+            return;
+        }
+        local_compressed = read64_at(extra, 12);
+    }
+    if (local_compressed != entry.compressed) {
+        throw ProjectIOError("zip: local header size differs from the central directory for '" +
+                             entry.name + "'");
+    }
+}
+
 void ZipFileReader::for_each_raw_chunk(
     const std::string& name,
     const std::function<void(const std::uint8_t*, std::size_t)>& on_chunk) const {
     const Entry& entry = find(name);
+    check_local_header(entry);
     const std::uint64_t data_off = data_offset(entry);
     file_.clear();
     file_.seekg(static_cast<std::streamoff>(data_off));

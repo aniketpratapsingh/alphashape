@@ -62,7 +62,7 @@ std::int32_t resolve_asset_id(const Chunk& chunk, std::int64_t requested, const 
     }
     const std::int32_t wanted =
         requested < 0 ? chunk.active_elevation_id() : static_cast<std::int32_t>(requested);
-    const ElevationAsset* asset = find_asset(chunk.elevations(), wanted);
+    const ElevationAsset* asset = chunk.elevation_slot(wanted);
     if (asset == nullptr && requested >= 0) {
         throw ValueError(std::string(task) + ": no elevation asset with id " +
                          std::to_string(requested) + " in this chunk");
@@ -193,7 +193,7 @@ void DemFillTask::apply(Document& document, Params& params, const Progress& prog
     Chunk& chunk = require_chunk(document, "DemFill");
     const elevation::PatchFill fill = elevation::parse_patch_fill(params.get_string("fill"));
     const std::int32_t asset_id = resolve_asset_id(chunk, params.get_int("asset_id"), "DemFill");
-    const Elevation& dem = *find_asset(chunk.elevations(), asset_id)->data;
+    const Elevation& dem = *chunk.elevation_slot(asset_id)->data;
     const std::vector<Ring> rings = gather_rings(chunk, dem, params);
     if (rings.empty()) {
         log_nothing("DemFill");
@@ -231,7 +231,7 @@ void DemEraseTask::apply(Document& document, Params& params, const Progress& pro
     progress.update("erase", 0.0);
     Chunk& chunk = require_chunk(document, "DemErase");
     const std::int32_t asset_id = resolve_asset_id(chunk, params.get_int("asset_id"), "DemErase");
-    const Elevation& dem = *find_asset(chunk.elevations(), asset_id)->data;
+    const Elevation& dem = *chunk.elevation_slot(asset_id)->data;
     std::vector<Ring> rings = gather_rings(chunk, dem, params);
     if (rings.empty()) {
         log_nothing("DemErase");
@@ -258,7 +258,7 @@ void DemClipToPolygonTask::apply(Document& document, Params& params, const Progr
     Chunk& chunk = require_chunk(document, "DemClipToPolygon");
     const std::int32_t asset_id =
         resolve_asset_id(chunk, params.get_int("asset_id"), "DemClipToPolygon");
-    const Elevation& dem = *find_asset(chunk.elevations(), asset_id)->data;
+    const Elevation& dem = *chunk.elevation_slot(asset_id)->data;
     std::vector<Ring> rings = gather_rings(chunk, dem, params);
     if (rings.empty()) {
         log_nothing("DemClipToPolygon");
@@ -301,7 +301,7 @@ void DemUpdateTask::apply(Document& document, Params& params, const Progress& pr
     progress.update("rebuild", 0.0);
     Chunk& chunk = require_chunk(document, "DemUpdate");
     const std::int32_t asset_id = resolve_asset_id(chunk, params.get_int("asset_id"), "DemUpdate");
-    const Elevation& dem = *find_asset(chunk.elevations(), asset_id)->data;
+    const Elevation& dem = *chunk.elevation_slot(asset_id)->data;
     const RasterGrid grid = dem.raster.grid;
 
     elevation::DemOptions options;
@@ -372,8 +372,8 @@ void DemMergeTask::apply(Document& document, Params& params, const Progress& pro
     const std::int32_t other_id = resolve_asset_id(chunk, params.get_int("asset_id"), "DemMerge");
     const std::int32_t base_id =
         resolve_asset_id(chunk, params.get_int("base_asset_id"), "DemMerge");
-    Elevation merged = elevation::merge_dems(*find_asset(chunk.elevations(), base_id)->data,
-                                             *find_asset(chunk.elevations(), other_id)->data,
+    Elevation merged = elevation::merge_dems(*chunk.elevation_slot(base_id)->data,
+                                             *chunk.elevation_slot(other_id)->data,
                                              method);
     make_add_asset_command(chunk.id(), std::move(merged), params.get_string("label"))
         ->apply(document);

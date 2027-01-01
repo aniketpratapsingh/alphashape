@@ -305,8 +305,15 @@ void Document::save(const std::string& path,
     const std::string archive = platform::path_to_utf8(archive_path_for(platform::path_from_utf8(path)));
     for (const std::shared_ptr<Chunk>& chunk : workspace().chunks()) {
         const std::int32_t id = chunk->id();
-        if (std::find(chunk_ids.begin(), chunk_ids.end(), id) != chunk_ids.end() ||
-            !has_payload_in(*chunk, archive)) {
+        if (std::find(chunk_ids.begin(), chunk_ids.end(), id) != chunk_ids.end()) {
+            continue;
+        }
+        // Depth-map tiles still in an archive are extracted to scratch files, which
+        // survive the replacement (a no-op for a store that was never lazy).
+        if (chunk->depth_map_store() != nullptr) {
+            chunk->depth_map_store()->extract_all_lazy_tiles();
+        }
+        if (!has_payload_in(*chunk, archive)) {
             continue;
         }
         (void)chunk->tie_points();

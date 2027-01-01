@@ -159,7 +159,7 @@ void MergeAssetsTask::apply(Document& document, Params& params, const Progress& 
         }
         std::vector<cloud::MergeInput> inputs;
         for (const std::int32_t id : ids) {
-            const PointCloudAsset* slot = find_asset(chunk.point_clouds(), id);
+            const PointCloudAsset* slot = chunk.point_cloud_slot(id);
             if (slot == nullptr || !slot->data) {
                 throw ValueError("MergeAssets: no point cloud with id " + std::to_string(id));
             }
@@ -174,7 +174,7 @@ void MergeAssetsTask::apply(Document& document, Params& params, const Progress& 
     } else {
         std::vector<const Mesh*> meshes;
         for (const std::int32_t id : ids) {
-            const ModelAsset* slot = find_asset(chunk.models(), id);
+            const ModelAsset* slot = chunk.model_slot(id);
             if (slot == nullptr || !slot->data) {
                 throw ValueError("MergeAssets: no model with id " + std::to_string(id));
             }
@@ -237,7 +237,7 @@ void SplitPointCloudTask::apply(Document& document, Params& params, const Progre
         asset_id = chunk.active_point_cloud_id();
     }
     const PointCloudAsset* slot =
-        asset_id < 0 ? nullptr : find_asset(chunk.point_clouds(), static_cast<std::int32_t>(asset_id));
+        asset_id < 0 ? nullptr : chunk.point_cloud_slot(static_cast<std::int32_t>(asset_id));
     if (slot == nullptr || !slot->data || slot->data->empty()) {
         throw ValueError("SplitPointCloud: there is no point cloud to split");
     }

@@ -30,6 +30,7 @@
 // two threads at once, and do not write while another thread reads the same
 // tile. flush() is exclusive.
 
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -85,6 +86,16 @@ struct DepthTile {
     std::vector<float> normals;
     std::vector<float> confidence;
     std::vector<std::uint8_t> flags;
+};
+
+/// Where the tiles of a store come from while they are still stored in a
+/// project archive. `has` says whether the archive holds a tile (a tile that was
+/// never written is absent); `fetch` writes one tile's stored bytes to `dest`.
+struct LazyTileSource {
+    std::function<bool(std::int32_t camera_id, int tx, int ty)> has;
+    std::function<void(std::int32_t camera_id, int tx, int ty,
+                       const std::filesystem::path& dest)>
+        fetch;
 };
 
 class DepthMapStore {
@@ -148,9 +159,23 @@ public:
     float depth_at(std::int32_t camera_id, int x, int y) const;
 
     /// Where the tile (tx, ty) of `camera_id` lives (or would live) on disk.
-    std::filesystem::path tile_file(std::int32_t camera_id, int tx, int ty) const {
-        return tile_path(camera_id, tx, ty);
-    }
+    /// A tile still in the project archive (see set_lazy_tiles) is extracted
+    /// first, so the file exists whenever the tile was written.
+    std::filesystem::path tile_file(std::int32_t camera_id, int tx, int ty) const;
+
+    /// Leave the tiles in the project archive they came from: each is extracted
+    /// to its scratch file (the layout a fully extracted store has) the first
+    /// time a reader, tile_file() or is_complete()'s file check needs it. The
+    /// manifest must already be in the store's directory. Call before sharing the
+    /// store between threads.
+    void set_lazy_tiles(LazyTileSource source);
+
+    /// Tiles extracted from the archive since set_lazy_tiles (tests, probes).
+    std::uint64_t lazy_tiles_extracted() const;
+
+    /// Extract every tile still in the archive, after which the store no longer
+    /// depends on it. A save calls this before it replaces the archive.
+    void extract_all_lazy_tiles() const;
 
     /// True when every tile of `camera_id` has been written (its files exist).
     /// A map whose search was interrupted mid-way has some tiles missing and is
@@ -199,6 +224,7 @@ private:
 
     const DepthMapInfo* find_info(std::int32_t camera_id) const;
     std::filesystem::path tile_path(std::int32_t camera_id, int tx, int ty) const;
+    void ensure_tile(std::int32_t camera_id, int tx, int ty) const;
     int tile_width(const DepthMapInfo& mi, int tx) const;
     int tile_height(const DepthMapInfo& mi, int ty) const;
     std::shared_ptr<const DepthTile> load_tile(const DepthMapInfo& mi, int tx, int ty) const;
@@ -216,6 +242,16 @@ private:
     /// True when the destructor should remove root_ (open_owned()).
     bool owns_root_ = false;
     std::function<void(int)> band_hook_;
+
+    /// Tiles not yet extracted from a project archive; null for a store whose
+    /// tiles all live in its directory. Shared so a move keeps one state.
+    struct LazyState {
+        LazyTileSource source;
+        std::mutex mutex;
+        std::atomic<std::uint64_t> extracted{0};
+        std::atomic<bool> done{false};
+    };
+    std::shared_ptr<LazyState> lazy_;
 
     mutable std::mutex cache_mutex_;
     mutable std::list<CacheKey> lru_;
