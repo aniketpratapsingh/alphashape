@@ -36,7 +36,7 @@ print(alphashape.list_tasks())
   the command-line tool are in the [release downloads](https://github.com/aniketpratapsingh/alphashape/releases),
   not in the wheel.
 - PROJ's coordinate database (`proj.db`) ships in the wheel under `share/proj`. PROJ's
-  optional datum-shift grids do not; see the documentation for fetching them.
+  optional datum-shift grids do not.
 
 ## Links
 

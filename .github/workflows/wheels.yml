@@ -100,7 +100,7 @@ jobs:
             echo "VCPKG_COMMIT=$vcpkg_commit"
             # /host is the runner's root inside the container, so the ccache directory is shared with
             # actions/cache.
-            echo "CIBW_ENVIRONMENT_LINUX=CCACHE_DIR=/host$GITHUB_WORKSPACE/.ccache CCACHE_MAXSIZE=1500M CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE_ARGS=\"-DCMAKE_TOOLCHAIN_FILE=/opt/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-linux-wheel -DVCPKG_MANIFEST_MODE=OFF -DALPHASHAPE_WHEEL_PROJ_DATA=$triplet/share/proj -DALPHASHAPE_VERSION_LABEL=\$VERSION_LABEL\""
+            echo "CIBW_ENVIRONMENT_LINUX=CCACHE_DIR=/host$GITHUB_WORKSPACE/.ccache CCACHE_MAXSIZE=800M CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE_ARGS=\"-DCMAKE_TOOLCHAIN_FILE=/opt/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-linux-wheel -DVCPKG_MANIFEST_MODE=OFF -DALPHASHAPE_WHEEL_PROJ_DATA=$triplet/share/proj -DALPHASHAPE_VERSION_LABEL=\$VERSION_LABEL\""
           } >> "$GITHUB_ENV"
 
       # ---- macOS -------------------------------------------------------------------------
@@ -148,6 +148,7 @@ jobs:
           $lines = @(
             "CMAKE_GENERATOR=Ninja",
             "CMAKE_ARGS=-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_APPLOCAL_DEPS=OFF -DALPHASHAPE_WHEEL_PROJ_DATA=$vcpkg/installed/x64-windows/share/proj -DALPHASHAPE_VERSION_LABEL=$env:VERSION_LABEL",
+            "CIBW_BEFORE_BUILD_WINDOWS=pip install delvewheel",
             "CIBW_REPAIR_WHEEL_COMMAND_WINDOWS=delvewheel repair --add-path `"$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$llvm`" -w {dest_dir} {wheel}"
           )
           $lines | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
