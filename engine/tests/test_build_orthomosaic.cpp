@@ -2209,6 +2209,9 @@ TEST(OrthoBlockPlan, ColourPassOfALargeFlightIsNotChargedAtAllCamerasDeep) {
               static_cast<double>(input.budget_bytes))
         << "the scenario is only meaningful when the old charge alone exhausts the budget";
 
+    // The default charge is the old one: with it this run cannot fit.
+    EXPECT_TRUE(plan_ortho_blocks(input).coarsened);
+    input.bounded_colour_depth = true;
     const OrthoBlockPlan plan = plan_ortho_blocks(input);
     std::printf("[OrthoBlockPlan.ColourDepth] block=%d peak=%.0f MB colour=%.0f MB (old %.0f MB) "
                 "coarsened=%d\n",
@@ -2225,60 +2228,40 @@ TEST(OrthoBlockPlan, ColourPassOfALargeFlightIsNotChargedAtAllCamerasDeep) {
     EXPECT_DOUBLE_EQ(plan_ortho_blocks(unknown).estimated_colour_bytes, all_cameras_deep);
 }
 
-TEST(OrthoBlockPlan, LayoutOfARunThatFittedBeforeNeverMoves) {
-    // A blocked mosaic is not pixel-identical to a differently blocked one, so
-    // plan_ortho_blocks() may only differ from the all-cameras colour plan where
-    // that plan coarsens. Everywhere it does not, the plans must be equal field
-    // for field, over a spread of budgets, grids and flights.
-    std::size_t kept = 0;
-    std::size_t replanned = 0;
-    for (const int side : {3000, 8000, 12000}) {
-        for (const int cameras : {12, 60, 214}) {
-            for (const double budget_gib : {0.5, 1.0, 1.9, 3.0, 6.0, 16.0}) {
-                for (const bool store : {false, true}) {
-                    OrthoBlockPlanInput input;
-                    input.grid_width = side;
-                    input.grid_height = side * 3 / 4;
-                    input.photo_cells = 5472.0 * 3648.0;
-                    input.has_node_map = true;
-                    input.fill_holes = true;
-                    input.colour_correction = true;
-                    input.store_backed_output = store;
-                    const int columns = std::max(1, static_cast<int>(std::sqrt(cameras)));
-                    for (int k = 0; k < cameras; ++k) {
-                        ortho::TileBounds box;
-                        box.width = std::min(input.grid_width, side / 6);
-                        box.height = std::min(input.grid_height, side / 8);
-                        box.x0 = std::min(input.grid_width - box.width,
-                                          (k % columns) * (input.grid_width / columns));
-                        box.y0 = std::min(input.grid_height - box.height,
-                                          (k / columns) * (input.grid_height / columns));
-                        input.camera_boxes.push_back(box);
-                        input.footprint_cells += static_cast<double>(box.width) * box.height;
-                    }
-                    input.camera_count = cameras;
-                    input.budget_bytes = static_cast<std::uint64_t>(budget_gib * 1073741824.0);
-                    const OrthoBlockPlan legacy = plan_ortho_blocks_all_cameras_colour(input);
-                    const OrthoBlockPlan plan = plan_ortho_blocks(input);
-                    if (legacy.coarsened) {
-                        ++replanned;
-                        continue;
-                    }
-                    ++kept;
-                    EXPECT_FALSE(plan.coarsened);
-                    EXPECT_EQ(plan.block_cells, legacy.block_cells);
-                    EXPECT_EQ(plan.margin_cells, legacy.margin_cells);
-                    EXPECT_EQ(plan.columns, legacy.columns);
-                    EXPECT_EQ(plan.rows, legacy.rows);
-                    EXPECT_EQ(plan.levels, legacy.levels);
-                    EXPECT_EQ(plan.photo_cache_bytes, legacy.photo_cache_bytes);
-                    EXPECT_DOUBLE_EQ(plan.estimated_peak_bytes, legacy.estimated_peak_bytes);
-                }
-            }
+TEST(OrthoBlockPlan, BoundedColourChargeNeverExceedsTheDefaultCharge) {
+    // The default charge (every camera sees every point) is the planner every run
+    // gets first; the bounded charge is only a second attempt for a run that
+    // charge would coarsen. For any layout it must be no larger than the default
+    // and never zero, and for the same forced block it can only lower the peak.
+    for (const int cameras : {12, 60, 214}) {
+        OrthoBlockPlanInput input;
+        input.grid_width = 9000;
+        input.grid_height = 6000;
+        input.photo_cells = 5472.0 * 3648.0;
+        input.has_node_map = true;
+        input.colour_correction = true;
+        input.store_backed_output = true;
+        input.camera_count = cameras;
+        for (int k = 0; k < cameras; ++k) {
+            ortho::TileBounds box;
+            box.width = 1500;
+            box.height = 1100;
+            box.x0 = std::min(input.grid_width - box.width, (k % 14) * 520);
+            box.y0 = std::min(input.grid_height - box.height, (k / 14) * 450);
+            input.camera_boxes.push_back(box);
+            input.footprint_cells += static_cast<double>(box.width) * box.height;
         }
+        input.budget_bytes = 3ULL * 1024ULL * 1024ULL * 1024ULL;
+        input.forced_block_cells = 512;
+        const OrthoBlockPlan loose = plan_ortho_blocks(input);
+        EXPECT_DOUBLE_EQ(loose.estimated_colour_bytes, estimate_colour_pass_peak_bytes(cameras));
+        input.bounded_colour_depth = true;
+        const OrthoBlockPlan bounded = plan_ortho_blocks(input);
+        EXPECT_LE(bounded.estimated_colour_bytes, loose.estimated_colour_bytes);
+        EXPECT_GT(bounded.estimated_colour_bytes, 0.0);
+        EXPECT_LE(bounded.estimated_peak_bytes, loose.estimated_peak_bytes);
+        EXPECT_EQ(bounded.block_cells, loose.block_cells);
     }
-    std::printf("[OrthoBlockPlan.Layout] unchanged %zu, replanned %zu\n", kept, replanned);
-    EXPECT_GT(kept, 20U);
 }
 
 TEST(OrthoBlockPlan, CoarsensOnlyWhenTheMinimumBlockCannotFit) {

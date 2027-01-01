@@ -3108,37 +3108,20 @@ OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input,
 
 }  // namespace
 
-OrthoBlockPlan plan_ortho_blocks_all_cameras_colour(const OrthoBlockPlanInput& input) {
-    OrthoBlockPlan plan = plan_ortho_blocks_impl(input, /*bounded_colour_depth=*/false);
+OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
+    OrthoBlockPlan plan = plan_ortho_blocks_impl(input, input.bounded_colour_depth);
     plan.estimated_surface_bytes = std::max(0.0, input.surface_resident_bytes);
     plan.estimated_colour_bytes =
         input.colour_correction
-            ? estimate_colour_pass_peak_bytes(input.camera_count) +
+            ? estimate_colour_pass_peak_bytes(
+                  input.camera_count,
+                  input.bounded_colour_depth
+                      ? static_cast<double>(colour_pass_overlap_depth(
+                            input.grid_width, input.grid_height, input.camera_boxes,
+                            input.camera_count))
+                      : static_cast<double>(input.camera_count)) +
                   std::max(0.0, input.colour_surface_bytes)
             : 0.0;
-    return plan;
-}
-
-OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
-    // The block layout is chosen from the estimate, and a blocked mosaic is not
-    // pixel-identical to a differently blocked one (the pyramid blend's clamped
-    // margins differ), so the layout of every run that fitted before must not move.
-    // Plan with the all-cameras colour charge first; it is kept whenever it fits.
-    OrthoBlockPlan plan = plan_ortho_blocks_all_cameras_colour(input);
-    if (!plan.coarsened || !input.colour_correction || input.camera_boxes.empty()) {
-        return plan;
-    }
-    // That charge alone left no fitting layout: replan with the colour pass charged
-    // at the overlap depth it can actually reach. Only runs that would have been
-    // coarsened or refused are affected.
-    plan = plan_ortho_blocks_impl(input, /*bounded_colour_depth=*/true);
-    plan.estimated_surface_bytes = std::max(0.0, input.surface_resident_bytes);
-    plan.estimated_colour_bytes =
-        estimate_colour_pass_peak_bytes(
-            input.camera_count,
-            static_cast<double>(colour_pass_overlap_depth(
-                input.grid_width, input.grid_height, input.camera_boxes, input.camera_count))) +
-        std::max(0.0, input.colour_surface_bytes);
     return plan;
 }
 
@@ -4260,7 +4243,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // Plan with the output placement decided. A store-backed run is always
     // blocked (the single-piece path assembles one dense grid), so when the
     // budget alone would not split the grid, `band_rows` does.
-    const auto plan_with_output = [&](OrthoBlockPlanInput input, bool& store_output) {
+    const auto plan_with_output_once = [&](OrthoBlockPlanInput input, bool& store_output) {
         store_output = choose_store_output(input);
         input.store_backed_output = store_output;
         if (store_output && input.budget_bytes != 0) {
@@ -4308,6 +4291,28 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                     static_cast<double>(input.budget_bytes)) {
                     planned.coarsened = true;
                 }
+            }
+        }
+        return planned;
+    };
+    // The block layout changes the mosaic's pixels a little (a blocked pyramid
+    // blend is not identical to a differently blocked one), so the plan must not
+    // move for a run that fitted before. Plan with the colour pass charged at the
+    // worst case first, exactly as before; only a run that plan would coarsen or
+    // refuse is planned again with the colour pass charged at the overlap depth
+    // its sampler can reach (see colour_pass_overlap_depth).
+    bool colour_depth_bounded_used = false;
+    const auto plan_with_output = [&](OrthoBlockPlanInput input, bool& store_output) {
+        input.bounded_colour_depth = false;
+        OrthoBlockPlan planned = plan_with_output_once(input, store_output);
+        if (planned.coarsened && input.colour_correction && !input.camera_boxes.empty()) {
+            input.bounded_colour_depth = true;
+            bool bounded_store = false;
+            OrthoBlockPlan bounded = plan_with_output_once(input, bounded_store);
+            if (!bounded.coarsened) {
+                store_output = bounded_store;
+                planned = bounded;
+                colour_depth_bounded_used = true;
             }
         }
         return planned;
@@ -4524,7 +4529,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const bool spill_forced_off = spill_override == "0";
     const bool spill_forced_on = spill_override == "1";
     bool use_store = false;
+    colour_depth_bounded_used = false;
     OrthoBlockPlan plan = plan_with_output(plan_input, use_store);
+    if (colour_depth_bounded_used && Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info)
+            << "BuildOrthomosaic: the colour pass is charged at the overlap depth of the "
+               "photograph footprints (the worst-case charge left no fitting layout)";
+    }
     if (Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildOrthomosaic: "
                             << (use_store ? "out-of-core output: the assembled orthomosaic is "

@@ -1712,13 +1712,18 @@ TEST(OrthoTiled, ManyCameraFlightKeepsFullResolutionUnderATightBudget) {
     ASSERT_GT(reference_cell, 0.0);
 
     std::vector<std::string> warnings;
+    bool bounded_charge_logged = false;
     std::uint64_t peak = 0;
     std::uint64_t baseline = 0;
     {
         ScopedBudget budget(std::to_string(limit_mb));
-        ScopedLogSink sink(LogLevel::Warn, [&warnings](LogLevel level, const std::string& message) {
+        ScopedLogSink sink(LogLevel::Info, [&warnings, &bounded_charge_logged](
+                                               LogLevel level, const std::string& message) {
             if (level == LogLevel::Warn) {
                 warnings.push_back(message);
+            }
+            if (message.find("charged at the overlap depth") != std::string::npos) {
+                bounded_charge_logged = true;
             }
         });
         base::RssSampler sampler(std::chrono::milliseconds(25), 65536);
@@ -1729,6 +1734,7 @@ TEST(OrthoTiled, ManyCameraFlightKeepsFullResolutionUnderATightBudget) {
         sampler.stop();
     }
     const Orthomosaic& ortho = *newest_asset(scene).data;
+    EXPECT_TRUE(bounded_charge_logged) << "the run fitted only because of the overlap-depth charge";
     EXPECT_DOUBLE_EQ(ortho.raster.grid.pixel_size_x, reference_cell)
         << "the budget must not coarsen a run the tiled pipeline can build";
     for (const std::string& warning : warnings) {

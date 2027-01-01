@@ -210,6 +210,13 @@ struct OrthoBlockPlanInput {
     /// are 1 byte per tile footprint cell, resident through the seam and blend
     /// stages, so the estimate must include them.
     bool ghosting_filter = false;
+    /// How the colour pass is charged. False (the default) assumes every camera
+    /// sees every sampled point; true charges the deepest overlap of
+    /// `camera_boxes` (colour_pass_overlap_depth), an upper bound on how many
+    /// cameras can see one point. BuildOrthomosaic plans with false first and
+    /// uses true only for a run that would otherwise coarsen or be refused, so
+    /// the block layout of a run that fitted before never changes.
+    bool bounded_colour_depth = false;
     /// True when the small-region seam merge runs. It reuses
     /// filter_label_speckles, whose scratch is 2 bytes per output cell, so the
     /// estimate must include it even without ghosting.
@@ -329,12 +336,6 @@ int colour_pass_overlap_depth(int grid_width, int grid_height,
 /// fraction on top: a machine with the RAM does fewer, bigger blocks, which
 /// shrinks the margin overhead quadratically.
 OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input);
-
-/// The plan with the colour pass charged as if every camera saw every sampled
-/// point. plan_ortho_blocks() returns exactly this whenever it does not coarsen
-/// (so the layout of a run that fitted before never moves) and replans with the
-/// overlap-bounded charge only for a run this plan would coarsen or refuse.
-OrthoBlockPlan plan_ortho_blocks_all_cameras_colour(const OrthoBlockPlanInput& input);
 
 /// The largest per-window rectified-tile footprint, in cells, over every block
 /// of a `columns` x `rows` layout of a `grid_width` x `grid_height` grid with
