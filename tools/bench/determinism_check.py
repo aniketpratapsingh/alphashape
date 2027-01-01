@@ -56,7 +56,7 @@ def main(argv=None) -> int:
     parser.add_argument("--work", type=Path, default=Path("build/bench/determinism"))
     parser.add_argument("--fuse-threads", default="1,2,4,4",
                         help="thread counts of the BuildPointCloud repetitions")
-    parser.add_argument("--depth-threads", default="4",
+    parser.add_argument("--depth-threads", default="4,1",
                         help="thread counts of the BuildDepthMaps repetitions ('' = none)")
     parser.add_argument("--metrics", type=Path, default=None,
                         help="the run's metrics JSON; its parameter overrides are reused, so a "
