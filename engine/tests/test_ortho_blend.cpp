@@ -743,6 +743,10 @@ TEST(OrthoBlend, WindowInteriorMatchesWholeGrid) {
     constexpr int kW = 1000;
     constexpr int kH = 700;
     constexpr int kLevels = 6;
+    const auto cell_index = [](int y, int w, int x) {
+        return static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+               static_cast<std::size_t>(x);
+    };
     const auto colour = [](int x, int y, int channel) {
         std::uint32_t h = static_cast<std::uint32_t>(x) * 73856093U ^
                           static_cast<std::uint32_t>(y) * 19349663U ^
@@ -769,13 +773,13 @@ TEST(OrthoBlend, WindowInteriorMatchesWholeGrid) {
             tile.y0 = 0;
             tile.width = std::max(0, x1 - x0);
             tile.height = kH;
-            const std::size_t n = static_cast<std::size_t>(tile.width) * kH;
+            const std::size_t n = cell_index(kH, tile.width, 0);
             tile.rgb.resize(n * 3);
             tile.valid.assign(n, 1);
             tile.score.assign(n, 1.0F);
             for (int y = 0; y < kH; ++y) {
                 for (int x = 0; x < tile.width; ++x) {
-                    const std::size_t i = static_cast<std::size_t>(y) * tile.width + x;
+                    const std::size_t i = cell_index(y, tile.width, x);
                     for (int c = 0; c < 3; ++c) {
                         const int v = colour(x + x0, y, c) + (t == 0 ? 0 : 25);
                         tile.rgb[i * 3 + static_cast<std::size_t>(c)] =
@@ -788,10 +792,10 @@ TEST(OrthoBlend, WindowInteriorMatchesWholeGrid) {
     };
     const auto make_labels = [&](int wx0, int wx1) {
         const int w = wx1 - wx0;
-        std::vector<std::int32_t> labels(static_cast<std::size_t>(w) * kH);
+        std::vector<std::int32_t> labels(cell_index(kH, w, 0));
         for (int y = 0; y < kH; ++y) {
             for (int x = 0; x < w; ++x) {
-                labels[static_cast<std::size_t>(y) * w + x] = (x + wx0) < 520 ? 0 : 1;
+                labels[cell_index(y, w, x)] = (x + wx0) < 520 ? 0 : 1;
             }
         }
         return labels;
@@ -815,9 +819,9 @@ TEST(OrthoBlend, WindowInteriorMatchesWholeGrid) {
         for (int y = 0; y < kH; ++y) {
             for (int x = lo; x < hi; ++x) {
                 for (std::size_t c = 0; c < 3; ++c) {
-                    const std::size_t a = (static_cast<std::size_t>(y) * kW + x) * 3 + c;
+                    const std::size_t a = cell_index(y, kW, x) * 3 + c;
                     const std::size_t b =
-                        (static_cast<std::size_t>(y) * (wx1 - wx0) + (x - wx0)) * 3 + c;
+                        cell_index(y, wx1 - wx0, x - wx0) * 3 + c;
                     differing += whole.rgb[a] != win.rgb[b] ? 1U : 0U;
                 }
             }
