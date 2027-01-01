@@ -110,7 +110,7 @@ jobs:
           {
             # Homebrew's bottles for this image target macOS 15, which delocate checks against.
             echo "MACOSX_DEPLOYMENT_TARGET=15.0"
-            echo "CMAKE_ARGS=-DCMAKE_PREFIX_PATH=$prefix -DALPHASHAPE_WHEEL_PROJ_DATA=$(brew --prefix proj)/share/proj -DALPHASHAPE_VERSION_LABEL=$VERSION_LABEL"
+            echo "CMAKE_ARGS=-DALPHASHAPE_WHEEL_PROJ_DATA=$(brew --prefix proj)/share/proj -DALPHASHAPE_VERSION_LABEL=$VERSION_LABEL"
             echo "CMAKE_GENERATOR=Ninja"
           } >> "$GITHUB_ENV"
 
