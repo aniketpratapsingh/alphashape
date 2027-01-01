@@ -45,6 +45,7 @@ jobs:
           alphashape-cli --new p.psx --add-images "${imgs[@]}" | tail -2
           sudo sysctl -w kernel.core_pattern="$PWD/core.%p" >/dev/null
           ulimit -c unlimited
+          set +e
           start=$(date +%s)
           alphashape-cli --project p.psx --task MatchPhotos > run.log 2>&1
           code=$?
@@ -55,6 +56,7 @@ jobs:
             gdb -batch -ex "set pagination off" -ex "bt 40" -ex "thread apply all bt 20" \
               "$(readlink -f "$(which alphashape-cli)")" "$core" >> gdb.log 2>&1
           fi
+          true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
