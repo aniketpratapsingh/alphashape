@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # cibuildwheel before-all step for the manylinux wheels: build the native dependencies once
-# per container with vcpkg (static, PIC, release only) and install ccache.
+# per container with vcpkg (static, PIC, release only).
 #
 # Inputs (environment): VCPKG_COMMIT (the vcpkg revision the Windows jobs use), GITHUB_WORKSPACE
-# (so the binary cache and ccache directories can sit on the host, where actions/cache sees them).
+# (so the vcpkg binary cache can sit on the host, where actions/cache sees it).
 set -euxo pipefail
 
 # Where the packages are declared: the same list the Windows jobs build, without the test and
@@ -12,9 +12,7 @@ PACKAGES=(eigen3 "ceres[eigensparse]" "proj[core,tiff]" libjpeg-turbo libpng tif
 TRIPLET=x64-linux-wheel
 VCPKG_DIR=/opt/vcpkg
 
-dnf install -y zip unzip tar perl-IPC-Cmd perl-Time-Piece autoconf automake libtool pkgconfig \
-    epel-release
-dnf install -y ccache || echo "ccache unavailable; building without it"
+dnf install -y zip unzip tar perl-IPC-Cmd perl-Time-Piece autoconf automake libtool pkgconfig
 
 host_ws="/host${GITHUB_WORKSPACE:-}"
 if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -d "$host_ws" ]; then

@@ -69,13 +69,11 @@ jobs:
           ref: ${{ env.SOURCE_REF }}
 
       # ---- Linux -------------------------------------------------------------------------
-      - name: Caches (vcpkg binaries, ccache)
+      - name: Cache (vcpkg binaries)
         if: runner.os != 'macOS'
         uses: actions/cache@v6
         with:
-          path: |
-            .vcpkg-bincache
-            .ccache
+          path: .vcpkg-bincache
           key: wheels-${{ runner.os }}-${{ matrix.python }}-${{ hashFiles('.github/workflows/wheels.yml', '.github/vcpkg-triplets/**', 'packaging/pypi/build-deps-linux.sh') }}-${{ github.sha }}
           restore-keys: |
             wheels-${{ runner.os }}-${{ matrix.python }}-${{ hashFiles('.github/workflows/wheels.yml', '.github/vcpkg-triplets/**', 'packaging/pypi/build-deps-linux.sh') }}-
@@ -93,9 +91,7 @@ jobs:
             echo "CIBW_BEFORE_ALL_LINUX=bash {package}/packaging/pypi/build-deps-linux.sh"
             echo "CIBW_ENVIRONMENT_PASS_LINUX=GITHUB_WORKSPACE VCPKG_COMMIT VERSION_LABEL CMAKE_BUILD_PARALLEL_LEVEL"
             echo "VCPKG_COMMIT=$vcpkg_commit"
-            # /host is the runner's root inside the container, so the ccache directory is shared with
-            # actions/cache.
-            echo "CIBW_ENVIRONMENT_LINUX=CCACHE_DIR=/host$GITHUB_WORKSPACE/.ccache CCACHE_MAXSIZE=800M CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache CMAKE_ARGS=\"-DCMAKE_TOOLCHAIN_FILE=/opt/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-linux-wheel -DVCPKG_MANIFEST_MODE=OFF -DALPHASHAPE_WHEEL_PROJ_DATA=$triplet/share/proj -DALPHASHAPE_VERSION_LABEL=\$VERSION_LABEL\""
+            echo "CIBW_ENVIRONMENT_LINUX=CMAKE_ARGS=\"-DCMAKE_TOOLCHAIN_FILE=/opt/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-linux-wheel -DVCPKG_MANIFEST_MODE=OFF -DALPHASHAPE_WHEEL_PROJ_DATA=$triplet/share/proj -DALPHASHAPE_VERSION_LABEL=\$VERSION_LABEL\""
           } >> "$GITHUB_ENV"
 
       # ---- macOS -------------------------------------------------------------------------
@@ -163,10 +159,6 @@ jobs:
             echo "### ${{ matrix.label }} / CPython ${{ matrix.python }}"
             for f in wheelhouse/*.whl; do [ -f "$f" ] && echo "- \`$(basename "$f")\`: $(du -h "$f" | cut -f1)"; done
           } >> "$GITHUB_STEP_SUMMARY" || true
-
-      - name: Compiler cache statistics
-        if: always() && runner.os == 'Linux'
-        run: ls -la .ccache 2>/dev/null | head -5 || true
 
       - uses: actions/upload-artifact@v7.0.2
         with:
