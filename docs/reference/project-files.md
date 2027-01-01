@@ -1,3 +1,7 @@
+---
+description: "How an alphashape project is saved: the .psx file, its files folder and the archive layouts."
+---
+
 # Project format
 
 A project is saved as a `.psx` manifest plus a `.files/` folder next to it, or as a single `.psz`

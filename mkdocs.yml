@@ -1,5 +1,5 @@
 site_name: alphashape
-site_description: Open-source photogrammetry - photos in, 3D models and maps out
+site_description: Free, open-source photogrammetry software. Turn drone and camera photos into orthomosaics, point clouds, 3D models and elevation maps on your own computer.
 site_url: https://aniketpratapsingh.github.io/alphashape/
 repo_url: https://github.com/aniketpratapsingh/alphashape
 repo_name: aniketpratapsingh/alphashape
@@ -9,6 +9,7 @@ strict: true
 
 theme:
   name: material
+  custom_dir: overrides
   features:
     - navigation.sections
     - navigation.top
@@ -30,6 +31,9 @@ theme:
 hooks:
   - docs/hooks.py
 
+extra_css:
+  - stylesheets/landing.css
+
 # Build tooling that lives in docs/ but is not part of the site.
 exclude_docs: |
   hooks.py
@@ -37,6 +41,8 @@ exclude_docs: |
   __pycache__/
   assets/screenshots/.gitkeep
   assets/screenshots/placeholders.txt
+  assets/showcase/.gitkeep
+  assets/showcase/placeholders.txt
 
 validation:
   omitted_files: warn
@@ -58,6 +64,7 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Documentation: documentation.md
   - Getting started:
       - Install: getting-started/install.md
       - First project in the app: getting-started/first-project-gui.md
@@ -100,3 +107,7 @@ extra:
     - icon: simple/buymeacoffee
       link: https://buymeacoffee.com/aniketpratapsingh
       name: Buy me a coffee
+  # Search-console ownership tokens go here once they exist; the templates print the meta tag
+  # only when a value is set. Leave them commented out until then.
+  # google_site_verification: "<token from Google Search Console>"
+  # bing_site_verification: "<token from Bing Webmaster Tools>"

@@ -1,3 +1,7 @@
+---
+description: "Run the whole photogrammetry pipeline from the command line, task by task, and export the results."
+---
+
 # First project on the command line
 
 `alphashape-cli` runs one task per invocation and saves the project after each, so a script can

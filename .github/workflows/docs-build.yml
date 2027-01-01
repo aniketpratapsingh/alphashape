@@ -6,6 +6,8 @@ name: Docs build
 # commit the calling workflow runs on (no ref input: checking out a caller-supplied ref here would
 # let that ref's code run next to this job's artifact upload).
 #
+# Showcase: see docs-showcase.yml; its images are fetched like the screenshots below.
+#
 # Screenshots: the GUI tests' DocsScreenshots test renders them in the Linux test lane of build.yml
 # and uploads the `docs-screenshots` artifact. This job takes the newest one from a successful CI
 # run on main. When there is none (an expired artifact, a fork without access) the pages get
@@ -67,6 +69,37 @@ jobs:
             echo '```'
             cat screenshots.txt
             echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Fetch the latest showcase images
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          mkdir -p showcase
+          for id in $(gh run list -R "$REPO" --workflow docs-showcase.yml --status success \
+                        --limit 10 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$id" -R "$REPO" -n docs-showcase -D showcase 2>/dev/null \
+                 && ls showcase/*.png >/dev/null 2>&1; then
+              echo "showcase images from run $id"
+              ls -l showcase
+              break
+            fi
+          done
+
+      - name: Place showcase images and the social card
+        run: |
+          python3 -I tools/docs/prepare_showcase.py --from showcase | tee showcase.txt
+          {
+            echo "### Landing-page showcase"
+            echo '```'
+            cat showcase.txt
+            echo '```'
+            if grep -q placeholder showcase.txt; then
+              echo "Images marked placeholder are left out of the landing page. Run the"
+              echo "\"Docs showcase\" workflow to produce them."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build (strict)

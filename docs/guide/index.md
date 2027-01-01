@@ -1,3 +1,7 @@
+---
+description: "One page per stage of the photogrammetry workflow, from importing photographs to exporting maps and 3D models."
+---
+
 # User guide
 
 alphashape works in stages. Each stage is a *task* that reads what the earlier ones produced and

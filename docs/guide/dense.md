@@ -1,3 +1,7 @@
+---
+description: "Compute a depth map for every photograph and fuse them into a dense point cloud, with memory and quality settings."
+---
+
 # Depth maps and point cloud
 
 ## `BuildDepthMaps`

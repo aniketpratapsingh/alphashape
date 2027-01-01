@@ -1,3 +1,7 @@
+---
+description: "Download and install alphashape on macOS, Windows or Linux, and verify the download with its checksum."
+---
+
 # Install
 
 Every release publishes one package per platform on the

@@ -1,3 +1,7 @@
+---
+description: "Install the alphashape Python module with pip and script the same tasks as the command line and the app."
+---
+
 # Python scripting
 
 The `alphashape` module drives the same tasks as the app and the command line, with the same

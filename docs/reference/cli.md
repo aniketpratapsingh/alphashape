@@ -1,3 +1,7 @@
+---
+description: "Every option, mode and exit code of the alphashape-cli command-line tool."
+---
+
 # Command line
 
 The command-line tool is `alphashape-cli` (`alphashape-cli.exe` on Windows). Where it lives

@@ -1,3 +1,7 @@
+---
+description: "Match photographs and align cameras to get camera positions, orientations and a sparse point cloud, then refine them with bundle adjustment."
+---
+
 # Alignment
 
 Alignment finds where every photograph was taken and from which direction. It has three tasks.

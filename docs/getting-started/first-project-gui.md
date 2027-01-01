@@ -1,3 +1,7 @@
+---
+description: "Go from a folder of photographs to an exported model or map in the alphashape desktop app."
+---
+
 # First project in the app
 
 This walk-through takes a set of photographs of one site to a textured model, an elevation model

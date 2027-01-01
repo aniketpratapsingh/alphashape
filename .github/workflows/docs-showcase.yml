@@ -1,0 +1,100 @@
+name: Docs showcase
+
+# Renders the images the landing page shows, from real engine output.
+#
+# It installs the newest published release's Ubuntu package, fetches OpenDroneMap's brighton beach
+# photographs (BSD 2-Clause; pinned to one commit and verified by SHA-256, as in
+# tools/bench/datasets.json), runs the pipeline through alphashape-cli and turns the results into
+# an orthomosaic, a coloured and shaded elevation model, a point-cloud render and a textured-mesh
+# render (tools/docs/make_showcase.py). The images are uploaded as the `docs-showcase` artifact.
+# docs-build.yml takes the newest one and puts grey placeholders in for anything missing; the
+# landing page leaves those out, and nothing here fails the documentation build. A finished run
+# triggers docs.yml, which rebuilds and deploys the site.
+#
+# Opt-in: it runs on demand, weekly and when a release is published (a release created by another
+# workflow with the default token does not start it; the weekly run picks that release up).
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 4 * * 2"   # Tuesdays
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-showcase
+  cancel-in-progress: true
+
+jobs:
+  showcase:
+    name: Render showcase images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install image tools
+        run: python -m pip install --disable-pip-version-check numpy Pillow
+
+      - name: Install the released engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p release
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern 'alphashape-linux-amd64.deb' --dir release
+          sudo apt-get update -qq
+          sudo apt-get install -y ./release/alphashape-linux-amd64.deb
+          alphashape-cli --list-tasks | head -5
+
+      - name: Fetch the photographs
+        run: |
+          url=https://codeload.github.com/OpenDroneMap/drone_dataset_brighton_beach/tar.gz/9506a9bf09c9678b7d0b80b014af5b606c8a7255
+          curl -fsSL --retry 4 --retry-delay 10 -o brighton.tar.gz "$url"
+          echo "4ec7c469ae9242bd7a08eec46bb5b2442bcae904e43c3b7c9d48d5de2fb538a7  brighton.tar.gz" | sha256sum -c -
+          mkdir -p brighton
+          tar -xzf brighton.tar.gz -C brighton --strip-components=1 --wildcards '*/images/*'
+          ls brighton/images | wc -l
+
+      - name: Run the pipeline and render the images
+        id: render
+        run: |
+          set +e
+          python3 tools/docs/make_showcase.py --cli alphashape-cli \
+            --images brighton/images --out showcase-out 2>&1 | tee showcase.log
+          status=${PIPESTATUS[0]}
+          {
+            echo "### Docs showcase"
+            echo
+            echo "Engine: $(alphashape-cli --version 2>&1 | head -1)"
+            echo
+            echo '```'
+            tail -40 showcase.log
+            echo '```'
+            if [ "$status" -ne 0 ]; then
+              echo
+              echo "No showcase image could be produced; the landing page will omit the showcase."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: Keep the images only
+        run: |
+          mkdir -p showcase-images
+          cp showcase-out/*.png showcase-out/showcase.json showcase-images/ 2>/dev/null || true
+          ls -l showcase-images
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: docs-showcase
+          path: showcase-images
+          if-no-files-found: warn
+          retention-days: 90
