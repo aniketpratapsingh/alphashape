@@ -24,6 +24,13 @@ All notable changes to alphashape are recorded here. The format follows
   They are built and published by a new opt-in workflow, `wheels.yml`; the
   release downloads are unchanged.
 
+- **Documentation: landing page and search metadata.** The site root is now a landing page
+  (downloads per system, a showcase of real engine output, how it works, features, FAQ and a
+  support link); the manual overview moved to Documentation. Every page has a description,
+  the site has Open Graph and Twitter cards, `SoftwareApplication` and `FAQPage` structured
+  data, `robots.txt`, a sitemap, `llms.txt` and `llms-full.txt`. The opt-in "Docs showcase"
+  workflow renders the showcase images from a released build.
+
 ### Fixed
 
 - **BuildOrthomosaic keeps full resolution on low-memory machines.** On macOS the available
@@ -35,6 +42,17 @@ All notable changes to alphashape are recorded here. The format follows
   label-first path actually holds, so a block with many overlapping photographs no longer forces
   a much coarser orthomosaic. Runs that fitted before are planned exactly as before. Linux and
   Windows memory readings are unchanged.
+
+- **GPU: crash after the GPU stops responding.** When a device-lost or fence timeout
+  ended a GPU batch (seen as a SIGSEGV in MatchPhotos on a software Vulkan driver),
+  the fallback unwind freed buffers and images, and then the device, while the
+  driver's worker threads could still be reading them. Memory the queue is not
+  confirmed to be done with is now parked until the device is idle and is left
+  allocated when it never goes idle, so the CPU fallback finishes with the same
+  results as a CPU-only run. The brute-force matcher no longer sends work to a
+  software Vulkan driver (it runs on the same CPU, slower; on a hosted runner it
+  stopped signalling fences and stalled MatchPhotos for ten minutes). The docs showcase workflow now runs the pipeline on
+  the CPU and fails the job when a pipeline step fails.
 
 ## [0.10.0] - 2027-01-01
 
