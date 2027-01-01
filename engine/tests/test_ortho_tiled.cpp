@@ -531,6 +531,99 @@ TEST(OrthoTiled, TiledMatchesWhole) {
         << "label differences must stay within the halo of a band boundary";
 }
 
+namespace {
+/// Where two builds of the same scene differ: by distance to the nearest block
+/// border of `side`, and by whether the cell is within 8 cells of an uncovered
+/// cell (the edge of the mosaic). Printed so the cause of a layout dependence is
+/// evidence, not a guess.
+void report_layout_difference(const std::string& name, const GeoRaster<std::uint8_t>& a,
+                              const GeoRaster<std::uint8_t>& b, int side) {
+    const int w = a.grid.width;
+    const int h = a.grid.height;
+    constexpr int kBins = 5;
+    const int edges[kBins] = {2, 8, 32, 96, 1 << 30};
+    std::array<std::size_t, kBins> total{};
+    std::array<std::size_t, kBins> differ{};
+    std::array<int, kBins> worst{};
+    std::size_t near_edge_total = 0;
+    std::size_t near_edge_differ = 0;
+    std::size_t interior_total = 0;
+    std::size_t interior_differ = 0;
+    const auto alpha = [&](int c, int r) {
+        return a.data[(static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
+                       static_cast<std::size_t>(c)) * 4 + 3];
+    };
+    for (int r = 0; r < h; ++r) {
+        for (int c = 0; c < w; ++c) {
+            if (alpha(c, r) == 0) {
+                continue;
+            }
+            const std::size_t i = (static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
+                                   static_cast<std::size_t>(c)) * 4;
+            int diff = 0;
+            for (std::size_t k = 0; k < 3; ++k) {
+                diff = std::max(diff, std::abs(static_cast<int>(a.data[i + k]) -
+                                               static_cast<int>(b.data[i + k])));
+            }
+            const int dx = std::min(c % side, side - c % side);
+            const int dy = std::min(r % side, side - r % side);
+            const int d = std::min(dx, dy);
+            int bin = 0;
+            while (d >= edges[bin]) {
+                ++bin;
+            }
+            ++total[static_cast<std::size_t>(bin)];
+            differ[static_cast<std::size_t>(bin)] += diff > 0 ? 1U : 0U;
+            worst[static_cast<std::size_t>(bin)] = std::max(worst[static_cast<std::size_t>(bin)], diff);
+            bool near_edge = false;
+            for (int rr = std::max(0, r - 8); rr <= std::min(h - 1, r + 8) && !near_edge; ++rr) {
+                for (int cc = std::max(0, c - 8); cc <= std::min(w - 1, c + 8); ++cc) {
+                    if (alpha(cc, rr) == 0) {
+                        near_edge = true;
+                        break;
+                    }
+                }
+            }
+            if (c < 8 || r < 8 || c >= w - 8 || r >= h - 8) {
+                near_edge = true;
+            }
+            (near_edge ? near_edge_total : interior_total) += 1;
+            (near_edge ? near_edge_differ : interior_differ) += diff > 0 ? 1U : 0U;
+        }
+    }
+    std::cout << "[ortho-tiled] LayoutDiff " << name << " (border distance bins <2,<8,<32,<96,rest):";
+    for (int bin = 0; bin < kBins; ++bin) {
+        std::cout << " [" << differ[static_cast<std::size_t>(bin)] << "/"
+                  << total[static_cast<std::size_t>(bin)] << " worst "
+                  << worst[static_cast<std::size_t>(bin)] << "]";
+    }
+    std::cout << "; near mosaic edge " << near_edge_differ << "/" << near_edge_total
+              << ", elsewhere " << interior_differ << "/" << interior_total << "\n";
+}
+}  // namespace
+
+TEST(OrthoTiled, LayoutDifferenceIsCharacterised) {
+    // Evidence for where a blocked mosaic differs from a single-piece one (and
+    // from another block layout): only printed, the equality contracts live in
+    // TiledMatchesWhole. Compares mosaic and average blending so the blend is
+    // isolated from seam selection, visibility and colour sampling.
+    Scene scene{SceneSpec{}};
+    for (const std::string blending : {"mosaic", "average"}) {
+        const auto build = [&](const std::string& mode, std::int64_t block) {
+            Params params = ortho_params(kSmallCell, mode, false, block, 256);
+            params.set("blending_mode", ParamValue{blending});
+            scene.build(params);
+            return newest_asset(scene).data->materialise();
+        };
+        const GeoRaster<std::uint8_t> whole = build("off", 0);
+        const GeoRaster<std::uint8_t> b192 = build("off", 192);
+        const GeoRaster<std::uint8_t> b256 = build("off", 256);
+        report_layout_difference(blending + " whole vs 192", whole, b192, 192);
+        report_layout_difference(blending + " whole vs 256", whole, b256, 256);
+        report_layout_difference(blending + " 192 vs 256", b192, b256, 192);
+    }
+}
+
 TEST(OrthoTiled, OddPrimeBlockSideUsesValidStoreTiles) {
     // block_size accepts any positive side; a prime side has no multiple-of-16
     // divisor, so the store falls back to a valid 512-cell tile and the output
@@ -1569,6 +1662,101 @@ static void run_memory_case(std::int64_t block_size, bool assert_model, double r
     EXPECT_TRUE(!assert_model || growth_mb <= 1.25 * predicted_mb)
         << "the memory model under-predicts: measured " << growth_mb << " MB, predicted "
         << predicted_mb << " MB";
+#endif
+}
+
+TEST(OrthoTiled, ManyCameraFlightKeepsFullResolutionUnderATightBudget) {
+    // A 96-photograph flight with the default (affine) colour model under a
+    // 900 MiB budget. The colour pass used to be charged as if all 96 cameras saw
+    // every sampled point (96 x 200000 sightings plus the observation list,
+    // about 1 GB), which alone exceeded the budget at every resolution, so the
+    // automatic run was refused or coarsened although the photographs overlap
+    // only a handful deep and the tiled pipeline needs far less. It must now
+    // build at the same resolution as an unconstrained run, with the same
+    // pixels, and stay inside the budget.
+    SceneSpec spec;
+    spec.cols = 12;
+    spec.rows = 8;
+    spec.image_width = 480;
+    spec.image_height = 360;
+    spec.focal = 500.0;
+    spec.height = 60.0;
+    spec.spacing_x = 25.0;
+    spec.spacing_y = 20.0;
+    spec.dem_extent_x = 345.0;
+    spec.dem_extent_y = 195.0;
+    spec.dem_cell = 1.0;
+    Scene scene{spec};
+    ASSERT_EQ(scene.chunk->cameras().size(), 96U);
+
+    const std::uint64_t limit_mb = 900;
+    ASSERT_GT(estimate_colour_pass_peak_bytes(96), static_cast<double>(limit_mb) * 1048576.0)
+        << "the scenario is only meaningful when the all-cameras colour charge exceeds the budget";
+
+    const auto make = [] {
+        Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+        params.set("refine_seamlines", ParamValue{false});  // seams are not the subject
+        return params;
+    };
+
+    double reference_cell = 0.0;
+    GeoRaster<std::uint8_t> reference_raster;
+    {
+        ScopedBudget budget("8192");
+        Params params = make();
+        scene.build(params);
+        const Orthomosaic& ortho = *newest_asset(scene).data;
+        reference_cell = ortho.raster.grid.pixel_size_x;
+        reference_raster = ortho.materialise();
+    }
+    ASSERT_GT(reference_cell, 0.0);
+
+    std::vector<std::string> warnings;
+    bool bounded_charge_logged = false;
+    std::uint64_t peak = 0;
+    std::uint64_t baseline = 0;
+    {
+        ScopedBudget budget(std::to_string(limit_mb));
+        ScopedLogSink sink(LogLevel::Info, [&warnings, &bounded_charge_logged](
+                                               LogLevel level, const std::string& message) {
+            if (level == LogLevel::Warn) {
+                warnings.push_back(message);
+            }
+            if (message.find("charged at the overlap depth") != std::string::npos) {
+                bounded_charge_logged = true;
+            }
+        });
+        base::RssSampler sampler(std::chrono::milliseconds(25), 65536);
+        baseline = platform::current_resident_set_bytes();
+        Params params = make();
+        ASSERT_NO_THROW(scene.build(params)) << "the full-resolution run must not be refused";
+        peak = std::max(sampler.peak(), platform::current_resident_set_bytes());
+        sampler.stop();
+    }
+    const Orthomosaic& ortho = *newest_asset(scene).data;
+    EXPECT_TRUE(bounded_charge_logged) << "the run fitted only because of the overlap-depth charge";
+    EXPECT_DOUBLE_EQ(ortho.raster.grid.pixel_size_x, reference_cell)
+        << "the budget must not coarsen a run the tiled pipeline can build";
+    for (const std::string& warning : warnings) {
+        EXPECT_EQ(warning.find("building at"), std::string::npos) << warning;
+    }
+    const GeoRaster<std::uint8_t> got = ortho.materialise();
+    EXPECT_EQ(got.grid, reference_raster.grid);
+    // The blocked build blends each window with its own margin, so colours may
+    // differ from the single-piece run in the last levels; coverage must not.
+    ASSERT_EQ(got.data.size(), reference_raster.data.size());
+    std::size_t coverage_mismatch = 0;
+    for (std::size_t i = 3; i < got.data.size(); i += 4) {
+        coverage_mismatch += (got.data[i] == 0) != (reference_raster.data[i] == 0) ? 1U : 0U;
+    }
+    EXPECT_EQ(coverage_mismatch, 0U)
+        << "the budget-limited build covers different cells than the unconstrained one";
+    const double growth_mb = to_mb(peak) - to_mb(baseline);
+    std::cout << "[ortho-tiled] ManyCamera: " << got.grid.width << "x" << got.grid.height
+              << " cells at " << reference_cell << " m, growth " << growth_mb << " MB of "
+              << limit_mb << " MB\n";
+#if !defined(ALPHASHAPE_SANITIZED_BUILD)
+    EXPECT_LE(growth_mb, static_cast<double>(limit_mb));
 #endif
 }
 

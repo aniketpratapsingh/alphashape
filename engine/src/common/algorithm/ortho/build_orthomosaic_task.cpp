@@ -2675,18 +2675,93 @@ double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_f
 }
 
 double estimate_colour_pass_peak_bytes(int camera_count) {
+    // No footprint information: assume every sampled point is seen by every
+    // camera (the loosest bound the pass can reach).
+    return estimate_colour_pass_peak_bytes(camera_count, static_cast<double>(camera_count));
+}
+
+double estimate_colour_pass_peak_bytes(int camera_count, double overlap_depth) {
     const double cameras = static_cast<double>(std::max(camera_count, 1));
-    // Worst case: every lattice point is seen by every camera. Each sample holds
-    // its position + score (SurfaceSample), its point id, and its colour (three
-    // floats); then the capped observation list is held. The sampler releases a
-    // camera's sample array as its colours are read, so summing all three per
-    // sample is a conservative upper bound rather than a tight one.
+    // The sampler holds, per (point, camera) sighting, the sample (position +
+    // score), the point id and the colour (three floats); the observation list
+    // is then built from them. A sighting exists only where the camera's
+    // footprint covers the point, so the number of sightings is the point count
+    // times how many cameras can cover one point (`overlap_depth`), not times
+    // the whole flight: a 214-photograph survey overlaps each point in a few
+    // tens of photographs, not 214. The sampler releases a camera's sample
+    // array as its colours are read, so summing all three per sighting is an
+    // upper bound rather than a tight one.
+    const double depth = std::min(cameras, std::max(1.0, overlap_depth));
     const double per_sample = static_cast<double>(sizeof(ortho::SurfaceSample)) + 4.0 +
                               static_cast<double>(3U * sizeof(float));
-    const double samples = static_cast<double>(kAffineMaxPoints) * cameras;
+    const double points = static_cast<double>(kAffineMaxPoints);
+    const double samples = points * depth;
+    // A point seen by `depth` cameras yields up to depth * (depth - 1) / 2
+    // observations (one per camera pair); the list is capped separately.
+    const double observations =
+        std::min(static_cast<double>(kAffineMaxObservations), points * depth * (depth - 1.0) / 2.0);
     return samples * per_sample +
-           static_cast<double>(kAffineMaxObservations) *
-               static_cast<double>(sizeof(ortho::ColourObservation));
+           observations * static_cast<double>(sizeof(ortho::ColourObservation));
+}
+
+int colour_pass_overlap_depth(int grid_width, int grid_height,
+                              const std::vector<ortho::TileBounds>& camera_boxes,
+                              int camera_count) {
+    const int cameras = std::max(camera_count, 1);
+    if (camera_boxes.empty() || grid_width <= 0 || grid_height <= 0) {
+        return cameras;
+    }
+    // The deepest overlap of the camera boxes, measured on a coarse lattice of at
+    // most 256 x 256 cells with a 2-D difference array (O(boxes + cells)). A box
+    // marks every lattice cell it touches, so the figure is never below the true
+    // depth at any grid cell.
+    const int side = std::max(1, (std::max(grid_width, grid_height) + 255) / 256);
+    const int columns = (grid_width + side - 1) / side;
+    const int rows = (grid_height + side - 1) / side;
+    std::vector<int> diff(static_cast<std::size_t>(columns + 1) *
+                              static_cast<std::size_t>(rows + 1),
+                          0);
+    const auto at = [&](int c, int r) -> int& {
+        return diff[static_cast<std::size_t>(r) * static_cast<std::size_t>(columns + 1) +
+                    static_cast<std::size_t>(c)];
+    };
+    bool any = false;
+    for (const ortho::TileBounds& box : camera_boxes) {
+        if (box.width <= 0 || box.height <= 0) {
+            continue;
+        }
+        const int x0 = std::max(0, box.x0);
+        const int y0 = std::max(0, box.y0);
+        const int x1 = std::min(grid_width, box.x0 + box.width);
+        const int y1 = std::min(grid_height, box.y0 + box.height);
+        if (x0 >= x1 || y0 >= y1) {
+            continue;
+        }
+        const int c0 = x0 / side;
+        const int c1 = (x1 - 1) / side + 1;
+        const int r0 = y0 / side;
+        const int r1 = (y1 - 1) / side + 1;
+        at(c0, r0) += 1;
+        at(c1, r0) -= 1;
+        at(c0, r1) -= 1;
+        at(c1, r1) += 1;
+        any = true;
+    }
+    if (!any) {
+        return 1;
+    }
+    int deepest = 1;
+    std::vector<int> row_sum(static_cast<std::size_t>(columns + 1), 0);
+    for (int r = 0; r < rows; ++r) {
+        int running = 0;
+        for (int c = 0; c < columns; ++c) {
+            row_sum[static_cast<std::size_t>(c)] += at(c, r);
+            running += row_sum[static_cast<std::size_t>(c)];
+            deepest = std::max(deepest, running);
+        }
+        row_sum[static_cast<std::size_t>(columns)] += at(columns, r);
+    }
+    return std::min(cameras, deepest);
 }
 
 double estimate_block_peak_bytes(std::uint64_t window_cells, double window_footprint_cells,
@@ -2809,7 +2884,10 @@ int max_window_cameras(int grid_width, int grid_height, int block_cells, int mar
     return worst;
 }
 
-OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
+namespace {
+
+OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input,
+                                      bool bounded_colour_depth) {
     const std::uint64_t width = static_cast<std::uint64_t>(std::max(0, input.grid_width));
     const std::uint64_t height = static_cast<std::uint64_t>(std::max(0, input.grid_height));
     const std::uint64_t output_cells = width * height;
@@ -2819,7 +2897,13 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
     const double surface_resident = std::max(0.0, input.surface_resident_bytes);
     const double colour_peak =
         input.colour_correction
-            ? estimate_colour_pass_peak_bytes(input.camera_count) +
+            ? estimate_colour_pass_peak_bytes(
+                  input.camera_count,
+                  bounded_colour_depth
+                      ? static_cast<double>(colour_pass_overlap_depth(
+                            input.grid_width, input.grid_height, input.camera_boxes,
+                            input.camera_count))
+                      : static_cast<double>(input.camera_count)) +
                   std::max(0.0, input.colour_surface_bytes)
             : 0.0;
 
@@ -3019,6 +3103,25 @@ OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
     // back to coarsening the cell (the estimator's last resort).
     plan = plan_for_side(min_side);
     plan.coarsened = true;
+    return plan;
+}
+
+}  // namespace
+
+OrthoBlockPlan plan_ortho_blocks(const OrthoBlockPlanInput& input) {
+    OrthoBlockPlan plan = plan_ortho_blocks_impl(input, input.bounded_colour_depth);
+    plan.estimated_surface_bytes = std::max(0.0, input.surface_resident_bytes);
+    plan.estimated_colour_bytes =
+        input.colour_correction
+            ? estimate_colour_pass_peak_bytes(
+                  input.camera_count,
+                  input.bounded_colour_depth
+                      ? static_cast<double>(colour_pass_overlap_depth(
+                            input.grid_width, input.grid_height, input.camera_boxes,
+                            input.camera_count))
+                      : static_cast<double>(input.camera_count)) +
+                  std::max(0.0, input.colour_surface_bytes)
+            : 0.0;
     return plan;
 }
 
@@ -4140,7 +4243,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // Plan with the output placement decided. A store-backed run is always
     // blocked (the single-piece path assembles one dense grid), so when the
     // budget alone would not split the grid, `band_rows` does.
-    const auto plan_with_output = [&](OrthoBlockPlanInput input, bool& store_output) {
+    const auto plan_with_output_once = [&](OrthoBlockPlanInput input, bool& store_output) {
         store_output = choose_store_output(input);
         input.store_backed_output = store_output;
         if (store_output && input.budget_bytes != 0) {
@@ -4188,6 +4291,28 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                     static_cast<double>(input.budget_bytes)) {
                     planned.coarsened = true;
                 }
+            }
+        }
+        return planned;
+    };
+    // The block layout changes the mosaic's pixels a little (a blocked pyramid
+    // blend is not identical to a differently blocked one), so the plan must not
+    // move for a run that fitted before. Plan with the colour pass charged at the
+    // worst case first, exactly as before; only a run that plan would coarsen or
+    // refuse is planned again with the colour pass charged at the overlap depth
+    // its sampler can reach (see colour_pass_overlap_depth).
+    bool colour_depth_bounded_used = false;
+    const auto plan_with_output = [&](OrthoBlockPlanInput input, bool& store_output) {
+        input.bounded_colour_depth = false;
+        OrthoBlockPlan planned = plan_with_output_once(input, store_output);
+        if (planned.coarsened && input.colour_correction && !input.camera_boxes.empty()) {
+            input.bounded_colour_depth = true;
+            bool bounded_store = false;
+            OrthoBlockPlan bounded = plan_with_output_once(input, bounded_store);
+            if (!bounded.coarsened) {
+                store_output = bounded_store;
+                planned = bounded;
+                colour_depth_bounded_used = true;
             }
         }
         return planned;
@@ -4335,6 +4460,35 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
             << format_number(resolution)
             << " m instead. Set resolution explicitly to override (needs more memory) "
                "or free memory.";
+        // The reason and the numbers: which part of the smallest plan did not fit
+        // the budget at the requested cell, so a coarsened run can be diagnosed
+        // (and the term that is too large can be fixed) from the log alone.
+        const double window_part = default_plan.estimated_window_bytes;
+        const double fill_part = default_plan.estimated_fill_bytes;
+        const double colour_part =
+            default_plan.estimated_colour_bytes + default_plan.estimated_surface_bytes;
+        const char* binding = "the block working set";
+        double largest = window_part;
+        if (fill_part > largest) {
+            binding = "the assembled-grid hole fill";
+            largest = fill_part;
+        }
+        if (colour_part > largest) {
+            binding = "the colour-correction pass";
+        }
+        log(LogLevel::Warn)
+            << "BuildOrthomosaic: the " << format_number(default_resolution)
+            << " m plan does not fit even in its smallest blocks (" << default_plan.block_cells
+            << " cells): predicted peak " << platform::format_gb(default_plan.estimated_peak_bytes)
+            << " against a budget of " << platform::format_gb(static_cast<double>(budget))
+            << "; largest part: " << binding << " (block working set "
+            << platform::format_gb(window_part) << ", hole fill "
+            << platform::format_gb(fill_part) << ", colour pass + surface "
+            << platform::format_gb(colour_part) << ", resident surface "
+            << platform::format_gb(default_plan.estimated_surface_bytes) << ", photo cache "
+            << platform::format_gb(static_cast<double>(default_plan.photo_cache_bytes))
+            << "); the whole grid in one piece would need " << platform::format_gb(default_peak)
+            << ".";
     }
     progress.update("initialize", 1.0);
 
@@ -4375,7 +4529,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const bool spill_forced_off = spill_override == "0";
     const bool spill_forced_on = spill_override == "1";
     bool use_store = false;
+    colour_depth_bounded_used = false;
     OrthoBlockPlan plan = plan_with_output(plan_input, use_store);
+    if (colour_depth_bounded_used && Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info)
+            << "BuildOrthomosaic: the colour pass is charged at the overlap depth of the "
+               "photograph footprints (the worst-case charge left no fitting layout)";
+    }
     if (Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info) << "BuildOrthomosaic: "
                             << (use_store ? "out-of-core output: the assembled orthomosaic is "

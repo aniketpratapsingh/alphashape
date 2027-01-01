@@ -210,6 +210,13 @@ struct OrthoBlockPlanInput {
     /// are 1 byte per tile footprint cell, resident through the seam and blend
     /// stages, so the estimate must include them.
     bool ghosting_filter = false;
+    /// How the colour pass is charged. False (the default) assumes every camera
+    /// sees every sampled point; true charges the deepest overlap of
+    /// `camera_boxes` (colour_pass_overlap_depth), an upper bound on how many
+    /// cameras can see one point. BuildOrthomosaic plans with false first and
+    /// uses true only for a run that would otherwise coarsen or be refused, so
+    /// the block layout of a run that fitted before never changes.
+    bool bounded_colour_depth = false;
     /// True when the small-region seam merge runs. It reuses
     /// filter_label_speckles, whose scratch is 2 bytes per output cell, so the
     /// estimate must include it even without ghosting.
@@ -246,6 +253,13 @@ struct OrthoBlockPlan {
     /// the last block, in bytes. fill_holes=true makes this a real candidate for
     /// the run's maximum; a run with it off never reaches it.
     double estimated_fill_bytes = 0.0;
+    /// The predicted peak of the colour-correction pass that runs before the
+    /// blocks (its own working set plus the temporary surface copy), 0 without
+    /// a colour model. Reported so a run that has to coarsen can name the term
+    /// that did not fit.
+    double estimated_colour_bytes = 0.0;
+    /// The surface bytes charged for the whole run (resident DEM and pyramid).
+    double estimated_surface_bytes = 0.0;
     /// The predicted peak of the planned layout: whichever of the two above is
     /// larger, plus the photo cache, in bytes.
     double estimated_peak_bytes = 0.0;
@@ -299,6 +313,20 @@ double estimate_fill_holes_peak_bytes(std::uint64_t output_cells, bool texture_f
 /// bytes. It is a separate peak in time from the block stages (the pass returns
 /// only one small model per camera), so the plan takes the maximum, not a sum.
 double estimate_colour_pass_peak_bytes(int camera_count);
+
+/// The same peak when each sampled point is seen by at most `overlap_depth`
+/// cameras (clamped to [1, camera_count]). The pass holds one record per
+/// (point, camera) sighting, so its memory follows the overlap of the flight,
+/// not its size: a 214-photograph survey whose footprints overlap ten deep needs
+/// a twentieth of what the all-cameras-see-everything bound charges.
+double estimate_colour_pass_peak_bytes(int camera_count, double overlap_depth);
+
+/// The deepest overlap of `camera_boxes` over a `grid_width` x `grid_height`
+/// grid: an upper bound on how many cameras can see any one surface point. An
+/// empty box list (footprints unknown) returns `camera_count`.
+int colour_pass_overlap_depth(int grid_width, int grid_height,
+                              const std::vector<ortho::TileBounds>& camera_boxes,
+                              int camera_count);
 
 /// Choose the block layout for a run. One block when the whole grid fits the
 /// budget (identical behaviour for small rasters); otherwise the LARGEST block
