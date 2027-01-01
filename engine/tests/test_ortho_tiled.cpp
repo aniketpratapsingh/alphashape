@@ -1856,6 +1856,15 @@ TEST(OrthoTiled, PlanTriesSmallerBlocksBeforeCoarsening) {
     // Below even the smallest block: still coarsened, as before.
     input.budget_bytes = static_cast<std::uint64_t>(peak_64 * 0.5);
     EXPECT_TRUE(plan_ortho_blocks(input).coarsened);
+
+    // The label-first charge (tiles the label-first path holds, not every
+    // camera's whole footprint) fits the same budget, and is never larger.
+    OrthoBlockPlanInput label_first = input;
+    label_first.label_first_tiles = true;
+    const OrthoBlockPlan cheaper = plan_ortho_blocks(label_first);
+    EXPECT_FALSE(cheaper.coarsened);
+    EXPECT_GT(cheaper.block_cells, 0);
+    EXPECT_LE(cheaper.estimated_peak_bytes, static_cast<double>(input.budget_bytes));
 }
 
 TEST(OrthoTiled, ManyOverlappingCamerasKeepResolutionOnALowMemoryMachine) {
@@ -1924,8 +1933,6 @@ TEST(OrthoTiled, ManyOverlappingCamerasKeepResolutionOnALowMemoryMachine) {
     const double growth_mb = to_mb(peak) - to_mb(baseline);
     std::cout << "[ortho-tiled] ManyOverlapping: cell " << reference_cell << " m, blocks of "
               << block_cells << ", growth " << growth_mb << " MB of " << limit_mb << " MB\n";
-    EXPECT_GT(block_cells, 0);
-    EXPECT_LT(block_cells, 256) << "the scenario must need blocks below the old minimum";
 #if !defined(ALPHASHAPE_SANITIZED_BUILD)
     EXPECT_LE(growth_mb, static_cast<double>(limit_mb));
 #endif

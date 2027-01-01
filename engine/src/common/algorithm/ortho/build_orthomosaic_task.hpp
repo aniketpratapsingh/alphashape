@@ -217,6 +217,13 @@ struct OrthoBlockPlanInput {
     /// uses true only for a run that would otherwise coarsen or be refused, so
     /// the block layout of a run that fitted before never changes.
     bool bounded_colour_depth = false;
+    /// How the rectified tiles are charged. False (the default) charges every
+    /// camera's footprint within the window in full, the exhaustive path. True
+    /// charges what the label-first path holds: the coarse (1/16 area) tiles of
+    /// every camera plus a few layers of fine tiles over the window. Like
+    /// `bounded_colour_depth`, BuildOrthomosaic uses true only for a run that
+    /// would otherwise coarsen or be refused.
+    bool label_first_tiles = false;
     /// True when the small-region seam merge runs. It reuses
     /// filter_label_speckles, whose scratch is 2 bytes per output cell, so the
     /// estimate must include it even without ghosting.
