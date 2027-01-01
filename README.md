@@ -23,7 +23,7 @@ command-line tool and a Python module, all driving the same processing tasks, an
 Vulkan compute on GPUs that support it. The engine is C++20; the desktop application is
 Qt 6.
 
-> **Status: early development (0.3.x).** The whole pipeline runs end to end, but formats,
+> **Status: early development (pre-1.0).** The whole pipeline runs end to end, but formats,
 > APIs and results still change between versions. Not yet suitable for production
 > surveys. Known gaps are listed in [`engine/LIMITATIONS.md`](engine/LIMITATIONS.md).
 >

@@ -95,15 +95,13 @@ sections below give the engineering detail behind each item.
 
 **Georeferencing and measurement**
 
-- **There is no GUI for georeferencing yet.** A chunk that already carries
-  coordinates (from EXIF GPS, or a coordinate system set through the API)
-  georeferences itself, and the DEM and orthomosaic come out in that
-  projected CRS. There is no CRS selector, no marker placement or editing,
-  no scale bars and no GCP import in the window. Markers exist in the data
-  model, the commands and the Python API (`chunk.markers`,
-  `set_marker_position`). Scale bars exist in the data model and the
-  commands, but have no Python binding yet. No interface for either is in
-  this release.
+- **Georeferencing in the window is partial.** The Reference pane imports
+  and exports reference coordinates, and Reference Settings selects the
+  coordinate systems. In a photo, the context menu adds a marker or places an
+  existing one, and the Reference pane can also place markers and import
+  marker projections. What the window cannot do is create scale bars: they
+  appear in the workspace tree and the chunk properties, and
+  `chunk.addScalebar` in the Python API creates them.
 - **AprilTag 16h5 is an inherently weak family.** The published 16h5 codes
   are only 16 bits with a minimum distance of 5, so even with zero error
   correction a random 16-bit word is a rotation of a code about 1.8 times in
