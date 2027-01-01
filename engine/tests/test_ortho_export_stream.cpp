@@ -599,18 +599,18 @@ TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
     const auto s = [](const char* v) { return ParamValue{std::string{v}}; };
     const auto i = [](std::int64_t v) { return ParamValue{v}; };
     // Measured RSS growth on CI at 1500 x 64000 (MB; max over macOS / Linux / Windows):
-    // reprojected COG 128.7, unreprojected COG 78.5, Mercator tree 10.7, source tree
-    // 7.3. The bounds are 1.5x those. The trees grow with the width only (about 1 MB
-    // on Linux/macOS), so their bounds are under a third of what materialising would
-    // hold. The Cloud-Optimized writer (unreprojected too) grows with the height, at
-    // roughly a fifth of the raw size, so its bound can only be held under 0.6 of it.
+    // reprojected COG 47.2, unreprojected COG 5.8, Mercator tree 10.7, source tree
+    // 7.4. The bounds are 1.5x those, rounded up. Every export grows with the WIDTH
+    // only, so every bound is held under a third of what materialising would hold.
+    // (The Cloud-Optimized writer used to memory-map its scratch file, so it grew
+    // with the height: 128.7 reprojected and 78.5 unreprojected.)
     std::vector<Run> runs = {
         {"reprojected COG",
          {{"crs", s("EPSG:3857")}, {"overview_levels", i(-1)}, {"compression", s("lzw")}},
-         (dir / "large.tif").string(), 195.0, warped_mb, 0.6},
+         (dir / "large.tif").string(), 72.0, warped_mb, 1.0 / 3.0},
         {"unreprojected COG",
          {{"overview_levels", i(-1)}, {"compression", s("lzw")}},
-         (dir / "plain.tif").string(), 0.0, source_mb, 1.0},
+         (dir / "plain.tif").string(), 10.0, source_mb, 1.0 / 3.0},
         {"mercator tiles",
          {{"format", s("tiles")}, {"global_profile", s("mercator")}, {"tile_levels", i(2)},
           {"max_zoom", i(18)}},

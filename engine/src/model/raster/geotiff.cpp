@@ -881,7 +881,9 @@ void finish_cog(const std::string& path, const std::string& scratch_path,
     // Pass 2: read the compressed strile sizes and per-level codec tags back.
     TiffOpener reader;
     TiffCloser reader_close;
-    reader_close.tif = reader.open(scratch_path, "r");
+    // "m": no memory mapping. A mapped scratch file counts its touched pages in
+    // the resident set, which grew with the compressed size of the whole raster.
+    reader_close.tif = reader.open(scratch_path, "rm");
     TIFF* scratch_tif = reader_close.tif;
     if (TIFFIsBigEndian(scratch_tif) != 0) {
         throw ProjectIOError("GeoTIFF: the Cloud-Optimized writer needs a little-endian host");
