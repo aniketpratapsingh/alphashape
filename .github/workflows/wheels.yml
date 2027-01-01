@@ -1,0 +1,218 @@
+name: Wheels
+
+# Python wheels for PyPI: `pip install alphashape-photogrammetry` (import name: alphashape).
+#
+# Opt-in and separate from build.yml / release.yml: nothing here changes a release download.
+#   * pull requests touching the packaging files build every wheel (and smoke-test it);
+#   * a `v*` tag builds them too; a tag without a "-" (v0.9.0, not v0.9.0-rc.1) also publishes
+#     to PyPI through trusted publishing (no token anywhere; environment `pypi`);
+#   * workflow_dispatch builds the selected ref (or `tag`) and never publishes: the `pypi`
+#     environment only admits v* tag refs.
+#
+# Native dependencies: Linux builds them with vcpkg (static, inside the manylinux container),
+# Windows uses the same vcpkg packages and binary cache as build.yml, macOS uses Homebrew as
+# build.yml does. auditwheel / delocate / delvewheel then bundle what is still shared.
+
+on:
+  pull_request:
+    paths:
+      - pyproject.toml
+      - packaging/pypi/**
+      - .github/workflows/wheels.yml
+      - .github/vcpkg-triplets/**
+      - engine/cmake/alphashape_wheel.cmake
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build (build only, nothing is published), e.g. v0.9.0
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wheels-${{ github.event_name }}-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The ref every job builds: the tag given to a manual run, else the event's own ref.
+  SOURCE_REF: ${{ inputs.tag || github.ref }}
+
+jobs:
+  build:
+    name: ${{ matrix.label }} / CPython ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+        python: ["3.10", "3.11", "3.12", "3.13"]
+        include:
+          - os: ubuntu-24.04
+            label: Linux x86-64 (manylinux 2.28)
+          - os: macos-15
+            label: macOS arm64
+          - os: windows-2022
+            label: Windows x86-64
+    env:
+      CIBW_BUILD: cp${{ matrix.python == '3.10' && '310' || matrix.python == '3.11' && '311' || matrix.python == '3.12' && '312' || '313' }}-*
+      CMAKE_BUILD_PARALLEL_LEVEL: "4"
+      VERSION_LABEL: ${{ startsWith(inputs.tag || github.ref_name, 'v') && (inputs.tag || github.ref_name) || 'dev' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ env.SOURCE_REF }}
+
+      # ---- Linux -------------------------------------------------------------------------
+      - name: Cache (vcpkg binaries)
+        if: runner.os != 'macOS'
+        uses: actions/cache@v6
+        with:
+          path: .vcpkg-bincache
+          key: wheels-${{ runner.os }}-${{ matrix.python }}-${{ hashFiles('.github/workflows/wheels.yml', '.github/vcpkg-triplets/**', 'packaging/pypi/build-deps-linux.sh') }}-${{ github.sha }}
+          restore-keys: |
+            wheels-${{ runner.os }}-${{ matrix.python }}-${{ hashFiles('.github/workflows/wheels.yml', '.github/vcpkg-triplets/**', 'packaging/pypi/build-deps-linux.sh') }}-
+            wheels-${{ runner.os }}-
+            ${{ runner.os == 'Windows' && 'vcpkg-x64-windows-' || 'wheels-none-' }}
+
+      - name: Configure (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          vcpkg_commit="$(git -C "$VCPKG_INSTALLATION_ROOT" rev-parse HEAD || true)"
+          echo "vcpkg revision: ${vcpkg_commit:-unknown}"
+          triplet=/opt/vcpkg/installed/x64-linux-wheel
+          {
+            echo "CIBW_BEFORE_ALL_LINUX=bash {package}/packaging/pypi/build-deps-linux.sh"
+            echo "CIBW_ENVIRONMENT_PASS_LINUX=GITHUB_WORKSPACE VCPKG_COMMIT VERSION_LABEL CMAKE_BUILD_PARALLEL_LEVEL"
+            echo "VCPKG_COMMIT=$vcpkg_commit"
+            echo "CIBW_ENVIRONMENT_LINUX=CMAKE_ARGS=\"-DCMAKE_TOOLCHAIN_FILE=/opt/vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-linux-wheel -DVCPKG_MANIFEST_MODE=OFF -DALPHASHAPE_WHEEL_PROJ_DATA=$triplet/share/proj -DALPHASHAPE_VERSION_LABEL=\$VERSION_LABEL\""
+          } >> "$GITHUB_ENV"
+
+      # ---- macOS -------------------------------------------------------------------------
+      - name: Configure (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew install ninja eigen ceres-solver tbb proj libtiff libpng jpeg-turbo sqlite libomp
+          {
+            # Homebrew's bottles for this image target macOS 15, which delocate checks against.
+            echo "MACOSX_DEPLOYMENT_TARGET=15.0"
+            echo "CMAKE_ARGS=-DALPHASHAPE_WHEEL_PROJ_DATA=$(brew --prefix proj)/share/proj -DALPHASHAPE_VERSION_LABEL=$VERSION_LABEL"
+            echo "CMAKE_GENERATOR=Ninja"
+          } >> "$GITHUB_ENV"
+
+      # ---- Windows -----------------------------------------------------------------------
+      - name: Install dependencies (vcpkg)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\.vcpkg-bincache
+          VCPKG_OVERLAY_PORTS: ${{ github.workspace }}\.github\vcpkg-overlays
+        run: |
+          New-Item -ItemType Directory -Force -Path $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install --triplet x64-windows `
+            eigen3 'ceres[eigensparse]' 'proj[core,tiff]' libjpeg-turbo libpng tiff zlib curl sqlite3
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756  # v1.13.0
+        if: runner.os == 'Windows'
+        with:
+          arch: x64
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vcpkg = ($env:VCPKG_INSTALLATION_ROOT -replace '\\', '/')
+          $llvm = 'C:\Program Files\LLVM\bin'
+          # clang-cl, as build.yml uses. delvewheel finds the vcpkg DLLs and LLVM's libomp on PATH.
+          $lines = @(
+            "CMAKE_GENERATOR=Ninja",
+            "CMAKE_ARGS=-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows -DVCPKG_MANIFEST_MODE=OFF -DVCPKG_APPLOCAL_DEPS=OFF -DALPHASHAPE_WHEEL_PROJ_DATA=$vcpkg/installed/x64-windows/share/proj -DALPHASHAPE_VERSION_LABEL=$env:VERSION_LABEL",
+            "CIBW_BEFORE_BUILD_WINDOWS=pip install delvewheel",
+            "CIBW_REPAIR_WHEEL_COMMAND_WINDOWS=delvewheel repair --add-path `"$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$llvm`" -w {dest_dir} {wheel}"
+          )
+          $lines | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      # ---- build, repair, smoke-test ----------------------------------------------------------
+      - name: Build wheel
+        id: build
+        uses: pypa/cibuildwheel@c00fd09edf27d24e38c7ca523f71e198115bee93  # v4.4.0
+        with:
+          output-dir: wheelhouse
+
+      - name: Wheel sizes
+        if: always()
+        shell: bash
+        run: |
+          ls -l wheelhouse 2>/dev/null || true
+          {
+            echo "### ${{ matrix.label }} / CPython ${{ matrix.python }}"
+            for f in wheelhouse/*.whl; do [ -f "$f" ] && echo "- \`$(basename "$f")\`: $(du -h "$f" | cut -f1)"; done
+          } >> "$GITHUB_STEP_SUMMARY" || true
+
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: wheels-${{ matrix.os }}-cp${{ matrix.python }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
+          retention-days: 14
+
+  check:
+    name: Check the wheel set
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - name: Metadata, names and tag
+        shell: bash
+        run: |
+          ls -l dist
+          n="$(ls dist/*.whl | wc -l)"
+          [ "$n" -eq 12 ] || { echo "::error::expected 12 wheels (3 platforms x 4 Pythons), found $n"; exit 1; }
+          python3 -m pip install --disable-pip-version-check twine
+          python3 -m twine check --strict dist/*.whl
+          ref="${{ inputs.tag || github.ref_name }}"
+          if [[ "$ref" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            for w in dist/*.whl; do
+              case "$(basename "$w")" in
+                alphashape_photogrammetry-"${BASH_REMATCH[1]}"-*) ;;
+                *) echo "::error::$w does not carry the version of tag $ref"; exit 1 ;;
+              esac
+            done
+          fi
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [build, check]
+    # Only a final release: a tag with a "-" (an rc) is built but never published.
+    # The `pypi` environment only admits deployments from v* tag refs, so publishing is tag-push only.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04
+    environment:
+      name: pypi
+      url: https://pypi.org/p/alphashape-photogrammetry
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          packages-dir: dist

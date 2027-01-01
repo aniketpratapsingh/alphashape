@@ -47,6 +47,8 @@ option(ALPHASHAPE_BUILD_TESTS   "Build the test suite"        ON)
 # stub (projection/transverse_mercator) and skips the Crs.* suites.
 option(ALPHASHAPE_USE_PROJ      "Use PROJ for coordinate systems" ON)
 option(ALPHASHAPE_BUILD_PYTHON  "Build the Python bindings"   ON)
+# Install rules for the PyPI wheel only (see pyproject.toml); replaces the per-OS package rules.
+option(ALPHASHAPE_BUILD_WHEEL   "Install only the Python module and PROJ data, for a wheel" OFF)
 option(ALPHASHAPE_BUILD_CLI     "Build the CLI application"   ON)
 # The ONNX Runtime loader and session wrapper (AI features). ONNX Runtime is
 # never linked: it is opened at run time, so this option adds no dependency and the
@@ -365,7 +367,9 @@ endif()
 #   macOS: app bundle inputs for packaging/macos/build-app.sh
 #   Windows: NSIS installer via CPack
 # ---------------------------------------------------------------------------
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(ALPHASHAPE_BUILD_WHEEL)
+    include(${CMAKE_SOURCE_DIR}/cmake/alphashape_wheel.cmake)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     include(${CMAKE_SOURCE_DIR}/cmake/alphashape_install.cmake)
 elseif(APPLE)
     include(${CMAKE_SOURCE_DIR}/cmake/alphashape_macos_bundle.cmake)

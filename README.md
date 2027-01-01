@@ -222,6 +222,15 @@ The AppImage runs the command line when `cli` is its first argument:
 
 ## Quick start: Python
 
+```sh
+pip install alphashape-photogrammetry
+```
+
+installs the module from PyPI as a wheel for CPython 3.10 to 3.13 on Linux (x86-64), macOS
+(Apple silicon, macOS 15 or newer) and Windows (x86-64), with its native libraries bundled.
+The distribution name is `alphashape-photogrammetry`; the import name stays `alphashape`
+(the name `alphashape` on PyPI is a different project). The wheel runs every task on the CPU.
+
 The module takes the same tasks and parameter names as the CLI:
 
 ```python

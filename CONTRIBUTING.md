@@ -34,6 +34,25 @@ Release prep: run `python3 -I tools/release/assemble_changelog.py` before dating
 `## [Unreleased]` section of `CHANGELOG.md`. It folds the fragments in and deletes them; the
 release workflow refuses a tag while fragments remain.
 
+### Releasing the Python wheels
+
+`.github/workflows/wheels.yml` builds the PyPI wheels (`alphashape-photogrammetry`, import name
+`alphashape`) with cibuildwheel: Linux x86-64 (manylinux 2.28), macOS arm64 and Windows x86-64, each
+for CPython 3.10 to 3.13. The version comes from `project(alphashape VERSION ...)` in
+`engine/CMakeLists.txt`, so bumping it there for a release is all the packaging needs.
+
+- Pull requests that touch `pyproject.toml`, `packaging/pypi/`, `.github/vcpkg-triplets/` or the
+  workflow build and smoke-test every wheel. Nothing else triggers it.
+- Pushing a `v*` tag builds the wheels. A final tag (`v0.9.0`) then publishes them to PyPI through
+  trusted publishing; a tag with a hyphen (`v0.9.0-rc.1`) builds only.
+- A manual run (`workflow_dispatch`, optionally with `tag`) only builds; it never publishes, because
+  the GitHub environment `pypi` admits deployments from `v*` tags only. To republish, push a new tag.
+
+One-time setup, done by the repository owner: on PyPI add a trusted publisher for the project
+`alphashape-photogrammetry` (owner `aniketpratapsingh`, repository `alphashape`, workflow `wheels.yml`,
+environment `pypi`; a pending publisher creates the project on first upload), and create the GitHub
+environment `pypi` (optionally with required reviewers). No token is stored anywhere.
+
 Never commit datasets, build trees, SDKs (`tools/` except scripts) or project files (`*.psx`, `*.files/`).
 
 ## Reporting bugs and requesting features
