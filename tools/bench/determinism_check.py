@@ -102,8 +102,8 @@ def main(argv=None) -> int:
     try:
         from run_bench import pose_hash  # noqa: PLC0415
         poses = pose_hash(args.project)
-    except Exception:  # noqa: BLE001 - the digest is evidence, not a requirement
-        poses = None
+    except Exception as error:  # noqa: BLE001 - the digest is evidence, not a requirement
+        poses = f"unavailable ({type(error).__name__}: {error})"
     lines = ["### Point cloud determinism", "", f"CPU: {cpu}; camera pose hash: {poses}", "", "```",
              f"{'repeat':<10}{'threads':>8}  {'vertices':>9}  {'file sha256':<16}  {'points sha256':<16}  same"]
     differs = 0

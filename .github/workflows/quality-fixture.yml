@@ -57,6 +57,7 @@ env:
   ALPHASHAPE_PERF_ASSERTS: "0"
   OMP_NUM_THREADS: "4"
   OMP_WAIT_POLICY: passive
+  OPENBLAS_CORETYPE: Haswell
   FIXTURE: ${{ github.event.inputs.dataset || 'odm-brighton-beach' }}
 
 jobs:
@@ -206,6 +207,7 @@ jobs:
         env:
           ALPHASHAPE_CLI: ${{ github.workspace }}/build/bench/bin/alphashape-cli
         run: |
+          ldd build/bench/bin/alphashape-cli | grep -Ei 'blas|lapack|ceres|cholmod|eigen' || true
           project=$(find build/bench -name site.psx -not -path '*/determinism/*' | head -n1)
           reference=$(find build/bench -path '*/products/cloud.ply' | head -n1)
           python3 -I tools/bench/determinism_check.py --project "$project" \
