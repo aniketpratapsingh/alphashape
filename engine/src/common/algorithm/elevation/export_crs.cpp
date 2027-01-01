@@ -4,7 +4,10 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "base/utils/error.hpp"
 #include "common/algorithm/elevation/surface_frame.hpp"
@@ -205,26 +208,91 @@ GeoRaster<float> reproject_for_export(const GeoRaster<float>& raster, const CRS&
     return reproject(raster, recorded, to, grid, reproject_options(nodata_in, nodata_out));
 }
 
-GeoRaster<std::uint8_t> reproject_for_export(const GeoRaster<std::uint8_t>& raster,
-                                             const CRS& raster_crs,
-                                             const ExportCrs& target, const char* task) {
+ExportRasterPlan plan_export_raster(const RasterGrid& grid, const CRS& raster_crs,
+                                    const ExportCrs& target, const char* task) {
     const crs::CoordinateSystem recorded = container_crs(raster_crs);
-    if (same_coordinate_system(recorded, target) &&
-        keeps_source_grid(raster.grid, target.resolution)) {
-        return raster;
+    ExportRasterPlan plan;
+    if (same_coordinate_system(recorded, target) && keeps_source_grid(grid, target.resolution)) {
+        plan.grid = grid;
+        plan.unchanged = true;
+        return plan;
     }
+    plan.unchanged = false;
+    plan.from = recorded;
     if (same_coordinate_system(recorded, target)) {
-        require_resolution_unit(target.resolution, raster.grid, recorded, recorded, task);
-        const RasterGrid grid = resample_grid(raster.grid, target.resolution);
-        require_usable_grid(grid, task);
-        return reproject(raster, recorded, recorded, grid, ReprojectOptions{});
+        require_resolution_unit(target.resolution, grid, recorded, recorded, task);
+        plan.grid = resample_grid(grid, target.resolution);
+        plan.to = recorded;
+        require_usable_grid(plan.grid, task);
+        return plan;
     }
     const crs::CoordinateSystem to = static_cast<crs::CoordinateSystem>(target.crs);
     require_reprojectable(raster_crs, to, task);
-    require_resolution_unit(target.resolution, raster.grid, recorded, to, task);
-    const RasterGrid grid = suggest_grid(raster.grid, recorded, to, target.resolution);
-    require_usable_grid(grid, task);
-    return reproject(raster, recorded, to, grid, ReprojectOptions{});
+    require_resolution_unit(target.resolution, grid, recorded, to, task);
+    plan.grid = suggest_grid(grid, recorded, to, target.resolution);
+    plan.to = to;
+    require_usable_grid(plan.grid, task);
+    return plan;
+}
+
+GeoRaster<std::uint8_t> reproject_for_export(const GeoRaster<std::uint8_t>& raster,
+                                             const CRS& raster_crs,
+                                             const ExportCrs& target, const char* task) {
+    const ExportRasterPlan plan = plan_export_raster(raster.grid, raster_crs, target, task);
+    if (plan.unchanged) {
+        return raster;
+    }
+    return reproject(raster, plan.from, plan.to, plan.grid, ReprojectOptions{});
+}
+
+namespace {
+
+/// What the windowed export reader keeps between calls: the reprojection stream
+/// and the last block of full-width rows it produced, so the windows of one row of
+/// tiles (same rows, different columns) cost one pass over those rows.
+struct ExportReaderState {
+    std::unique_ptr<ReprojectU8Stream> stream;
+    RasterGrid grid;
+    int channels = 4;
+    std::vector<std::uint8_t> rows;
+    int rows_y0 = 0;
+    int rows_count = 0;
+};
+
+}  // namespace
+
+U8WindowReader make_export_reader(const ExportRasterPlan& plan, const RasterGrid& source_grid,
+                                  int channels, U8WindowReader source) {
+    if (plan.unchanged) {
+        return source;
+    }
+    auto state = std::make_shared<ExportReaderState>();
+    state->grid = plan.grid;
+    state->channels = channels;
+    state->stream = std::make_unique<ReprojectU8Stream>(source_grid, channels, std::move(source),
+                                                        plan.from, plan.to, plan.grid);
+    return [state](int x0, int y0, int w, int h, std::uint8_t* out) {
+        ExportReaderState& s = *state;
+        const std::size_t ch = static_cast<std::size_t>(s.channels);
+        const std::size_t width = static_cast<std::size_t>(s.grid.width);
+        if (x0 == 0 && w == s.grid.width) {
+            s.stream->read_rows(y0, h, out);
+            return;
+        }
+        if (s.rows_count == 0 || y0 < s.rows_y0 || y0 + h > s.rows_y0 + s.rows_count) {
+            s.rows.resize(width * static_cast<std::size_t>(h) * ch);
+            s.stream->read_rows(y0, h, s.rows.data());
+            s.rows_y0 = y0;
+            s.rows_count = h;
+        }
+        for (int r = 0; r < h; ++r) {
+            const std::uint8_t* from =
+                s.rows.data() + (static_cast<std::size_t>(y0 - s.rows_y0 + r) * width +
+                                 static_cast<std::size_t>(x0)) * ch;
+            std::copy(from, from + static_cast<std::size_t>(w) * ch,
+                      out + static_cast<std::size_t>(r) * static_cast<std::size_t>(w) * ch);
+        }
+    };
 }
 
 int export_epsg(const CRS& raster_crs, const ExportCrs& target) {

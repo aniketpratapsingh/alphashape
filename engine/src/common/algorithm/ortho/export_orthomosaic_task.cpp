@@ -14,6 +14,8 @@
 #include "common/core/assets.hpp"
 #include "common/core/document.hpp"
 #include "model/raster/geotiff.hpp"
+#include "model/raster/reproject.hpp"
+#include "model/raster/tiled_raster_store.hpp"
 
 namespace alphashape {
 namespace {
@@ -152,19 +154,28 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
     progress.update("validate", 1.0);
 
     progress.update("write", 0.0);
-    // A store-backed orthomosaic written as a GeoTIFF in its own CRS and grid
-    // streams window by window from the store, whatever the layout (tiled,
-    // strips, Cloud-Optimized, overviews, any codec): the streamed file has the
-    // same bytes as the whole-raster writer's. A target CRS and the tile formats
-    // (they build whole zoom levels) need the whole grid and materialise it once,
-    // with a warning that names the size.
-    const bool stream_store =
-        orthomosaic.store_backed() && !target.requested() && format == "geotiff";
-    const GeoRaster<std::uint8_t> raster =
-        stream_store ? GeoRaster<std::uint8_t>{}
-                     : elevation::reproject_for_export(orthomosaic.full_raster(),
-                                                       orthomosaic.crs, target,
-                                                       "ExportOrthomosaic");
+    // A store-backed orthomosaic is never loaded whole: whatever the format and
+    // whether or not a target CRS is requested, the export reads windows of the
+    // store (through a streaming reprojection when the grid or CRS changes) and
+    // writes a band of rows, or a row of tiles, at a time. The output has the same
+    // pixels, and for a GeoTIFF the same bytes, as the whole-raster path below.
+    const bool stream_store = orthomosaic.store_backed();
+    elevation::ExportRasterPlan plan;
+    U8WindowReader reader;
+    GeoRaster<std::uint8_t> raster;
+    if (stream_store) {
+        const TiledRasterStore<std::uint8_t>* store = orthomosaic.store.get();
+        plan = elevation::plan_export_raster(orthomosaic.raster.grid, orthomosaic.crs, target,
+                                             "ExportOrthomosaic");
+        reader = elevation::make_export_reader(
+            plan, orthomosaic.raster.grid, 4,
+            [store](int x0, int y0, int w, int h, std::uint8_t* out) {
+                store->read_window(x0, y0, w, h, std::uint8_t{0}, out);
+            });
+    } else {
+        raster = elevation::reproject_for_export(orthomosaic.full_raster(), orthomosaic.crs,
+                                                 target, "ExportOrthomosaic");
+    }
     options.epsg = elevation::export_epsg(orthomosaic.crs, target);
 #if defined(ALPHASHAPE_USE_PROJ)
     // A reprojected export declares the TARGET CRS, not the stored one.
@@ -173,19 +184,25 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
     }
 #endif
     if (stream_store) {
-        const RasterGrid& grid = orthomosaic.raster.grid;
-        const TiledRasterStore<std::uint8_t>* store = orthomosaic.store.get();
+        const RasterGrid& grid = plan.grid;
+        if (format != "geotiff") {
+            elevation::export_orthomosaic_format_streaming(
+                format, path, grid, reader, target.requested() ? target.crs : orthomosaic.crs,
+                params, "ExportOrthomosaic");
+            progress.update("write", 1.0);
+            return;
+        }
         write_geotiff_u8_streaming(
             path, grid, alpha ? 4 : 3,
-            [store, alpha](int x0, int y0, int w, int h, std::uint8_t* out) {
+            [&reader, alpha](int x0, int y0, int w, int h, std::uint8_t* out) {
                 if (alpha) {
-                    store->read_window(x0, y0, w, h, std::uint8_t{0}, out);
+                    reader(x0, y0, w, h, out);
                     return;
                 }
                 // Drop the alpha plane: nodata cells keep their (zero) colour.
                 std::vector<std::uint8_t> rgba(static_cast<std::size_t>(w) *
                                                static_cast<std::size_t>(h) * 4U);
-                store->read_window(x0, y0, w, h, std::uint8_t{0}, rgba.data());
+                reader(x0, y0, w, h, rgba.data());
                 for (std::size_t i = 0; i < static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
                      ++i) {
                     out[i * 3 + 0] = rgba[i * 4 + 0];
@@ -201,9 +218,9 @@ void ExportOrthomosaicTask::apply(Document& document, Params& params,
         if (Log::enabled(LogLevel::Info)) {
             log(LogLevel::Info) << "ExportOrthomosaic: " << grid.width << "x" << grid.height
                                 << " cells, " << (alpha ? "RGBA" : "RGB") << ", epsg "
-                                << options.epsg << " (asset " << asset->id
-                                << ", streamed from the store) -> " << path
-                                << (world_file ? " (+ .tfw)" : "");
+                                << options.epsg << (target.requested() ? " (reprojected)" : "")
+                                << " (asset " << asset->id << ", streamed from the store) -> "
+                                << path << (world_file ? " (+ .tfw)" : "");
         }
         return;
     }

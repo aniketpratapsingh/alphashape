@@ -5,14 +5,18 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "base/io/scratch_dir.hpp"
 #include "base/io/xml_writer.hpp"
 #include "base/io/zip.hpp"
 #include "base/utils/error.hpp"
+#include "image/io/codec.hpp"
 
 namespace alphashape {
 namespace {
@@ -32,7 +36,7 @@ std::string tile_path(const TileKey& k) {
 /// Everything the document builders need.
 struct Builder {
     const PyramidInfo& info;
-    const std::map<TileKey, std::vector<std::uint8_t>>& tiles;
+    const std::set<TileKey>& tiles;
     const std::string& ext;
     int folder_depth;
 
@@ -151,10 +155,26 @@ PyramidInfo write_kmz(const std::string& path, const PyramidProducer& produce,
     if (options.folder_depth < 1 || options.folder_depth > 16) {
         throw ValueError("KMZ: folder_depth must be 1..16");
     }
-    std::map<TileKey, std::vector<std::uint8_t>> tiles;
-    const PyramidInfo info = produce([&tiles](int z, int x, int y,
-                                              const std::vector<std::uint8_t>& bytes) {
-        tiles[TileKey{z, x, y}] = bytes;
+    // The encoded tiles go to scratch files as they arrive (only their keys stay
+    // in memory), so the archive's size is not held in memory while the pyramid is
+    // produced; they are read back one at a time into the zip.
+    std::set<TileKey> tiles;
+    ScratchDir scratch(std::filesystem::path{}, "kmz-tiles");
+    const auto spill_path = [&scratch](const TileKey& k) {
+        return scratch.file(std::to_string(k[0]) + "_" + std::to_string(k[1]) + "_" +
+                            std::to_string(k[2]) + ".tile");
+    };
+    const PyramidInfo info = produce([&tiles, &spill_path](int z, int x, int y,
+                                                           const std::vector<std::uint8_t>& bytes) {
+        const TileKey key{z, x, y};
+        std::ofstream out(spill_path(key), std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()),
+                  static_cast<std::streamsize>(bytes.size()));
+        out.close();
+        if (!out) {
+            throw ProjectIOError("KMZ: cannot write a scratch tile");
+        }
+        tiles.insert(key);
     });
     if (info.scheme.profile == TileProfile::Source) {
         throw ValueError("KMZ needs global_profile mercator or geodetic (KML is longitude/latitude)");
@@ -172,8 +192,7 @@ PyramidInfo write_kmz(const std::string& path, const PyramidProducer& produce,
     // not written (the alpha average can empty a parent of nearly-clear children).
     std::deque<TileKey> pending;
     std::set<TileKey> queued;
-    for (const auto& kv : tiles) {
-        const TileKey& k = kv.first;
+    for (const TileKey& k : tiles) {
         const bool orphan = k[0] == info.min_zoom ||
                             !builder.exists(k[0] - 1, k[1] / 2, k[2] / 2);
         if (orphan && queued.insert(k).second) {
@@ -239,8 +258,8 @@ PyramidInfo write_kmz(const std::string& path, const PyramidProducer& produce,
         xml.close();
         zip.add(tile_path(doc) + ".kml", xml.str());
     }
-    for (const auto& kv : tiles) {
-        zip.add(tile_path(kv.first) + "." + ext, kv.second);
+    for (const TileKey& k : tiles) {
+        zip.add(tile_path(k) + "." + ext, image_detail::read_file_bytes(spill_path(k).string()));
     }
     zip.finish();
     return info;

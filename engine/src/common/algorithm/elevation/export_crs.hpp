@@ -32,6 +32,7 @@
 
 #include "common/core/types.hpp"
 #include "model/raster/geo_raster.hpp"
+#include "model/raster/reproject.hpp"
 
 namespace alphashape::elevation {
 
@@ -70,6 +71,32 @@ GeoRaster<float> reproject_for_export(const GeoRaster<float>& raster, const CRS&
 GeoRaster<std::uint8_t> reproject_for_export(const GeoRaster<std::uint8_t>& raster,
                                              const CRS& raster_crs,
                                              const ExportCrs& target, const char* task);
+
+/// How an 8-bit raster is turned into its export form, decided from its grid alone:
+/// the grid the export has and the two planes it is resampled between. The pixels
+/// are not needed, so a store-backed orthomosaic can be planned without loading it.
+struct ExportRasterPlan {
+    /// The grid of the exported raster.
+    RasterGrid grid;
+    /// True when the export is the stored raster unchanged (same plane, same cell).
+    bool unchanged = true;
+    /// The planes to resample from / to when `unchanged` is false.
+    crs::CoordinateSystem from;
+    crs::CoordinateSystem to;
+};
+
+/// The decisions `reproject_for_export` makes (identity, same-plane re-cell, or a
+/// reprojection with `suggest_grid`), with the same checks and errors, for a grid.
+ExportRasterPlan plan_export_raster(const RasterGrid& grid, const CRS& raster_crs,
+                                    const ExportCrs& target, const char* task);
+
+/// A windowed reader over the export form of an 8-bit raster that is itself read
+/// through `source` (a store's `read_window`): the source's own pixels when the
+/// plan is `unchanged`, otherwise the rows a `ReprojectU8Stream` produces, with
+/// the same pixels `reproject_for_export` would have built. Windows are in the
+/// plan's grid and should be requested roughly in raster order.
+U8WindowReader make_export_reader(const ExportRasterPlan& plan, const RasterGrid& source_grid,
+                                  int channels, U8WindowReader source);
 
 /// The EPSG code the written GeoTIFF declares: the target's when reprojecting,
 /// else the container's own (0 for the local frame).

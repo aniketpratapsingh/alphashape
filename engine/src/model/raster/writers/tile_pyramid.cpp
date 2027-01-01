@@ -4,11 +4,16 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <memory>
 #include <limits>
 #include <string>
 #include <type_traits>
 #include <utility>
 
+#include "base/io/scratch_dir.hpp"
 #include "base/utils/error.hpp"
 #include "image/io/codec.hpp"
 #include "image/io/write_formats.hpp"
@@ -494,6 +499,303 @@ PyramidInfo run_pyramid(const GeoRaster<T>& src, bool elevation, float nodata,
     return info;
 }
 
+/// A spill file of RGBA rows: one level written a block of rows at a time, then
+/// read back by row range.
+class RowSpill {
+public:
+    RowSpill(std::filesystem::path path, std::int64_t row_bytes)
+        : path_(std::move(path)), row_bytes_(row_bytes) {
+        out_.open(path_, std::ios::binary | std::ios::trunc);
+        if (!out_) {
+            throw ProjectIOError("tile pyramid: cannot create the scratch file '" +
+                                 path_.string() + "'");
+        }
+    }
+    void append(const std::uint8_t* data, std::int64_t rows) {
+        out_.write(reinterpret_cast<const char*>(data),
+                   static_cast<std::streamsize>(rows * row_bytes_));
+        if (!out_) {
+            throw ProjectIOError("tile pyramid: cannot write the scratch file '" +
+                                 path_.string() + "'");
+        }
+    }
+    /// Ends the writing side; reads may follow.
+    void finish() {
+        out_.close();
+        if (out_.fail()) {
+            throw ProjectIOError("tile pyramid: cannot write the scratch file '" +
+                                 path_.string() + "'");
+        }
+        in_.open(path_, std::ios::binary);
+        if (!in_) {
+            throw ProjectIOError("tile pyramid: cannot read the scratch file '" + path_.string() +
+                                 "'");
+        }
+    }
+    void read(std::int64_t row0, std::int64_t rows, std::uint8_t* out) {
+        in_.clear();
+        in_.seekg(static_cast<std::streamoff>(row0 * row_bytes_));
+        in_.read(reinterpret_cast<char*>(out), static_cast<std::streamsize>(rows * row_bytes_));
+        if (!in_) {
+            throw ProjectIOError("tile pyramid: cannot read the scratch file '" + path_.string() +
+                                 "'");
+        }
+    }
+    void remove() {
+        out_.close();
+        in_.close();
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+    }
+
+private:
+    std::filesystem::path path_;
+    std::int64_t row_bytes_ = 0;
+    std::ofstream out_;
+    std::ifstream in_;
+};
+
+/// The 2x2 alpha-weighted average of `downsample(const Level<uint8_t>&)` for the
+/// output rows [j0, j1) of a level. `up` holds the finer level's rows
+/// [urow0, ...) at full width `uw`; the caller loads every row those output rows
+/// can reach, and rows beyond the finer level are skipped exactly as the
+/// whole-level code skips them.
+void downsample_rows(const std::vector<std::uint8_t>& up, std::int64_t urow0, std::int64_t uw,
+                     std::int64_t uh, std::int64_t ux0, std::int64_t uy0, std::int64_t gx0,
+                     std::int64_t gy0, std::int64_t ow, std::int64_t j0, std::int64_t j1,
+                     std::uint8_t* out) {
+    for (std::int64_t j = j0; j < j1; ++j) {
+        for (std::int64_t i = 0; i < ow; ++i) {
+            int sum_a = 0;
+            int sum[3] = {0, 0, 0};
+            for (int dy = 0; dy < 2; ++dy) {
+                for (int dx = 0; dx < 2; ++dx) {
+                    const std::int64_t sx = 2 * (gx0 + i) + dx - ux0;
+                    const std::int64_t sy = 2 * (gy0 + j) + dy - uy0;
+                    if (sx < 0 || sy < 0 || sx >= uw || sy >= uh) {
+                        continue;
+                    }
+                    const std::uint8_t* p =
+                        &up[static_cast<std::size_t>((sy - urow0) * uw + sx) * 4U];
+                    const int a = p[3];
+                    sum_a += a;
+                    for (int c = 0; c < 3; ++c) {
+                        sum[c] += static_cast<int>(p[c]) * a;
+                    }
+                }
+            }
+            std::uint8_t* q = out + static_cast<std::size_t>((j - j0) * ow + i) * 4U;
+            if (sum_a == 0) {
+                q[0] = q[1] = q[2] = q[3] = 0;
+                continue;
+            }
+            for (int c = 0; c < 3; ++c) {
+                q[c] = static_cast<std::uint8_t>((sum[c] + sum_a / 2) / sum_a);
+            }
+            q[3] = static_cast<std::uint8_t>((sum_a + 2) / 4);
+        }
+    }
+}
+
+/// The streaming twin of run_pyramid for an RGBA orthomosaic read through a
+/// window reader: the same plan, native raster, 2x2 averages and tiles in the same
+/// order, but the native level is produced and cut one row of tiles at a time and
+/// each coarser level is built from the level above through a scratch file, so no
+/// whole level is ever in memory.
+PyramidInfo run_pyramid_streaming(const RasterGrid& grid, const U8WindowReader& read_source,
+                                  const std::optional<crs::CoordinateSystem>& src_crs,
+                                  int src_epsg, const TileOptions& options,
+                                  const TileSink& sink) {
+    validate_options(options);
+    if (grid.width <= 0 || grid.height <= 0) {
+        throw ValueError("tile pyramid: the raster is empty or inconsistent");
+    }
+    const int ts = options.tile_size;
+    Plan plan;
+#if defined(ALPHASHAPE_USE_PROJ)
+    crs::CoordinateSystem dst_crs;
+    if (options.profile == TileProfile::Source) {
+        plan = plan_source(grid, src_epsg, options);
+    } else {
+        if (!src_crs.has_value() || !src_crs->is_set() || src_crs->is_local()) {
+            throw ValueError(
+                "tile pyramid: the raster has no coordinate system, so it cannot be cut on a "
+                "global tile matrix; use the source profile or georeference it");
+        }
+        dst_crs = crs::CoordinateSystem::from_epsg(
+            options.profile == TileProfile::Mercator ? 3857 : 4326);
+        plan = plan_global(grid, *src_crs, dst_crs, options);
+    }
+#else
+    if (options.profile != TileProfile::Source) {
+        throw Error(
+            "tile pyramid: the global tile profiles need a build with PROJ "
+            "(ALPHASHAPE_USE_PROJ=ON); use the source profile");
+    }
+    (void)src_crs;
+    plan = plan_source(grid, src_epsg, options);
+#endif
+
+    Level<std::uint8_t> level;  // geometry only: its pixels are never held whole
+    level.z = plan.native_zoom;
+    level.channels = 4;
+    tile_range(plan.scheme, plan.native_zoom, plan.data_bounds, level.tile_x0, level.tile_y0,
+               level.tiles_x, level.tiles_y);
+    require_cells(level.tiles_x, level.tiles_y, ts);
+    const std::int64_t native_width = level.width(ts);
+
+    // The native raster, as blocks of whole rows of the level.
+    std::function<void(std::int64_t row0, std::int64_t rows, std::uint8_t* out)> native_rows;
+    std::unique_ptr<ReprojectU8Stream> warp;
+    if (options.profile == TileProfile::Source) {
+        native_rows = [&grid, &read_source, native_width](std::int64_t row0, std::int64_t rows,
+                                                          std::uint8_t* out) {
+            const std::size_t stride = static_cast<std::size_t>(native_width) * 4U;
+            std::fill(out, out + static_cast<std::size_t>(rows) * stride, std::uint8_t{0});
+            const std::int64_t last = std::min<std::int64_t>(row0 + rows, grid.height);
+            if (row0 >= last) {
+                return;
+            }
+            const int n = static_cast<int>(last - row0);
+            const std::size_t src_stride = static_cast<std::size_t>(grid.width) * 4U;
+            std::vector<std::uint8_t> src(src_stride * static_cast<std::size_t>(n));
+            read_source(0, static_cast<int>(row0), grid.width, n, src.data());
+            for (int r = 0; r < n; ++r) {
+                const std::size_t k = static_cast<std::size_t>(r);
+                std::copy(src.begin() + static_cast<std::ptrdiff_t>(src_stride * k),
+                          src.begin() + static_cast<std::ptrdiff_t>(src_stride * (k + 1U)),
+                          out + stride * k);
+            }
+        };
+    }
+#if defined(ALPHASHAPE_USE_PROJ)
+    else {
+        RasterGrid target;
+        target.width = static_cast<int>(native_width);
+        target.height = static_cast<int>(level.height(ts));
+        target.pixel_size_x = plan.scheme.pixel_size(plan.native_zoom);
+        target.pixel_size_y = target.pixel_size_x;
+        const double span = plan.scheme.tile_span(plan.native_zoom);
+        target.origin_x = plan.scheme.origin_x + static_cast<double>(level.tile_x0) * span;
+        target.origin_y = plan.scheme.origin_y - static_cast<double>(level.tile_y0) * span;
+        ReprojectOptions ro;
+        ro.nodata_in = 0.0F;
+        ro.nodata_out = 0.0F;
+        warp = std::make_unique<ReprojectU8Stream>(grid, 4, read_source, *src_crs, dst_crs,
+                                                   target, ro);
+        native_rows = [&warp](std::int64_t row0, std::int64_t rows, std::uint8_t* out) {
+            warp->read_rows(static_cast<int>(row0), static_cast<int>(rows), out);
+        };
+    }
+#endif
+
+    PyramidInfo info;
+    info.scheme = plan.scheme;
+    info.format = options.format;
+    info.elevation = false;
+    info.data_bounds = plan.data_bounds;
+    info.max_zoom = plan.max_zoom;
+
+    ScratchDir scratch(std::filesystem::path{}, "tile-pyramid");
+    const int last_zoom = std::max(0, plan.max_zoom - options.levels + 1);
+    std::vector<ZoomInfo> written;
+    Level<std::uint8_t> fine;                // the finer level's geometry
+    std::unique_ptr<RowSpill> fine_spill;    // its rows, once it exists
+    std::vector<std::uint8_t> up;
+    for (;;) {
+        const std::int64_t lw = level.width(ts);
+        const bool more = !(level.z <= last_zoom || level.z == 0);
+        std::unique_ptr<RowSpill> spill;
+        if (more) {
+            spill = std::make_unique<RowSpill>(scratch.file("level_" + std::to_string(level.z)),
+                                               lw * 4);
+        }
+        const bool write_level = level.z <= plan.max_zoom;
+        ZoomInfo zi;
+        zi.z = level.z;
+        zi.tile_x0 = level.tile_x0;
+        zi.tile_y0 = level.tile_y0;
+        zi.tiles_x = level.tiles_x;
+        zi.tiles_y = level.tiles_y;
+        const std::int64_t gx0 = static_cast<std::int64_t>(level.tile_x0) * ts;
+        const std::int64_t gy0 = static_cast<std::int64_t>(level.tile_y0) * ts;
+        const std::int64_t ux0 = static_cast<std::int64_t>(fine.tile_x0) * ts;
+        const std::int64_t uy0 = static_cast<std::int64_t>(fine.tile_y0) * ts;
+        const std::int64_t uw = fine.width(ts);
+        const std::int64_t uh = fine.height(ts);
+
+        std::vector<std::uint8_t> rows(static_cast<std::size_t>(ts) *
+                                       static_cast<std::size_t>(lw) * 4U);
+        for (int ty = 0; ty < level.tiles_y; ++ty) {
+            const std::int64_t j0 = static_cast<std::int64_t>(ty) * ts;
+            if (fine_spill == nullptr) {
+                native_rows(j0, ts, rows.data());
+            } else {
+                // The finer rows this block of output rows reaches, clipped to
+                // the finer level.
+                const std::int64_t first = std::max<std::int64_t>(2 * (gy0 + j0) - uy0, 0);
+                const std::int64_t last =
+                    std::min<std::int64_t>(2 * (gy0 + j0 + ts - 1) + 1 - uy0, uh - 1);
+                if (last >= first) {
+                    up.resize(static_cast<std::size_t>(last - first + 1) *
+                              static_cast<std::size_t>(uw) * 4U);
+                    fine_spill->read(first, last - first + 1, up.data());
+                }
+                downsample_rows(up, first, uw, uh, ux0, uy0, gx0, gy0, lw, j0, j0 + ts,
+                                rows.data());
+            }
+            if (write_level) {
+                for (int tx = 0; tx < level.tiles_x; ++tx) {
+                    std::vector<std::uint8_t> block(static_cast<std::size_t>(ts) *
+                                                    static_cast<std::size_t>(ts) * 4U);
+                    for (int r = 0; r < ts; ++r) {
+                        const std::uint8_t* from =
+                            rows.data() + (static_cast<std::size_t>(r) *
+                                               static_cast<std::size_t>(lw) +
+                                           static_cast<std::size_t>(tx) *
+                                               static_cast<std::size_t>(ts)) *
+                                              4U;
+                        std::copy(from, from + static_cast<std::size_t>(ts) * 4U,
+                                  block.begin() + static_cast<std::ptrdiff_t>(
+                                                      static_cast<std::size_t>(r) *
+                                                      static_cast<std::size_t>(ts) * 4U));
+                    }
+                    if (!tile_has_data(block)) {
+                        continue;
+                    }
+                    sink(level.z, level.tile_x0 + tx, level.tile_y0 + ty,
+                         encode_tile(block, ts, options));
+                    ++zi.tiles_written;
+                }
+            }
+            if (spill) {
+                spill->append(rows.data(), ts);
+            }
+        }
+        if (write_level) {
+            info.tiles_written += zi.tiles_written;
+            written.push_back(zi);
+        }
+        if (fine_spill) {
+            fine_spill->remove();
+            fine_spill.reset();
+        }
+        if (!more) {
+            break;
+        }
+        spill->finish();
+        fine = level;
+        fine_spill = std::move(spill);
+        Level<std::uint8_t> coarse;
+        coarser_geometry(fine, coarse);
+        level = coarse;
+    }
+    std::reverse(written.begin(), written.end());
+    info.zooms = std::move(written);
+    info.min_zoom = info.zooms.empty() ? last_zoom : info.zooms.front().z;
+    return info;
+}
+
 }  // namespace
 
 TileProfile parse_tile_profile(const std::string& name) {
@@ -574,6 +876,16 @@ PyramidInfo write_tile_pyramid(const GeoRaster<std::uint8_t>& ortho,
         throw ValueError("tile pyramid: an orthomosaic must be RGBA (4 channels)");
     }
     return run_pyramid(ortho, /*elevation=*/false, 0.0F, src_crs, src_epsg, options, sink);
+}
+
+PyramidInfo write_tile_pyramid_streaming(const RasterGrid& grid, const U8WindowReader& read_source,
+                                         const std::optional<crs::CoordinateSystem>& src_crs,
+                                         int src_epsg, const TileOptions& options,
+                                         const TileSink& sink) {
+    if (!read_source) {
+        throw ValueError("tile pyramid: the streaming pyramid needs a source reader");
+    }
+    return run_pyramid_streaming(grid, read_source, src_crs, src_epsg, options, sink);
 }
 
 PyramidInfo write_tile_pyramid(const GeoRaster<float>& dem, float nodata,

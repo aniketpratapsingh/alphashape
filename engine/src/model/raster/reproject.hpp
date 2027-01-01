@@ -38,6 +38,10 @@
 
 #include <cstdint>
 
+#include <cstdint>
+#include <functional>
+#include <memory>
+
 #include "model/crs/coordinate_system.hpp"
 #include "model/raster/geo_raster.hpp"
 
@@ -122,5 +126,44 @@ GeoRaster<std::uint8_t> reproject(const GeoRaster<std::uint8_t>& src,
                                   const crs::CoordinateSystem& dst_crs,
                                   const RasterGrid& target,
                                   const ReprojectOptions& options = {});
+
+/// Reads a window of an 8-bit source raster: fills `out` with `w` x `h` pixels of
+/// `channels` samples whose top-left source pixel is (x0, y0); pixels outside the
+/// source grid read as zero. A TiledRasterStore's `read_window` is one.
+using U8WindowReader = std::function<void(int x0, int y0, int w, int h, std::uint8_t* out)>;
+
+/// The 8-bit nearest-neighbour `reproject` above, produced a band of target rows
+/// at a time from a windowed source instead of from a whole in-memory raster.
+/// Every target pixel gets the same source pixel the whole-raster function gives
+/// it: the bands are the same 256-row bands, each with its own lattice of exact
+/// transforms, and the same per-pixel fallback; only the source reads differ.
+/// Memory is one band of output plus the bookkeeping for one band's pixels (and
+/// 512 x 512-pixel source blocks), whatever the size of the grids.
+///
+/// Rows should be requested in ascending order for the cheapest access (a band is
+/// computed once and kept until a row beyond it is asked for), but any order is
+/// correct. `options` is read for `lattice_step` only: 8-bit output is always
+/// nearest here.
+class ReprojectU8Stream {
+public:
+    /// @throws ValueError for an empty source or target grid or a CRS pair that
+    ///         cannot be related; Error without PROJ.
+    ReprojectU8Stream(const RasterGrid& src_grid, int channels, U8WindowReader read_source,
+                      const crs::CoordinateSystem& src_crs, const crs::CoordinateSystem& dst_crs,
+                      const RasterGrid& target, const ReprojectOptions& options = {});
+    ~ReprojectU8Stream();
+    ReprojectU8Stream(const ReprojectU8Stream&) = delete;
+    ReprojectU8Stream& operator=(const ReprojectU8Stream&) = delete;
+
+    const RasterGrid& target() const;
+
+    /// Fills `out` with target rows [row0, row0 + rows): `rows` x target width x
+    /// channels samples, full-width rows. The range must lie inside the target.
+    void read_rows(int row0, int rows, std::uint8_t* out);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 }  // namespace alphashape

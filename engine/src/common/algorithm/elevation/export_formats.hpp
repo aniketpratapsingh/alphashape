@@ -17,6 +17,7 @@
 #include "common/core/types.hpp"
 #include "common/tasks/params.hpp"
 #include "model/raster/geo_raster.hpp"
+#include "model/raster/reproject.hpp"
 
 namespace alphashape::elevation {
 
@@ -32,6 +33,15 @@ std::string selected_format(const Params& params, bool elevation, const char* ta
 void export_orthomosaic_format(const std::string& format, const std::string& path,
                                const GeoRaster<std::uint8_t>& raster, const CRS& crs,
                                const Params& params, const char* task);
+
+/// The same for an orthomosaic that is read through `read_source` window by window
+/// (a store-backed one, possibly through a reprojection) instead of held whole:
+/// the tiles are cut and written a row of tiles at a time. The files carry the same
+/// tiles and metadata as `export_orthomosaic_format` does for the same pixels.
+void export_orthomosaic_format_streaming(const std::string& format, const std::string& path,
+                                         const RasterGrid& grid,
+                                         const U8WindowReader& read_source, const CRS& crs,
+                                         const Params& params, const char* task);
 
 /// Writes an elevation raster in a non-GeoTIFF format.
 void export_elevation_format(const std::string& format, const std::string& path,
