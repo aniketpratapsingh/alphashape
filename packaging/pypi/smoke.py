@@ -28,8 +28,8 @@ tasks = alphashape.list_tasks()
 assert "AddPhotos" in tasks and "AlignCameras" in tasks, tasks[:10]
 print(len(tasks), "tasks")
 
-crs = alphashape.CoordinateSystem("EPSG:32632")
-assert "32632" in str(crs.epsg) or crs.epsg == 32632, crs.epsg
+crs = alphashape.CoordinateSystem(32632)
+assert crs.epsg == 32632, crs.epsg
 assert "UTM" in crs.name, crs.name
 assert len(crs.wkt) > 100
 print("crs:", crs.name)
