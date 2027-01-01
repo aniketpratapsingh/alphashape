@@ -6,6 +6,36 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **User manual and landing page.** A documentation site built with MkDocs and the Material
+  theme (`mkdocs.yml`, `docs/`, pinned in `docs/requirements.txt`) and published to GitHub
+  Pages by the new `docs.yml` workflow: installing on each operating system, a first project in
+  the app and on the command line, one page per processing stage, the command-line and Python
+  references, and the existing engine guides, limitations and changelog. Its screenshots are
+  rendered in CI by the new opt-in `DocsScreenshots` GUI test (it does nothing unless
+  `ALPHASHAPE_DOCS_SCREENSHOT_DIR` is set). `release.yml` and `preview.yml` now wait for a strict
+  manual build and link check (`docs-build.yml`) before publishing.
+
+- **Python wheels on PyPI.** `pip install alphashape-photogrammetry` installs the
+  `alphashape` module (import name unchanged) as a prebuilt wheel for CPython
+  3.10 to 3.13 on Linux x86-64, macOS arm64 and Windows x86-64, with its native
+  libraries and PROJ's database bundled. The wheels run every task on the CPU.
+  They are built and published by a new opt-in workflow, `wheels.yml`; the
+  release downloads are unchanged.
+
+### Fixed
+
+- **BuildOrthomosaic keeps full resolution on low-memory machines.** On macOS the available
+  memory now counts what the system can reclaim (free pages plus the inactive queue or the file
+  cache and purgeable pages, and never less than the kernel's own free percentage), instead of
+  only free pages plus the file cache; a 16 GB machine reported as half free by the system no
+  longer looks like it has under 3 GB. Before coarsening the output cell, the planner now tries
+  128- and 64-cell blocks and, as a last resort, charges the rectified tiles at what the
+  label-first path actually holds, so a block with many overlapping photographs no longer forces
+  a much coarser orthomosaic. Runs that fitted before are planned exactly as before. Linux and
+  Windows memory readings are unchanged.
+
 ## [0.10.0] - 2027-01-01
 
 ### Changed
