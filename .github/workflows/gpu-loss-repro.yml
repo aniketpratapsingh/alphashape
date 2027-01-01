@@ -33,7 +33,10 @@ jobs:
           tar -xzf brighton.tar.gz -C brighton --strip-components=1 --wildcards '*/images/*'
       - name: MatchPhotos under gdb
         run: |
-          alphashape-cli --new p.psx --add-images brighton/images/*.jpg | tail -2
+          ls brighton/images | head -3
+          mapfile -t imgs < <(find "$PWD/brighton/images" -type f \( -iname "*.jpg" -o -iname "*.jpeg" \) | sort)
+          echo "${#imgs[@]} photos"
+          alphashape-cli --new p.psx --add-images "${imgs[@]}" | tail -2
           which alphashape-cli; file "$(readlink -f "$(which alphashape-cli)")"
           set +e
           gdb -batch -ex "set pagination off" -ex "handle SIGSEGV stop nopass" \
