@@ -6,6 +6,8 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2027-01-01
+
 ### Changed
 
 - **BuildDepthMaps: faster patch-match search (performance).** The per-neighbour
@@ -2907,6 +2909,7 @@ without one), and there is no georeferencing, marker editing or tiled-model outp
   0.5th-99.5th percentile core is now clipped to that core plus 3%; an ordinary,
   outlier-free sample set keeps exactly the grid it always had.
 
+[0.10.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.10.0
 [0.9.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.9.0
 [0.8.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.8.0
 [0.7.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.7.0
