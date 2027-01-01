@@ -1,0 +1,85 @@
+# Python wheels for PyPI: `pip install alphashape-photogrammetry`, `import alphashape`.
+#
+# The distribution name differs from the import name on purpose: the plain name
+# "alphashape" on PyPI belongs to an unrelated project. Only the extension module
+# (engine/python) and PROJ's database are built and shipped; the CLI, the GUI and the
+# tests are not. The version is read from `project(alphashape VERSION x.y.z)` in
+# engine/CMakeLists.txt, the single place it is set.
+#
+# Built by .github/workflows/wheels.yml with cibuildwheel. A local `pip wheel .` needs
+# the same native dependencies the workflow installs (see packaging/pypi/README.md).
+
+[build-system]
+requires = ["scikit-build-core>=0.10", "pybind11>=2.13.6"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "alphashape-photogrammetry"
+dynamic = ["version"]
+description = "Photogrammetry engine with a Python API: alignment, dense reconstruction, meshes, DEMs and orthomosaics"
+readme = "packaging/pypi/README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "Aniket Singh" }]
+keywords = ["photogrammetry", "structure-from-motion", "3d-reconstruction", "orthomosaic", "gis"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: GIS",
+    "Topic :: Scientific/Engineering :: Image Processing",
+]
+
+[project.urls]
+Homepage = "https://aniketpratapsingh.github.io/alphashape/"
+Documentation = "https://aniketpratapsingh.github.io/alphashape/"
+Source = "https://github.com/aniketpratapsingh/alphashape"
+Issues = "https://github.com/aniketpratapsingh/alphashape/issues"
+Changelog = "https://github.com/aniketpratapsingh/alphashape/blob/main/CHANGELOG.md"
+
+[tool.scikit-build]
+minimum-version = "0.10"
+cmake.source-dir = "engine"
+cmake.version = ">=3.24"
+cmake.build-type = "Release"
+build.targets = ["alphashape_python"]
+build-dir = "build/{wheel_tag}"
+# Only the rules in the `wheel` component (engine/cmake/alphashape_wheel.cmake).
+install.components = ["wheel"]
+wheel.packages = []
+wheel.py-api = ""
+sdist.include = []
+sdist.exclude = ["*"]
+
+[tool.scikit-build.metadata.version]
+provider = "scikit_build_core.metadata.regex"
+input = "engine/CMakeLists.txt"
+regex = '(?s)project\(\s*alphashape\s+VERSION\s+(?P<value>[0-9]+\.[0-9]+\.[0-9]+)'
+
+[tool.scikit-build.cmake.define]
+ALPHASHAPE_BUILD_WHEEL = "ON"
+ALPHASHAPE_BUILD_PYTHON = "ON"
+ALPHASHAPE_BUILD_TESTS = "OFF"
+ALPHASHAPE_BUILD_CLI = "OFF"
+ALPHASHAPE_BUILD_GUI = "OFF"
+# The Vulkan layer needs the SDK's shader tools at build time; the wheels run every task on the CPU.
+ALPHASHAPE_GPU = "OFF"
+ALPHASHAPE_WARNINGS_AS_ERRORS = "OFF"
+
+[tool.cibuildwheel]
+# CPython 3.10 to 3.13 (pybind11 2.13 is the first release that supports 3.13).
+build = "cp310-* cp311-* cp312-* cp313-*"
+skip = "*-musllinux_* *-win32 *_i686 *-manylinux_aarch64 *-manylinux_ppc64le *-manylinux_s390x"
+build-verbosity = 1
+manylinux-x86_64-image = "manylinux_2_28"
+test-command = "python {project}/packaging/pypi/smoke.py"
