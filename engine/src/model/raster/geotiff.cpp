@@ -29,7 +29,6 @@
 #include <zlib.h>
 
 #include "base/utils/error.hpp"
-#include "base/platform/memory.hpp"
 #include "model/raster/lzw.hpp"
 
 namespace alphashape {
@@ -861,14 +860,6 @@ struct ScratchGuard {
 };
 
 /// Width and height of one level of a Cloud-Optimized layout.
-// TEMPORARY rss trace
-inline void rss_trace(const char* what, std::size_t a = 0) {
-    if (std::getenv("ALPHASHAPE_COG_RSS_TRACE") != nullptr) {
-        std::fprintf(stderr, "[cog-rss] %s %zu: %.1f MB\n", what, a,
-                     static_cast<double>(platform::current_resident_set_bytes()) / 1048576.0);
-    }
-}
-
 struct CogDim {
     int width = 0;
     int height = 0;
@@ -888,7 +879,6 @@ void finish_cog(const std::string& path, const std::string& scratch_path,
     constexpr bool kIsU16 = std::is_same<T, std::uint16_t>::value;
     const int ts = options.tile_size;
     // Pass 2: read the compressed strile sizes and per-level codec tags back.
-    rss_trace("finish_cog start");
     TiffOpener reader;
     TiffCloser reader_close;
     reader_close.tif = reader.open(scratch_path, "r");
@@ -982,7 +972,6 @@ void finish_cog(const std::string& path, const std::string& scratch_path,
         }
     }
 
-    rss_trace("finish_cog levels read");
     // Layout: classic unless forced or the payload overflows 32-bit offsets.
     CogLayout layout = compute_layout(levels, options.bigtiff);
     if (!layout.big && layout.total > std::uint64_t{0xFFFFFFFFU}) {
@@ -1012,12 +1001,8 @@ void finish_cog(const std::string& path, const std::string& scratch_path,
             }
             out.write(reinterpret_cast<const char*>(buffer.data()),
                       static_cast<std::streamsize>(buffer.size()));
-            if (t % 2000 == 0) {
-                rss_trace("copy level/tile", k * 100000 + t);
-            }
         }
     }
-    rss_trace("finish_cog copied");
     out.flush();
     if (!out) {
         throw ProjectIOError("GeoTIFF: failed to write '" + path + "'");
@@ -1698,9 +1683,6 @@ void write_cog_streaming(const std::string& path, const RasterGrid& grid, int ch
             const std::size_t tile_row = static_cast<std::size_t>(ts) * ch;
             for (int y0 = 0; y0 < h; y0 += ts) {
                 const int rows = std::min(ts, h - y0);
-                if (y0 % (ts * 40) == 0) {
-                    rss_trace("band", static_cast<std::size_t>(k) * 1000000 + static_cast<std::size_t>(y0));
-                }
                 if (k == 0) {
                     provider(y0, rows, band.data());
                 } else {
@@ -1743,15 +1725,12 @@ void write_cog_streaming(const std::string& path, const RasterGrid& grid, int ch
                     throw ProjectIOError("GeoTIFF: failed to write an overview scratch file");
                 }
             }
-            rss_trace("level written", k);
             if (TIFFWriteDirectory(tif) != 1) {
                 throw ProjectIOError("GeoTIFF: failed to write a directory for '" + path + "'");
             }
         }
     }
-    rss_trace("pass1 done");
     finish_cog<T>(path, scratch.path, dims, grid, channels, options, codec);
-    rss_trace("write_cog_streaming done");
 }
 
 }  // namespace

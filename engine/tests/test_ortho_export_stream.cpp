@@ -575,9 +575,6 @@ TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
     // checked against the bytes a materialising step would hold.
     constexpr int kWidth = 1500;
     constexpr int kHeight = 64000;
-#ifndef _WIN32
-    setenv("ALPHASHAPE_COG_RSS_TRACE", "1", 1);  // TEMPORARY
-#endif
     constexpr double kMiB = 1024.0 * 1024.0;
     auto scratch = std::make_shared<ScratchDir>(fs::path{}, "export-stream-large-rp");
     const Orthomosaic ortho = store_ortho(kWidth, kHeight, scratch, 512, kUtm32);
@@ -659,7 +656,6 @@ TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
     }
     std::error_code ec;
     fs::remove_all(dir, ec);
-    ADD_FAILURE() << "TEMPORARY: forcing log output";
 }
 
 #endif  // ALPHASHAPE_USE_PROJ
