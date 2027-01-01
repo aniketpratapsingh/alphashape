@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -178,6 +180,31 @@ VulkanBackend::VulkanBackend(std::shared_ptr<Instance> instance, const DeviceRec
                         << device_.info.subgroup_size << ")";
 }
 
+void VulkanBackend::quarantine_buffer(VkBuffer buffer, VmaAllocation allocation) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(quarantine_mutex_);
+        Quarantined item;
+        item.buffer = buffer;
+        item.allocation = allocation;
+        quarantine_.push_back(item);
+    } catch (...) {
+        // Out of memory while parking: leaking the buffer is the safe outcome.
+    }
+}
+
+void VulkanBackend::quarantine_image(VkImageView view, VkImage image,
+                                     VmaAllocation allocation) noexcept {
+    try {
+        std::lock_guard<std::mutex> lock(quarantine_mutex_);
+        Quarantined item;
+        item.view = view;
+        item.image = image;
+        item.allocation = allocation;
+        quarantine_.push_back(item);
+    } catch (...) {
+    }
+}
+
 VulkanBackend::~VulkanBackend() {
     if (device_handle_ != VK_NULL_HANDLE) {
         const Functions& fns = instance_->fns;
@@ -191,13 +218,47 @@ VulkanBackend::~VulkanBackend() {
         // hook, or a timeout that raced completion) leaves the driver's queue
         // alive and still executing, and destroying the device underneath it is
         // a segfault inside the driver's worker thread.
+        bool device_idle = true;
         if (!lost()) {
             fns.DeviceWaitIdle(device_handle_);
         } else {
             constexpr std::uint64_t kFinalDrainBudgetNs = 5'000'000'000ULL;
             constexpr std::uint64_t kSoftwareFinalDrainBudgetNs = 600'000'000'000ULL;
-            (void)wait_all_pending_noexcept(device_.info.software ? kSoftwareFinalDrainBudgetNs
-                                                                  : kFinalDrainBudgetNs);
+            device_idle = wait_all_pending_noexcept(device_.info.software
+                                                        ? kSoftwareFinalDrainBudgetNs
+                                                        : kFinalDrainBudgetNs);
+        }
+        if (!device_idle) {
+            // A submission is still running (or the driver wedged) and nothing
+            // can prove otherwise any more. Destroying the device, the
+            // allocator or any memory the queue may be reading is a segfault
+            // inside the driver's worker threads, so none of it is destroyed:
+            // the handles are leaked on purpose, and the instance is kept alive
+            // so the loader does not tear the driver down underneath them. The
+            // process is on its way out or running on the CPU anyway.
+            static std::mutex leak_mutex;
+            static std::vector<std::shared_ptr<Instance>>* leaked =
+                new std::vector<std::shared_ptr<Instance>>();
+            std::lock_guard<std::mutex> lock(leak_mutex);
+            leaked->push_back(instance_);
+            log(LogLevel::Debug) << "GPU: the device never went idle after the loss; its "
+                                    "resources are left allocated rather than freed under a "
+                                    "running queue";
+            return;
+        }
+        {
+            // The device is idle: memory parked by destructors that could not
+            // confirm that earlier is now safe to free.
+            std::lock_guard<std::mutex> lock(quarantine_mutex_);
+            for (const Quarantined& item : quarantine_) {
+                if (item.image != VK_NULL_HANDLE) {
+                    fns.DestroyImageView(device_handle_, item.view, nullptr);
+                    vmaDestroyImage(allocator_, item.image, item.allocation);
+                } else if (item.buffer != VK_NULL_HANDLE) {
+                    vmaDestroyBuffer(allocator_, item.buffer, item.allocation);
+                }
+            }
+            quarantine_.clear();
         }
         // Cached samplers are owned by this backend; a Sampler handle that
         // outlives it holds a dangling pointer only if it also outlives the
@@ -521,7 +582,11 @@ VulkanImage::~VulkanImage() {
         // noexcept drain is what a destructor may call: the throwing one would
         // terminate the process when the device is lost, which is exactly the
         // case this unwind runs in.
-        (void)backend_->wait_all_pending_noexcept();
+        if (!backend_->wait_all_pending_noexcept()) {
+            // The queue may still be reading this image: park it instead.
+            backend_->quarantine_image(view_, image_, allocation_);
+            return;
+        }
         fns.DestroyImageView(backend_->device(), view_, nullptr);
         vmaDestroyImage(backend_->allocator(), image_, allocation_);
     }
@@ -590,7 +655,13 @@ VulkanBuffer::~VulkanBuffer() {
         // segfault, so drain first. The catch: a destructor is implicitly
         // noexcept, so the throwing drain would be std::terminate on exactly
         // the lost-device path this exists for.
-        (void)backend_->wait_all_pending_noexcept();
+        if (!backend_->wait_all_pending_noexcept()) {
+            // The drain could not confirm the queue is done with this memory
+            // (a lost or hung device): freeing it now is a use-after-free in
+            // the driver's worker threads. Park it until the device is idle.
+            backend_->quarantine_buffer(buffer_, allocation_);
+            return;
+        }
         vmaDestroyBuffer(backend_->allocator(), buffer_, allocation_);
     }
 }

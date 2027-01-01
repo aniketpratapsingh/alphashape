@@ -7,8 +7,13 @@
 sample). The dense stages use the same reduced settings as the quality fixture
 (tools/bench/datasets.json, odm-brighton-beach), to fit a regular runner. --out
 receives ortho.png, dem.png, pointcloud.png, mesh.png (whichever could be produced) and
-showcase.json with the steps that ran. A failing step is reported and skipped; the script exits 0
-when at least one image was produced, so a partial run still publishes what worked.
+showcase.json with the steps that ran. A failing step is reported and the later steps that do not
+depend on it still run, but the script then exits 1: a run in which any task ended in failure, or
+that produced no image, is a failed run. (A task retried with other options counts by its last try.)
+
+The pipeline runs on the CPU (ALPHASHAPE_GPU=0) unless the machine has a real GPU: a hosted
+runner only has a software Vulkan driver, which is far slower than the CPU code it would replace.
+--gpu on|off overrides the detection; an ALPHASHAPE_GPU already in the environment is respected.
 
 Needs numpy and Pillow. Images come only from real engine output: a GeoTIFF from the orthomosaic
 and DEM exports, and renders of the exported PLY point cloud and OBJ mesh (a small orthographic
@@ -17,6 +22,7 @@ renderer, since the command-line tool has no offscreen render task).
 
 import argparse
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -27,6 +33,34 @@ from PIL import Image, ImageDraw
 
 MAX_SIDE = 1000
 STEPS = []
+ENV = None  # environment for the engine processes; set in main()
+
+
+def real_gpu_present():
+    """True when a hardware GPU is visible. Linux: a DRM render node or the NVIDIA control
+    device (a hosted runner has neither; its Vulkan device is the llvmpipe CPU driver).
+    Other systems always have a GPU or a vendor driver in front of it."""
+    if not sys.platform.startswith("linux"):
+        return True
+    root = pathlib.Path("/dev")
+    return (root / "nvidiactl").exists() or any((root / "dri").glob("renderD*"))
+
+
+def engine_environment(mode):
+    env = dict(os.environ)
+    if mode == "off" or (mode == "auto" and "ALPHASHAPE_GPU" not in env and not real_gpu_present()):
+        env["ALPHASHAPE_GPU"] = "0"
+    elif mode == "on":
+        env.pop("ALPHASHAPE_GPU", None)
+    return env
+
+
+def failed_tasks():
+    """Tasks whose last attempt failed."""
+    last = {}
+    for step in STEPS:
+        last[step["task"]] = step["exit"]
+    return sorted(task for task, code in last.items() if code != 0)
 
 
 def run(cli, project, task, *settings):
@@ -34,7 +68,7 @@ def run(cli, project, task, *settings):
     for item in settings:
         cmd += ["--set", item]
     started = time.time()
-    done = subprocess.run(cmd, capture_output=True, text=True)
+    done = subprocess.run(cmd, capture_output=True, text=True, env=ENV)
     STEPS.append({"task": task, "settings": list(settings), "exit": done.returncode,
                   "seconds": round(time.time() - started, 1)})
     print(f"{task} {' '.join(settings)} -> {done.returncode}", flush=True)
@@ -230,7 +264,13 @@ def main():
     parser.add_argument("--cli", default="alphashape-cli")
     parser.add_argument("--images", type=pathlib.Path, required=True)
     parser.add_argument("--out", type=pathlib.Path, required=True)
+    parser.add_argument("--gpu", choices=("auto", "on", "off"), default="auto",
+                        help="auto: use the GPU only when a real one is present (default)")
     args = parser.parse_args()
+    global ENV
+    ENV = engine_environment(args.gpu)
+    print(f"engine GPU layer: {'off (ALPHASHAPE_GPU=0)' if ENV.get('ALPHASHAPE_GPU') == '0' else 'default'}",
+          flush=True)
 
     images = sorted(str(p) for p in args.images.iterdir() if p.suffix.lower() in (".jpg", ".jpeg"))
     if not images:
@@ -244,7 +284,7 @@ def main():
 
     made = []
     created = subprocess.run([cli, "--new", str(project), "--add-images", *images],
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, env=ENV)
     print(f"create project -> {created.returncode}", flush=True)
     if created.returncode != 0:
         print(created.stderr[-1500:])
@@ -275,9 +315,13 @@ def main():
             if run(cli, project, "BuildOrthomosaic", "resolution=0.1", "refine_seamlines=false") and export_image(
                     cli, project, work, args.out, "ExportOrthomosaic", "ortho", "alpha=false"):
                 made.append("ortho")
-    (args.out / "showcase.json").write_text(json.dumps({"images": made, "steps": STEPS}, indent=2))
+    failed = failed_tasks()
+    (args.out / "showcase.json").write_text(
+        json.dumps({"images": made, "failed": failed, "steps": STEPS}, indent=2))
     print(f"images produced: {made}")
-    return 0 if made else 1
+    if failed:
+        print(f"FAILED tasks: {failed}")
+    return 0 if made and not failed else 1
 
 
 if __name__ == "__main__":

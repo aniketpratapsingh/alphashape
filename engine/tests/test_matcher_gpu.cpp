@@ -324,6 +324,44 @@ TEST(MatcherGpu, ForcedFailureFallsBackAndCounts) {
     EXPECT_EQ(gpu::failure_count(), failures_before + 1);
 }
 
+// The device stops responding while a batch is still running (the fence-timeout
+// hook stands in for a hang). The matcher must fall back to the CPU and return
+// exactly the CPU answer, and nothing on the way out may free memory the still
+// running queue reads: on a software driver that is a segfault in its worker
+// threads. The sets are large enough that the first submission outlasts the
+// bounded drains of the fallback unwind.
+TEST(MatcherGpu, DeviceLossMidBatchFallsBackToTheCpuResult) {
+    REQUIRE_GPU_MATCHER();
+    const AlwaysUseDevice device;
+    const DescriptorSets sets = related_sets(9000, 9000, 83U);
+    MatchOptions options;
+    options.cross_check = true;
+    const std::vector<KeypointMatch> expected = cpu_matches(sets.first, sets.second, options);
+
+    const std::uint64_t failures_before = gpu::failure_count();
+    const std::uint64_t runs_before = hamming_gpu_run_count();
+    gpu::detail::force_fence_timeout_once();
+    const std::vector<KeypointMatch> fallback =
+        match_descriptors(sets.first, sets.second, options);
+    expect_same_matches(expected, fallback);
+    EXPECT_TRUE(gpu::detail::device_lost());
+    EXPECT_EQ(gpu::failure_count(), failures_before + 1);
+    EXPECT_EQ(hamming_gpu_run_count(), runs_before) << "the lost run must not count as a run";
+
+    // The GPU stays off for the process: the next call takes the CPU branch
+    // straight away and agrees with the CPU answer too.
+    expect_same_matches(expected, match_descriptors(sets.first, sets.second, options));
+    EXPECT_EQ(hamming_gpu_run_count(), runs_before);
+
+    // Give the queue the time the abandoned submission needs, then bring the
+    // device back for the rest of the binary and check it still works.
+    gpu::detail::reset_device_lost();
+    ASSERT_TRUE(gpu::available());
+    const DescriptorSets small = related_sets(600, 800, 84U);
+    expect_same_matches(cpu_matches(small.first, small.second, options),
+                        device_matches(small.first, small.second, options));
+}
+
 TEST(MatcherGpu, DeterministicRunToRun) {
     REQUIRE_GPU_MATCHER();
     const AlwaysUseDevice device;
