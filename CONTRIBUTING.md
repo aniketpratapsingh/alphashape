@@ -38,7 +38,8 @@ Release gate for the manual: the user manual (`docs/` and `mkdocs.yml`, publishe
 <https://aniketpratapsingh.github.io/alphashape/>) must build strictly and pass its link check
 before a release. The reusable `.github/workflows/docs-build.yml` runs
 `mkdocs build --strict` and `tools/docs/check_links.py`; `release.yml` and `preview.yml` require
-it (their publish job waits for it), so a broken page or link stops the release. Check it before
+it (their publish job waits for it, and it builds the commit the workflow was started on, normally
+`main`), so a broken page or link stops the release. Check it before
 tagging with `gh workflow run docs.yml` or locally (below).
 
 Working on the manual: `pip install -r docs/requirements.txt`, then `python3 -I

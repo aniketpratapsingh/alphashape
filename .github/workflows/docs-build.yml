@@ -2,7 +2,9 @@ name: Docs build
 
 # Builds the user manual (MkDocs + Material) strictly and checks its links. Reusable so that
 # docs.yml (pull requests, deploys), release.yml and preview.yml run exactly the same build: a
-# release does not go out while the manual fails to build or carries a broken link.
+# release does not go out while the manual fails to build or carries a broken link. It builds the
+# commit the calling workflow runs on (no ref input: checking out a caller-supplied ref here would
+# let that ref's code run next to this job's artifact upload).
 #
 # Screenshots: the GUI tests' DocsScreenshots test renders them in the Linux test lane of build.yml
 # and uploads the `docs-screenshots` artifact. This job takes the newest one from a successful CI
@@ -12,10 +14,6 @@ name: Docs build
 on:
   workflow_call:
     inputs:
-      ref:
-        description: "Git ref to build (default: the triggering commit)"
-        type: string
-        default: ""
       publish:
         description: Upload the built site as the GitHub Pages artifact
         type: boolean
@@ -37,8 +35,6 @@ jobs:
       NO_MKDOCS_2_WARNING: "true"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:

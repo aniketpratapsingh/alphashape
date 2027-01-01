@@ -87,8 +87,6 @@ jobs:
       contents: read
       actions: read
     uses: ./.github/workflows/docs-build.yml
-    with:
-      ref: ${{ needs.plan.outputs.ref }}
 
   build:
     needs: plan
