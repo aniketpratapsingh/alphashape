@@ -1,3 +1,7 @@
+---
+description: "alphashape is free and open source. See how to support the project with a coffee, a star, a bug report or a contribution."
+---
+
 # Support the project
 
 alphashape is free, open-source software (GPL-3.0-or-later), developed in the open on

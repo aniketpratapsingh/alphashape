@@ -1,3 +1,7 @@
+---
+description: "Export models, point clouds, elevation models and orthomosaics as OBJ, PLY, LAS, LAZ and GeoTIFF files."
+---
+
 # Exports
 
 **File → Export** in the app, and the `Export*` tasks on the command line and in Python, write

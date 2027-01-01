@@ -1,3 +1,7 @@
+---
+description: "Build a digital elevation model from the dense point cloud and export it as a GeoTIFF or a coloured, shaded image."
+---
+
 # Elevation model (DEM)
 
 `BuildDem` rasterises heights into a georeferenced grid. **Workflow → Build DEM...** builds it;

@@ -1,0 +1,166 @@
+{% extends "main.html" %}
+
+{% set repo = config.repo_url %}
+{% set dl = repo ~ "/releases/latest/download/" %}
+
+{% block structured_data %}
+  {%- set software = {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "alphashape",
+    "description": config.site_description,
+    "applicationCategory": "MultimediaApplication",
+    "applicationSubCategory": "Photogrammetry",
+    "operatingSystem": "macOS, Windows, Linux",
+    "softwareVersion": config.extra.version,
+    "url": config.site_url,
+    "downloadUrl": repo ~ "/releases/latest",
+    "codeRepository": repo,
+    "license": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "isAccessibleForFree": true,
+    "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"},
+    "image": config.site_url ~ "assets/og.png"
+  } -%}
+  {%- set questions = [] -%}
+  {%- for item in page.meta.faq -%}
+    {%- set _ = questions.append({
+      "@type": "Question",
+      "name": item.q,
+      "acceptedAnswer": {"@type": "Answer", "text": item.a | striptags | replace("\n", " ") | trim}
+    }) -%}
+  {%- endfor -%}
+  {%- set faq = {"@context": "https://schema.org", "@type": "FAQPage", "mainEntity": questions} -%}
+  <script type="application/ld+json">{{ software | tojson }}</script>
+  <script type="application/ld+json">{{ faq | tojson }}</script>
+{% endblock %}
+
+{% block site_nav %}{% endblock %}
+
+{% block content %}
+<div class="landing">
+
+  <section class="lp-hero">
+    <div class="lp-wrap">
+      <p class="lp-eyebrow">Open-source photogrammetry software</p>
+      <h1>Turn drone and camera photos into maps, 3D models and point clouds &mdash; free and open source</h1>
+      <p class="lp-lead">
+        alphashape aligns overlapping photographs and builds point clouds, textured meshes,
+        elevation models and georeferenced orthomosaics. It runs on your own computer, offline,
+        with no licence fee &mdash; an open alternative to proprietary photogrammetry suites.
+      </p>
+      <div class="lp-buttons" id="downloads">
+        <a class="md-button md-button--primary" data-os="mac" href="{{ dl }}alphashape-macos-arm64.dmg">Download for macOS<small>Apple silicon, .dmg</small></a>
+        <a class="md-button md-button--primary" data-os="win" href="{{ dl }}alphashape-windows-x86_64.exe">Download for Windows<small>10 / 11, x86-64, .exe</small></a>
+        <a class="md-button md-button--primary" data-os="linux" href="{{ dl }}alphashape-linux-x86_64.AppImage">Download for Linux<small>AppImage, x86-64</small></a>
+      </div>
+      <p class="lp-small">
+        Ubuntu 24.04: <a href="{{ dl }}alphashape-linux-amd64.deb">.deb package</a> &middot;
+        <a href="{{ repo }}/releases/latest">all downloads, checksums and release notes</a> &middot;
+        version {{ config.extra.version }} &middot; GPL-3.0-or-later &middot;
+        <a href="getting-started/install/">install guide</a>
+      </p>
+    </div>
+  </section>
+
+  {% if config.extra.showcase %}
+  <section class="lp-section" id="showcase">
+    <div class="lp-wrap">
+      <h2>Real output from the engine</h2>
+      <p class="lp-sub">
+        Produced by the released command-line tool from the 18 drone photographs of the
+        OpenDroneMap <em>brighton beach</em> sample, rendered by our continuous-integration
+        workflow at a reduced resolution. Your own photographs give results of your own site.
+      </p>
+      <div class="lp-gallery">
+        {% set captions = {
+          "ortho": ["Orthomosaic", "A georeferenced top-down mosaic of the site, with the perspective of every photo removed.", "Orthomosaic of the sample scene built by alphashape"],
+          "dem": ["Elevation model", "A digital elevation model, coloured by height and shaded so the terrain and the building stand out.", "Colour-relief and hillshade image of the digital elevation model"],
+          "pointcloud": ["Dense point cloud", "The fused, coloured point cloud seen from an oblique angle.", "Oblique view of the coloured dense point cloud"],
+          "mesh": ["Textured mesh", "A triangle mesh with the texture baked from the photographs.", "Oblique view of the textured triangle mesh"]
+        } %}
+        {% for name in config.extra.showcase %}
+        <figure>
+          <img src="{{ ('assets/showcase/' ~ name ~ '.png') | url }}" alt="{{ captions[name][2] }}" loading="lazy" decoding="async" width="800" height="600">
+          <figcaption><strong>{{ captions[name][0] }}.</strong> {{ captions[name][1] }}</figcaption>
+        </figure>
+        {% endfor %}
+      </div>
+      <p class="lp-small lp-credit">
+        Photographs: <a href="https://github.com/OpenDroneMap/drone_dataset_brighton_beach">drone_dataset_brighton_beach</a>
+        &copy; 2017 Piero Toffanin / OpenDroneMap, BSD 2-Clause licence. The renders are alphashape output
+        from those photographs.
+      </p>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="lp-section lp-alt" id="how-it-works">
+    <div class="lp-wrap">
+      <h2>How it works</h2>
+      <p class="lp-sub">From a folder of overlapping photos to a map or a model, in five stages.</p>
+      <ol class="lp-steps">
+        <li><span>1</span><h3>Photos</h3><p>Import JPEG, PNG or TIFF photos. Focal length and GPS position come from EXIF.</p></li>
+        <li><span>2</span><h3>Alignment</h3><p>Match features and solve every camera's position and orientation.</p></li>
+        <li><span>3</span><h3>Point cloud</h3><p>Compute a depth map per photo and fuse them into a dense, coloured point cloud.</p></li>
+        <li><span>4</span><h3>Mesh and DEM</h3><p>Build a textured 3D mesh and a digital elevation model.</p></li>
+        <li><span>5</span><h3>Orthomosaic</h3><p>Produce a georeferenced top-down map and export GeoTIFF, LAS, PLY or OBJ.</p></li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="lp-section" id="features">
+    <div class="lp-wrap">
+      <h2>Features for real mapping work</h2>
+      <div class="lp-grid">
+        <div><h3>Ground control and check points</h3><p>Import survey coordinates, weight control points, hold out check points to measure the result and fit the datum, through the Python module. See the <a href="guide/markers-and-gcps/">markers and ground control guide</a>.</p></div>
+        <div><h3>Coordinate systems and geoids</h3><p>EPSG, WKT and PROJ definitions, datum transformations, orthometric heights and geoid models, with offline grids. See <a href="guide/coordinate-systems/">coordinate systems</a>.</p></div>
+        <div><h3>Large projects on a 16&nbsp;GB laptop</h3><p>Out-of-core stages and resumable tasks keep big photo sets inside your memory limit. See <a href="guide/large-projects/">large projects</a>.</p></div>
+        <div><h3>Command line</h3><p>Run any task with <code>alphashape-cli</code> in scripts, on servers and in batch jobs. See the <a href="reference/cli/">reference</a>.</p></div>
+        <div><h3>Python module</h3><p><code>pip install alphashape-photogrammetry</code>, then script the same tasks. See <a href="reference/python/">Python scripting</a>.</p></div>
+        <div><h3>Offline, no accounts</h3><p>Everything runs on your machine; the coordinate engine never downloads grids. Your photos stay with you.</p></div>
+        <div><h3>No licence fees, GPL</h3><p>Free for personal, academic and commercial use under the GPL-3.0-or-later. Read and change the <a href="{{ repo }}">source</a>.</p></div>
+        <div><h3>Open formats</h3><p>Export orthomosaics and elevation models as GeoTIFF (Cloud-Optimized if you like), point clouds as LAS, LAZ or PLY, models as OBJ or PLY. See <a href="guide/exports/">exports</a>.</p></div>
+      </div>
+      <p class="lp-small">Accuracy is validated against a reproducible synthetic test; the measured numbers are on the <a href="guide/gcp-validation/">ground-control validation</a> page. alphashape is in early development; the <a href="limitations/known-limitations/">known limitations</a> are listed openly.</p>
+    </div>
+  </section>
+
+  <section class="lp-section lp-alt" id="faq">
+    <div class="lp-wrap lp-narrow">
+      <h2>Frequently asked questions</h2>
+      {% for item in page.meta.faq %}
+      <details>
+        <summary>{{ item.q }}</summary>
+        <p>{{ item.a | safe }}</p>
+      </details>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="lp-section lp-support" id="support">
+    <div class="lp-wrap">
+      <h2>Support the project</h2>
+      <p class="lp-sub">
+        alphashape is built in the open and costs nothing to use. If it saves you time, a coffee
+        or a star helps keep it going.
+      </p>
+      <div class="lp-buttons">
+        <a class="md-button md-button--primary" href="https://buymeacoffee.com/aniketpratapsingh">Buy me a coffee</a>
+        <a class="md-button" href="{{ repo }}">Star on GitHub</a>
+        <a class="md-button" href="support/">How contributions are used</a>
+      </div>
+      <p class="lp-small"><a href="documentation/">Read the documentation</a> &middot; <a href="{{ repo }}/issues">report an issue</a></p>
+    </div>
+  </section>
+
+</div>
+<script>
+  // Mark the download button that matches the visitor's system. Purely cosmetic.
+  (function () {
+    var p = (navigator.userAgent || "").toLowerCase(), os = /mac/.test(p) ? "mac" : /win/.test(p) ? "win" : /linux|x11/.test(p) ? "linux" : "";
+    if (!os) return;
+    var b = document.querySelector('#downloads [data-os="' + os + '"]');
+    if (b) b.classList.add("lp-match");
+  })();
+</script>
+{% endblock %}

@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - "docs/**"
+      - "overrides/**"
       - "mkdocs.yml"
       - "engine/docs/**"
       - "engine/LIMITATIONS.md"
@@ -20,10 +21,12 @@ on:
       - "tools/docs/**"
       - ".github/workflows/docs.yml"
       - ".github/workflows/docs-build.yml"
+      - ".github/workflows/docs-showcase.yml"
   push:
     branches: [main]
     paths:
       - "docs/**"
+      - "overrides/**"
       - "mkdocs.yml"
       - "engine/docs/**"
       - "engine/LIMITATIONS.md"
@@ -32,8 +35,12 @@ on:
       - "tools/docs/**"
       - ".github/workflows/docs.yml"
       - ".github/workflows/docs-build.yml"
+      - ".github/workflows/docs-showcase.yml"
   schedule:
     - cron: "17 5 * * 1"   # Mondays: pick up fresh screenshots
+  workflow_run:
+    workflows: ["Docs showcase"]   # fresh showcase images: rebuild and deploy
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -46,6 +53,7 @@ concurrency:
 jobs:
   build:
     name: Build manual
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     permissions:
       contents: read
       actions: read

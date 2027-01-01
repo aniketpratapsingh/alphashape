@@ -1,3 +1,7 @@
+---
+description: "Build a triangle mesh from the point cloud, lay out UV charts and bake a texture from the photographs."
+---
+
 # Mesh and texture
 
 ## `BuildModel`

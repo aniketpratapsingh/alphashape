@@ -1,3 +1,7 @@
+---
+description: "Build a georeferenced orthomosaic from your photographs and the elevation model, and export it as a GeoTIFF."
+---
+
 # Orthomosaic
 
 `BuildOrthomosaic` projects the photographs onto a surface and blends them into one

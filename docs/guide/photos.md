@@ -1,3 +1,7 @@
+---
+description: "Import JPEG, PNG and TIFF photographs, with focal length and GPS position read from EXIF, in the app or on the command line."
+---
+
 # Importing photos
 
 ## In the app

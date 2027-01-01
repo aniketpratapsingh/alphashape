@@ -42,3 +42,7 @@ NOTES-*.md
 /site/
 docs/assets/screenshots/*.png
 docs/assets/screenshots/placeholders.txt
+# Showcase renders and the social card, produced by CI (tools/docs/prepare_showcase.py)
+docs/assets/showcase/*.png
+docs/assets/showcase/placeholders.txt
+docs/assets/og.png

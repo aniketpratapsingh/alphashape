@@ -1,3 +1,7 @@
+---
+description: "Process big photograph sets within your memory limit with out-of-core switches, resumable tasks and time budgets."
+---
+
 # Large projects
 
 Big photograph sets make the dense stages, the DEM and the orthomosaic the expensive steps. Four
