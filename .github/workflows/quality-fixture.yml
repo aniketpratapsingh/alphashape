@@ -57,7 +57,6 @@ env:
   ALPHASHAPE_PERF_ASSERTS: "0"
   OMP_NUM_THREADS: "4"
   OMP_WAIT_POLICY: passive
-  OPENBLAS_CORETYPE: Haswell
   FIXTURE: ${{ github.event.inputs.dataset || 'odm-brighton-beach' }}
 
 jobs:
@@ -193,6 +192,7 @@ jobs:
             echo "### Product digests"
             echo
             echo '```'
+            echo "cpu: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //')"
             find build/bench -path '*/products/*' -type f | sort | xargs -r sha256sum
             find build/bench -path '*/products/*' -name '*.ply' -type f | sort \
               | xargs -r -n1 python3 -I tools/bench/ply_digest.py
@@ -200,10 +200,11 @@ jobs:
           } | tee build/bench/product-digests.md | tee -a "$GITHUB_STEP_SUMMARY"
 
       # Rebuild the cloud from the finished project and compare the exports: same
-      # depth maps at 1, 2 and 4 threads, then the depth maps again. Reports which
-      # stage, if any, is not repeatable.
+      # depth maps at 1, 2 and 4 threads, then the depth maps again. Gates on
+      # equality WITHIN this run (every repeat must equal this run's own export);
+      # the hashes may differ between runs on different CPU models, which is why
+      # the CPU is printed beside them.
       - name: Point cloud determinism
-        continue-on-error: true
         env:
           ALPHASHAPE_CLI: ${{ github.workspace }}/build/bench/bin/alphashape-cli
         run: |
