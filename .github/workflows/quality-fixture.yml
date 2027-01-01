@@ -209,7 +209,7 @@ jobs:
           project=$(find build/bench -name site.psx -not -path '*/determinism/*' | head -n1)
           reference=$(find build/bench -path '*/products/cloud.ply' | head -n1)
           python3 -I tools/bench/determinism_check.py --project "$project" \
-            --reference "$reference" --out build/bench/determinism.md | tee -a "$GITHUB_STEP_SUMMARY"
+            --reference "$reference" --metrics "build/bench/metrics-$FIXTURE.json" --out build/bench/determinism.md | tee -a "$GITHUB_STEP_SUMMARY"
           exit "${PIPESTATUS[0]}"
 
       # Evidence for the matcher's cost: whether the Hamming scan's hot function was

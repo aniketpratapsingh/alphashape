@@ -20,6 +20,7 @@ The exit status is 1 when any repetition differs from the reference export.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -57,6 +58,9 @@ def main(argv=None) -> int:
                         help="thread counts of the BuildPointCloud repetitions")
     parser.add_argument("--depth-threads", default="4",
                         help="thread counts of the BuildDepthMaps repetitions ('' = none)")
+    parser.add_argument("--metrics", type=Path, default=None,
+                        help="the run's metrics JSON; its parameter overrides are reused, so a "
+                             "rebuilt stage runs with the settings the reference used")
     parser.add_argument("--out", type=Path, default=None, help="write the table here as well")
     args = parser.parse_args(argv)
 
@@ -67,16 +71,24 @@ def main(argv=None) -> int:
     log = args.work / "determinism.log"
     log.write_bytes(b"")
 
+    overrides = {}
+    if args.metrics is not None:
+        overrides = json.loads(args.metrics.read_text()).get("timing", {}).get("param_overrides") or {}
+
+    def settings(task):
+        return tuple(a for k, v in (overrides.get(task) or {}).items()
+                     for a in ("--set", f"{k}={str(v).lower() if isinstance(v, bool) else v}"))
+
     reference = digests(args.reference)
     rows = [("reference", 0, reference)]
     for i, text in enumerate(t for t in args.fuse_threads.split(",") if t):
         threads = int(text)
-        run(cli, args.project, "BuildPointCloud", threads, log)
+        run(cli, args.project, "BuildPointCloud", threads, log, settings("BuildPointCloud"))
         rows.append(("fuse", threads, export(cli, args.project, args.work / f"fuse{i}.ply", threads, log)))
     for i, text in enumerate(t for t in args.depth_threads.split(",") if t):
         threads = int(text)
         run(cli, args.project, "BuildDepthMaps", threads, log)
-        run(cli, args.project, "BuildPointCloud", threads, log)
+        run(cli, args.project, "BuildPointCloud", threads, log, settings("BuildPointCloud"))
         rows.append(("depth", threads, export(cli, args.project, args.work / f"depth{i}.ply", threads, log)))
 
     lines = ["### Point cloud determinism", "", "```",
