@@ -298,8 +298,9 @@ OrthoMosaic reference_blend_mosaic(int width, int height,
         levels = std::min(pyramid_levels, kMaxPinnedLevels);
     }
 
-    const int pad_w = std::max(width, kLevelMinCells << levels);
-    const int pad_h = std::max(height, kLevelMinCells << levels);
+    // Rounded up to a multiple of 2^levels, like the blend (see padded_extent there).
+    const int pad_w = ((std::max(width, kLevelMinCells << levels) + (1 << levels) - 1) >> levels) << levels;
+    const int pad_h = ((std::max(height, kLevelMinCells << levels) + (1 << levels) - 1) >> levels) << levels;
 
     std::vector<std::vector<Plane>> num(3);
     for (int c = 0; c < 3; ++c) {
@@ -731,6 +732,98 @@ TEST(OrthoBlend, MosaicMatchesReferenceWithEdgeTilesAndHoles) {
     const OrthoMosaic expected = ref::reference_blend_mosaic(kW, kH, tiles, labels, 6);
     const OrthoMosaic actual = ortho::blend(kW, kH, tiles, labels, Blending::Mosaic, 6);
     expect_mosaic_equal(actual, expected, "edge tiles + holes, pinned 6");
+}
+
+// A block window must blend its interior exactly as the whole grid does: the
+// pyramid planes are anchored to the global grid (window origin a multiple of
+// 2^levels) and padded to a multiple of 2^levels, so the expand ratio is exactly
+// 1/2 at every level whatever the window size. Sizes are deliberately not
+// multiples of 64, which is what made the coarse levels drift before.
+TEST(OrthoBlend, WindowInteriorMatchesWholeGrid) {
+    constexpr int kW = 1000;
+    constexpr int kH = 700;
+    constexpr int kLevels = 6;
+    const auto colour = [](int x, int y, int channel) {
+        std::uint32_t h = static_cast<std::uint32_t>(x) * 73856093U ^
+                          static_cast<std::uint32_t>(y) * 19349663U ^
+                          static_cast<std::uint32_t>(channel) * 83492791U;
+        h ^= h >> 13U;
+        h *= 0x5bd1e995U;
+        h ^= h >> 15U;
+        const double smooth = 128.0 + 90.0 * std::sin(0.013 * x + channel) *
+                                          std::cos(0.021 * y - channel);
+        return static_cast<std::uint8_t>(std::clamp(smooth + static_cast<double>(h % 24U) - 12.0,
+                                                    0.0, 255.0));
+    };
+    // Two overlapping photographs (different gains), labelled by a vertical seam
+    // at global x = 520. The window carries the same tiles cropped to its box.
+    const auto make_tiles = [&](int wx0, int wx1) {
+        std::vector<OrthoTile> tiles(2);
+        const int spans[2][2] = {{0, 700}, {350, kW}};
+        for (int t = 0; t < 2; ++t) {
+            const int x0 = std::max(spans[t][0], wx0);
+            const int x1 = std::min(spans[t][1], wx1);
+            OrthoTile& tile = tiles[static_cast<std::size_t>(t)];
+            tile.camera = t;
+            tile.x0 = x0 - wx0;
+            tile.y0 = 0;
+            tile.width = std::max(0, x1 - x0);
+            tile.height = kH;
+            const std::size_t n = static_cast<std::size_t>(tile.width) * kH;
+            tile.rgb.resize(n * 3);
+            tile.valid.assign(n, 1);
+            tile.score.assign(n, 1.0F);
+            for (int y = 0; y < kH; ++y) {
+                for (int x = 0; x < tile.width; ++x) {
+                    const std::size_t i = static_cast<std::size_t>(y) * tile.width + x;
+                    for (int c = 0; c < 3; ++c) {
+                        const int v = colour(x + x0, y, c) + (t == 0 ? 0 : 25);
+                        tile.rgb[i * 3 + static_cast<std::size_t>(c)] =
+                            static_cast<std::uint8_t>(std::min(v, 255));
+                    }
+                }
+            }
+        }
+        return tiles;
+    };
+    const auto make_labels = [&](int wx0, int wx1) {
+        const int w = wx1 - wx0;
+        std::vector<std::int32_t> labels(static_cast<std::size_t>(w) * kH);
+        for (int y = 0; y < kH; ++y) {
+            for (int x = 0; x < w; ++x) {
+                labels[static_cast<std::size_t>(y) * w + x] = (x + wx0) < 520 ? 0 : 1;
+            }
+        }
+        return labels;
+    };
+    const OrthoMosaic whole = ortho::blend(kW, kH, make_tiles(0, kW), make_labels(0, kW),
+                                           Blending::Mosaic, kLevels);
+    // Windows whose origins are multiples of 64 and whose widths are not.
+    const int origins[][2] = {{128, 771}, {192, 833}, {64, 1000}};
+    for (const auto& span : origins) {
+        const int wx0 = span[0];
+        const int wx1 = span[1];
+        const OrthoMosaic win = ortho::blend(wx1 - wx0, kH, make_tiles(wx0, wx1),
+                                             make_labels(wx0, wx1), Blending::Mosaic, kLevels);
+        // Interior: farther than 2 * support + slack from a window edge that is
+        // not the grid's own border.
+        const int margin = 2 * ortho::pyramid_support_cells(kLevels) + 16;
+        const int lo = wx0 == 0 ? 0 : wx0 + margin;
+        const int hi = wx1 == kW ? kW : wx1 - margin;
+        ASSERT_LT(lo, hi);
+        std::size_t differing = 0;
+        for (int y = 0; y < kH; ++y) {
+            for (int x = lo; x < hi; ++x) {
+                for (std::size_t c = 0; c < 3; ++c) {
+                    const std::size_t a = (static_cast<std::size_t>(y) * kW + x) * 3 + c;
+                    const std::size_t b =
+                        (static_cast<std::size_t>(y) * (wx1 - wx0) + (x - wx0)) * 3 + c;
+                    differing += whole.rgb[a] != win.rgb[b] ? 1U : 0U;
+                }
+            }
+        }
+        EXPECT_EQ(differing, 0U) << "window [" << wx0 << ", " << wx1 << ") differs from the whole grid";
+    }
 }
 
 }  // namespace

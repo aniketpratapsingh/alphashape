@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -602,11 +603,13 @@ void report_layout_difference(const std::string& name, const GeoRaster<std::uint
 }
 }  // namespace
 
-TEST(OrthoTiled, LayoutDifferenceIsCharacterised) {
-    // Evidence for where a blocked mosaic differs from a single-piece one (and
-    // from another block layout): only printed, the equality contracts live in
-    // TiledMatchesWhole. Compares mosaic and average blending so the blend is
-    // isolated from seam selection, visibility and colour sampling.
+TEST(OrthoTiled, OutputIsIndependentOfBlockLayout) {
+    // The same scene built whole, in 192- and 256-cell blocks, and store-backed in
+    // both layouts must be byte-identical for every blending mode. Seam
+    // refinement is off so the labels are layout-free by construction; what is
+    // left is the blend. (Mosaic used to differ in about half the covered pixels,
+    // diffusely: its pyramid planes were not a multiple of 2^levels wide, so the
+    // expand drifted by an amount that depended on the window size.)
     Scene scene{SceneSpec{}};
     for (const std::string blending : {"mosaic", "average"}) {
         const auto build = [&](const std::string& mode, std::int64_t block) {
@@ -618,9 +621,23 @@ TEST(OrthoTiled, LayoutDifferenceIsCharacterised) {
         const GeoRaster<std::uint8_t> whole = build("off", 0);
         const GeoRaster<std::uint8_t> b192 = build("off", 192);
         const GeoRaster<std::uint8_t> b256 = build("off", 256);
+        const GeoRaster<std::uint8_t> s192 = build("on", 192);
+        const GeoRaster<std::uint8_t> s256 = build("on", 256);
         report_layout_difference(blending + " whole vs 192", whole, b192, 192);
         report_layout_difference(blending + " whole vs 256", whole, b256, 256);
-        report_layout_difference(blending + " 192 vs 256", b192, b256, 192);
+        ASSERT_EQ(whole.data.size(), b192.data.size());
+        ASSERT_EQ(whole.data.size(), b256.data.size());
+        ASSERT_EQ(whole.data.size(), s192.data.size());
+        ASSERT_EQ(whole.data.size(), s256.data.size());
+        const std::size_t bytes = whole.data.size();
+        EXPECT_EQ(std::memcmp(whole.data.data(), b192.data.data(), bytes), 0)
+            << blending << ": whole vs 192-cell blocks";
+        EXPECT_EQ(std::memcmp(whole.data.data(), b256.data.data(), bytes), 0)
+            << blending << ": whole vs 256-cell blocks";
+        EXPECT_EQ(std::memcmp(whole.data.data(), s192.data.data(), bytes), 0)
+            << blending << ": whole vs store-backed 192-cell blocks";
+        EXPECT_EQ(std::memcmp(whole.data.data(), s256.data.data(), bytes), 0)
+            << blending << ": whole vs store-backed 256-cell blocks";
     }
 }
 

@@ -162,6 +162,27 @@ constexpr int kLevelMinCells = 8;
 /// and honouring it would pad a small window to an absurd plane.
 constexpr int kMaxPinnedLevels = 6;
 
+/// The size the pyramid plane is padded to along one axis: at least what the
+/// depth needs (kLevelMinCells << levels) and ROUNDED UP to a multiple of
+/// 2^levels.
+///
+/// The multiple matters for layout independence. reduce() halves a size to
+/// ceil(n/2) and resize() (the expand) maps output x to input x * in.w/out.w. With
+/// an exact halving at every level that ratio is exactly 1/2, so the expand puts
+/// a coarse sample where reduce() took it from. With an odd size somewhere down
+/// the chain the ratio is, e.g., 63/125 instead of 1/2, and the expand drifts by a
+/// fraction of a coarse cell that grows with the distance from the plane's origin.
+/// How much it drifts then depends on the plane's own size, so the same cell
+/// came out differently in a whole grid and in a block window of it (about half
+/// the covered cells, diffusely, not at block borders). Padding to a multiple of
+/// 2^levels makes every ratio exactly 1/2 whatever the plane size is; the padding
+/// is the same edge replication the clamped blurs already imply.
+int padded_extent(int size, int levels) {
+    const int unit = 1 << levels;
+    const int needed = std::max(size, kLevelMinCells << levels);
+    return ((needed + unit - 1) / unit) * unit;
+}
+
 /// Number of pyramid levels: floor(log2(min(W,H)/8)), capped at 6.
 int level_count(int width, int height) {
     const int m = std::min(width, height);
@@ -599,8 +620,8 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
     // output border has no cells past it and its border taps read the border
     // value, exactly as a replica does, so the levels inside the real region are
     // unchanged by extending the plane.
-    const int pad_w = std::max(width, kLevelMinCells << levels);
-    const int pad_h = std::max(height, kLevelMinCells << levels);
+    const int pad_w = padded_extent(width, levels);
+    const int pad_h = padded_extent(height, levels);
 
     // Per-channel fused Laplacian pyramid. The masks partition the COVERED cells
     // (each covered cell has exactly one label), so sum_t G_k(mask_t) = G_k(1) = 1
@@ -640,7 +661,8 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
     // their initial zero. This mirrors what the whole-grid path does, since a
     // cell that far from any valid sample has no colour to contribute either way;
     // the difference between the two paths is then confined to the clamp-blurred
-    // pyramid margins, which is the residual the block-wise test measures.
+    // pyramid margins, which is all that is left once the pyramid planes are padded to a multiple of 2^levels
+    // (see padded_extent): a window then blends its interior exactly as the whole grid does.
     const int fill_passes = pyramid_support_cells(levels);
 
     /// The plane's real region edge-replicated out to the padded size.
@@ -1018,8 +1040,8 @@ std::vector<GeoRaster<std::uint16_t>> blend_bands(
     if (pyramid_levels >= 0) {
         levels = std::min(pyramid_levels, kMaxPinnedLevels);
     }
-    const int pad_w = std::max(width, kLevelMinCells << levels);
-    const int pad_h = std::max(height, kLevelMinCells << levels);
+    const int pad_w = padded_extent(width, levels);
+    const int pad_h = padded_extent(height, levels);
 
     const auto pad_plane = [pad_w, pad_h](Plane real) {
         if (real.w == pad_w && real.h == pad_h) {
