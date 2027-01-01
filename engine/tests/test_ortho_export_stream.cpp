@@ -27,6 +27,7 @@
 #include "base/platform/memory.hpp"
 #include "base/platform/temp.hpp"
 #include "base/utils/rss_sampler.hpp"
+#include "common/algorithm/elevation/export_crs.hpp"
 #include "common/core/chunk.hpp"
 #include "common/core/document.hpp"
 #include "common/tasks/registry.hpp"
@@ -566,44 +567,56 @@ TEST(OrthoExportStream, TileFormatsEqualTheWholeRasterPath) {
 }
 
 TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
-    // A 6000x6000 store (144 MiB of RGBA) exported reprojected as a Cloud-Optimized
-    // GeoTIFF with overviews, then as an XYZ tile tree on Web Mercator, and as a
-    // source-profile tree. One copy of the output grid is already more than the
-    // bound, so any materialising step shows.
-    constexpr int kSide = 6000;
-    // Measured on CI after the reprojection resolved its pixels in 64-row chunks
-    // (RSS growth, MB): reprojected COG 105.5 (macOS), 95.9 (Linux), 50.6 (Windows);
-    // Mercator tree 36.8 max; source tree 15.8 max. The bounds are about 1.3x (COG)
-    // and 1.5x (trees) the largest of those, well under one copy of the 6449x6449
-    // output grid (160 MiB), which a materialising step would add on its own.
-    constexpr double kCogBoundMb = 140.0;
-    constexpr double kTileBoundMb = 56.0;
+    // A tall, narrow store (1500 x 16000 cells, 92 MiB of RGBA) exported reprojected
+    // as a Cloud-Optimized GeoTIFF with overviews, then as an XYZ tile tree on Web
+    // Mercator and as a source-profile tree. The streaming working set grows with
+    // the WIDTH of the grid (a band or a row of tiles), not its area, so a tall
+    // raster makes the materialised size several times the bound: each bound is
+    // checked to be under a third of the bytes a materialising step would hold.
+    constexpr int kWidth = 1500;
+    constexpr int kHeight = 16000;
+    constexpr double kMiB = 1024.0 * 1024.0;
     auto scratch = std::make_shared<ScratchDir>(fs::path{}, "export-stream-large-rp");
-    const Orthomosaic ortho = store_ortho(kSide, kSide, scratch, 512, kUtm32);
+    const Orthomosaic ortho = store_ortho(kWidth, kHeight, scratch, 512, kUtm32);
     ASSERT_TRUE(ortho.store_backed());
     auto document = document_with(ortho);
     const fs::path dir = make_temp_dir("alphashape_export_stream_big_rp_");
+
+    const double source_mb = static_cast<double>(kWidth) * kHeight * 4.0 / kMiB;
+    const elevation::ExportCrs utm33 = elevation::parse_export_crs(0, "EPSG:32633", 0.0, "test");
+    const RasterGrid warped =
+        elevation::plan_export_raster(ortho.raster.grid, ortho.crs, utm33, "test").grid;
+    const double warped_mb = static_cast<double>(warped.width) * warped.height * 4.0 / kMiB;
 
     struct Run {
         const char* name;
         std::vector<std::pair<const char*, ParamValue>> values;
         std::string path;
-        double bound_mb = 0.0;
+        double bound_mb;      ///< 0: measured and printed only
+        double material_mb;   ///< what a materialising step would hold
     };
     const auto s = [](const char* v) { return ParamValue{std::string{v}}; };
     const auto i = [](std::int64_t v) { return ParamValue{v}; };
+    // Measured growth (MB) is printed by every run; see the bounds' comment below.
     std::vector<Run> runs = {
         {"reprojected COG",
          {{"crs", s("EPSG:32633")}, {"overview_levels", i(-1)}, {"compression", s("lzw")}},
-         (dir / "large.tif").string(), kCogBoundMb},
+         (dir / "large.tif").string(), 55.0, warped_mb},
+        {"unreprojected COG",
+         {{"overview_levels", i(-1)}, {"compression", s("lzw")}},
+         (dir / "plain.tif").string(), 0.0, source_mb},
         {"mercator tiles",
          {{"format", s("tiles")}, {"global_profile", s("mercator")}, {"tile_levels", i(3)}},
-         (dir / "mercator").string(), kTileBoundMb},
+         (dir / "mercator").string(), 25.0, warped_mb},
         {"source tiles",
          {{"format", s("tiles")}, {"global_profile", s("source")}, {"tile_levels", i(4)}},
-         (dir / "source").string(), kTileBoundMb},
+         (dir / "source").string(), 25.0, source_mb},
     };
     for (const Run& run : runs) {
+        if (run.bound_mb > 0.0) {
+            EXPECT_LT(run.bound_mb * 3.0, run.material_mb)
+                << run.name << ": the bound must stay under a third of the materialised size";
+        }
         Params params = make_params(builtin_registry().require("ExportOrthomosaic"));
         params.set("path", ParamValue{run.path});
         for (const auto& [key, value] : run.values) {
@@ -618,24 +631,25 @@ TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
             peak = std::max(sampler.peak(), platform::current_resident_set_bytes());
             sampler.stop();
         }
-        const double growth_mb =
-            (static_cast<double>(peak) - static_cast<double>(baseline)) / (1024.0 * 1024.0);
-        std::cout << "[ortho-export-stream] " << run.name << ": " << kSide << "x" << kSide
-                  << " cells, RSS growth " << growth_mb << " MB (bound " << run.bound_mb << " MB)\n";
+        const double growth_mb = (static_cast<double>(peak) - static_cast<double>(baseline)) / kMiB;
+        std::cout << "[ortho-export-stream] " << run.name << ": " << kWidth << "x" << kHeight
+                  << " cells, materialised would be " << run.material_mb << " MB, RSS growth "
+                  << growth_mb << " MB (bound " << run.bound_mb << " MB)\n";
         EXPECT_EQ(Orthomosaic::materialise_count(), 0U) << run.name;
         EXPECT_FALSE(ortho.materialised_cache) << run.name;
         ASSERT_TRUE(fs::exists(run.path)) << run.name;
 #if defined(ALPHASHAPE_SANITIZED_BUILD)
         (void)growth_mb;
 #else
-        EXPECT_LE(growth_mb, run.bound_mb) << run.name << " grew the resident set by " << growth_mb
-                                       << " MB";
+        if (run.bound_mb > 0.0) {
+            EXPECT_LE(growth_mb, run.bound_mb)
+                << run.name << " grew the resident set by " << growth_mb << " MB";
+        }
 #endif
     }
     std::error_code ec;
     fs::remove_all(dir, ec);
 }
-
 
 #endif  // ALPHASHAPE_USE_PROJ
 
