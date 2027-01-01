@@ -612,15 +612,29 @@ TEST(OrthoTiled, OutputIsIndependentOfBlockLayout) {
     // expand drifted by an amount that depended on the window size.)
     Scene scene{SceneSpec{}};
     for (const std::string blending : {"mosaic", "average"}) {
+        std::vector<std::int32_t> last_labels;
         const auto build = [&](const std::string& mode, std::int64_t block) {
             Params params = ortho_params(kSmallCell, mode, false, block, 256);
             params.set("blending_mode", ParamValue{blending});
             scene.build(params);
+            last_labels = read_labels(*newest_asset(scene).data);
             return newest_asset(scene).data->materialise();
         };
         const GeoRaster<std::uint8_t> whole = build("off", 0);
+        const std::vector<std::int32_t> whole_labels = last_labels;
         const GeoRaster<std::uint8_t> b192 = build("off", 192);
+        const std::vector<std::int32_t> labels_192 = last_labels;
         const GeoRaster<std::uint8_t> b256 = build("off", 256);
+        const std::vector<std::int32_t> labels_256 = last_labels;
+        std::size_t label_diff_192 = 0;
+        std::size_t label_diff_256 = 0;
+        for (std::size_t i = 0; i < whole_labels.size(); ++i) {
+            label_diff_192 += whole_labels[i] != labels_192[i] ? 1U : 0U;
+            label_diff_256 += whole_labels[i] != labels_256[i] ? 1U : 0U;
+        }
+        std::cout << "[ortho-tiled] " << blending << " label cells differing from whole: 192 -> "
+                  << label_diff_192 << ", 256 -> " << label_diff_256 << " of "
+                  << whole_labels.size() << "\n";
         const GeoRaster<std::uint8_t> s192 = build("on", 192);
         const GeoRaster<std::uint8_t> s256 = build("on", 256);
         report_layout_difference(blending + " whole vs 192", whole, b192, 192);
