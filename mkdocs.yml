@@ -90,3 +90,13 @@ nav:
       - Known limitations: limitations/known-limitations.md
       - Out-of-core and resume: limitations/large-projects.md
   - Changelog: changelog.md
+  - Support the project: support.md
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/aniketpratapsingh/alphashape
+      name: alphashape on GitHub
+    - icon: simple/buymeacoffee
+      link: https://buymeacoffee.com/aniketpratapsingh
+      name: Buy me a coffee
