@@ -9,12 +9,12 @@
 #include <gtest/gtest.h>
 
 #include <QDir>
-#include <QFileInfo>
 #include <QMenu>
 #include <QString>
 
 #include "apps/gui/app.hpp"
 #include "apps/gui/main_window.hpp"
+#include "apps/gui/start_screen.hpp"
 #include "common/commands/model_commands.hpp"
 #include "common/core/document.hpp"
 #include "harness.hpp"
