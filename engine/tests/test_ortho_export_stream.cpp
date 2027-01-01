@@ -567,14 +567,14 @@ TEST(OrthoExportStream, TileFormatsEqualTheWholeRasterPath) {
 }
 
 TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
-    // A tall, narrow store (1500 x 32000 cells, 183 MiB of RGBA) exported reprojected
+    // A tall, narrow store (1500 x 64000 cells, 366 MiB of RGBA) exported reprojected
     // as a Cloud-Optimized GeoTIFF with overviews, then as an XYZ tile tree on Web
     // Mercator and as a source-profile tree. The streaming working set grows with
     // the WIDTH of the grid (a band or a row of tiles), not its area, so a tall
     // raster makes the materialised size several times the bound: each bound is
     // checked to be under a third of the bytes a materialising step would hold.
     constexpr int kWidth = 1500;
-    constexpr int kHeight = 32000;
+    constexpr int kHeight = 64000;
     constexpr double kMiB = 1024.0 * 1024.0;
     auto scratch = std::make_shared<ScratchDir>(fs::path{}, "export-stream-large-rp");
     const Orthomosaic ortho = store_ortho(kWidth, kHeight, scratch, 512, kUtm32);
@@ -597,21 +597,24 @@ TEST(OrthoExportStream, LargeReprojectedAndTiledExportsStayBounded) {
     };
     const auto s = [](const char* v) { return ParamValue{std::string{v}}; };
     const auto i = [](std::int64_t v) { return ParamValue{v}; };
-    // Measured growth (MB) is printed by every run; see the bounds' comment below.
+    // Measured RSS growth on CI at 1500 x 32000 (MB, max over macOS / Linux / Windows
+    // runs): reprojected COG 62, unreprojected COG 39, Mercator tree 6, source tree 3.
+    // The bounds are about 1.5x those (the tree bounds are floored at 12 MB, since
+    // allocator noise is a few MB). Growth does not depend on the height.
     std::vector<Run> runs = {
         {"reprojected COG",
          {{"crs", s("EPSG:3857")}, {"overview_levels", i(-1)}, {"compression", s("lzw")}},
-         (dir / "large.tif").string(), 100.0, warped_mb},
+         (dir / "large.tif").string(), 95.0, warped_mb},
         {"unreprojected COG",
          {{"overview_levels", i(-1)}, {"compression", s("lzw")}},
          (dir / "plain.tif").string(), 0.0, source_mb},
         {"mercator tiles",
          {{"format", s("tiles")}, {"global_profile", s("mercator")}, {"tile_levels", i(2)},
           {"max_zoom", i(18)}},
-         (dir / "mercator").string(), 25.0, warped_mb / 4.0},
+         (dir / "mercator").string(), 12.0, warped_mb / 4.0},
         {"source tiles",
          {{"format", s("tiles")}, {"global_profile", s("source")}, {"tile_levels", i(4)}},
-         (dir / "source").string(), 25.0, source_mb},
+         (dir / "source").string(), 12.0, source_mb},
     };
     for (const Run& run : runs) {
         if (run.bound_mb > 0.0) {
