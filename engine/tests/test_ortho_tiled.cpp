@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <map>
@@ -549,6 +550,7 @@ void report_layout_difference(const std::string& name, const GeoRaster<std::uint
     std::size_t near_edge_differ = 0;
     std::size_t interior_total = 0;
     std::size_t interior_differ = 0;
+    int printed = 0;
     const auto alpha = [&](int c, int r) {
         return a.data[(static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
                        static_cast<std::size_t>(c)) * 4 + 3];
@@ -571,6 +573,15 @@ void report_layout_difference(const std::string& name, const GeoRaster<std::uint
             int bin = 0;
             while (d >= edges[bin]) {
                 ++bin;
+            }
+            if (diff > 0 && printed < 12) {
+                ++printed;
+                std::cout << "[ortho-tiled]   differing pixel (" << c << "," << r << ") a="
+                          << static_cast<int>(a.data[i]) << "," << static_cast<int>(a.data[i + 1])
+                          << "," << static_cast<int>(a.data[i + 2]) << " b="
+                          << static_cast<int>(b.data[i]) << "," << static_cast<int>(b.data[i + 1])
+                          << "," << static_cast<int>(b.data[i + 2]) << " alpha b="
+                          << static_cast<int>(b.data[i + 3]) << "\n";
             }
             ++total[static_cast<std::size_t>(bin)];
             differ[static_cast<std::size_t>(bin)] += diff > 0 ? 1U : 0U;
@@ -602,25 +613,56 @@ void report_layout_difference(const std::string& name, const GeoRaster<std::uint
 }
 }  // namespace
 
-TEST(OrthoTiled, LayoutDifferenceIsCharacterised) {
-    // Evidence for where a blocked mosaic differs from a single-piece one (and
-    // from another block layout): only printed, the equality contracts live in
-    // TiledMatchesWhole. Compares mosaic and average blending so the blend is
-    // isolated from seam selection, visibility and colour sampling.
+TEST(OrthoTiled, OutputIsIndependentOfBlockLayout) {
+    // The same scene built whole, in 192- and 256-cell blocks, and store-backed in
+    // both layouts must be byte-identical for every blending mode. Seam
+    // refinement is off so the labels are layout-free by construction; what is
+    // left is the blend. (Mosaic used to differ in about half the covered pixels,
+    // diffusely: its pyramid planes were not a multiple of 2^levels wide, so the
+    // expand drifted by an amount that depended on the window size.)
     Scene scene{SceneSpec{}};
     for (const std::string blending : {"mosaic", "average"}) {
+        std::vector<std::int32_t> last_labels;
         const auto build = [&](const std::string& mode, std::int64_t block) {
             Params params = ortho_params(kSmallCell, mode, false, block, 256);
             params.set("blending_mode", ParamValue{blending});
             scene.build(params);
+            last_labels = read_labels(*newest_asset(scene).data);
             return newest_asset(scene).data->materialise();
         };
         const GeoRaster<std::uint8_t> whole = build("off", 0);
+        const std::vector<std::int32_t> whole_labels = last_labels;
         const GeoRaster<std::uint8_t> b192 = build("off", 192);
+        const std::vector<std::int32_t> labels_192 = last_labels;
         const GeoRaster<std::uint8_t> b256 = build("off", 256);
+        const std::vector<std::int32_t> labels_256 = last_labels;
+        std::size_t label_diff_192 = 0;
+        std::size_t label_diff_256 = 0;
+        for (std::size_t i = 0; i < whole_labels.size(); ++i) {
+            label_diff_192 += whole_labels[i] != labels_192[i] ? 1U : 0U;
+            label_diff_256 += whole_labels[i] != labels_256[i] ? 1U : 0U;
+        }
+        std::cout << "[ortho-tiled] " << blending << " label cells differing from whole: 192 -> "
+                  << label_diff_192 << ", 256 -> " << label_diff_256 << " of "
+                  << whole_labels.size() << "\n";
+        const GeoRaster<std::uint8_t> s192 = build("on", 192);
+        const GeoRaster<std::uint8_t> s256 = build("on", 256);
         report_layout_difference(blending + " whole vs 192", whole, b192, 192);
         report_layout_difference(blending + " whole vs 256", whole, b256, 256);
         report_layout_difference(blending + " 192 vs 256", b192, b256, 192);
+        ASSERT_EQ(whole.data.size(), b192.data.size());
+        ASSERT_EQ(whole.data.size(), b256.data.size());
+        ASSERT_EQ(whole.data.size(), s192.data.size());
+        ASSERT_EQ(whole.data.size(), s256.data.size());
+        const std::size_t bytes = whole.data.size();
+        EXPECT_EQ(std::memcmp(whole.data.data(), b192.data.data(), bytes), 0)
+            << blending << ": whole vs 192-cell blocks";
+        EXPECT_EQ(std::memcmp(whole.data.data(), b256.data.data(), bytes), 0)
+            << blending << ": whole vs 256-cell blocks";
+        EXPECT_EQ(std::memcmp(whole.data.data(), s192.data.data(), bytes), 0)
+            << blending << ": whole vs store-backed 192-cell blocks";
+        EXPECT_EQ(std::memcmp(whole.data.data(), s256.data.data(), bytes), 0)
+            << blending << ": whole vs store-backed 256-cell blocks";
     }
 }
 

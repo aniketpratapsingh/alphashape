@@ -151,16 +151,36 @@ Plane resize(const Plane& in, int dw, int dh) {
     return out;
 }
 
-/// The cell count the deepest pyramid level must still hold. level_count()
-/// stops before a level would decimate below this, so a grid that can carry
-/// `levels` levels has min(width, height) >= kLevelMinCells << levels.
-constexpr int kLevelMinCells = 8;
-
 /// The deepest depth a PINNED run is honoured at. It is level_count()'s own cap,
 /// because that is the deepest depth any whole grid can have: a caller pinning
 /// more than that could only ever be asking for a shallower real grid's operator,
 /// and honouring it would pad a small window to an absurd plane.
 constexpr int kMaxPinnedLevels = 6;
+
+/// The size the pyramid plane is padded to along one axis: `size` rounded UP to a
+/// multiple of 2^levels, and nothing more.
+///
+/// Two things depend on it for layout independence.
+///
+///  * reduce() halves a size to ceil(n/2) and resize() (the expand) maps output x
+///    to input x * in.w/out.w. With an exact halving at every level that ratio is
+///    exactly 1/2, so the expand puts a coarse sample where reduce() took it from.
+///    With an odd size somewhere down the chain the ratio is, e.g., 63/125 instead
+///    of 1/2, and the expand drifts by a fraction of a coarse cell that grows with
+///    the distance from the plane's origin. How much depends on the plane's own
+///    size, so the same cell came out differently in a whole grid and in a block
+///    window of it (about half the covered pixels, diffusely).
+///  * The plane's far edge is where the coarse levels clamp. A window that ends at
+///    the output border must clamp at the SAME coarse cell the whole grid does,
+///    which is the one the grid's own padded size ends at. Padding it further (to
+///    some minimum size) puts replicated, blurred samples where the whole grid has
+///    a clamp, and the last coarse cell's neighbourhood (up to 2^levels cells
+///    from the border) then differs. So there is no minimum: the blurs and the
+///    decimation are well defined on a plane of a single coarse cell.
+int padded_extent(int size, int levels) {
+    const int unit = 1 << levels;
+    return ((std::max(size, 1) + unit - 1) / unit) * unit;
+}
 
 /// Number of pyramid levels: floor(log2(min(W,H)/8)), capped at 6.
 int level_count(int width, int height) {
@@ -587,20 +607,12 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
         levels = std::min(pyramid_levels, kMaxPinnedLevels);
     }
 
-    // A depth of `levels` decimates the finest plane down to
-    // ceil(size / 2^levels) cells, and level_count()'s own rule is that every
-    // level keeps at least kLevelMinCells across. A window smaller than that
-    // cannot carry the depth, so it is PADDED (edge-replicated from its last
-    // row/column) to the size the depth needs. This is what keeps an edge block
-    // on the same operator as its neighbours: the depth is the whole grid's, and
-    // the padding only supplies the cells the pyramid has to read.
-    //
-    // The replication is the clamp blur5() applies anyway: a window at the
-    // output border has no cells past it and its border taps read the border
-    // value, exactly as a replica does, so the levels inside the real region are
-    // unchanged by extending the plane.
-    const int pad_w = std::max(width, kLevelMinCells << levels);
-    const int pad_h = std::max(height, kLevelMinCells << levels);
+    // A pinned depth the window is too small to carry on its own is still applied:
+    // each plane is padded (edge-replicated from its last row/column) to a
+    // multiple of 2^levels, which is all the decimation needs and exactly what the
+    // whole grid pads to at the same border (see padded_extent).
+    const int pad_w = padded_extent(width, levels);
+    const int pad_h = padded_extent(height, levels);
 
     // Per-channel fused Laplacian pyramid. The masks partition the COVERED cells
     // (each covered cell has exactly one label), so sum_t G_k(mask_t) = G_k(1) = 1
@@ -640,7 +652,8 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
     // their initial zero. This mirrors what the whole-grid path does, since a
     // cell that far from any valid sample has no colour to contribute either way;
     // the difference between the two paths is then confined to the clamp-blurred
-    // pyramid margins, which is the residual the block-wise test measures.
+    // pyramid margins, which is all that is left once the pyramid planes are padded to a multiple of 2^levels
+    // (see padded_extent): a window then blends its interior exactly as the whole grid does.
     const int fill_passes = pyramid_support_cells(levels);
 
     /// The plane's real region edge-replicated out to the padded size.
@@ -1018,8 +1031,8 @@ std::vector<GeoRaster<std::uint16_t>> blend_bands(
     if (pyramid_levels >= 0) {
         levels = std::min(pyramid_levels, kMaxPinnedLevels);
     }
-    const int pad_w = std::max(width, kLevelMinCells << levels);
-    const int pad_h = std::max(height, kLevelMinCells << levels);
+    const int pad_w = padded_extent(width, levels);
+    const int pad_h = padded_extent(height, levels);
 
     const auto pad_plane = [pad_w, pad_h](Plane real) {
         if (real.w == pad_w && real.h == pad_h) {
