@@ -198,6 +198,20 @@ jobs:
             echo '```'
           } | tee build/bench/product-digests.md | tee -a "$GITHUB_STEP_SUMMARY"
 
+      # Rebuild the cloud from the finished project and compare the exports: same
+      # depth maps at 1, 2 and 4 threads, then the depth maps again. Reports which
+      # stage, if any, is not repeatable.
+      - name: Point cloud determinism
+        continue-on-error: true
+        env:
+          ALPHASHAPE_CLI: ${{ github.workspace }}/build/bench/bin/alphashape-cli
+        run: |
+          project=$(find build/bench -name site.psx -not -path '*/determinism/*' | head -n1)
+          reference=$(find build/bench -path '*/products/cloud.ply' | head -n1)
+          python3 -I tools/bench/determinism_check.py --project "$project" \
+            --reference "$reference" --out build/bench/determinism.md | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
+
       # Evidence for the matcher's cost: whether the Hamming scan's hot function was
       # compiled with the hardware population-count instruction, and whether the
       # runner has it. Printed and uploaded; it gates nothing.
@@ -246,6 +260,8 @@ jobs:
             build/bench/profile-${{ env.FIXTURE }}.json
             build/bench/matcher-instructions.md
             build/bench/product-digests.md
+            build/bench/determinism.md
+            build/bench/determinism/determinism.log
             build/bench/metrics-${{ env.FIXTURE }}.json
             build/bench/cli.log
           if-no-files-found: warn
