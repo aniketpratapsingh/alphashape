@@ -69,6 +69,7 @@
 #include "common/algorithm/mask/depth_mask.hpp"
 #include "common/algorithm/stereo/depth_filter.hpp"
 #include "common/algorithm/stereo/depth_repair.hpp"
+#include "common/algorithm/stereo/patch_match_kernels.hpp"
 #include "common/algorithm/stereo/depth_map_reader.hpp"
 #include "common/algorithm/stereo/patch_match.hpp"
 #include "common/algorithm/stereo/patch_match_gpu.hpp"
@@ -574,6 +575,19 @@ std::vector<Stage> BuildDepthMapsTask::stages() const {
 }
 
 void BuildDepthMapsTask::apply(Document& document, Params& params, const Progress& progress) {
+    // Stage wall clocks for the Debug-level timing lines at the end. They only
+    // read the clock: nothing they record changes what is computed.
+    using Clock = std::chrono::steady_clock;
+    const auto apply_started = Clock::now();
+    const auto elapsed_ms = [](Clock::time_point from) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+    };
+    double select_ms = 0.0;
+    double decode_ms = 0.0;
+    double search_ms = 0.0;
+    double filter_ms = 0.0;
+    double repair_ms = 0.0;
+    stereo::PatchMatchPhaseTimes search_times;
     // -- validate every parameter before touching the chunk ------------------
     const std::int64_t downscale_value = params.get_int("downscale");
     const std::string filter_mode_text = params.get_string("filter_mode");
@@ -732,7 +746,9 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     // The per-tile neighbour refinement below belongs to the same large-project
     // mode: it runs only when the narrowed selection does.
     const bool prefilter_active = stereo::spatial_prefilter_active(*chunk, selection);
+    const auto select_started = Clock::now();
     std::vector<stereo::ViewNeighbourhood> neighbourhoods = stereo::select_views(*chunk, selection);
+    select_ms = elapsed_ms(select_started);
     if (neighbourhoods.empty()) {
         throw ValueError("BuildDepthMaps: no camera has usable neighbour views");
     }
@@ -1177,6 +1193,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             throw ValueError("BuildDepthMaps: camera " + std::to_string(camera_id) +
                              " has no linked frame");
         }
+        const auto decode_started = Clock::now();
         auto loaded = std::make_shared<LoadedImage>();
         loaded->image = load_camera_luminance_downscaled(document, *chunk, camera, downscale);
         loaded->calibration = scaled_calibration(
@@ -1193,6 +1210,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             }
         }
         cache.emplace(camera_id, loaded);
+        decode_ms += elapsed_ms(decode_started);
         if (use_disk) {
             // The decode's intermediates (file bytes, the colour frame) are as
             // large as the image itself; return them before the search starts.
@@ -1443,6 +1461,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             options.cost_margin = cost_margin;
             options.min_texture_stddev = min_texture_stddev;
             options.on_sweep = sweep_progress;
+            options.phase_times = &search_times;
 
             log_device_once();
 
@@ -1606,6 +1625,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             }
             const double seconds =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+            search_ms += seconds * 1000.0;
             if (tiled) {
                 ++searched_tiled;
             } else {
@@ -1687,7 +1707,9 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         filter_options.mode = filter_mode;
 
         const std::size_t before = valid_count(map);
+        const auto filter_started = Clock::now();
         DepthMap result = stereo::filter_depth_map(reference, neighbours, filter_options);
+        filter_ms += elapsed_ms(filter_started);
         // Post-process on the FILTERED map, in both the CPU and GPU depth paths:
         // both converge on one set of maps before this point, so there is one
         // repair site.
@@ -1701,8 +1723,10 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
             stereo::RepairOptions repair_options;
             repair_options.max_area = static_cast<int>(repair_max_area);
             stereo::RepairStats repair_stats;
+            const auto repair_started = Clock::now();
             result = stereo::repair_depth_map(result, reference.calibration, repair_options,
                                               &repair_stats);
+            repair_ms += elapsed_ms(repair_started);
             if (Log::enabled(LogLevel::Info) && repair_stats.components > 0) {
                 log(LogLevel::Info) << "BuildDepthMaps: camera " << map.camera_id << ": repaired "
                                     << repair_stats.filled_pixels << " px in "
@@ -1892,6 +1916,7 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
     progress.update("filterDepthMaps", 1.0);
 
     // -- commit atomically ---------------------------------------------------
+    const auto commit_started = Clock::now();
     progress.update("finalize", 0.0);
     Chunk staged = std::move(*chunk);
     std::string written_label;
@@ -1992,6 +2017,29 @@ void BuildDepthMapsTask::apply(Document& document, Params& params, const Progres
         resume_scratch->discard();
     }
     progress.update("finalize", 1.0);
+
+    if (Log::enabled(LogLevel::Debug)) {
+        const auto ms = [](const std::atomic<std::int64_t>& ns) {
+            return static_cast<double>(ns.load()) / 1.0e6;
+        };
+        const stereo::PatchMatchPhaseTimes& pm = search_times;
+        log(LogLevel::Debug) << "BuildDepthMaps timing: stage select " << select_ms << " ms";
+        log(LogLevel::Debug) << "BuildDepthMaps timing: stage decode " << decode_ms << " ms";
+        log(LogLevel::Debug) << "BuildDepthMaps timing: stage search " << search_ms << " ms";
+        log(LogLevel::Debug) << "BuildDepthMaps timing: stage filter " << filter_ms << " ms";
+        log(LogLevel::Debug) << "BuildDepthMaps timing: stage repair " << repair_ms << " ms";
+        log(LogLevel::Debug) << "BuildDepthMaps timing: stage commit " << elapsed_ms(commit_started)
+                             << " ms";
+        log(LogLevel::Debug) << "BuildDepthMaps timing: stage total " << elapsed_ms(apply_started)
+                             << " ms";
+        log(LogLevel::Debug) << "BuildDepthMaps timing: cpu search wall: total " << ms(pm.total_ns)
+                             << " ms, setup " << ms(pm.setup_ns) << " ms, init " << ms(pm.init_ns)
+                             << " ms, sweeps " << ms(pm.sweeps_ns) << " ms, finalise "
+                             << ms(pm.finalise_ns) << " ms; candidates costed "
+                             << pm.evaluated.load() << ", equal to the incumbent "
+                             << pm.skipped_incumbent.load() << ", kernel "
+                             << stereo::detail::cost_isa_name(stereo::detail::cost_active_isa());
+    }
 
     if (Log::enabled(LogLevel::Info)) {
         const std::size_t map_count =

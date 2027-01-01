@@ -8,9 +8,11 @@ name: Quality fixture
 #   Gate (fails the job): cameras registered >= gate.min_cameras_registered in the
 #   manifest. The floor may be raised in a pull request and never lowered: this
 #   workflow refuses a value below the default branch's.
-#   Report only: per-stage wall time, peak memory, reprojection RMS, and the
+#   Report only: per-stage wall time, peak memory, reprojection RMS, the
 #   MatchPhotos breakdown (detection, description, pair selection, descriptor
-#   matching, geometric verification).
+#   matching, geometric verification), the BuildDepthMaps breakdown (view
+#   selection, decode, patch-match phases, filter) and a SHA-256 of every exported
+#   product.
 #
 # The photographs are not committed. They are fetched from the publisher inside the
 # job, pinned to one commit and verified against a SHA-256 and byte count, and
@@ -24,6 +26,7 @@ on:
       - "engine/src/common/algorithm/match/**"
       - "engine/src/common/algorithm/feature/**"
       - "engine/src/common/algorithm/sfm/**"
+      - "engine/src/common/algorithm/stereo/**"
       - "engine/src/apps/cli/**"
   push:
     branches: [main]
@@ -33,6 +36,7 @@ on:
       - "engine/src/common/algorithm/match/**"
       - "engine/src/common/algorithm/feature/**"
       - "engine/src/common/algorithm/sfm/**"
+      - "engine/src/common/algorithm/stereo/**"
       - "engine/src/apps/cli/**"
   workflow_dispatch:
     inputs:
@@ -178,6 +182,22 @@ jobs:
             exit "$status"
           fi
 
+      # Digests of the exported products. Two runs of the same input that print the
+      # same digests produced the same bytes, which is how a speed-up that claims to
+      # change no result is checked on real photographs.
+      - name: Product digests
+        continue-on-error: true
+        run: |
+          {
+            echo "### Product digests"
+            echo
+            echo '```'
+            find build/bench -path '*/products/*' -type f | sort | xargs -r sha256sum
+            find build/bench -path '*/products/*' -name '*.ply' -type f | sort \
+              | xargs -r -n1 python3 -I tools/bench/ply_digest.py
+            echo '```'
+          } | tee build/bench/product-digests.md | tee -a "$GITHUB_STEP_SUMMARY"
+
       # Evidence for the matcher's cost: whether the Hamming scan's hot function was
       # compiled with the hardware population-count instruction, and whether the
       # runner has it. Printed and uploaded; it gates nothing.
@@ -225,6 +245,7 @@ jobs:
             build/bench/fixture-${{ env.FIXTURE }}.md
             build/bench/profile-${{ env.FIXTURE }}.json
             build/bench/matcher-instructions.md
+            build/bench/product-digests.md
             build/bench/metrics-${{ env.FIXTURE }}.json
             build/bench/cli.log
           if-no-files-found: warn

@@ -1,6 +1,7 @@
 #include "common/algorithm/stereo/patch_match.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@
 #include "base/utils/error.hpp"
 #include "common/algorithm/stereo/census.hpp"
 #include "common/algorithm/stereo/depth_pyramid.hpp"
+#include "common/algorithm/stereo/patch_match_kernels.hpp"
 #include "image/image.hpp"
 #include "model/camera/calibration.hpp"
 
@@ -112,7 +114,10 @@ constexpr double kTwoPi = 6.283185307179586476925286766559;
 constexpr double kPi = 3.141592653589793238462643383279502884;
 constexpr double kConeHalfAngle = kPi / 3.0;         // 60 degree init cone around -b_p
 constexpr double kMaxNormalRefineAngle = kPi / 3.0;  // 60 degree refinement ceiling
-constexpr double kNoMatchCost = 2.0;                 // ZNCC = -1 (no agreement)
+using detail::kCameraZEps;
+using detail::kNoMatchCost;
+using detail::mask_pixel_index;
+using detail::NeighbourView;
 // Scale applied to (1 - ZNCC) to land on each cost type's own [0, 1] interval.
 // The intensity cost keeps the historical (1 - ZNCC) in [0, 2]. The census cost
 // is half that -- (1 - ZNCC) / 2 -- so its own scale is [0, 1] and a
@@ -122,8 +127,6 @@ constexpr double kNoMatchCost = 2.0;                 // ZNCC = -1 (no agreement)
 // finished per-neighbour cost.
 constexpr double kCensusCostScale = 0.5;
 constexpr double kFacingEps = 1e-6;                  // n . b must be < -eps
-constexpr double kCameraZEps = 1e-9;                 // neighbour z > eps (a guard
-                                                     // against division blow-up)
 
 /// Iteration key used for the initial random draw, kept distinct from the sweep
 /// iterations 0..iterations-1 so the streams never collide.
@@ -170,70 +173,6 @@ inline double random_depth(RngStream& rng, double depth_min, double depth_max) {
     return 1.0 / (lo + (hi - lo) * rng.next());
 }
 
-/// A neighbour reduced to what the inner loop needs: the composed transform
-/// X_n = M X_ref + c (M = Rn Rref^T), the calibration parameters already packed
-/// in the order try_project_point() expects, and a raw view of its image.
-///
-/// The projection is the shared non-throwing forward model, so one general path
-/// covers every sensor (frame or fisheye, with or without distortion) — the
-/// throw-free try_project_point<double> inlines into the pixel loop, so there
-/// is no distortion-free special case to keep in step with the model.
-struct NeighbourView {
-    const float* data = nullptr;   // image pixels, row-major
-    int width = 0;
-    int height = 0;
-    float max_x = 0.0F;            // width - 1
-    float max_y = 0.0F;            // height - 1
-    CameraType type = CameraType::Frame;
-    double params[kCalibrationParamCount] = {};
-    Eigen::Matrix3d M = Eigen::Matrix3d::Identity();
-    Eigen::Vector3d c = Eigen::Vector3d::Zero();
-    /// Optional exclusion flags (non-zero = masked), width * height bytes at the
-    /// view's own resolution; null when this view is unmasked.
-    const std::uint8_t* mask = nullptr;
-};
-
-/// Index of the pixel a bilinear sample position (integer-centred, as passed to
-/// sample_image) falls in: the nearest pixel centre, clamped into the image.
-/// The GLSL kernels use the same rule, so both paths exclude the same samples.
-inline std::size_t mask_pixel_index(int width, int height, float x, float y) {
-    int ix = static_cast<int>(std::floor(x + 0.5F));
-    int iy = static_cast<int>(std::floor(y + 0.5F));
-    ix = ix < 0 ? 0 : (ix > width - 1 ? width - 1 : ix);
-    iy = iy < 0 ? 0 : (iy > height - 1 ? height - 1 : iy);
-    return si(iy) * si(width) + si(ix);
-}
-
-/// Bilinear sample at integer-centred coordinates. Identical, operation for
-/// operation, to FloatImage::sample() but on a raw pointer: the two lower
-/// indices are clamped to the image independently (so a coordinate in
-/// [-0.5, 0) replicates the edge pixel, exactly as at_clamped() does).
-inline float sample_image(const float* data, int width, int height, float x, float y) {
-    const float fx = std::floor(x);
-    const float fy = std::floor(y);
-    const int xr = static_cast<int>(fx);
-    const int yr = static_cast<int>(fy);
-    const float ax = x - fx;
-    const float ay = y - fy;
-    int xa = xr < 0 ? 0 : xr;
-    int xb = xr + 1 < 0 ? 0 : xr + 1;
-    xa = xa > width - 1 ? width - 1 : xa;
-    xb = xb > width - 1 ? width - 1 : xb;
-    int ya = yr < 0 ? 0 : yr;
-    int yb = yr + 1 < 0 ? 0 : yr + 1;
-    ya = ya > height - 1 ? height - 1 : ya;
-    yb = yb > height - 1 ? height - 1 : yb;
-    const std::size_t row_a = si(ya) * si(width);
-    const std::size_t row_b = si(yb) * si(width);
-    const float v00 = data[row_a + si(xa)];
-    const float v10 = data[row_a + si(xb)];
-    const float v01 = data[row_b + si(xa)];
-    const float v11 = data[row_b + si(xb)];
-    const float top = v00 * (1.0F - ax) + v10 * ax;
-    const float bottom = v01 * (1.0F - ax) + v11 * ax;
-    return top * (1.0F - ay) + bottom * ay;
-}
-
 /// Everything the photometric cost needs that is fixed for a whole run. The
 /// reference window values and the per-pixel bearings are stored flat and read
 /// straight from these arrays (never re-derived inside the candidate loop).
@@ -254,6 +193,10 @@ struct CostContext {
     double cost_margin = 0.0;
     /// Reference exclusion flags (width * height, non-zero = masked), or null.
     const std::uint8_t* ref_mask = nullptr;
+    /// The per-neighbour cost kernel of the tier in use, and whether it reads
+    /// M * b_q as three planes (WindowCache::mb_soa).
+    detail::NeighbourCostFn cost_fn = nullptr;
+    bool use_soa = false;
 };
 
 /// Per-pixel window state, reused by every candidate evaluation of one pixel
@@ -269,6 +212,12 @@ struct WindowCache {
     std::vector<float> ref_store;           // n
     std::vector<Eigen::Vector3d> mb_store;  // n_neighbours * n
     std::vector<double> dq;                 // n, candidate-level plane depths
+    /// M * b_q again, as three planes of n doubles per neighbour (x, y, z), for
+    /// the vector kernel; empty when the kernel in use does not read it.
+    std::vector<double> mb_soa;
+    // Work counters of this thread's cache, folded into the phase timers.
+    std::int64_t n_evaluated = 0;
+    std::int64_t n_skipped_incumbent = 0;
     /// Reference window samples that are NOT masked (1) / masked (0), and how
     /// many survive. Only meaningful when `has_ref_mask`; otherwise every sample
     /// is live and n_live == n.
@@ -309,112 +258,6 @@ void prepare_candidate(const WindowCache& wc, double rho, const Eigen::Vector3d&
     count = valid;
 }
 
-/// ZNCC over the window for one neighbour view, clamped to [0, 2] (2 = no
-/// agreement). A window with fewer than 75% valid samples, or a neighbour patch
-/// with essentially no variance, scores 2. The reference patch and the
-/// per-sample plane depths `dq` are candidate-level and passed precomputed, and
-/// `mb` is M * b_q per sample, so the loop only does the neighbour-specific work:
-/// X_n = dq_q * (M b_q) + c, projection, sample, accumulate.
-///
-/// `valid_out` receives the number of window samples that projected inside the
-/// neighbour image and were accumulated into the correlation. It is what tells a
-/// *genuine* mismatch (a textured patch that correlates badly) from a view that
-/// simply cannot see this pixel (too little of the window projects into it):
-/// only the former is a vote. In a wide-baseline block — a nadir grid, where two
-/// cameras 22-24 m apart at 60 m altitude share only part of their footprint —
-/// most neighbour views fall into the latter class, so the distinction matters.
-///
-/// Masks. A window sample whose projection lands on a masked pixel of
-/// `view` leaves the sums like an out-of-bounds sample does, but it is not
-/// counted against the neighbour: the quorum of such a view is 75% of the
-/// samples that were NOT masked (and never fewer than 3), and the ZNCC is
-/// normalised by the samples that remain. `n_base` is the number of live
-/// reference samples the caller's `min_valid` was derived from. `voted_out` is
-/// whether the view reached its quorum; for an unmasked view that is exactly
-/// valid >= min_valid, as before.
-double neighbour_cost(const NeighbourView& view, const float* ref, const double* dq,
-                      const Eigen::Vector3d* mb, int n_samples, int n_base, int min_valid,
-                      int& valid_out, bool& voted_out) {
-    double ref_sum = 0.0, ref_sq = 0.0, nb_sum = 0.0, nb_sq = 0.0, cross = 0.0;
-    int valid_count = 0;
-    int masked_count = 0;
-
-    for (int k = 0; k < n_samples; ++k) {
-        const double depth_q = dq[si(k)];
-        if (!(depth_q > 0.0)) {
-            continue;  // edge-on or behind the reference camera for every view
-        }
-        // Even if every remaining sample were valid, a window that has already
-        // lost too many cannot reach the 75% quorum: stop early.
-        if (view.mask == nullptr && valid_count + (n_samples - k) < min_valid) {
-            valid_out = valid_count;
-            voted_out = false;
-            return kNoMatchCost;
-        }
-        // X_n = M * (depth_q * b_q) + c = depth_q * (M b_q) + c.
-        const Eigen::Vector3d x_n = depth_q * mb[si(k)] + view.c;
-        const double z_n = x_n.z();
-        if (!(z_n > kCameraZEps)) {
-            continue;  // behind the neighbour camera
-        }
-        // One general path for every sensor: the shared throw-free forward model
-        // inlines here, so a distorted lens costs no more than a clean one.
-        double pixel[2] = {0.0, 0.0};
-        const double p_cam[3] = {x_n.x(), x_n.y(), z_n};
-        if (!try_project_point<double>(view.type, view.width, view.height, view.params, p_cam,
-                                       pixel)) {
-            continue;  // undefined projection (Frame z <= 0): invalid sample
-        }
-        // Convention bridge: project() puts the centre of the top-left pixel at
-        // (0.5, 0.5), while sample_image() puts it at (0, 0) — integer
-        // coordinates are pixel centres there. So the half-pixel shift below is
-        // required; feeding the raw projection to the sampler biases every match.
-        const float sx = static_cast<float>(pixel[0] - 0.5);
-        const float sy = static_cast<float>(pixel[1] - 0.5);
-        if (sx < -0.5F || sy < -0.5F || sx > view.max_x + 0.5F || sy > view.max_y + 0.5F) {
-            continue;  // out-of-bounds sample is invalid
-        }
-        if (view.mask != nullptr &&
-            view.mask[mask_pixel_index(view.width, view.height, sx, sy)] != 0) {
-            ++masked_count;
-            continue;  // masked neighbour sample: excluded from the sums
-        }
-        const double r = static_cast<double>(ref[si(k)]);
-        const double m = static_cast<double>(
-            sample_image(view.data, view.width, view.height, sx, sy));
-        ref_sum += r;
-        ref_sq += r * r;
-        nb_sum += m;
-        nb_sq += m * m;
-        cross += r * m;
-        ++valid_count;
-    }
-
-    valid_out = valid_count;
-    int need = min_valid;
-    if (view.mask != nullptr) {
-        need = std::max(3, (3 * (n_base - masked_count) + 3) / 4);
-    }
-    voted_out = valid_count >= need;
-    if (!voted_out) {
-        return kNoMatchCost;
-    }
-
-    const double inv = 1.0 / static_cast<double>(valid_count);
-    const double ref_mean = ref_sum * inv;
-    const double nb_mean = nb_sum * inv;
-    const double ref_var = std::max(0.0, ref_sq - ref_sum * ref_mean);
-    const double nb_var = std::max(0.0, nb_sq - nb_sum * nb_mean);
-    if (ref_var <= 1e-12 || nb_var <= 1e-12) {
-        return kNoMatchCost;  // flat patch carries no correlation
-    }
-    // sum (r - mr)(m - mn) = cross - ref_sum * nb_mean.
-    const double covariance = cross - ref_sum * nb_mean;
-    double z = covariance / std::sqrt(ref_var * nb_var);
-    z = std::clamp(z, -1.0, 1.0);
-    return 1.0 - z;
-}
-
 /// Fill the per-pixel window cache: the window bearings, the reference window
 /// values (copied once so the candidate loop never touches the full arrays) and
 /// M * b_q for every neighbour. Called once per pixel per half-sweep, i.e. once
@@ -444,6 +287,15 @@ void fill_window_cache(const CostContext& ctx, WindowCache& wc, int px, int py) 
         const Eigen::Matrix3d& m = ctx.neighbours[si(j)].M;
         for (int k = 0; k < wc.n; ++k) {
             mb[si(j) * si(wc.n) + si(k)] = m * b[si(k)];
+        }
+        if (ctx.use_soa) {
+            double* const plane = wc.mb_soa.data() + si(j) * 3U * si(wc.n);
+            for (int k = 0; k < wc.n; ++k) {
+                const Eigen::Vector3d& v = mb[si(j) * si(wc.n) + si(k)];
+                plane[si(k)] = v.x();
+                plane[si(wc.n) + si(k)] = v.y();
+                plane[2U * si(wc.n) + si(k)] = v.z();
+            }
         }
     }
 }
@@ -504,15 +356,16 @@ double multiview_cost(const CostContext& ctx, WindowCache& wc, double rho,
     }
 
     for (int j = 0; j < nn; ++j) {
-        int valid = 0;
         bool voted = false;
         const NeighbourView& view = ctx.neighbours[si(j)];
         const Eigen::Vector3d* const mb = wc.mb_store.data() + si(j) * si(wc.n);
+        const double* const mb_soa =
+            ctx.use_soa ? wc.mb_soa.data() + si(j) * 3U * si(wc.n) : nullptr;
         // (1 - ZNCC), scaled onto the selected cost's interval. A neighbour whose
         // cells are cut by the sentinel still contributes 2.0 * scale, i.e. the
         // worst possible value on that interval.
-        const double c = neighbour_cost(view, wc.ref_store.data(), wc.dq.data(), mb, wc.n,
-                                        wc.n_live, min_valid, valid, voted) *
+        const double c = ctx.cost_fn(view, wc.ref_store.data(), wc.dq.data(), mb, mb_soa, wc.n,
+                                     wc.n_live, min_valid, voted) *
                          ctx.cost_scale;
         if (!voted) {
             continue;  // this neighbour cannot see the window: not a vote
@@ -569,8 +422,10 @@ void evaluate(const CostContext& ctx, WindowCache& wc, double rho, double depth,
     // plane many times (adjacent neighbours converge to identical floats), so
     // this drops a large share of the inner evaluations without changing a digit.
     if (depth == best.depth && n == best.normal) {
+        ++wc.n_skipped_incumbent;
         return;
     }
+    ++wc.n_evaluated;
     const double c = multiview_cost(ctx, wc, rho, n);
     if (c < best.cost) {
         best.cost = c;
@@ -654,6 +509,51 @@ struct LevelPlan {
     std::function<void(int, int)> on_sweeps;
 };
 
+/// Adds the wall time between two points to one of the optional phase counters.
+class PhaseClock {
+public:
+    explicit PhaseClock(PatchMatchPhaseTimes* times)
+        : times_(times), last_(std::chrono::steady_clock::now()) {}
+    void lap(std::atomic<std::int64_t> PatchMatchPhaseTimes::*counter) {
+        if (times_ == nullptr) {
+            return;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        (times_->*counter)
+            .fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(now - last_).count(),
+                       std::memory_order_relaxed);
+        last_ = now;
+    }
+
+private:
+    PatchMatchPhaseTimes* times_;
+    std::chrono::steady_clock::time_point last_;
+};
+
+/// Sizes a worker's window cache for this search.
+void init_window_cache(WindowCache& local, const CostContext& ctx, int n_samples,
+                       int n_neighbours) {
+    local.n = n_samples;
+    local.n_neighbours = n_neighbours;
+    local.b_store.resize(si(n_samples));
+    local.ref_store.resize(si(n_samples));
+    local.mb_store.resize(si(n_neighbours) * si(n_samples));
+    if (ctx.use_soa) {
+        local.mb_soa.resize(si(n_neighbours) * 3U * si(n_samples));
+    }
+    local.dq.resize(si(n_samples));
+    local.ref_live.assign(si(n_samples), 1);
+}
+
+/// Folds a worker's work counters into the phase timers.
+void flush_counters(const WindowCache& local, PatchMatchPhaseTimes* times) {
+    if (times == nullptr) {
+        return;
+    }
+    times->evaluated.fetch_add(local.n_evaluated, std::memory_order_relaxed);
+    times->skipped_incumbent.fetch_add(local.n_skipped_incumbent, std::memory_order_relaxed);
+}
+
 /// The red-black search at one level. `plan.reference` and `plan.neighbours`
 /// must be consistent (calibrations matching their images) and the options
 /// validated; run_patch_match() does both once for the whole pyramid.
@@ -666,6 +566,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
     if (count == 0) {
         throw ValueError("stereo::run_patch_match: reference image is empty");
     }
+    PhaseClock clock(options.phase_times);
     // The index a pixel's random stream is keyed by: its own index in the whole
     // image (see LevelPlan::origin_x), which is the pixel's index here when this
     // image is the whole image.
@@ -843,6 +744,11 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
     }
     ctx.cost_margin = options.cost_margin;
     ctx.ref_mask = reference.masked != nullptr ? reference.masked->data() : nullptr;
+    {
+        const detail::CostIsa isa = detail::cost_active_isa();
+        ctx.cost_fn = detail::neighbour_cost_for(isa);
+        ctx.use_soa = isa != detail::CostIsa::Portable;
+    }
 
     const double depth_min = options.depth_min;
     const double depth_max = options.depth_max;
@@ -859,6 +765,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
                                                       : 1.0)));
 
     std::vector<std::uint8_t> active(count, 0);
+    clock.lap(&PatchMatchPhaseTimes::setup_ns);
 
     // Texture mask and the initial random hypotheses. The whole (interior) row
     // range is walked so every interior pixel has its window cache and bearings
@@ -868,13 +775,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
 #endif
     {
         WindowCache local;
-        local.n = n_samples;
-        local.n_neighbours = n_neighbours;
-        local.b_store.resize(si(n_samples));
-        local.ref_store.resize(si(n_samples));
-        local.mb_store.resize(si(n_neighbours) * si(n_samples));
-        local.dq.resize(si(n_samples));
-        local.ref_live.assign(si(n_samples), 1);
+        init_window_cache(local, ctx, n_samples, n_neighbours);
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #pragma omp for schedule(static)
@@ -949,7 +850,9 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
                 }
             }
         }
+        flush_counters(local, options.phase_times);
     }
+    clock.lap(&PatchMatchPhaseTimes::init_ns);
 
     // ---- Red-black sweeps --------------------------------------------------
     // Refinement schedule: at iteration `it` the perturbation scale is
@@ -979,13 +882,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
 #endif
             {
                 WindowCache local;
-                local.n = n_samples;
-                local.n_neighbours = n_neighbours;
-                local.b_store.resize(si(n_samples));
-                local.ref_store.resize(si(n_samples));
-                local.mb_store.resize(si(n_neighbours) * si(n_samples));
-                local.dq.resize(si(n_samples));
-                local.ref_live.assign(si(n_samples), 1);
+                init_window_cache(local, ctx, n_samples, n_neighbours);
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #pragma omp for schedule(dynamic, 4)
@@ -1079,6 +976,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
                         }
                     }
                 }
+                flush_counters(local, options.phase_times);
             }
             if (plan.on_sweeps) {
                 ++sweeps_done;
@@ -1086,6 +984,8 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
             }
         }
     }
+
+    clock.lap(&PatchMatchPhaseTimes::sweeps_ns);
 
     // ---- Finalisation ------------------------------------------------------
     // A zero-iteration search has no sweeps to report, so the caller still gets
@@ -1111,6 +1011,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
             result.normals[p * 3 + 2] = 0.0F;
         }
     }
+    clock.lap(&PatchMatchPhaseTimes::finalise_ns);
 
     return result;
 }
@@ -1367,6 +1268,12 @@ std::vector<float> masked_support_fraction(const PMView& reference,
 PatchMatchResult run_patch_match(const PMView& reference, const std::vector<PMView>& neighbours,
                                  const PatchMatchOptions& options) {
     validate_run(reference, neighbours, options);
+    PhaseClock total_clock(options.phase_times);
+    // Charged on every way out, a stop after a few levels included.
+    struct TotalGuard {
+        PhaseClock& clock;
+        ~TotalGuard() { clock.lap(&PatchMatchPhaseTimes::total_ns); }
+    } total_guard{total_clock};
 
     const int width = reference.image->width();
     const int height = reference.image->height();

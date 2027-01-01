@@ -63,6 +63,12 @@ PRESELECT_LINE = re.compile(
 KEYPOINTS_LINE = re.compile(
     r"MatchPhotos: \d+ camera\(s\), keypoints per image min (\d+), median (\d+), max (\d+)"
 )
+DEPTH_STAGE_LINE = re.compile(r"BuildDepthMaps timing: stage (\w+) " + _NUMBER + r" ms")
+DEPTH_SEARCH_LINE = re.compile(
+    r"BuildDepthMaps timing: cpu search wall: total " + _NUMBER + r" ms, setup " + _NUMBER
+    + r" ms, init " + _NUMBER + r" ms, sweeps " + _NUMBER + r" ms, finalise " + _NUMBER
+    + r" ms; candidates costed (\d+), equal to the incumbent (\d+), kernel (\w+)"
+)
 REGISTERED_LINE = re.compile(r"AlignCameras: registered (\d+)/(\d+) cameras, RMS " + _NUMBER + " px")
 
 
@@ -118,6 +124,68 @@ def parse_matching_log(text: str) -> dict:
             out["offered"] = int(match.group(2))
             out["rms_px"] = float(match.group(3))
     return out
+
+
+def parse_depth_log(text: str) -> dict:
+    """The BuildDepthMaps timing found in an engine log (empty when there is none).
+
+    ``stages_ms`` holds the task's own stages (select, decode, search, filter, repair,
+    commit, total); ``search`` the CPU search's phases and work counters.
+    """
+    out: dict = {"stages_ms": {}}
+    for line in text.splitlines():
+        match = DEPTH_STAGE_LINE.search(line)
+        if match:
+            out["stages_ms"][match.group(1)] = float(match.group(2))
+            continue
+        match = DEPTH_SEARCH_LINE.search(line)
+        if match:
+            out["search"] = {
+                "total_ms": float(match.group(1)),
+                "setup_ms": float(match.group(2)),
+                "init_ms": float(match.group(3)),
+                "sweeps_ms": float(match.group(4)),
+                "finalise_ms": float(match.group(5)),
+                "candidates_costed": int(match.group(6)),
+                "skipped_incumbent": int(match.group(7)),
+                "kernel": match.group(8),
+            }
+    return out
+
+
+def render_depth(depth: dict, stage_wall_s: float | None) -> list[str]:
+    """The BuildDepthMaps part of the report, as markdown lines."""
+    lines = ["### BuildDepthMaps breakdown", ""]
+    stages = depth.get("stages_ms") or {}
+    if not stages:
+        return lines + ["No timing lines in the log (needs ALPHASHAPE_LOG_LEVEL=debug).", ""]
+    total = stages.get("total")
+    lines += ["| Part | Wall (s) | Share of the task |", "|---|---:|---:|"]
+    for key, label in (("select", "view selection"), ("decode", "image decode + luminance"),
+                       ("search", "patch-match search"), ("filter", "cross-view filter"),
+                       ("repair", "hole repair"), ("commit", "commit")):
+        if key in stages:
+            share = stages[key] / total * 100.0 if total else None
+            lines.append(f"| {label} | {_fmt(stages[key] / 1000.0, 2)} | {_fmt(share)}% |")
+    if total is not None:
+        lines.append(f"| **task total** | **{_fmt(total / 1000.0, 2)}** | 100% |")
+    if stage_wall_s is not None:
+        lines.append(f"| stage wall incl. process start, project open and save | "
+                     f"{_fmt(stage_wall_s, 2)} | n/a |")
+    lines.append("")
+    search = depth.get("search")
+    if search:
+        lines += ["| Patch-match phase | Wall (s) |", "|---|---:|"]
+        for key, label in (("setup_ms", "setup (bearings, window values, neighbour packing)"),
+                           ("init_ms", "texture gate and first hypotheses"),
+                           ("sweeps_ms", "red-black sweeps"),
+                           ("finalise_ms", "finalise")):
+            lines.append(f"| {label} | {_fmt(search[key] / 1000.0, 2)} |")
+        lines.append(f"| **search total** (includes pyramid build) | "
+                     f"**{_fmt(search['total_ms'] / 1000.0, 2)}** |")
+        lines += ["", f"Kernel `{search['kernel']}`; {search['candidates_costed']} candidate planes "
+                  f"costed, {search['skipped_incumbent']} skipped as equal to the incumbent.", ""]
+    return lines
 
 
 def breakdown(parsed: dict, threads: int) -> list[dict]:
@@ -254,6 +322,7 @@ def evaluate(dataset_name: str, manifest: dict, metrics: dict, log_text: str,
         "total_s": timing.get("total_s"),
         "peak_rss_mb": timing.get("peak_rss_mb"),
         "matching": parsed,
+        "depth": parse_depth_log(log_text),
         "breakdown": breakdown(parsed, threads),
         "threads": threads,
     }
@@ -282,6 +351,7 @@ def render(result: dict) -> str:
                  "that stage, so a stage that does not raise it peaked at or below the previous figure.")
     lines.append("")
 
+    lines += render_depth(result["depth"], result["stages_s"].get("BuildDepthMaps"))
     matching = result["matching"]
     lines += ["### MatchPhotos breakdown", ""]
     if not result["breakdown"]:

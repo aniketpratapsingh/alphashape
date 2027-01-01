@@ -74,6 +74,7 @@ add_executable(alphashape_tests
     test_depth_filter.cpp
     test_depth_filter_modes.cpp
     test_patch_match.cpp
+    test_patch_match_kernels.cpp
     test_patch_match_pyramid.cpp
     test_census.cpp
     test_patch_match_gpu.cpp
