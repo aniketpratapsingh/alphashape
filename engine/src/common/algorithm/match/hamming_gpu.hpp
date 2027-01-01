@@ -40,7 +40,8 @@ bool hamming_gpu_supported(std::size_t queries, std::size_t keys);
 
 /// hamming_gpu_supported() and the search is large enough (queries * keys at
 /// least hamming_gpu_min_pairs()) for the device to beat the CPU scan once
-/// pipeline start-up and transfers are paid.
+/// pipeline start-up and transfers are paid. A software Vulkan driver (a CPU
+/// implementation) is never worthwhile while the threshold is at its default.
 bool hamming_gpu_worthwhile(std::size_t queries, std::size_t keys);
 
 /// Smallest queries * keys product the matcher sends to the device. Defaults to

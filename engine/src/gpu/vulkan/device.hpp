@@ -127,6 +127,15 @@ public:
     /// which makes the drain authoritative: nothing will wait again, so the
     /// cheap shared window must not cap the one drain that has to succeed.
     bool wait_all_pending_noexcept(std::uint64_t budget_ns = 0);
+    /// Takes over a buffer whose memory a submission may still reference (the
+    /// destructor drain could not confirm the queue is done with it). The
+    /// memory stays allocated until ~VulkanBackend has drained the device, and
+    /// is never freed when that drain also fails: a driver worker thread that
+    /// is still reading freed memory is a segfault, a leak is not. Never
+    /// throws.
+    void quarantine_buffer(VkBuffer buffer, VmaAllocation allocation) noexcept;
+    /// The image form of quarantine_buffer (the view goes with it).
+    void quarantine_image(VkImageView view, VkImage image, VmaAllocation allocation) noexcept;
     /// VkFormat for a public Format (used by the image path and capability
     /// queries).
     VkFormat vk_format(Format format) const;
@@ -200,6 +209,15 @@ private:
     void ensure_staging();
     /// Creates the image-copy command pool, buffer and fence on first use.
     void ensure_image_transfer();
+
+    struct Quarantined {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkImage image = VK_NULL_HANDLE;
+        VmaAllocation allocation = VK_NULL_HANDLE;
+    };
+    std::mutex quarantine_mutex_;
+    std::vector<Quarantined> quarantine_;
 
     std::shared_ptr<Instance> instance_;
     DeviceRecord device_;

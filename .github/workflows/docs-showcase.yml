@@ -7,9 +7,11 @@ name: Docs showcase
 # tools/bench/datasets.json), runs the pipeline through alphashape-cli and turns the results into
 # an orthomosaic, a coloured and shaded elevation model, a point-cloud render and a textured-mesh
 # render (tools/docs/make_showcase.py). The images are uploaded as the `docs-showcase` artifact.
-# docs-build.yml takes the newest one and puts grey placeholders in for anything missing; the
-# landing page leaves those out, and nothing here fails the documentation build. A finished run
-# triggers docs.yml, which rebuilds and deploys the site.
+# The pipeline runs on the CPU (ALPHASHAPE_GPU=0): a hosted runner only has the llvmpipe software
+# Vulkan driver, which is slower than the CPU code. A pipeline step that fails fails this job
+# (after the summary and whatever images exist are saved); docs-build.yml only takes images from
+# successful runs and puts grey placeholders in for anything missing, so a failed showcase never
+# fails the documentation build. A finished run triggers docs.yml, which rebuilds and deploys.
 #
 # Opt-in: it runs on demand, weekly and when a release is published (a release created by another
 # workflow with the default token does not start it; the weekly run picks that release up).
@@ -68,7 +70,7 @@ jobs:
         id: render
         run: |
           set +e
-          python3 tools/docs/make_showcase.py --cli alphashape-cli \
+          python3 tools/docs/make_showcase.py --cli alphashape-cli --gpu off \
             --images brighton/images --out showcase-out 2>&1 | tee showcase.log
           status=${PIPESTATUS[0]}
           {
@@ -81,9 +83,10 @@ jobs:
             echo '```'
             if [ "$status" -ne 0 ]; then
               echo
-              echo "No showcase image could be produced; the landing page will omit the showcase."
+              echo "The showcase run FAILED (exit $status); the landing page keeps the last good images."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
           exit 0
 
       - name: Keep the images only
@@ -98,3 +101,9 @@ jobs:
           path: showcase-images
           if-no-files-found: warn
           retention-days: 90
+
+      - name: Fail the job when the pipeline failed
+        if: steps.render.outputs.status != '0'
+        run: |
+          echo "::error::the showcase pipeline failed (exit ${{ steps.render.outputs.status }}); see the job summary and showcase.log"
+          exit 1
