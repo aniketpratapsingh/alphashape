@@ -352,3 +352,24 @@ the DEM stage peaked at 593 MB (budget 1.5 GB, run 52180559833) and the
 orthomosaic stage at 1.6 GB (budget 2 GB, run 52297643636), so every stage is
 within its budget on the full block. The depth stage needs several chained
 jobs (about 24 h in total) because one job is limited to 6 h.
+
+## Reproducibility across machines
+
+Results are bit-reproducible on the same machine and CPU model: running the same
+project twice, or with a different number of threads, gives byte-identical depth
+maps, point clouds and exports. `BuildDepthMaps` and `BuildPointCloud` are tested
+for this at 1, 2 and the full thread count, with a repeat.
+
+They are not guaranteed to be bit-identical between different CPU models. The fixture
+photo set (18 photographs, default pipeline) gave two different exported point
+clouds on GitHub's runners, and which one depended only on the CPU model of the
+runner (older AMD EPYC parts gave one, newer AMD and Intel parts the other). Both
+clouds have the same number of points, the same per-camera depth-map statistics and
+the same registered-camera count; the coordinates differ in the last bits. The cause
+is numeric code whose instruction selection depends on the CPU, so the low bits of
+some floating-point results differ. It is not the linear-algebra library (the
+runners use the reference BLAS, and pinning its core type changed nothing), and it
+is not thread scheduling. The exact function has not been identified.
+
+To compare two runs of the product, compare them on the same CPU model; the fixture
+report prints the CPU model next to the product hashes for that reason.

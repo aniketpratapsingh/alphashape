@@ -192,11 +192,28 @@ jobs:
             echo "### Product digests"
             echo
             echo '```'
+            echo "cpu: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | sed 's/^ //')"
             find build/bench -path '*/products/*' -type f | sort | xargs -r sha256sum
             find build/bench -path '*/products/*' -name '*.ply' -type f | sort \
               | xargs -r -n1 python3 -I tools/bench/ply_digest.py
             echo '```'
           } | tee build/bench/product-digests.md | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Rebuild the cloud from the finished project and compare the exports: same
+      # depth maps at 1, 2 and 4 threads, then the depth maps again. Gates on
+      # equality WITHIN this run (every repeat must equal this run's own export);
+      # the hashes may differ between runs on different CPU models, which is why
+      # the CPU is printed beside them.
+      - name: Point cloud determinism
+        env:
+          ALPHASHAPE_CLI: ${{ github.workspace }}/build/bench/bin/alphashape-cli
+        run: |
+          ldd build/bench/bin/alphashape-cli | grep -Ei 'blas|lapack|ceres|cholmod|eigen' || true
+          project=$(find build/bench -name site.psx -not -path '*/determinism/*' | head -n1)
+          reference=$(find build/bench -path '*/products/cloud.ply' | head -n1)
+          python3 -I tools/bench/determinism_check.py --project "$project" \
+            --reference "$reference" --metrics "build/bench/metrics-$FIXTURE.json" --out build/bench/determinism.md | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "${PIPESTATUS[0]}"
 
       # Evidence for the matcher's cost: whether the Hamming scan's hot function was
       # compiled with the hardware population-count instruction, and whether the
@@ -246,6 +263,8 @@ jobs:
             build/bench/profile-${{ env.FIXTURE }}.json
             build/bench/matcher-instructions.md
             build/bench/product-digests.md
+            build/bench/determinism.md
+            build/bench/determinism/determinism.log
             build/bench/metrics-${{ env.FIXTURE }}.json
             build/bench/cli.log
           if-no-files-found: warn

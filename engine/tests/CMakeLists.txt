@@ -79,6 +79,7 @@ add_executable(alphashape_tests
     test_census.cpp
     test_patch_match_gpu.cpp
     test_build_dense.cpp
+    test_dense_determinism.cpp
     test_depth_reuse.cpp
     test_voxel_grid.cpp
     test_predicates.cpp
