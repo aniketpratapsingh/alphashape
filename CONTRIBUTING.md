@@ -45,9 +45,8 @@ for CPython 3.10 to 3.13. The version comes from `project(alphashape VERSION ...
   workflow build and smoke-test every wheel. Nothing else triggers it.
 - Pushing a `v*` tag builds the wheels. A final tag (`v0.9.0`) then publishes them to PyPI through
   trusted publishing; a tag with a hyphen (`v0.9.0-rc.1`) builds only.
-- To publish by hand, run the workflow with `tag` set to an existing final tag and `publish` set to
-  `pypi`. `publish` = `testpypi` rehearses on test.pypi.org (project and trusted publisher to be set
-  up there too, with environment `testpypi`).
+- A manual run (`workflow_dispatch`, optionally with `tag`) only builds; it never publishes, because
+  the GitHub environment `pypi` admits deployments from `v*` tags only. To republish, push a new tag.
 
 One-time setup, done by the repository owner: on PyPI add a trusted publisher for the project
 `alphashape-photogrammetry` (owner `aniketpratapsingh`, repository `alphashape`, workflow `wheels.yml`,
