@@ -17,9 +17,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {omp: '', gpu: ''}
-          - {omp: '1', gpu: ''}
-          - {omp: '', gpu: '0'}
+          - {run: 1}
+          - {run: 2}
+          - {run: 3}
+          - {run: 4}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Install the released engine and gdb
@@ -38,26 +39,22 @@ jobs:
           echo "4ec7c469ae9242bd7a08eec46bb5b2442bcae904e43c3b7c9d48d5de2fb538a7  brighton.tar.gz" | sha256sum -c -
           mkdir -p brighton
           tar -xzf brighton.tar.gz -C brighton --strip-components=1 --wildcards '*/images/*'
-      - name: MatchPhotos with a stack dump while it runs
-        env:
-          OMP_NUM_THREADS: ${{ matrix.omp }}
-          ALPHASHAPE_GPU: ${{ matrix.gpu }}
+      - name: MatchPhotos until it crashes, then read the core
         run: |
           mapfile -t imgs < <(find "$PWD/brighton/images" -type f \( -iname "*.jpg" -o -iname "*.jpeg" \) | sort)
           alphashape-cli --new p.psx --add-images "${imgs[@]}" | tail -2
-          nproc
+          sudo sysctl -w kernel.core_pattern="$PWD/core.%p" >/dev/null
+          ulimit -c unlimited
           start=$(date +%s)
-          alphashape-cli --project p.psx --task MatchPhotos > run.log 2>&1 &
-          pid=$!
-          for t in 90 240 420; do
-            while [ $(( $(date +%s) - start )) -lt $t ] && kill -0 $pid 2>/dev/null; do sleep 5; done
-            kill -0 $pid 2>/dev/null || break
-            echo "=== stacks at $t s ===" >> gdb.log
-            sudo gdb -batch -p $pid -ex "set pagination off" -ex "thread apply all bt 18" >> gdb.log 2>&1
-            echo "=== cpu ===" >> gdb.log; top -b -n1 | head -15 >> gdb.log
-          done
-          wait $pid; echo "exit $? after $(( $(date +%s) - start )) s" | tee -a gdb.log
-          tail -30 run.log | cut -c1-200 >> gdb.log
+          alphashape-cli --project p.psx --task MatchPhotos > run.log 2>&1
+          code=$?
+          echo "exit $code after $(( $(date +%s) - start )) s" | tee gdb.log
+          grep -E "warn|GPU" run.log | cut -c1-260 >> gdb.log
+          core=$(ls core.* 2>/dev/null | head -1)
+          if [ -n "$core" ]; then
+            gdb -batch -ex "set pagination off" -ex "bt 40" -ex "thread apply all bt 20" \
+              "$(readlink -f "$(which alphashape-cli)")" "$core" >> gdb.log 2>&1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         if: always()
         with:
