@@ -6,6 +6,87 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **BuildDepthMaps: faster patch-match search (performance).** The per-neighbour
+  correlation kernel works on four window samples at a time with AVX2 on x86-64
+  and NEON on arm64 (chosen at run time from the CPU), takes the floor of a
+  sample position without a library call and skips the edge clamps for samples
+  whose four taps are inside the image. Every depth, normal and confidence value
+  is bit-for-bit unchanged. With `ALPHASHAPE_LOG_LEVEL=debug` the task now prints
+  per-stage and per-phase wall times (view selection, decode, search
+  setup/init/sweeps, filter, repair).
+
+- **Lazy project loading: per-slot decoding.** Opening a project with
+  `alphashape-cli` (or `ALPHASHAPE_LAZY_LOAD=1`) no longer decodes every DEM,
+  orthomosaic, dense cloud, model or depth-map set of a chunk when a command
+  needs one of them. New `Chunk::elevation_slot(id)` and kin (and the
+  `active_*_slot()` forms) decode just that slot; the active-asset accessors
+  (`elevation()`, `point_cloud()`, `model()`, ...) and the export, DEM and
+  orthomosaic tasks use them. The whole-vector accessors still decode
+  everything. A store-backed depth-map set now extracts its tiles from the
+  project when they are first read instead of at open (the scratch layout is
+  unchanged once extracted); a save extracts the rest first. Copying a payload
+  on save now cross-checks its local header against the central directory and
+  verifies its CRC-32. Eager loading (the library default) is unchanged.
+
+- **MatchPhotos: faster descriptor matching (identical results).** The
+  brute-force Hamming scan now works on cache-sized blocks of train descriptors,
+  runs a single chunk when it is already inside a parallel region instead of
+  repeating per-thread column state, and pair batches are four per thread so the
+  schedule balances uneven pairs. The sparse estimated-lens re-verification
+  pass runs its pairs in parallel. Matches, inliers and registration are
+  unchanged.
+
+- **ExportOrthomosaic: reprojected and tiled exports stream from the store.**
+  A store-backed orthomosaic is no longer loaded whole when the export
+  reprojects (`projection`, `crs`, `resolution`) or writes `gpkg`, `mbtiles`,
+  `tiles` or `kmz`. The output grid is produced a band of rows at a time from
+  windows of the store, and the tile pyramids are cut a row of tiles at a time
+  with the coarser zooms built through scratch files; the pixels and the
+  GeoTIFF bytes are unchanged. A KMZ keeps its encoded tiles in scratch files
+  until the archive is written.
+
+- **Reproducibility is documented and tested.** Depth maps and the fused point
+  cloud are bit-identical across thread counts and repeat runs on one machine; a
+  new test guards this, and the quality-fixture workflow now rebuilds the cloud at
+  several thread counts and fails if any export differs from the run's own.
+  Results can still differ in the last bits between CPU models (see
+  `LIMITATIONS.md`).
+
+### Fixed
+
+- **Cloud-Optimized GeoTIFF export: memory no longer grows with the raster's
+  height.** The last pass of the streaming writer memory-mapped its scratch
+  file, so the resident set grew by about a fifth of the raw raster while the
+  tiles were copied into the output. It now reads the scratch file with plain
+  reads; the output bytes are unchanged.
+
+- **BuildOrthomosaic: mosaic blending no longer depends on the block layout.**
+  The blend's pyramid planes were not a multiple of 2^levels wide or tall, so
+  the expand step between levels drifted by a fraction of a coarse cell that
+  depended on the plane's own size. The same cell then came out differently in
+  a whole grid and in a block window of it (about half of the covered pixels,
+  by up to 6 grey levels, spread evenly rather than at block borders), so the
+  result changed with the memory budget. The planes are now padded to a
+  multiple of 2^levels, and no further, so a window at the output border
+  clamps at the same coarse cell the whole grid does, and the output is
+  identical for any block layout. A mosaic whose size is not a multiple of
+  2^levels therefore differs slightly from earlier releases (it is the drift
+  that is gone).
+
+- **BuildOrthomosaic: full resolution kept under a tight memory budget.** The
+  memory plan charged the colour-correction pass as if every photograph saw
+  every sampled point (about 2 GB for a 214-photograph survey), which used up
+  most of a small machine's budget and made the automatic resolution fall back
+  to a coarser cell, or refuse the run. The charge now follows how deeply the
+  photograph footprints overlap, but only for a run that the old charge would
+  have coarsened or refused (a run that already fitted keeps its block layout
+  exactly), so a run the tiled pipeline can build keeps the
+  requested or default resolution. When the last-resort coarsening is still
+  needed, the warning now names the largest part of the plan and gives the
+  predicted peak and the budget.
+
 ## [0.9.0] - 2026-12-31
 
 ### Added
