@@ -28,7 +28,8 @@ struct Params {
 
 std::atomic<bool> g_force_failure{false};
 std::atomic<std::uint64_t> g_run_count{0};
-std::atomic<std::uint64_t> g_min_pairs{2048ULL * 2048ULL};
+constexpr std::uint64_t kDefaultMinPairs = 2048ULL * 2048ULL;
+std::atomic<std::uint64_t> g_min_pairs{kDefaultMinPairs};
 
 /// 16 little-endian words per descriptor; the 64th byte is zero. Zero padding on
 /// both sides keeps the pad byte out of every distance.
@@ -126,7 +127,21 @@ bool hamming_gpu_worthwhile(std::size_t queries, std::size_t keys) {
         g_min_pairs.load()) {
         return false;
     }
-    return hamming_gpu_supported(queries, keys);
+    if (!hamming_gpu_supported(queries, keys)) {
+        return false;
+    }
+    // A software Vulkan driver (llvmpipe) runs the kernel on the same CPU cores
+    // the scan below uses, only slower, and a hosted runner's instance of it has
+    // been seen to stop signalling fences. Left to the threshold alone it is never
+    // worthwhile; a caller that moved the threshold (a test that wants the device
+    // path exercised) still gets it.
+    if (g_min_pairs.load() == kDefaultMinPairs) {
+        const std::shared_ptr<g::Context> context = g::default_context();
+        if (context && g::is_software_device(context->info())) {
+            return false;
+        }
+    }
+    return true;
 }
 
 std::uint64_t hamming_gpu_set_min_pairs(std::uint64_t pairs) {

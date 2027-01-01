@@ -297,7 +297,9 @@ TEST(MatcherGpu, SupportLimitsAndSwitch) {
     REQUIRE_GPU_MATCHER();
     EXPECT_TRUE(hamming_gpu_supported(100, 100));
     EXPECT_TRUE(hamming_gpu_supported(kHammingGpuMaxDescriptors, kHammingGpuMaxDescriptors));
-    EXPECT_TRUE(hamming_gpu_worthwhile(4096, 4096));
+    // A software driver runs on the CPU the scan uses: never worthwhile by default.
+    EXPECT_EQ(hamming_gpu_worthwhile(4096, 4096),
+              !gpu::is_software_device(gpu::default_context()->info()));
     gpu::set_enabled(false);
     EXPECT_FALSE(hamming_gpu_supported(100, 100));
     gpu::set_enabled(true);
