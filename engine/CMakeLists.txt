@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(alphashape
-    VERSION 0.9.0
+    VERSION 0.10.0
     DESCRIPTION "Photogrammetry engine"
     LANGUAGES CXX)
 
