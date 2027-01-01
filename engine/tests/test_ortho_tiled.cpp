@@ -550,6 +550,7 @@ void report_layout_difference(const std::string& name, const GeoRaster<std::uint
     std::size_t near_edge_differ = 0;
     std::size_t interior_total = 0;
     std::size_t interior_differ = 0;
+    int printed = 0;
     const auto alpha = [&](int c, int r) {
         return a.data[(static_cast<std::size_t>(r) * static_cast<std::size_t>(w) +
                        static_cast<std::size_t>(c)) * 4 + 3];
@@ -572,6 +573,15 @@ void report_layout_difference(const std::string& name, const GeoRaster<std::uint
             int bin = 0;
             while (d >= edges[bin]) {
                 ++bin;
+            }
+            if (diff > 0 && printed < 12) {
+                ++printed;
+                std::cout << "[ortho-tiled]   differing pixel (" << c << "," << r << ") a="
+                          << static_cast<int>(a.data[i]) << "," << static_cast<int>(a.data[i + 1])
+                          << "," << static_cast<int>(a.data[i + 2]) << " b="
+                          << static_cast<int>(b.data[i]) << "," << static_cast<int>(b.data[i + 1])
+                          << "," << static_cast<int>(b.data[i + 2]) << " alpha b="
+                          << static_cast<int>(b.data[i + 3]) << "\n";
             }
             ++total[static_cast<std::size_t>(bin)];
             differ[static_cast<std::size_t>(bin)] += diff > 0 ? 1U : 0U;
@@ -639,6 +649,7 @@ TEST(OrthoTiled, OutputIsIndependentOfBlockLayout) {
         const GeoRaster<std::uint8_t> s256 = build("on", 256);
         report_layout_difference(blending + " whole vs 192", whole, b192, 192);
         report_layout_difference(blending + " whole vs 256", whole, b256, 256);
+        report_layout_difference(blending + " 192 vs 256", b192, b256, 192);
         ASSERT_EQ(whole.data.size(), b192.data.size());
         ASSERT_EQ(whole.data.size(), b256.data.size());
         ASSERT_EQ(whole.data.size(), s192.data.size());
