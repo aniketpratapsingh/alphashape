@@ -83,21 +83,13 @@ std::uint64_t available_physical_memory_bytes() {
     }
     return static_cast<std::uint64_t>(status.ullAvailPhys);
 #elif defined(__APPLE__)
-    // The VM statistics page counts are in the host page size. What the OS can
-    // hand out without swapping is the free pages plus the file-backed pages
-    // (the file cache, which the kernel drops first) plus purgeable pages.
-    //
-    // free_count already INCLUDES speculative pages: XNU's host_statistics64
-    // reports them inside free_count, and the vm_stat tool prints "Pages free"
-    // as free_count - speculative_count. Adding speculative_count on top would
-    // double-count them.
-    //
-    // inactive_count is deliberately NOT counted: it holds anonymous pages that
-    // can only be reclaimed by compressing or swapping them, so they are not
-    // available without swapping. Compressed pages are likewise not counted,
-    // because reclaiming them costs a decompression and is not "free" memory.
-    //
-    // This approximates the system monitor's "free + cached files" figure.
+    // What the OS can hand out without real memory pressure is more than the
+    // free list: the kernel also reclaims the inactive queue (pages not touched
+    // recently, compressed or written out on demand), the file cache and
+    // purgeable pages. Counting only free + file cache made a 16 GB machine that
+    // the OS itself reported as 50% free look like it had 2.8 GB. See
+    // reclaimable_memory_bytes() for the exact rule. Compressed pages are not
+    // counted: they are memory already in use.
     ::vm_size_t page_size = 0;
     if (::host_page_size(::mach_host_self(), &page_size) != KERN_SUCCESS) {
         return 0;
@@ -108,14 +100,18 @@ std::uint64_t available_physical_memory_bytes() {
                              reinterpret_cast<::host_info64_t>(&stats), &count) != KERN_SUCCESS) {
         return 0;
     }
-    const std::uint64_t pages = static_cast<std::uint64_t>(stats.free_count) +
-                                static_cast<std::uint64_t>(stats.external_page_count) +
-                                static_cast<std::uint64_t>(stats.purgeable_count);
-    // "Available" can never exceed the machine's total, so clamp rather than
-    // report an impossible figure.
-    const std::uint64_t bytes = pages * static_cast<std::uint64_t>(page_size);
-    const std::uint64_t total = total_physical_memory_bytes();
-    return total != 0 ? std::min(bytes, total) : bytes;
+    VmPageCounts counts;
+    counts.page_size = static_cast<std::uint64_t>(page_size);
+    counts.free_pages = stats.free_count;  // already includes speculative pages
+    counts.inactive_pages = stats.inactive_count;
+    counts.external_pages = stats.external_page_count;
+    counts.purgeable_pages = stats.purgeable_count;
+    int level = 0;
+    std::size_t level_length = sizeof(level);
+    if (::sysctlbyname("kern.memorystatus_level", &level, &level_length, nullptr, 0) != 0) {
+        level = 0;
+    }
+    return reclaimable_memory_bytes(counts, total_physical_memory_bytes(), level);
 #else
     // MemAvailable is the kernel's own estimate of what a new allocation can
     // get without swapping; it is absent on very old kernels, in which case the
@@ -139,6 +135,29 @@ std::uint64_t available_physical_memory_bytes() {
     }
     return static_cast<std::uint64_t>(kilobytes) * 1024ULL;
 #endif
+}
+
+std::uint64_t reclaimable_memory_bytes(const VmPageCounts& counts, std::uint64_t total_bytes,
+                                       int memorystatus_level_percent) {
+    if (counts.page_size == 0) {
+        return 0;
+    }
+    // External (file-backed) and purgeable pages live inside the active and
+    // inactive queues, so they overlap `inactive_pages`: take the larger view
+    // rather than the sum.
+    const std::uint64_t reclaimable_pages =
+        counts.free_pages + std::max(counts.inactive_pages,
+                                     counts.external_pages + counts.purgeable_pages);
+    std::uint64_t bytes = reclaimable_pages * counts.page_size;
+    // The kernel's own free percentage is what `memory_pressure` reports; never
+    // claim less than it does.
+    if (total_bytes != 0 && memorystatus_level_percent > 0 && memorystatus_level_percent <= 100) {
+        const std::uint64_t by_level = static_cast<std::uint64_t>(
+            static_cast<double>(total_bytes) * static_cast<double>(memorystatus_level_percent) /
+            100.0);
+        bytes = std::max(bytes, by_level);
+    }
+    return total_bytes != 0 ? std::min(bytes, total_bytes) : bytes;
 }
 
 void release_free_memory() {

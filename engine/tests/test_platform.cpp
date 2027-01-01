@@ -684,6 +684,54 @@ TEST(Platform, AvailablePhysicalMemoryIsPlausible) {
     EXPECT_LE(available, total) << "available " << available << " > total " << total;
 }
 
+TEST(Platform, ReclaimableMemoryCountsInactivePagesAndTheKernelPercentage) {
+    // A 16 GiB machine with 16 KiB pages, shaped like the one that reported only
+    // 2.8 GB "free" while the OS said half its memory was free: a small free
+    // list, a modest file cache, and a large inactive queue.
+    constexpr std::uint64_t kGiB = 1024ULL * 1024ULL * 1024ULL;
+    constexpr std::uint64_t kPage = 16384;
+    const auto pages = [&](double gib) {
+        return static_cast<std::uint64_t>(gib * static_cast<double>(kGiB)) / kPage;
+    };
+    plat::VmPageCounts counts;
+    counts.page_size = kPage;
+    counts.free_pages = pages(0.5);
+    counts.external_pages = pages(2.0);
+    counts.purgeable_pages = pages(0.3);
+    counts.inactive_pages = pages(7.0);
+    const std::uint64_t total = 16 * kGiB;
+
+    // Free + the larger of (inactive) and (file cache + purgeable): 0.5 + 7.0.
+    const double gib = static_cast<double>(plat::reclaimable_memory_bytes(counts, total, 0)) /
+                       static_cast<double>(kGiB);
+    EXPECT_NEAR(gib, 7.5, 0.01);
+
+    // Only the old terms known (no inactive queue): free + cache + purgeable.
+    plat::VmPageCounts old_terms = counts;
+    old_terms.inactive_pages = 0;
+    EXPECT_NEAR(static_cast<double>(plat::reclaimable_memory_bytes(old_terms, total, 0)) /
+                    static_cast<double>(kGiB),
+                2.8, 0.01);
+
+    // The kernel's percentage is a floor: 50% free reads as at least 8 GiB.
+    EXPECT_NEAR(static_cast<double>(plat::reclaimable_memory_bytes(counts, total, 50)) /
+                    static_cast<double>(kGiB),
+                8.0, 0.01);
+    // ... and a lower percentage never lowers the page-count figure.
+    EXPECT_NEAR(static_cast<double>(plat::reclaimable_memory_bytes(counts, total, 10)) /
+                    static_cast<double>(kGiB),
+                7.5, 0.01);
+    // An out-of-range percentage is ignored.
+    EXPECT_EQ(plat::reclaimable_memory_bytes(counts, total, 0),
+              plat::reclaimable_memory_bytes(counts, total, 250));
+    // Never more than the machine has.
+    counts.free_pages = pages(20.0);
+    EXPECT_EQ(plat::reclaimable_memory_bytes(counts, total, 0), total);
+    // No page size, no answer.
+    counts.page_size = 0;
+    EXPECT_EQ(plat::reclaimable_memory_bytes(counts, total, 50), 0U);
+}
+
 TEST(Platform, CurrentResidentSetIsBelowThePeak) {
     // The current RSS is a real figure and can never exceed the process-wide
     // high-water mark. Equality is allowed: a process that has only grown since

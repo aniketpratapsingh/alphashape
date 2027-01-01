@@ -1565,6 +1565,13 @@ constexpr int kMaxBlockCells = 4096;
 constexpr int kMinBlockCells = 512;
 /// The smallest block side a store-backed run considers (see plan_ortho_blocks).
 constexpr int kMinStoreBlockCells = 256;
+/// The smallest block side tried when nothing at or above the sides above fits
+/// the budget. Only a run that would otherwise coarsen its cell (or be refused)
+/// gets here, so every run that fitted keeps its layout. The margin does not
+/// shrink with the block, so these sides save only the block's own share of the
+/// window, but that is often the difference between the requested resolution and
+/// one several times coarser.
+constexpr int kMinLastResortBlockCells = 64;
 
 /// The store tile side for a block side: the largest multiple of 16 up to 512
 /// that divides it, so each block's origin and extent are tile aligned. A side
@@ -3093,6 +3100,17 @@ OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input,
     // step smaller: the window (block + margin) is what bounds its memory.
     const int min_side = input.store_backed_output ? kMinStoreBlockCells : kMinBlockCells;
     for (int side = kMaxBlockCells; side >= min_side; side /= 2) {
+        OrthoBlockPlan candidate = plan_for_side(side);
+        if (candidate.estimated_peak_bytes <= static_cast<double>(input.budget_bytes)) {
+            return candidate;
+        }
+    }
+
+    // No block of the usual sizes fits. Before the caller coarsens the cell,
+    // try smaller blocks: a window is the block plus two margins, so a smaller
+    // block shrinks every window-proportional term. Reached only by a run that
+    // would otherwise coarsen or refuse, so a run that fitted is unchanged.
+    for (int side = min_side / 2; side >= kMinLastResortBlockCells; side /= 2) {
         OrthoBlockPlan candidate = plan_for_side(side);
         if (candidate.estimated_peak_bytes <= static_cast<double>(input.budget_bytes)) {
             return candidate;

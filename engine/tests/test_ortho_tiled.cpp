@@ -1802,6 +1802,134 @@ TEST(OrthoTiled, ManyCameraFlightKeepsFullResolutionUnderATightBudget) {
 #endif
 }
 
+TEST(OrthoTiled, PlanTriesSmallerBlocksBeforeCoarsening) {
+    // A small site flown with 214 overlapping 20-megapixel photographs: every
+    // camera's footprint covers the whole grid, so a window's rectified tiles
+    // scale with (block + 2 margins)^2 x 214. The planner used to stop at 256-cell
+    // blocks and coarsen the cell several-fold when that did not fit; smaller
+    // blocks shrink the window and fit the same resolution.
+    OrthoBlockPlanInput input;
+    input.grid_width = 2560;
+    input.grid_height = 2304;
+    input.photo_cells = 5472.0 * 3648.0;
+    input.camera_count = 214;
+    input.fill_holes = true;
+    input.colour_correction = false;
+    for (int i = 0; i < 214; ++i) {
+        ortho::TileBounds box;
+        box.x0 = -900;
+        box.y0 = -300;
+        box.width = 4400;
+        box.height = 2900;
+        input.camera_boxes.push_back(box);
+        input.footprint_cells += static_cast<double>(input.grid_width) * input.grid_height;
+    }
+    // The least each block size can need (the photo cache is one frame when the
+    // budget leaves nothing over).
+    const auto least_peak = [&](int side) {
+        OrthoBlockPlanInput forced = input;
+        forced.forced_block_cells = side;
+        forced.budget_bytes = 1;
+        return plan_ortho_blocks(forced).estimated_peak_bytes;
+    };
+    const double peak_256 = least_peak(256);
+    const double peak_128 = least_peak(128);
+    const double peak_64 = least_peak(64);
+    ASSERT_GT(peak_256, peak_128 * 1.08) << "the scenario needs 128-cell blocks to be cheaper";
+    ASSERT_GT(peak_128, peak_64);
+
+    // Budget between the two: the old planner refused it (coarsened) at 256.
+    input.budget_bytes = static_cast<std::uint64_t>(peak_128 * 1.05);
+    const OrthoBlockPlan plan = plan_ortho_blocks(input);
+    EXPECT_FALSE(plan.coarsened) << "the requested cell must be kept";
+    EXPECT_GT(plan.block_cells, 0);
+    EXPECT_LE(plan.block_cells, 128);
+    EXPECT_LE(plan.estimated_peak_bytes, static_cast<double>(input.budget_bytes));
+
+    // A budget that 256-cell blocks fit keeps exactly the layout it had.
+    input.budget_bytes = static_cast<std::uint64_t>(peak_256 * 1.05);
+    const OrthoBlockPlan roomy = plan_ortho_blocks(input);
+    EXPECT_FALSE(roomy.coarsened);
+    EXPECT_GE(roomy.block_cells, 256);
+
+    // Below even the smallest block: still coarsened, as before.
+    input.budget_bytes = static_cast<std::uint64_t>(peak_64 * 0.5);
+    EXPECT_TRUE(plan_ortho_blocks(input).coarsened);
+}
+
+TEST(OrthoTiled, ManyOverlappingCamerasKeepResolutionOnALowMemoryMachine) {
+    // 200 photographs that all see the whole site, a fine cell, and a memory limit
+    // that leaves no room for 256-cell blocks: the run must still build at the
+    // cell an unconstrained run uses, and stay inside the limit.
+    SceneSpec spec;
+    spec.cols = 20;
+    spec.rows = 10;
+    spec.image_width = 1280;
+    spec.image_height = 960;
+    spec.focal = 500.0;
+    spec.height = 60.0;
+    spec.spacing_x = 1.0;
+    spec.spacing_y = 1.0;
+    spec.dem_extent_x = 150.0;
+    spec.dem_extent_y = 110.0;
+    spec.dem_cell = 1.0;
+    Scene scene{spec};
+    ASSERT_EQ(scene.chunk->cameras().size(), 200U);
+
+    const auto make = [] {
+        Params params = make_params(builtin_registry().require("BuildOrthomosaic"));
+        params.set("color_correction", ParamValue{std::string("none")});
+        params.set("refine_seamlines", ParamValue{false});
+        return params;
+    };
+    double reference_cell = 0.0;
+    {
+        ScopedBudget budget("16384");
+        Params params = make();
+        scene.build(params);
+        reference_cell = newest_asset(scene).data->raster.grid.pixel_size_x;
+    }
+    ASSERT_GT(reference_cell, 0.0);
+
+    const std::uint64_t limit_mb = 1500;
+    std::vector<std::string> warnings;
+    int block_cells = 0;
+    std::uint64_t peak = 0;
+    std::uint64_t baseline = 0;
+    {
+        ScopedBudget budget(std::to_string(limit_mb));
+        ScopedLogSink sink(LogLevel::Info, [&](LogLevel level, const std::string& message) {
+            if (level == LogLevel::Warn) {
+                warnings.push_back(message);
+            }
+            const std::size_t at = message.find(" blocks of ");
+            if (message.find("BuildOrthomosaic: processing in") != std::string::npos &&
+                at != std::string::npos) {
+                block_cells = std::atoi(message.c_str() + at + std::string(" blocks of ").size());
+            }
+        });
+        base::RssSampler sampler(std::chrono::milliseconds(25), 65536);
+        baseline = platform::current_resident_set_bytes();
+        Params params = make();
+        ASSERT_NO_THROW(scene.build(params));
+        peak = std::max(sampler.peak(), platform::current_resident_set_bytes());
+        sampler.stop();
+    }
+    EXPECT_DOUBLE_EQ(newest_asset(scene).data->raster.grid.pixel_size_x, reference_cell)
+        << "the limit must not coarsen a run smaller blocks can build";
+    for (const std::string& warning : warnings) {
+        EXPECT_EQ(warning.find("building at"), std::string::npos) << warning;
+    }
+    const double growth_mb = to_mb(peak) - to_mb(baseline);
+    std::cout << "[ortho-tiled] ManyOverlapping: cell " << reference_cell << " m, blocks of "
+              << block_cells << ", growth " << growth_mb << " MB of " << limit_mb << " MB\n";
+    EXPECT_GT(block_cells, 0);
+    EXPECT_LT(block_cells, 256) << "the scenario must need blocks below the old minimum";
+#if !defined(ALPHASHAPE_SANITIZED_BUILD)
+    EXPECT_LE(growth_mb, static_cast<double>(limit_mb));
+#endif
+}
+
 TEST(OrthoTiled, MemoryBounded) {
     // The planner's own block size (0 = automatic).
     run_memory_case(0, true);
