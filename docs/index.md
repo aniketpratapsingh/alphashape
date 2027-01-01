@@ -66,5 +66,6 @@ that change a project can be undone.
 
 - Source code and issue tracker: [github.com/aniketpratapsingh/alphashape](https://github.com/aniketpratapsingh/alphashape)
 - Licence: GNU General Public License, version 3 or later
+- Support the project: [Buy me a coffee](support.md)
 - Security reports: see
   [SECURITY.md](https://github.com/aniketpratapsingh/alphashape/blob/main/SECURITY.md)
