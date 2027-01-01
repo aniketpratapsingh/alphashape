@@ -1565,6 +1565,28 @@ constexpr int kMaxBlockCells = 4096;
 constexpr int kMinBlockCells = 512;
 /// The smallest block side a store-backed run considers (see plan_ortho_blocks).
 constexpr int kMinStoreBlockCells = 256;
+/// The label-first path rectifies every camera at 1/4 scale (1/16 of the area)
+/// and only the regions a camera wins at full scale. The fine layers resident
+/// at once are the labelled cells (one layer) plus the dilation around each
+/// region and the blend's per-tile planes; three layers of window cells is a
+/// conservative allowance for them.
+constexpr double kLabelFirstCoarseAreaFraction = 1.0 / 16.0;
+constexpr double kLabelFirstFineLayers = 3.0;
+
+/// The summed tile area charged for a window of `cells` whose cameras' footprints
+/// sum to `footprint` cells, under the label-first path.
+double label_first_footprint_cells(double footprint, double cells) {
+    return std::max(1.0, std::min(footprint, footprint * kLabelFirstCoarseAreaFraction +
+                                                 kLabelFirstFineLayers * cells));
+}
+
+/// The smallest block side tried when nothing at or above the sides above fits
+/// the budget. Only a run that would otherwise coarsen its cell (or be refused)
+/// gets here, so every run that fitted keeps its layout. The margin does not
+/// shrink with the block, so these sides save only the block's own share of the
+/// window, but that is often the difference between the requested resolution and
+/// one several times coarser.
+constexpr int kMinLastResortBlockCells = 64;
 
 /// The store tile side for a block side: the largest multiple of 16 up to 512
 /// that divides it, so each block's origin and extent are tile aligned. A side
@@ -2908,6 +2930,11 @@ OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input,
             : 0.0;
 
     OrthoBlockPlan plan;
+    const double whole_footprint =
+        input.label_first_tiles
+            ? label_first_footprint_cells(input.footprint_cells,
+                                          static_cast<double>(output_cells))
+            : input.footprint_cells;
 
     /// Everything about one candidate block side, so the override, the search
     /// and the "even the minimum does not fit" fallback all agree.
@@ -2969,6 +2996,10 @@ OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input,
         // tiny block (4x more blocks and decodes) while peak memory stayed flat.
         // When footprints cover the window this equals the calibrated
         // cameras * window_cells charge exactly.
+        if (input.label_first_tiles) {
+            window_footprint = label_first_footprint_cells(
+                window_footprint, static_cast<double>(window_cells));
+        }
         double per_camera_window_bytes = 0.0;
         if (input.store_backed_output) {
             per_camera_window_bytes = window_footprint * kStoreBytesPerCameraWindowCell;
@@ -3041,7 +3072,7 @@ OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input,
         plan.photo_cache_bytes =
             static_cast<std::uint64_t>(std::ceil(3.0 * std::max(1.0, input.photo_cells)));
         plan.estimated_peak_bytes =
-            std::max(estimate_peak_bytes(output_cells, input.footprint_cells, input.has_node_map,
+            std::max(estimate_peak_bytes(output_cells, whole_footprint, input.has_node_map,
                                          input.photo_cells, input.ghosting_filter,
                                          input.seam_merge),
                      colour_peak + static_cast<double>(plan.photo_cache_bytes)) +
@@ -3054,7 +3085,7 @@ OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input,
         return plan;
     }
     if (input.forced_block_cells <= 0) {
-        const double whole = estimate_peak_bytes(output_cells, input.footprint_cells,
+        const double whole = estimate_peak_bytes(output_cells, whole_footprint,
                                                  input.has_node_map, input.photo_cells,
                                                  input.ghosting_filter, input.seam_merge);
         const std::uint64_t one_frame =
@@ -3093,6 +3124,17 @@ OrthoBlockPlan plan_ortho_blocks_impl(const OrthoBlockPlanInput& input,
     // step smaller: the window (block + margin) is what bounds its memory.
     const int min_side = input.store_backed_output ? kMinStoreBlockCells : kMinBlockCells;
     for (int side = kMaxBlockCells; side >= min_side; side /= 2) {
+        OrthoBlockPlan candidate = plan_for_side(side);
+        if (candidate.estimated_peak_bytes <= static_cast<double>(input.budget_bytes)) {
+            return candidate;
+        }
+    }
+
+    // No block of the usual sizes fits. Before the caller coarsens the cell,
+    // try smaller blocks: a window is the block plus two margins, so a smaller
+    // block shrinks every window-proportional term. Reached only by a run that
+    // would otherwise coarsen or refuse, so a run that fitted is unchanged.
+    for (int side = min_side / 2; side >= kMinLastResortBlockCells; side /= 2) {
         OrthoBlockPlan candidate = plan_for_side(side);
         if (candidate.estimated_peak_bytes <= static_cast<double>(input.budget_bytes)) {
             return candidate;
@@ -4302,6 +4344,7 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     // refuse is planned again with the colour pass charged at the overlap depth
     // its sampler can reach (see colour_pass_overlap_depth).
     bool colour_depth_bounded_used = false;
+    bool label_first_charge_used = false;
     const auto plan_with_output = [&](OrthoBlockPlanInput input, bool& store_output) {
         input.bounded_colour_depth = false;
         OrthoBlockPlan planned = plan_with_output_once(input, store_output);
@@ -4313,6 +4356,21 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                 store_output = bounded_store;
                 planned = bounded;
                 colour_depth_bounded_used = true;
+            }
+        }
+        // Last resort before the caller coarsens the cell: charge the tiles the
+        // label-first path really holds instead of every camera's full footprint.
+        if (planned.coarsened && options.label_first && !options.ghosting_filter) {
+            input.label_first_tiles = true;
+            input.bounded_colour_depth =
+                input.colour_correction && !input.camera_boxes.empty();
+            bool lf_store = false;
+            OrthoBlockPlan lf = plan_with_output_once(input, lf_store);
+            if (!lf.coarsened) {
+                store_output = lf_store;
+                planned = lf;
+                colour_depth_bounded_used = input.bounded_colour_depth;
+                label_first_charge_used = true;
             }
         }
         return planned;
@@ -4530,7 +4588,13 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
     const bool spill_forced_on = spill_override == "1";
     bool use_store = false;
     colour_depth_bounded_used = false;
+    label_first_charge_used = false;
     OrthoBlockPlan plan = plan_with_output(plan_input, use_store);
+    if (label_first_charge_used && Log::enabled(LogLevel::Info)) {
+        log(LogLevel::Info)
+            << "BuildOrthomosaic: rectified tiles are charged at what the label-first path "
+               "holds (the full-footprint charge left no fitting layout)";
+    }
     if (colour_depth_bounded_used && Log::enabled(LogLevel::Info)) {
         log(LogLevel::Info)
             << "BuildOrthomosaic: the colour pass is charged at the overlap depth of the "

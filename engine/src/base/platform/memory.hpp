@@ -17,12 +17,32 @@ std::uint64_t total_physical_memory_bytes();
 /// or 0 when the platform cannot report it. This is the machine's free memory,
 /// not this process's: it already excludes what other programs hold.
 ///
-/// Linux reads MemAvailable from /proc/meminfo; macOS sums the free,
-/// file-backed and purgeable page counts (free already includes speculative
-/// pages, and inactive anonymous pages are not reclaimable without
-/// compression/swap, so neither is added; compressed pages are NOT counted as
-/// available); Windows reads ullAvailPhys from GlobalMemoryStatusEx.
+/// Linux reads MemAvailable from /proc/meminfo; macOS counts free pages plus
+/// the reclaimable inactive/file-cache/purgeable pages and never less than the
+/// kernel's own free percentage (see reclaimable_memory_bytes); Windows reads
+/// ullAvailPhys from GlobalMemoryStatusEx.
 std::uint64_t available_physical_memory_bytes();
+
+/// The virtual-memory page counts a macOS estimate of reclaimable memory is
+/// built from (vm_statistics64), with the host page size. Kept as plain data so
+/// the estimate can be unit-tested on any platform with injected figures.
+struct VmPageCounts {
+    std::uint64_t page_size = 0;
+    std::uint64_t free_pages = 0;        ///< free (includes speculative) pages
+    std::uint64_t inactive_pages = 0;    ///< inactive queue, file-backed and anonymous
+    std::uint64_t external_pages = 0;    ///< file-backed pages (the file cache)
+    std::uint64_t purgeable_pages = 0;   ///< purgeable pages
+};
+
+/// What a machine can hand out without real memory pressure, from page counts
+/// and the kernel's own "memory free percentage" (kern.memorystatus_level, 0 =
+/// unknown). Reclaimable memory is the free pages plus whichever is larger of
+/// the inactive queue and the file cache plus purgeable pages (the last two are
+/// subsets of the active/inactive queues, so they are never added on top of
+/// `inactive_pages`). The result is never below the kernel's own percentage of
+/// `total_bytes` and never above `total_bytes`. Returns 0 when `page_size` is 0.
+std::uint64_t reclaimable_memory_bytes(const VmPageCounts& counts, std::uint64_t total_bytes,
+                                       int memorystatus_level_percent);
 
 /// Resident set size of this process in bytes, or 0 when the platform cannot
 /// report it. This is the memory the process holds NOW, as opposed to
