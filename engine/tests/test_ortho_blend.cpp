@@ -128,7 +128,6 @@ Plane resize(const Plane& in, int dw, int dh) {
     return out;
 }
 
-constexpr int kLevelMinCells = 8;
 constexpr int kMaxPinnedLevels = 6;
 
 int level_count(int width, int height) {
@@ -298,9 +297,10 @@ OrthoMosaic reference_blend_mosaic(int width, int height,
         levels = std::min(pyramid_levels, kMaxPinnedLevels);
     }
 
-    // Rounded up to a multiple of 2^levels, like the blend (see padded_extent there).
-    const int pad_w = ((std::max(width, kLevelMinCells << levels) + (1 << levels) - 1) >> levels) << levels;
-    const int pad_h = ((std::max(height, kLevelMinCells << levels) + (1 << levels) - 1) >> levels) << levels;
+    // Rounded up to a multiple of 2^levels and no further, like the blend (see
+    // padded_extent there).
+    const int pad_w = ((std::max(width, 1) + (1 << levels) - 1) >> levels) << levels;
+    const int pad_h = ((std::max(height, 1) + (1 << levels) - 1) >> levels) << levels;
 
     std::vector<std::vector<Plane>> num(3);
     for (int c = 0; c < 3; ++c) {
@@ -803,7 +803,7 @@ TEST(OrthoBlend, WindowInteriorMatchesWholeGrid) {
     const OrthoMosaic whole = ortho::blend(kW, kH, make_tiles(0, kW), make_labels(0, kW),
                                            Blending::Mosaic, kLevels);
     // Windows whose origins are multiples of 64 and whose widths are not.
-    const int origins[][2] = {{128, 771}, {192, 833}, {64, 1000}};
+    const int origins[][2] = {{128, 771}, {192, 833}, {64, 1000}, {704, 1000}};
     for (const auto& span : origins) {
         const int wx0 = span[0];
         const int wx1 = span[1];

@@ -7,6 +7,8 @@ Fixed
   a whole grid and in a block window of it (about half of the covered pixels,
   by up to 6 grey levels, spread evenly rather than at block borders), so the
   result changed with the memory budget. The planes are now padded to a
-  multiple of 2^levels, and the output is identical for any block layout. A
-  mosaic whose size is not a multiple of 2^levels therefore differs slightly
-  from earlier releases (it is the drift that is gone).
+  multiple of 2^levels, and no further, so a window at the output border
+  clamps at the same coarse cell the whole grid does, and the output is
+  identical for any block layout. A mosaic whose size is not a multiple of
+  2^levels therefore differs slightly from earlier releases (it is the drift
+  that is gone).
