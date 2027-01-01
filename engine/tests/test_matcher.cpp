@@ -3,9 +3,12 @@
 // distance, and thread-count determinism.
 
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <bit>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <unordered_set>
 #include <cstdint>
@@ -493,6 +496,338 @@ TEST(MatcherEquivalence, ReportsThroughputPerIsa) {
     }
 }
 
+
+// Sets larger than one key tile of the scan: sizes straddle the tile edge, with
+// ties and near-copies, on every ISA, several thread counts, and from inside an
+// enclosing parallel region (how MatchPhotos calls the matcher).
+TEST(MatcherEquivalence, MatchesReferenceAcrossKeyTiles) {
+    const MatcherGuard guard;
+    std::mt19937 rng(424242U);
+    std::vector<int> thread_counts{1, 3};
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+    thread_counts.push_back(6);
+#endif
+    const std::size_t sizes_b[] = {255, 256, 257, 511, 513, 700};
+    const std::size_t sizes_a[] = {1, 40, 301};
+    int trial = 0;
+    for (const std::size_t nb : sizes_b) {
+        for (const std::size_t na : sizes_a) {
+            std::vector<Descriptor> a;
+            std::vector<Descriptor> b;
+            if (trial % 3 == 1) {
+                a = tie_heavy_set(na, rng);
+                b = tie_heavy_set(nb, rng);
+            } else {
+                for (std::size_t i = 0; i < nb; ++i) b.push_back(make_descriptor(rng));
+                for (std::size_t i = 0; i < na; ++i) {
+                    const std::size_t source = rng() % nb;
+                    const int flips = static_cast<int>(rng() % 90);
+                    a.push_back(flip_bits(b[source], flips, rng));
+                }
+                b.push_back(b[rng() % b.size()]);  // an exact duplicate: a tie
+            }
+            MatchOptions options;
+            options.cross_check = (trial % 4) != 2;
+            options.max_distance = (trial % 5 == 0) ? 40 : 0;
+            ++trial;
+            const std::vector<KeypointMatch> expected = reference_match_descriptors(a, b, options);
+            for (const int threads : thread_counts) {
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+                omp_set_num_threads(threads);
+#endif
+                for (const HammingIsa isa : hamming_available_isas()) {
+                    hamming_set_isa_cap(isa);
+                    EXPECT_EQ(match_descriptors(a, b, options), expected)
+                        << "na " << na << " nb " << nb << " isa " << hamming_isa_name(isa)
+                        << " threads " << threads;
+                }
+            }
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+            // Called from inside a parallel region, as MatchPhotos does per pair.
+            omp_set_num_threads(4);
+            hamming_set_isa_cap(HammingIsa::Neon);
+            std::vector<std::vector<KeypointMatch>> nested(4);
+#pragma omp parallel for schedule(dynamic, 1)
+            for (int k = 0; k < 4; ++k) {
+                nested[static_cast<std::size_t>(k)] = match_descriptors(a, b, options);
+            }
+            for (const auto& got : nested) {
+                EXPECT_EQ(got, expected) << "nested, na " << na << " nb " << nb;
+            }
+#endif
+        }
+    }
+}
+
+// The one-pass scan as it was before the key-blocked, block-skipping version,
+// kept verbatim (apart from the names) as the baseline for equivalence and for
+// a same-machine timing comparison.
+struct LegacyNearest {
+    int best = std::numeric_limits<int>::max();
+    int second = std::numeric_limits<int>::max();
+    std::uint32_t index = 0;
+    void add(int d, std::uint32_t candidate) {
+        if (d < best) {
+            second = best;
+            best = d;
+            index = candidate;
+        } else if (d < second) {
+            second = d;
+        }
+    }
+};
+
+void legacy_merge(LegacyNearest& earlier, const LegacyNearest& later) {
+    if (later.best < earlier.best) {
+        earlier.second = std::min(later.second, earlier.best);
+        earlier.best = later.best;
+        earlier.index = later.index;
+    } else {
+        earlier.second = std::min(earlier.second, later.best);
+    }
+}
+
+using LegacyPacked = std::array<std::uint64_t, kHammingWords>;
+
+LegacyPacked legacy_pack(const Descriptor& descriptor) {
+    std::array<std::uint8_t, kHammingWords * 8> buffer{};
+    std::memcpy(buffer.data(), descriptor.bytes.data(), Descriptor::kBytes);
+    LegacyPacked words{};
+    std::memcpy(words.data(), buffer.data(), buffer.size());
+    return words;
+}
+
+void legacy_two_nearest_both(const std::vector<LegacyPacked>& a, const std::vector<LegacyPacked>& b,
+                             bool reverse, int team, std::vector<LegacyNearest>& forward,
+                             std::vector<LegacyNearest>& backward) {
+    const std::size_t rows = a.size();
+    const std::size_t cols = b.size();
+    forward.assign(rows, LegacyNearest{});
+    if (reverse) backward.assign(cols, LegacyNearest{});
+    const std::uint64_t* keys = b.empty() ? nullptr : b.front().data();
+    if (static_cast<std::size_t>(team) > rows) team = static_cast<int>(rows);
+    std::vector<std::vector<LegacyNearest>> column_state(
+        reverse ? static_cast<std::size_t>(team) : 0);
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+#pragma omp parallel for schedule(static, 1) num_threads(team)
+#endif
+    for (int t = 0; t < team; ++t) {
+        const std::size_t first = rows * static_cast<std::size_t>(t) / static_cast<std::size_t>(team);
+        const std::size_t last =
+            rows * static_cast<std::size_t>(t + 1) / static_cast<std::size_t>(team);
+        std::vector<std::uint16_t> distances(cols);
+        std::vector<LegacyNearest>* columns = nullptr;
+        if (reverse) {
+            column_state[static_cast<std::size_t>(t)].assign(cols, LegacyNearest{});
+            columns = &column_state[static_cast<std::size_t>(t)];
+        }
+        for (std::size_t i = first; i < last; ++i) {
+            hamming_row(a[i].data(), keys, cols, distances.data());
+            LegacyNearest row;
+            const std::uint32_t query = static_cast<std::uint32_t>(i);
+            if (columns != nullptr) {
+                LegacyNearest* column = columns->data();
+                for (std::size_t j = 0; j < cols; ++j) {
+                    const int d = distances[j];
+                    row.add(d, static_cast<std::uint32_t>(j));
+                    column[j].add(d, query);
+                }
+            } else {
+                for (std::size_t j = 0; j < cols; ++j) {
+                    row.add(distances[j], static_cast<std::uint32_t>(j));
+                }
+            }
+            forward[i] = row;
+        }
+    }
+    if (reverse) {
+        for (std::size_t t = 0; t < column_state.size(); ++t) {
+            for (std::size_t j = 0; j < cols; ++j) {
+                if (t == 0) {
+                    backward[j] = column_state[0][j];
+                } else {
+                    legacy_merge(backward[j], column_state[t][j]);
+                }
+            }
+        }
+    }
+}
+
+std::vector<KeypointMatch> legacy_accepted(const std::vector<LegacyNearest>& nearest,
+                                           const MatchOptions& options) {
+    std::vector<KeypointMatch> result;
+    for (std::size_t i = 0; i < nearest.size(); ++i) {
+        const bool ratio_ok = static_cast<float>(nearest[i].best) <
+                              options.ratio * static_cast<float>(nearest[i].second);
+        const bool cap_ok = options.max_distance <= 0 || nearest[i].best <= options.max_distance;
+        if (ratio_ok && cap_ok) {
+            result.push_back(KeypointMatch{static_cast<std::uint32_t>(i), nearest[i].index});
+        }
+    }
+    return result;
+}
+
+std::vector<KeypointMatch> legacy_match_descriptors(const std::vector<Descriptor>& a,
+                                                    const std::vector<Descriptor>& b,
+                                                    const MatchOptions& options, int team) {
+    if (a.empty() || b.empty()) return {};
+    std::vector<LegacyPacked> packed_a;
+    std::vector<LegacyPacked> packed_b;
+    for (const Descriptor& d : a) packed_a.push_back(legacy_pack(d));
+    for (const Descriptor& d : b) packed_b.push_back(legacy_pack(d));
+    std::vector<LegacyNearest> forward_nearest;
+    std::vector<LegacyNearest> reverse_nearest;
+    legacy_two_nearest_both(packed_a, packed_b, options.cross_check, team, forward_nearest,
+                            reverse_nearest);
+    std::vector<KeypointMatch> forward;
+    if (b.size() >= 2) forward = legacy_accepted(forward_nearest, options);
+    if (!options.cross_check) return forward;
+    std::vector<KeypointMatch> reverse;
+    if (a.size() >= 2) reverse = legacy_accepted(reverse_nearest, options);
+    std::unordered_set<std::uint64_t> reverse_keys;
+    for (const KeypointMatch& m : reverse) {
+        reverse_keys.insert((static_cast<std::uint64_t>(m.index_a) << 32) | m.index_b);
+    }
+    std::vector<KeypointMatch> mutual;
+    for (const KeypointMatch& m : forward) {
+        if (reverse_keys.contains((static_cast<std::uint64_t>(m.index_b) << 32) | m.index_a)) {
+            mutual.push_back(m);
+        }
+    }
+    return mutual;
+}
+
+TEST(MatcherEquivalence, MatchesPreviousOnePassAndReportsSpeedup) {
+    const MatcherGuard guard;
+    std::mt19937 rng(8675309U);
+    constexpr std::size_t kCount = 2500;
+    std::vector<Descriptor> b;
+    for (std::size_t i = 0; i < kCount; ++i) b.push_back(make_descriptor(rng));
+    std::vector<Descriptor> a;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        if (i % 2 == 0) {
+            const std::size_t source = rng() % kCount;
+            const int flips = static_cast<int>(rng() % 70);
+            a.push_back(flip_bits(b[source], flips, rng));
+        } else {
+            a.push_back(make_descriptor(rng));
+        }
+    }
+    MatchOptions options;
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+    omp_set_num_threads(1);
+#endif
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = Clock::now();
+    const std::vector<KeypointMatch> expected = legacy_match_descriptors(a, b, options, 1);
+    const double legacy_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    EXPECT_GT(expected.size(), 100U);
+    for (const HammingIsa isa : hamming_available_isas()) {
+        hamming_set_isa_cap(isa);
+        const auto start = Clock::now();
+        const std::vector<KeypointMatch> got = match_descriptors(a, b, options);
+        const double ms = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        std::printf("[ matcher  ] %-7s blocked: %.1f ms, previous one-pass (best kernel): %.1f ms, "
+                    "%.2fx\n",
+                    hamming_isa_name(isa), ms, legacy_ms,
+                    legacy_ms / ms);
+        EXPECT_EQ(got, expected) << hamming_isa_name(isa);
+    }
+    // The previous scan is also the baseline for other chunk counts and cross-check off.
+    hamming_set_isa_cap(HammingIsa::Neon);
+    for (const int chunks : {1, 4}) {
+        for (const bool cross : {true, false}) {
+            options.cross_check = cross;
+            EXPECT_EQ(match_descriptors(a, b, options),
+                      legacy_match_descriptors(a, b, options, chunks));
+        }
+    }
+}
+
+// Old-versus-new scan timing on realistic sizes, printed for the benchmark
+// workflow. It only runs when ALPHASHAPE_MATCHER_BENCH is set, so the normal
+// suite is unaffected. Every timing is the best of several repeats, and each
+// comparison also checks that both scans return the same matches.
+TEST(MatcherBench, OldVersusNewScan) {
+    if (std::getenv("ALPHASHAPE_MATCHER_BENCH") == nullptr) {
+        GTEST_SKIP() << "set ALPHASHAPE_MATCHER_BENCH=1 to run";
+    }
+    const MatcherGuard guard;
+    std::mt19937 rng(31415U);
+    constexpr std::size_t kCount = 8000;
+    std::vector<Descriptor> b;
+    for (std::size_t i = 0; i < kCount; ++i) b.push_back(make_descriptor(rng));
+    std::vector<Descriptor> a;
+    for (std::size_t i = 0; i < kCount; ++i) {
+        if (i % 2 == 0) {
+            const std::size_t source = rng() % kCount;
+            const int flips = static_cast<int>(rng() % 70);
+            a.push_back(flip_bits(b[source], flips, rng));
+        } else {
+            a.push_back(make_descriptor(rng));
+        }
+    }
+    const MatchOptions options;
+    using Clock = std::chrono::steady_clock;
+    const auto millis = [](Clock::time_point from) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - from).count();
+    };
+    constexpr int kRepeats = 5;
+    std::printf("[ bench    ] %zu x %zu descriptors, best of %d, kernel %s\n", kCount, kCount,
+                kRepeats, hamming_isa_name(hamming_active_isa()));
+
+    const std::vector<KeypointMatch> expected = legacy_match_descriptors(a, b, options, 1);
+    for (const int threads : {1, 2, 4}) {
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+        omp_set_num_threads(threads);
+#endif
+        double old_ms = 1e30;
+        double new_ms = 1e30;
+        for (int r = 0; r < kRepeats; ++r) {
+            auto t0 = Clock::now();
+            const std::vector<KeypointMatch> old_result =
+                legacy_match_descriptors(a, b, options, threads);
+            old_ms = std::min(old_ms, millis(t0));
+            t0 = Clock::now();
+            const std::vector<KeypointMatch> new_result = match_descriptors(a, b, options);
+            new_ms = std::min(new_ms, millis(t0));
+            EXPECT_EQ(old_result, expected);
+            EXPECT_EQ(new_result, expected);
+        }
+        std::printf("[ bench    ] one pair, %d thread(s): old %.1f ms / new %.1f ms = %.2fx\n",
+                    threads, old_ms, new_ms, old_ms / new_ms);
+    }
+
+#if defined(ALPHASHAPE_HAVE_OPENMP)
+    // How MatchPhotos calls it: one pair per thread inside a parallel region.
+    constexpr int kThreads = 4;
+    constexpr int kPairs = 8;
+    omp_set_num_threads(kThreads);
+    double old_ms = 1e30;
+    double new_ms = 1e30;
+    for (int r = 0; r < 3; ++r) {
+        std::vector<std::vector<KeypointMatch>> results(kPairs);
+        auto t0 = Clock::now();
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int k = 0; k < kPairs; ++k) {
+            results[static_cast<std::size_t>(k)] =
+                legacy_match_descriptors(a, b, options, omp_get_max_threads());
+        }
+        old_ms = std::min(old_ms, millis(t0));
+        for (const auto& got : results) EXPECT_EQ(got, expected);
+        t0 = Clock::now();
+#pragma omp parallel for schedule(dynamic, 1)
+        for (int k = 0; k < kPairs; ++k) {
+            results[static_cast<std::size_t>(k)] = match_descriptors(a, b, options);
+        }
+        new_ms = std::min(new_ms, millis(t0));
+        for (const auto& got : results) EXPECT_EQ(got, expected);
+    }
+    std::printf("[ bench    ] %d pairs on %d threads (nested, as in MatchPhotos): old %.1f ms / "
+                "new %.1f ms = %.2fx\n",
+                kPairs, kThreads, old_ms, new_ms, old_ms / new_ms);
+#endif
+}
 
 }  // namespace
 }  // namespace alphashape::match

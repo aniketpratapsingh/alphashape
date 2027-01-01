@@ -18,6 +18,14 @@
 #include <omp.h>
 #endif
 
+#if defined(__SSE2__) || defined(_M_X64)
+#include <emmintrin.h>
+#define ALPHASHAPE_MATCH_SSE2 1
+#elif defined(__ARM_NEON) || defined(_M_ARM64)
+#include <arm_neon.h>
+#define ALPHASHAPE_MATCH_NEON 1
+#endif
+
 namespace alphashape::match {
 namespace {
 
@@ -28,6 +36,10 @@ constexpr std::size_t kWords = 8;
 constexpr std::size_t kBufferBytes = kWords * 8;  // 64 bytes, one pad byte
 
 using Packed = std::array<std::uint64_t, kWords>;
+
+// Keys per cache tile of the brute-force scan: 256 keys are 16 KiB, and the
+// matching column state is 3 KiB.
+constexpr std::size_t kKeyTile = 256;
 
 Packed pack(const Descriptor& descriptor) {
     // Copy the 63 stored bytes into a 64-byte zeroed buffer so the trailing
@@ -104,6 +116,73 @@ void merge_nearest(Nearest& earlier, const Nearest& later) {
     }
 }
 
+// Distances never exceed 512, so the scan keeps them in signed 16-bit lanes with
+// a "no distance yet" sentinel far above any real one.
+constexpr std::int16_t kNoDistance = 0x7FFF;
+constexpr std::size_t kBlock = 16;  // lanes tested at once; kKeyTile is a multiple
+
+/// True when d[k] < limit[k] for some k in [0, kBlock).
+inline bool any_less(const std::int16_t* d, const std::int16_t* limit) {
+#if defined(ALPHASHAPE_MATCH_SSE2)
+    const __m128i lo = _mm_cmpgt_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(limit)),
+                                       _mm_loadu_si128(reinterpret_cast<const __m128i*>(d)));
+    const __m128i hi = _mm_cmpgt_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(limit + 8)),
+                                       _mm_loadu_si128(reinterpret_cast<const __m128i*>(d + 8)));
+    return _mm_movemask_epi8(_mm_or_si128(lo, hi)) != 0;
+#elif defined(ALPHASHAPE_MATCH_NEON)
+    const uint16x8_t lo = vcltq_s16(vld1q_s16(d), vld1q_s16(limit));
+    const uint16x8_t hi = vcltq_s16(vld1q_s16(d + 8), vld1q_s16(limit + 8));
+    return vmaxvq_u16(vorrq_u16(lo, hi)) != 0;
+#else
+    bool any = false;
+    for (std::size_t k = 0; k < kBlock; ++k) any = any || d[k] < limit[k];
+    return any;
+#endif
+}
+
+/// True when d[k] < limit for some k in [0, kBlock).
+inline bool any_less(const std::int16_t* d, std::int16_t limit) {
+#if defined(ALPHASHAPE_MATCH_SSE2)
+    const __m128i bound = _mm_set1_epi16(limit);
+    const __m128i lo = _mm_cmpgt_epi16(bound, _mm_loadu_si128(reinterpret_cast<const __m128i*>(d)));
+    const __m128i hi =
+        _mm_cmpgt_epi16(bound, _mm_loadu_si128(reinterpret_cast<const __m128i*>(d + 8)));
+    return _mm_movemask_epi8(_mm_or_si128(lo, hi)) != 0;
+#elif defined(ALPHASHAPE_MATCH_NEON)
+    const int16x8_t bound = vdupq_n_s16(limit);
+    const uint16x8_t lo = vcltq_s16(vld1q_s16(d), bound);
+    const uint16x8_t hi = vcltq_s16(vld1q_s16(d + 8), bound);
+    return vmaxvq_u16(vorrq_u16(lo, hi)) != 0;
+#else
+    bool any = false;
+    for (std::size_t k = 0; k < kBlock; ++k) any = any || d[k] < limit;
+    return any;
+#endif
+}
+
+/// One thread's running two smallest distances per key (a column), as separate
+/// arrays so a block of columns can be tested against its distances at once.
+/// Padded to whole blocks; padding lanes only ever see kNoDistance.
+struct ColumnState {
+    std::vector<std::int16_t> best;
+    std::vector<std::int16_t> second;
+    std::vector<std::uint32_t> index;
+
+    void reset(std::size_t cols) {
+        const std::size_t padded = (cols + kBlock - 1) / kBlock * kBlock;
+        best.assign(padded, kNoDistance);
+        second.assign(padded, kNoDistance);
+        index.assign(padded, 0);
+    }
+    Nearest get(std::size_t j) const {
+        Nearest n;
+        if (best[j] != kNoDistance) n.best = best[j];
+        if (second[j] != kNoDistance) n.second = second[j];
+        n.index = index[j];
+        return n;
+    }
+};
+
 /// Matches from per-query 2-NN results, in query order.
 std::vector<KeypointMatch> accepted_matches(const std::vector<Nearest>& nearest,
                                             const MatchOptions& options) {
@@ -137,10 +216,14 @@ void two_nearest_both(const std::vector<Packed>& a, const std::vector<Packed>& b
 
     int team = 1;
 #if defined(ALPHASHAPE_HAVE_OPENMP)
-    team = std::max(1, omp_get_max_threads());
+    // Inside an enclosing parallel region (the per-pair loop of MatchPhotos)
+    // the inner region would run its chunks one after another on this thread;
+    // a single chunk gives the same result without the per-chunk column state
+    // and the merge.
+    team = omp_in_parallel() != 0 ? 1 : std::max(1, omp_get_max_threads());
 #endif
     if (static_cast<std::size_t>(team) > rows) team = static_cast<int>(rows);
-    std::vector<std::vector<Nearest>> column_state(reverse ? static_cast<std::size_t>(team) : 0);
+    std::vector<ColumnState> column_state(reverse ? static_cast<std::size_t>(team) : 0);
 
 #if defined(ALPHASHAPE_HAVE_OPENMP)
 #pragma omp parallel for schedule(static, 1) num_threads(team)
@@ -149,29 +232,66 @@ void two_nearest_both(const std::vector<Packed>& a, const std::vector<Packed>& b
         const std::size_t first = rows * static_cast<std::size_t>(t) / static_cast<std::size_t>(team);
         const std::size_t last =
             rows * static_cast<std::size_t>(t + 1) / static_cast<std::size_t>(team);
-        std::vector<std::uint16_t> distances(cols);
-        std::vector<Nearest>* columns = nullptr;
+        std::vector<std::uint16_t> distance_storage(kKeyTile, static_cast<std::uint16_t>(kNoDistance));
+        std::uint16_t* const distances = distance_storage.data();
+        const std::int16_t* const lanes = reinterpret_cast<const std::int16_t*>(distances);
+        ColumnState* columns = nullptr;
         if (reverse) {
-            column_state[static_cast<std::size_t>(t)].assign(cols, Nearest{});
+            column_state[static_cast<std::size_t>(t)].reset(cols);
             columns = &column_state[static_cast<std::size_t>(t)];
         }
-        for (std::size_t i = first; i < last; ++i) {
-            hamming_row(a[i].data(), keys, cols, distances.data());
-            Nearest row;
-            const std::uint32_t query = static_cast<std::uint32_t>(i);
-            if (columns != nullptr) {
-                Nearest* column = columns->data();
-                for (std::size_t j = 0; j < cols; ++j) {
-                    const int d = distances[j];
-                    row.add(d, static_cast<std::uint32_t>(j));
-                    column[j].add(d, query);
+        // Key-blocked scan: a tile of keys (and its column state) stays in the
+        // L1 cache while every query of the chunk runs over it. Tiles ascend
+        // and each row's running state carries across them, so every row and
+        // every column still sees its candidates in ascending index order.
+        // Within a tile, 16 distances are tested against the running second
+        // best at once; a block with no distance below it changes nothing (a
+        // candidate must beat the second best to matter), so it is skipped, and
+        // any other block goes through the exact update in index order.
+        for (std::size_t tile = 0; tile < cols; tile += kKeyTile) {
+            const std::size_t count = std::min(kKeyTile, cols - tile);
+            const std::size_t blocks = (count + kBlock - 1) / kBlock;
+            const std::uint64_t* tile_keys = keys + tile * kWords;
+            // Lanes past the last key must never look like a candidate.
+            for (std::size_t j = count; j < blocks * kBlock; ++j) {
+                distances[j] = static_cast<std::uint16_t>(kNoDistance);
+            }
+            const std::uint32_t base = static_cast<std::uint32_t>(tile);
+            for (std::size_t i = first; i < last; ++i) {
+                hamming_row(a[i].data(), tile_keys, count, distances);
+                Nearest row = forward[i];
+                for (std::size_t blk = 0; blk < blocks; ++blk) {
+                    const std::size_t lo = blk * kBlock;
+                    const std::int16_t limit = static_cast<std::int16_t>(
+                        std::min<int>(row.second, kNoDistance));
+                    if (!any_less(lanes + lo, limit)) continue;
+                    const std::size_t hi = std::min(count, lo + kBlock);
+                    for (std::size_t j = lo; j < hi; ++j) {
+                        row.add(lanes[j], base + static_cast<std::uint32_t>(j));
+                    }
                 }
-            } else {
-                for (std::size_t j = 0; j < cols; ++j) {
-                    row.add(distances[j], static_cast<std::uint32_t>(j));
+                forward[i] = row;
+                if (columns == nullptr) continue;
+                const std::uint32_t query = static_cast<std::uint32_t>(i);
+                std::int16_t* const best = columns->best.data() + tile;
+                std::int16_t* const second = columns->second.data() + tile;
+                std::uint32_t* const index = columns->index.data() + tile;
+                for (std::size_t blk = 0; blk < blocks; ++blk) {
+                    const std::size_t lo = blk * kBlock;
+                    if (!any_less(lanes + lo, second + lo)) continue;
+                    const std::size_t hi = std::min(count, lo + kBlock);
+                    for (std::size_t j = lo; j < hi; ++j) {
+                        const std::int16_t d = lanes[j];
+                        if (d < best[j]) {
+                            second[j] = best[j];
+                            best[j] = d;
+                            index[j] = query;
+                        } else if (d < second[j]) {
+                            second[j] = d;
+                        }
+                    }
                 }
             }
-            forward[i] = row;
         }
     }
 
@@ -181,9 +301,9 @@ void two_nearest_both(const std::vector<Packed>& a, const std::vector<Packed>& b
         for (std::size_t t = 0; t < column_state.size(); ++t) {
             for (std::size_t j = 0; j < cols; ++j) {
                 if (t == 0) {
-                    backward[j] = column_state[0][j];
+                    backward[j] = column_state[0].get(j);
                 } else {
-                    merge_nearest(backward[j], column_state[t][j]);
+                    merge_nearest(backward[j], column_state[t].get(j));
                 }
             }
         }
