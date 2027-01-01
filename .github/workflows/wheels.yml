@@ -6,8 +6,8 @@ name: Wheels
 #   * pull requests touching the packaging files build every wheel (and smoke-test it);
 #   * a `v*` tag builds them too; a tag without a "-" (v0.9.0, not v0.9.0-rc.1) also publishes
 #     to PyPI through trusted publishing (no token anywhere; environment `pypi`);
-#   * workflow_dispatch builds the selected ref. Give `tag` and pick `publish` = pypi to publish
-#     an existing release tag by hand, or testpypi to rehearse on https://test.pypi.org.
+#   * workflow_dispatch builds the selected ref (or `tag`) and never publishes: the `pypi`
+#     environment only admits v* tag refs.
 #
 # Native dependencies: Linux builds them with vcpkg (static, inside the manylinux container),
 # Windows uses the same vcpkg packages and binary cache as build.yml, macOS uses Homebrew as
