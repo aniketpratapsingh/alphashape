@@ -54,6 +54,10 @@ All notable changes to alphashape are recorded here. The format follows
   stopped signalling fences and stalled MatchPhotos for ten minutes). The docs showcase workflow now runs the pipeline on
   the CPU and fails the job when a pipeline step fails.
 
+- **Documentation: stale limitations and version text.** `LIMITATIONS.md` no longer
+  says the window cannot place markers, import reference coordinates or choose a
+  coordinate system, and the README status line no longer names an old release.
+
 ## [0.10.0] - 2027-01-01
 
 ### Changed
