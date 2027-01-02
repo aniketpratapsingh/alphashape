@@ -192,7 +192,7 @@ jobs:
           merge-multiple: true
       - name: Summarize
         run: |
-          python3 -m pip install --disable-pip-version-check numpy
+          python3 -m pip install --disable-pip-version-check numpy==2.2.6
           shopt -s nullglob
           results=(build/odm/results/odm-*-fold*.json)
           if [ "${#results[@]}" -eq 0 ]; then

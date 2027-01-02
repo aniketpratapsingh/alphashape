@@ -45,7 +45,7 @@ jobs:
         # under a second, so a broken metric is caught on the PR that breaks it rather
         # than a week later in a scheduled run.
         run: |
-          python3 -m pip install --disable-pip-version-check numpy
+          python3 -m pip install --disable-pip-version-check numpy==2.2.6
           python3 -m unittest discover -s tools/bench/tests -v
       - name: Scale-run harness
         # The scale workflow's scripts: the results judge is unit-tested, and the shell
