@@ -57,6 +57,7 @@
 #include "apps/gui/properties_pane.hpp"
 #include "apps/gui/run_script_dialog.hpp"
 #include "apps/gui/shortcuts_editor.hpp"
+#include "apps/gui/sample_dialog.hpp"
 #include "apps/gui/start_screen.hpp"
 #include "apps/gui/transform_dialog.hpp"
 #include "apps/gui/update_checker.hpp"
@@ -208,6 +209,8 @@ MainWindow::MainWindow(GuiApp& app, QWidget* parent)
             [this](const QString& path) { open_project(path); });
     connect(start_screen_, &StartScreen::add_photos_requested, this,
             [this](const QStringList& files) { new_project_from_photos(files); });
+    connect(start_screen_, &StartScreen::try_sample_requested, this,
+            [this]() { try_sample_project(); });
     connect(start_screen_, &StartScreen::paths_dropped, this,
             [this](const QStringList& paths) { handle_dropped_paths(paths); });
     // A double-clicked photo opens in the Photo tab.
@@ -530,6 +533,10 @@ void MainWindow::create_actions() {
     connect(preferences, &QAction::triggered, this, &MainWindow::show_preferences);
     connect(make_action(QStringLiteral("action.edit.shortcuts"), tr("Keyboard &Shortcuts...")),
             &QAction::triggered, this, &MainWindow::show_shortcuts);
+
+    // Help > Try the Sample Project: real drone photographs, downloaded only when chosen.
+    connect(make_action(QStringLiteral("action.help.try_sample"), tr("Try the &Sample Project...")),
+            &QAction::triggered, this, [this]() { try_sample_project(); });
 
     // Help > Check for Updates. ApplicationSpecificRole puts it in the application
     // menu on macOS, where users expect it; the Help menu keeps it elsewhere.
@@ -905,6 +912,7 @@ void MainWindow::create_menus() {
 
     QMenu* help = menu(QStringLiteral("menu.help"), tr("&Help"));
     help->addAction(act("action.help.contents"));
+    help->addAction(act("action.help.try_sample"));
     help->addSeparator();
     help->addAction(act("action.help.check_updates"));
     help->addSeparator();
@@ -2136,6 +2144,50 @@ void MainWindow::apply_preferences_to_ui() {
     for (QToolButton* button : buttons) {
         button->setIconSize(QSize(size, size));
     }
+}
+
+void MainWindow::set_sample_handler(SampleHandler handler) {
+    sample_handler_ = std::move(handler);
+}
+
+void MainWindow::set_notice_handler(NoticeHandler handler) {
+    notice_handler_ = std::move(handler);
+}
+
+bool MainWindow::try_sample_project() {
+    if (busy_refusal()) {
+        return false;
+    }
+    QStringList photos;
+    if (sample_handler_) {
+        photos = sample_handler_();
+    } else {
+        SampleDialog dialog(SampleDialog::default_folder(), this);
+        if (dialog.exec() == QDialog::Accepted) {
+            photos = dialog.photos();
+        }
+    }
+    if (photos.isEmpty()) {
+        return false;
+    }
+    if (!new_project_from_photos(photos)) {
+        return false;
+    }
+    const QString title = tr("Sample project");
+    const QString text =
+        tr("The %1 sample photographs are being added to a new project.\n\n"
+           "Next: choose Workflow > Match Photos, then Workflow > Align Cameras. Align Cameras "
+           "places the photographs in 3-D; the later steps build the dense cloud, the model, "
+           "the elevation model and the orthomosaic.\n\n"
+           "The photographs are from OpenDroneMap's Brighton Beach sample (BSD 2-Clause "
+           "licence, included with the files).")
+            .arg(photos.size());
+    if (notice_handler_) {
+        notice_handler_(title, text);
+    } else {
+        QMessageBox::information(this, title, text);
+    }
+    return true;
 }
 
 void MainWindow::check_for_updates(bool manual) {

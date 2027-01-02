@@ -120,6 +120,20 @@ public:
     using UpdateResultHandler = std::function<void(const CheckResult&, bool automatic)>;
     void set_update_result_handler(UpdateResultHandler handler);
 
+    // --- Sample project ---
+
+    /// Asked for the photographs of the sample project (empty = cancelled). Default: the
+    /// SampleDialog, which downloads, verifies and unpacks them after the user agrees. Tests
+    /// replace it so no socket is opened.
+    using SampleHandler = std::function<QStringList()>;
+    void set_sample_handler(SampleHandler handler);
+    /// Shown a title and a text after the sample project started (default: an information box).
+    using NoticeHandler = std::function<void(const QString& title, const QString& text)>;
+    void set_notice_handler(NoticeHandler handler);
+    /// Help > Try the Sample Project: get the sample photographs, start a project with them and
+    /// say what to do next. False when the user cancelled or something failed.
+    bool try_sample_project();
+
     // --- Project operations (what the File menu does). Each returns false if cancelled or
     // failed; failures are reported through the error handler. ---
 
@@ -340,6 +354,8 @@ private:
     QLabel* readout_label_ = nullptr;       ///< "status.readout", the raster view's pointer readout
     std::unique_ptr<UpdateChecker> update_checker_;
     UpdateResultHandler update_result_handler_;
+    SampleHandler sample_handler_;
+    NoticeHandler notice_handler_;
     std::optional<update::Release> pending_update_;
 
     HelpBrowser* help_browser_ = nullptr;

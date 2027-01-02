@@ -254,7 +254,7 @@
         "spdx": "BSD-2-Clause",
         "name": "BSD 2-Clause License",
         "url": "https://opensource.org/license/bsd-2-clause",
-        "redistribution": "download and measure only; never redistributed"
+        "redistribution": "allowed under BSD-2-Clause with the licence text kept; the unmodified photographs are also published as the alphashape-sample-brighton-beach.zip release asset (tools/sample/make_brighton_zip.py) together with the upstream licence"
       },
       "images_archive": {
         "download": "drone_dataset_brighton_beach.tar.gz",

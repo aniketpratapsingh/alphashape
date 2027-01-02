@@ -74,7 +74,10 @@ product is still there. **Edit → Undo** reverts edits that changed the project
 
 ## No photographs at hand?
 
-The project's `sample` workflow builds a small synthetic data set: twelve aerial photographs with
+**Help → Try the Sample Project...** downloads 18 real drone photographs and starts a project with
+them; see [Try the sample project](sample-project.md).
+
+For testing rather than for looking at, the project's `sample` workflow builds a small synthetic data set: twelve aerial photographs with
 GPS, plus a manifest of the true camera poses. It is published as a downloadable Actions
 artifact named `alphashape-sample` on the
 [workflow's page](https://github.com/aniketpratapsingh/alphashape/actions/workflows/sample.yml)
@@ -84,4 +87,4 @@ artifact named `alphashape-sample` on the
 gh run download --repo aniketpratapsingh/alphashape --workflow sample.yml --name alphashape-sample
 ```
 
-It is not attached to releases yet. The data set is dedicated to the public domain (CC0-1.0).
+It is not attached to releases. The data set is dedicated to the public domain (CC0-1.0).

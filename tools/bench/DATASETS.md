@@ -450,7 +450,7 @@ smallest photographs found are 3008 x 2000, and no repository holds 21 photograp
 
 The closest small set is `OpenDroneMap/drone_dataset_brighton_beach`: 18 geotagged DJI
 photographs (4000 x 2250), the smallest drone block with a clear licence. Its licence file
-is BSD 2-Clause, which permits use; the benchmark only downloads it. Pinned commit
+is BSD 2-Clause, which permits use and redistribution with the licence text kept; the benchmark downloads it, and the release pipeline republishes the unmodified photographs with that licence as the sample-project asset (`tools/sample/make_brighton_zip.py`). Pinned commit
 `9506a9bf09c9678b7d0b80b014af5b606c8a7255`, archive SHA-256
 `4ec7c469ae9242bd7a08eec46bb5b2442bcae904e43c3b7c9d48d5de2fb538a7`, 69,444,731 bytes
 (two downloads gave the same bytes). The repository also holds a reference DSM and a dense

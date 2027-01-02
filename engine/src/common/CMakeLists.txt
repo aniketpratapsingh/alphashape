@@ -92,6 +92,7 @@ add_library(alphashape_update STATIC
     update/version.cpp
     update/json.cpp
     update/release.cpp
-    update/checksum.cpp)
+    update/checksum.cpp
+    sample/sample_project.cpp)
 target_include_directories(alphashape_update PUBLIC ${ALPHASHAPE_INCLUDE_DIR})
 target_link_libraries(alphashape_update PUBLIC alphashape_base)

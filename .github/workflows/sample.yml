@@ -3,9 +3,13 @@ name: Sample dataset
 # Renders the synthetic 12-image sample dataset and uploads it as a downloadable Actions
 # artifact (alphashape-sample-<version>.zip, artifact name "alphashape-sample"). Download
 # it from this workflow's latest run, or with `gh run download --workflow sample.yml
-# --name alphashape-sample`. Attaching the zip to the release assets is planned but not
-# implemented yet; this workflow only produces the artifact, and never publishes anything
-# itself.
+# --name alphashape-sample`. This workflow only produces artifacts and never publishes anything
+# itself. The zip the app and `alphashape-cli --fetch-sample` download is a different one: the
+# real-photograph sample (alphashape-sample-brighton-beach.zip), which publish.yml builds and
+# attaches to every release. The `brighton` job below builds it the same way on demand, on release
+# tags and on changes to its builder, so a broken builder or a moved upstream pin is found here and
+# not in the middle of a release. The synthetic set stays: it is CC0, has known true camera poses
+# and is what the tests and benchmarks can compare against.
 #
 # Runs on demand and on release tags. It needs no compiler: the generator is pure
 # Python (numpy + Pillow) over engine/data/make_aerial_fixture.py.
@@ -15,6 +19,12 @@ on:
   push:
     tags:
       - "v*"
+  pull_request:
+    paths:
+      - "tools/sample/make_brighton_zip.py"
+      - "tools/sample/test_make_brighton_zip.py"
+      - "tools/bench/datasets.json"
+      - ".github/workflows/sample.yml"
 
 permissions:
   contents: read
@@ -22,6 +32,7 @@ permissions:
 jobs:
   sample:
     name: Render sample dataset
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -104,4 +115,46 @@ jobs:
             build/sample/*.zip
             build/sample/SHA256SUMS-sample.txt
           retention-days: 30
+          if-no-files-found: error
+
+  # The real-photograph sample that releases carry (see the header). Same builder, same pin and
+  # same checks publish.yml runs.
+  brighton:
+    name: Build the Brighton Beach sample zip
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # actions/checkout v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # actions/setup-python v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Test the builder
+        run: python3 -I tools/sample/test_make_brighton_zip.py -v
+
+      - name: Fetch the pinned photographs and build the zip
+        run: |
+          set -euo pipefail
+          read -r url sha < <(python3 -I tools/sample/make_brighton_zip.py --print-pin)
+          curl -fsSL --retry 5 --retry-delay 10 -o brighton.tar.gz "$url"
+          echo "$sha  brighton.tar.gz" | sha256sum -c -
+          python3 -I tools/sample/make_brighton_zip.py --tarball brighton.tar.gz \
+            --out build/alphashape-sample-brighton-beach.zip
+          # Building twice from the same pin must give the same bytes.
+          python3 -I tools/sample/make_brighton_zip.py --tarball brighton.tar.gz --out build/again.zip
+          cmp build/alphashape-sample-brighton-beach.zip build/again.zip
+          rm build/again.zip brighton.tar.gz
+          unzip -l build/alphashape-sample-brighton-beach.zip
+          unzip -p build/alphashape-sample-brighton-beach.zip alphashape-sample-brighton-beach/LICENSE.txt | head -5
+          size=$(stat -c %s build/alphashape-sample-brighton-beach.zip)
+          echo "zip: $size bytes"
+          # About 70 MB; twice that means the wrong thing was packed.
+          [ "$size" -lt 150000000 ] || { echo "::error::sample zip is $size bytes"; exit 1; }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # actions/upload-artifact v7.0.2
+        with:
+          name: alphashape-sample-brighton-beach
+          path: build/alphashape-sample-brighton-beach.zip
+          retention-days: 7
           if-no-files-found: error

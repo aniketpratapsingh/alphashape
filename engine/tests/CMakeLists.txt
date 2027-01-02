@@ -17,6 +17,7 @@ add_executable(alphashape_tests
     test_run_length_labels.cpp
     test_project_roundtrip.cpp
     test_update.cpp
+    test_sample_project.cpp
     test_project_v2.cpp
     test_project_layout.cpp
     test_zip.cpp

@@ -21,6 +21,9 @@ alphashape-cli --list-params BuildDepthMaps    # one task's parameters, types, d
 
 ## Run the pipeline
 
+No photographs yet? `alphashape-cli --fetch-sample DIR` downloads 18 real drone photographs and
+prints the commands for them; see [Try the sample project](sample-project.md).
+
 ```sh
 # Create a project from photographs, then run the pipeline task by task.
 alphashape-cli --new site.psx --add-images photos/*.jpg

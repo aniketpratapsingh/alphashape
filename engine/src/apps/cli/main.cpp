@@ -38,6 +38,7 @@
 #include "common/algorithm/ml/onnx_loader.hpp"
 #include "common/core/document.hpp"
 #include "common/io/project_io.hpp"
+#include "common/sample/sample_project.hpp"
 #include "common/tasks/params.hpp"
 #include "common/tasks/registry.hpp"
 #include "gpu/gpu.hpp"
@@ -69,8 +70,13 @@ constexpr const char* kUsage =
     "  alphashape-cli --make-sheet <type> --out <file.pdf|file.png>\n"
     "      [--paper A4|Letter] [--size-mm 25] [--first-code N] [--count N]\n"
     "      [--dpi 300] [--cols 9 --rows 6 --square-mm 25]\n"
+    "  alphashape-cli --fetch-sample <dir>\n"
     "  alphashape-cli --version\n"
     "  alphashape-cli --help\n"
+    "\n"
+    "--fetch-sample downloads the sample project (real drone photographs, about 70 MB) from\n"
+    "this version's release (else the newest one), checks it against that release's SHA256SUMS, unpacks it into <dir>\n"
+    "and prints the commands to run next. Nothing is downloaded otherwise.\n"
     "\n"
     "--time-budget cancels the task when the given wall-clock seconds elapse;\n"
     "--save-on-cancel saves the project when a task is cancelled (by the budget or\n"
@@ -155,6 +161,8 @@ struct Options {
     double time_budget_seconds = 0.0;
     /// Save the project when a task is cancelled and exit with code 3.
     bool save_on_cancel = false;
+    bool has_fetch_sample = false;
+    std::string fetch_sample;
     bool has_make_sheet = false;
     std::string make_sheet;
     bool has_out = false;
@@ -281,6 +289,9 @@ Options parse_args(int argc, char** argv) {
             }
         } else if (arg == "--save-on-cancel") {
             opts.save_on_cancel = true;
+        } else if (arg == "--fetch-sample") {
+            opts.has_fetch_sample = true;
+            opts.fetch_sample = take_value();
         } else if (arg == "--make-sheet") {
             opts.has_make_sheet = true;
             opts.make_sheet = take_value();
@@ -570,6 +581,56 @@ int run_make_sheet(const Options& opts) {
     return 0;
 }
 
+/// Downloads, verifies and unpacks the sample project, then prints what to run next. The only
+/// network access in the command line, and only when this option is given.
+int run_fetch_sample(const std::string& dir) {
+    namespace fs = std::filesystem;
+    const fs::path dest = alphashape::platform::path_from_utf8(dir);
+    const bool tty = alphashape::platform::is_tty(alphashape::platform::Stream::Stderr);
+    alphashape::sample::FetchOptions options;
+    // This build's own release first (a release candidate has no "latest"), then the newest.
+    options.own_base_url = alphashape::sample::own_release_base_url(ALPHASHAPE_CLI_VERSION);
+    options.cancelled = []() { return g_stop_signal != 0; };
+    std::signal(SIGINT, stop_signal_handler);
+    std::signal(SIGTERM, stop_signal_handler);
+    int last_percent = -1;
+    options.progress = [tty, &last_percent](std::uint64_t received, std::uint64_t total) {
+        if (total == 0) {
+            return;
+        }
+        const int pct = static_cast<int>(received * 100U / total);
+        if (pct == last_percent || (!tty && pct % 10 != 0)) {
+            return;
+        }
+        last_percent = pct;
+        if (tty) {
+            std::fprintf(stderr, "\r[download] %3d%%", pct);
+            std::fflush(stderr);
+        } else {
+            std::fprintf(stderr, "[download] %d%%\n", pct);
+        }
+    };
+    std::fprintf(stderr, "Downloading %s from the release of this version (or the newest release)...\n",
+                 alphashape::sample::kAssetName);
+    alphashape::sample::Extracted extracted;
+    try {
+        extracted = alphashape::sample::fetch_sample(dest, options);
+    } catch (const alphashape::CancelledError&) {
+        if (tty) {
+            std::fprintf(stderr, "\n");
+        }
+        std::fprintf(stderr, "cancelled\n");
+        return 1;
+    }
+    if (tty) {
+        std::fprintf(stderr, "\n");
+    }
+    const std::string project =
+        alphashape::platform::path_to_utf8(dest / "brighton-beach.psx");
+    std::fputs(alphashape::sample::next_steps_text(extracted, project).c_str(), stdout);
+    return 0;
+}
+
 int dispatch(const Options& opts) {
     if (opts.version) {
         std::printf("alphashape-cli %s\n", ALPHASHAPE_CLI_VERSION);
@@ -583,7 +644,7 @@ int dispatch(const Options& opts) {
     // Exactly one primary mode may be selected; mixing them is a usage error.
     const int modes = (opts.list_tasks ? 1 : 0) + (opts.gpu_info ? 1 : 0) + (opts.proj_info ? 1 : 0) + (opts.ml_status ? 1 : 0) + (opts.has_list_params ? 1 : 0) +
                       (opts.has_new ? 1 : 0) + (opts.has_project ? 1 : 0) +
-                      (opts.has_make_sheet ? 1 : 0);
+                      (opts.has_make_sheet ? 1 : 0) + (opts.has_fetch_sample ? 1 : 0);
     if (modes > 1) {
         throw UsageError{};
     }
@@ -606,6 +667,7 @@ int dispatch(const Options& opts) {
         return run_new(opts.new_project, opts.images, opts.save_layout, opts.chunk_ids);
     }
     if (opts.has_make_sheet) return run_make_sheet(opts);
+    if (opts.has_fetch_sample) return run_fetch_sample(opts.fetch_sample);
     if (opts.has_project) {
         return run_project(opts.project, opts.task, opts.set_values, opts.save_layout,
                            opts.chunk_ids, opts.time_budget_seconds, opts.save_on_cancel);
