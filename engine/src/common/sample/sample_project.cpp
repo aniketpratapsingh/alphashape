@@ -48,12 +48,9 @@ std::string get_text(const std::string& url, int timeout_ms) {
         body.append(data, size);
         return true;
     };
-    const HttpResponseInfo info = http_get(url, options);
+    http_get(url, options);
     if (too_large) {
         throw Error("the checksum list is larger than expected; refusing to use it");
-    }
-    if (info.status == 404) {
-        throw Error("not found: " + url);
     }
     return body;
 }
@@ -260,9 +257,9 @@ Extracted fetch_sample(const fs::path& dest_dir, const FetchOptions& options) {
     } catch (const Error& error) {
         remove_partial();
         const std::string message = error.what();
-        // Network and HTTP failures all start with "http:" or "not found:"; the integrity and
-        // archive errors above already say what to do.
-        if (message.rfind("http:", 0) == 0 || message.rfind("not found:", 0) == 0) {
+        // Network and HTTP failures all start with "http:"; the integrity and archive errors
+        // above already say what to do.
+        if (message.rfind("http:", 0) == 0) {
             throw Error("could not download the sample project (" + message + "). " +
                         manual_hint());
         }
