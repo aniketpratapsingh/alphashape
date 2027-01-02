@@ -141,13 +141,19 @@ jobs:
           setup-python: false
 
       - name: Restore compiler cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache_linux
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-linux-gcc-${{ github.ref_name }}-${{ github.sha }}
           restore-keys: |
             ccache-linux-gcc-${{ github.ref_name }}-
             ccache-linux-gcc-main-
+
+      - name: Which commit is checked out
+        id: head_cache_linux
+        shell: bash
+        run: echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Configure
         env:
@@ -271,6 +277,19 @@ jobs:
             dist/*.AppImage
           if-no-files-found: error
 
+      # Written only by a run that built the commit it was started for: a caller that passes
+      # another `ref` builds a different tree and must not seed the cache that later runs of
+      # this branch restore. Exact-key hits have nothing new to store.
+      - name: Save compiler cache
+        if: >-
+          success() && steps.cache_linux.outputs.cache-hit != 'true' &&
+          github.sha == steps.head_cache_linux.outputs.head
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-linux-gcc-${{ github.ref_name }}-${{ github.sha }}
+
   # Install the packages the way a user would, on a clean Ubuntu 24.04, and run them.
   linux-package-smoke:
     name: Linux packages (clean ubuntu:24.04)
@@ -343,13 +362,19 @@ jobs:
           setup-python: false
 
       - name: Restore compiler cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache_macos
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-macos-clang-${{ github.ref_name }}-${{ github.sha }}
           restore-keys: |
             ccache-macos-clang-${{ github.ref_name }}-
             ccache-macos-clang-main-
+
+      - name: Which commit is checked out
+        id: head_cache_macos
+        shell: bash
+        run: echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Configure
         env:
@@ -466,6 +491,19 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
+      # Written only by a run that built the commit it was started for: a caller that passes
+      # another `ref` builds a different tree and must not seed the cache that later runs of
+      # this branch restore. Exact-key hits have nothing new to store.
+      - name: Save compiler cache
+        if: >-
+          success() && steps.cache_macos.outputs.cache-hit != 'true' &&
+          github.sha == steps.head_cache_macos.outputs.head
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .ccache
+          key: ccache-macos-clang-${{ github.ref_name }}-${{ github.sha }}
+
   # Mount the DMG on a fresh runner with Homebrew moved out of the way, then run everything.
   macos-package-smoke:
     name: macOS DMG (fresh runner, no Homebrew)
@@ -535,11 +573,17 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Restore vcpkg binary cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache_windows
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .vcpkg-bincache
           key: vcpkg-x64-windows-${{ hashFiles('.github/workflows/build.yml') }}
           restore-keys: vcpkg-x64-windows-
+
+      - name: Which commit is checked out
+        id: head_cache_windows
+        shell: bash
+        run: echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies (vcpkg)
         shell: pwsh
@@ -777,6 +821,19 @@ jobs:
             dist/*.exe
             dist/PYTHON-ABI.txt
           if-no-files-found: error
+
+      # Written only by a run that built the commit it was started for: a caller that passes
+      # another `ref` builds a different tree and must not seed the cache that later runs of
+      # this branch restore. Exact-key hits have nothing new to store.
+      - name: Save vcpkg binary cache
+        if: >-
+          success() && steps.cache_windows.outputs.cache-hit != 'true' &&
+          github.sha == steps.head_cache_windows.outputs.head
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .vcpkg-bincache
+          key: vcpkg-x64-windows-${{ hashFiles('.github/workflows/build.yml') }}
 
   # The installer is attested here: SHA-256 for the download instructions in
   # packaging/windows/README-smartscreen.md, a listing of what the payload
