@@ -26,6 +26,7 @@
 #include <Eigen/Core>
 
 #include "base/io/scratch_dir.hpp"
+#include "base/platform/page_allocator.hpp"
 #include "common/algorithm/elevation/dem_sources.hpp"
 
 namespace alphashape::elevation {
@@ -40,6 +41,10 @@ struct PlaneSample {
     /// ones: they only speak for a cell nothing measured (see the median rule).
     bool repaired = false;
 };
+
+/// Sample buffers are page-backed on macOS so a freed one returns its memory at once
+/// (see base/platform/page_allocator.hpp).
+using SampleVector = platform::PageVector<PlaneSample>;
 
 class SampleSpool {
 public:
@@ -68,7 +73,7 @@ public:
 
     /// The samples as one vector. Only a spool that never spilled is cheap; a
     /// spilled one reads the whole file back.
-    std::vector<PlaneSample> take_all();
+    SampleVector take_all();
 
     /// The scratch directory (created on first use).
     ScratchDir& scratch();
@@ -82,7 +87,7 @@ private:
     std::uint64_t cap_samples_;
     std::filesystem::path project_path_;
     std::optional<PlaneRect> clip_;
-    std::vector<PlaneSample> memory_;
+    SampleVector memory_;
     std::unique_ptr<ScratchDir> scratch_;
     std::filesystem::path file_;
     std::ofstream out_;
@@ -102,7 +107,7 @@ public:
     /// Flush the buffers; add() must not be called afterwards.
     void finish();
     /// The samples of one bucket, in the order they were added.
-    std::vector<PlaneSample> read(std::size_t bucket) const;
+    SampleVector read(std::size_t bucket) const;
 
 private:
     void flush_all();
@@ -111,7 +116,7 @@ private:
     std::filesystem::path directory_;
     std::size_t cap_samples_;
     std::size_t buffered_ = 0;
-    std::vector<std::vector<PlaneSample>> buffers_;
+    std::vector<SampleVector> buffers_;
     std::vector<std::uint8_t> written_;
 };
 
