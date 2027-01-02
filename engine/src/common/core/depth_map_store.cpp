@@ -10,6 +10,7 @@
 
 #include <zlib.h>
 
+#include "base/platform/page_allocator.hpp"
 #include "base/utils/error.hpp"
 #include "common/core/memory_budget.hpp"
 
@@ -559,7 +560,7 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
 
     // Interleave depth, normals and confidence into one float buffer, then
     // append the per-pixel flag bytes after the floats.
-    std::vector<float> samples;
+    platform::PageVector<float> samples;
     samples.reserve(pixels * (1U + (has_normals ? 3U : 0U) + (has_confidence ? 1U : 0U)));
     for (std::size_t i = 0; i < pixels; ++i) {
         samples.push_back(tile.depth[i]);
@@ -579,7 +580,7 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
         throw ValueError("depth map store: tile payload too large");
     }
 
-    std::vector<std::uint8_t> raw(raw_bytes);
+    platform::PageVector<std::uint8_t> raw(raw_bytes);
     if (sample_bytes != 0U) {
         std::memcpy(raw.data(), samples.data(), sample_bytes);
     }
@@ -588,7 +589,7 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
     }
 
     uLongf out_len = compressBound(static_cast<uLong>(raw_bytes));
-    std::vector<std::uint8_t> payload(static_cast<std::size_t>(out_len));
+    platform::PageVector<std::uint8_t> payload(static_cast<std::size_t>(out_len));
     const int rc = compress2(payload.data(), &out_len,
                              reinterpret_cast<const Bytef*>(raw.data()),
                              static_cast<uLong>(raw_bytes), Z_DEFAULT_COMPRESSION);
@@ -597,7 +598,7 @@ void DepthMapStore::write_tile(std::int32_t camera_id, int tx, int ty,
     }
     payload.resize(static_cast<std::size_t>(out_len));
 
-    std::vector<std::uint8_t> out(kHeaderBytes + payload.size());
+    platform::PageVector<std::uint8_t> out(kHeaderBytes + payload.size());
     std::uint8_t* p = out.data();
     std::memcpy(p, kMagic, sizeof(kMagic));
     p[4] = static_cast<std::uint8_t>(has_normals ? 1U : 0U);
@@ -698,7 +699,7 @@ std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& mi
 
     // Decompress into a byte buffer: the float samples come first (naturally
     // aligned at the buffer start) and the flag bytes follow.
-    std::vector<std::uint8_t> raw(expected_bytes);
+    platform::PageVector<std::uint8_t> raw(expected_bytes);
     uLongf out_len = static_cast<uLongf>(expected_bytes);
     const int rc = uncompress(raw.data(), &out_len,
                               bytes.data() + kHeaderBytes,
@@ -722,7 +723,7 @@ std::shared_ptr<const DepthTile> DepthMapStore::load_tile(const DepthMapInfo& mi
     }
     // Copy the float samples out of the byte buffer rather than aliasing it, so
     // the read is well-defined regardless of the buffer's alignment.
-    std::vector<float> samples(expected_floats);
+    platform::PageVector<float> samples(expected_floats);
     if (sample_bytes != 0U) {
         std::memcpy(samples.data(), raw.data(), sample_bytes);
     }

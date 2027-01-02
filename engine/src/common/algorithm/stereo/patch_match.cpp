@@ -11,6 +11,7 @@
 #include <Eigen/Core>
 #include <Eigen/Geometry>
 
+#include "base/platform/page_allocator.hpp"
 #include "base/utils/error.hpp"
 #include "common/algorithm/stereo/census.hpp"
 #include "common/algorithm/stereo/depth_pyramid.hpp"
@@ -623,7 +624,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
 
     // Bearings of the reference pixels: the centre of pixel (i, j) is (i+0.5,
     // j+0.5), unproject() returns a unit camera-frame ray for it.
-    std::vector<Eigen::Vector3d> bearings(count);
+    platform::PageVector<Eigen::Vector3d> bearings(count);
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             bearings[si(y) * si(width) + si(x)] =
@@ -715,7 +716,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
     // allocates nothing.
     const std::vector<float>& gate_pixels = reference.image->pixels();
 
-    std::vector<float> ref_values(count * si(n_samples), 0.0F);
+    platform::PageVector<float> ref_values(count * si(n_samples), 0.0F);
     {
         const std::vector<float>& pixels = ref_pixels->pixels();
         for (int y = interior_y0; y <= interior_y1; ++y) {
@@ -764,7 +765,7 @@ PatchMatchResult run_level(const LevelPlan& plan, const PatchMatchOptions& optio
                                                       ? kCensusCostScale
                                                       : 1.0)));
 
-    std::vector<std::uint8_t> active(count, 0);
+    platform::PageVector<std::uint8_t> active(count, 0);
     clock.lap(&PatchMatchPhaseTimes::setup_ns);
 
     // Texture mask and the initial random hypotheses. The whole (interior) row
