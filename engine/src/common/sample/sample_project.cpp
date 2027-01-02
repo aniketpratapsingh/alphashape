@@ -35,6 +35,20 @@ std::string manual_hint() {
            kAssetName + " from " + kReleasesPageUrl + " and unzip it yourself.";
 }
 
+/// The release (or the asset in it) does not exist: the only failure that sends the fetch on to
+/// the next candidate.
+class NotFoundError : public Error {
+public:
+    using Error::Error;
+};
+
+bool looks_not_found(const std::string& message) {
+    // http_get words a 404 "server answered 404"; a file:// stand-in that is missing says
+    // "cannot open".
+    return message.find("server answered 404") != std::string::npos ||
+           message.find("http: cannot open") != std::string::npos;
+}
+
 std::string get_text(const std::string& url, int timeout_ms) {
     std::string body;
     HttpGetOptions options;
@@ -48,7 +62,14 @@ std::string get_text(const std::string& url, int timeout_ms) {
         body.append(data, size);
         return true;
     };
-    http_get(url, options);
+    try {
+        http_get(url, options);
+    } catch (const Error& error) {
+        if (looks_not_found(error.what())) {
+            throw NotFoundError(error.what());
+        }
+        throw;
+    }
     if (too_large) {
         throw Error("the checksum list is larger than expected; refusing to use it");
     }
@@ -60,8 +81,9 @@ std::string checksum_for_asset(const std::string& base_url, int timeout_ms) {
     const auto entries = update::parse_sha256sums(text);
     const update::ChecksumEntry* entry = update::find_checksum(entries, kAssetName);
     if (entry == nullptr) {
-        throw Error(std::string("this release does not list ") + kAssetName +
-                    " in its SHA256SUMS, so the sample cannot be verified; refusing to use it");
+        throw NotFoundError(std::string("this release does not list ") + kAssetName +
+                            " in its SHA256SUMS, so the sample cannot be verified; refusing to "
+                            "use it");
     }
     return entry->sha256;
 }
@@ -101,7 +123,14 @@ void download(const std::string& url, const fs::path& dest, const FetchOptions& 
         }
         return true;
     };
-    http_get(url, http);
+    try {
+        http_get(url, http);
+    } catch (const Error& error) {
+        if (looks_not_found(error.what())) {
+            throw NotFoundError(error.what());
+        }
+        throw;
+    }
     out.close();
     if (cancelled) {
         throw CancelledError("the sample download was cancelled");
@@ -217,18 +246,15 @@ Extracted extract_sample_zip(const fs::path& zip_path, const fs::path& dest_dir)
     return result;
 }
 
-Extracted fetch_sample(const fs::path& dest_dir, const FetchOptions& options) {
-    std::string base = options.base_url;
+namespace {
+
+/// One release: SHA256SUMS, the zip, the checksum comparison, the extraction. Throws
+/// NotFoundError when the release lacks the files, Error for everything else.
+Extracted fetch_from(std::string base, const fs::path& dest_dir, const FetchOptions& options) {
     if (base.empty() || base.back() != '/') {
         base.push_back('/');
     }
-    std::error_code ec;
-    fs::create_directories(dest_dir, ec);
-    if (ec) {
-        throw Error("cannot create " + platform::path_to_utf8(dest_dir) + ": " + ec.message());
-    }
     const fs::path partial = dest_dir / (std::string(kAssetName) + ".part");
-
     const auto remove_partial = [&]() {
         std::error_code ignored;
         fs::remove(partial, ignored);
@@ -251,27 +277,76 @@ Extracted fetch_sample(const fs::path& dest_dir, const FetchOptions& options) {
         Extracted extracted = extract_sample_zip(partial, dest_dir);
         remove_partial();
         return extracted;
-    } catch (const CancelledError&) {
+    } catch (...) {
         remove_partial();
-        throw;
-    } catch (const Error& error) {
-        remove_partial();
-        const std::string message = error.what();
-        // Network and HTTP failures all start with "http:"; the integrity and archive errors
-        // above already say what to do.
-        if (message.rfind("http:", 0) == 0) {
-            throw Error("could not download the sample project (" + message + "). " +
-                        manual_hint());
-        }
         throw;
     }
 }
 
-std::string next_steps_text(const Extracted& extracted, const std::string& project) {
+}  // namespace
+
+std::string own_release_base_url(std::string_view version) {
+    if (version.empty() || version.size() > 64) {
+        return {};
+    }
+    for (const char c : version) {
+        const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                        (c >= 'A' && c <= 'Z') || c == '.' || c == '-' || c == '+';
+        if (!ok) {
+            return {};
+        }
+    }
+    return std::string(kReleasesDownloadBase) + "v" + std::string(version) + "/";
+}
+
+Extracted fetch_sample(const fs::path& dest_dir, const FetchOptions& options) {
+    std::error_code ec;
+    fs::create_directories(dest_dir, ec);
+    if (ec) {
+        throw Error("cannot create " + platform::path_to_utf8(dest_dir) + ": " + ec.message());
+    }
+    std::vector<std::string> candidates;
+    if (!options.own_base_url.empty()) {
+        candidates.push_back(options.own_base_url);
+    }
+    candidates.push_back(options.base_url);
+
+    std::string last_missing;
+    for (const std::string& base : candidates) {
+        try {
+            return fetch_from(base, dest_dir, options);
+        } catch (const NotFoundError& error) {
+            last_missing = error.what();  // try the next release
+        } catch (const CancelledError&) {
+            throw;
+        } catch (const Error& error) {
+            const std::string message = error.what();
+            // Network and HTTP failures all start with "http:"; the integrity and archive errors
+            // already say what to do.
+            if (message.rfind("http:", 0) == 0) {
+                throw Error("could not download the sample project (" + message + "). " +
+                            manual_hint());
+            }
+            throw;
+        }
+    }
+    throw Error("could not download the sample project (" + last_missing + "). " + manual_hint());
+}
+
+std::string next_steps_text(const Extracted& extracted, const std::string& project,
+                            bool shell_expands_globs) {
     const std::string photos_dir = platform::path_to_utf8(extracted.root / "images");
     std::string text = "Sample project ready: " + std::to_string(extracted.photos.size()) +
                        " photographs in " + photos_dir + "\n\nNext:\n";
-    text += "  alphashape-cli --new \"" + project + "\" --add-images \"" + photos_dir + "\"/*\n";
+    text += "  alphashape-cli --new \"" + project + "\" --add-images";
+    if (shell_expands_globs) {
+        text += " \"" + photos_dir + "\"/*\n";
+    } else {
+        for (const fs::path& photo : extracted.photos) {
+            text += " \"" + platform::path_to_utf8(photo) + "\"";
+        }
+        text += "\n";
+    }
     text += "  alphashape-cli --project \"" + project + "\" --task MatchPhotos\n";
     text += "  alphashape-cli --project \"" + project + "\" --task AlignCameras\n";
     text += "See the photographs' credit and licence in " +

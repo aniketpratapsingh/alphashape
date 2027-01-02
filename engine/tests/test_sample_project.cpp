@@ -293,11 +293,124 @@ TEST(SampleProject, ChecksumListParsing) {
     EXPECT_EQ(update::find_checksum(entries, "alphashape-sample.zip"), nullptr);
 }
 
+ZipArchive archive_with_photos(int count) {
+    ZipArchive zip;
+    for (int i = 0; i < count; ++i) {
+        zip.add(folder_entry("images/DJI_000" + std::to_string(i) + ".JPG"),
+                std::string("jpeg bytes ") + std::to_string(i));
+    }
+    zip.add(folder_entry("LICENSE.txt"), std::string("BSD 2-Clause"));
+    return zip;
+}
+
+TEST(SampleProject, OwnReleaseUrlKeepsTheRepositoryFixed) {
+    EXPECT_EQ(sample::own_release_base_url("0.10.0"),
+              "https://github.com/aniketpratapsingh/alphashape/releases/download/v0.10.0/");
+    EXPECT_EQ(sample::own_release_base_url("0.11.0-rc.2"),
+              "https://github.com/aniketpratapsingh/alphashape/releases/download/v0.11.0-rc.2/");
+    for (const char* bad : {"", "1.0/../../x", "1.0 0", "1.0?x=1", "a\\b", "1.0#", "http://evil/",
+                            "1.0%2f"}) {
+        EXPECT_EQ(sample::own_release_base_url(bad), "") << bad;
+    }
+    EXPECT_EQ(sample::own_release_base_url(std::string(100, '1')), "");
+}
+
+TEST(SampleProject, TheOwnReleaseIsUsedWhenItHasTheSample) {
+    const FakeRelease own(archive_with_photos(2));
+    const FakeRelease latest(archive_with_photos(5));
+    TempDir dest;
+    sample::FetchOptions options;
+    options.own_base_url = file_url(own.dir.path());
+    options.base_url = file_url(latest.dir.path());
+    EXPECT_EQ(sample::fetch_sample(dest.path(), options).photos.size(), 2U);
+}
+
+TEST(SampleProject, AMissingOwnReleaseFallsBackToTheLatestOne) {
+    TempDir no_such_tag;  // an empty directory: no SHA256SUMS, as for a tag that does not exist
+    const FakeRelease latest(archive_with_photos(5));
+    TempDir dest;
+    sample::FetchOptions options;
+    options.own_base_url = file_url(no_such_tag.path());
+    options.base_url = file_url(latest.dir.path());
+    EXPECT_EQ(sample::fetch_sample(dest.path(), options).photos.size(), 5U);
+}
+
+TEST(SampleProject, AnOwnReleaseWithoutTheSampleFallsBackToo) {
+    const FakeRelease older(archive_with_photos(2), /*list_asset=*/false);
+    const FakeRelease latest(archive_with_photos(5));
+    TempDir dest;
+    sample::FetchOptions options;
+    options.own_base_url = file_url(older.dir.path());
+    options.base_url = file_url(latest.dir.path());
+    EXPECT_EQ(sample::fetch_sample(dest.path(), options).photos.size(), 5U);
+}
+
+TEST(SampleProject, ChecksumsComeFromTheReleaseThatServedTheZip) {
+    // The own release is sound; the latest one has a corrupt checksum. The own zip must verify
+    // against its own list and never be checked against the other release's.
+    const FakeRelease own(archive_with_photos(2));
+    const FakeRelease latest(archive_with_photos(5), true, /*corrupt_sum=*/true);
+    TempDir dest;
+    sample::FetchOptions options;
+    options.own_base_url = file_url(own.dir.path());
+    options.base_url = file_url(latest.dir.path());
+    EXPECT_EQ(sample::fetch_sample(dest.path(), options).photos.size(), 2U);
+}
+
+TEST(SampleProject, ACorruptOwnReleaseIsNotHiddenByTheFallback) {
+    const FakeRelease own(archive_with_photos(2), true, /*corrupt_sum=*/true);
+    const FakeRelease latest(archive_with_photos(5));
+    TempDir dest;
+    sample::FetchOptions options;
+    options.own_base_url = file_url(own.dir.path());
+    options.base_url = file_url(latest.dir.path());
+    try {
+        sample::fetch_sample(dest.path(), options);
+        FAIL() << "a checksum mismatch must not fall back to another release";
+    } catch (const Error& error) {
+        EXPECT_NE(std::string(error.what()).find("does not match"), std::string::npos);
+    }
+    EXPECT_FALSE(fs::exists(dest.path() / kFolderName));
+}
+
+TEST(SampleProject, BothReleasesMissingSaysWhatToDo) {
+    TempDir none_a;
+    TempDir none_b;
+    TempDir dest;
+    sample::FetchOptions options;
+    options.own_base_url = file_url(none_a.path());
+    options.base_url = file_url(none_b.path());
+    try {
+        sample::fetch_sample(dest.path(), options);
+        FAIL();
+    } catch (const Error& error) {
+        const std::string message = error.what();
+        EXPECT_NE(message.find("could not download the sample project"), std::string::npos)
+            << message;
+        EXPECT_NE(message.find("internet connection"), std::string::npos) << message;
+        EXPECT_NE(message.find(sample::kReleasesPageUrl), std::string::npos) << message;
+    }
+    EXPECT_FALSE(fs::exists(dest.path() / (std::string(sample::kAssetName) + ".part")));
+}
+
+TEST(SampleProject, NextStepsListThePhotosWhereTheShellDoesNotExpandGlobs) {
+    sample::Extracted extracted;
+    extracted.root = fs::path("out") / kFolderName;
+    extracted.photos = {extracted.root / "images" / "a.JPG", extracted.root / "images" / "b.JPG"};
+    const std::string listed = sample::next_steps_text(extracted, "p.psx", false);
+    EXPECT_EQ(listed.find("/*"), std::string::npos) << listed;
+    EXPECT_NE(listed.find("a.JPG\" \""), std::string::npos) << listed;
+    EXPECT_NE(listed.find("b.JPG\"\n"), std::string::npos) << listed;
+    const std::string globbed = sample::next_steps_text(extracted, "p.psx", true);
+    EXPECT_NE(globbed.find("/*"), std::string::npos) << globbed;
+    EXPECT_EQ(globbed.find("a.JPG"), std::string::npos) << globbed;
+}
+
 TEST(SampleProject, NextStepsNameTheCommands) {
     sample::Extracted extracted;
     extracted.root = fs::path("out") / kFolderName;
     extracted.photos = {extracted.root / "images" / "a.JPG", extracted.root / "images" / "b.JPG"};
-    const std::string text = sample::next_steps_text(extracted, "out/brighton.psx");
+    const std::string text = sample::next_steps_text(extracted, "out/brighton.psx", true);
     EXPECT_NE(text.find("2 photographs"), std::string::npos);
     EXPECT_NE(text.find("--new \"out/brighton.psx\" --add-images"), std::string::npos);
     EXPECT_NE(text.find("--task MatchPhotos"), std::string::npos);

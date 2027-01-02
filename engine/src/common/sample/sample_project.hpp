@@ -3,11 +3,15 @@
 // The sample project: a small set of real drone photographs that a first-time user can fetch with
 // one command (alphashape-cli --fetch-sample DIR) or one click (Help > Try the Sample Project).
 //
-// The photographs are published as a release asset, alphashape-sample-brighton-beach.zip, which
-// releases/latest/download/ always serves in its newest version. This header is the whole policy
-// and none of the user interface:
-//   * the fixed download location (HTTPS, this repository's releases only);
-//   * the integrity check: the zip must match its entry in the SHA256SUMS of the same release;
+// The photographs are published as a release asset, alphashape-sample-brighton-beach.zip (the
+// same bytes are attached to every release without a version in the name). This header is the
+// whole policy and none of the user interface:
+//   * the fixed download location (HTTPS, this repository's releases only): the build's own
+//     release first (releases/download/v<version>/, so a release candidate finds its own sample
+//     before any final release exists), and only when that release does not exist or carries no
+//     sample (a nightly or development build, an older release) releases/latest/download/;
+//   * the integrity check: the zip must match its entry in the SHA256SUMS of the release that
+//     served it;
 //   * a defensive extraction (no absolute paths, no "..", a fixed top-level folder, bounded size).
 //
 // Qt-free, so the command line and the GUI share it and the unit tests run without a display or a
@@ -28,6 +32,9 @@ inline constexpr const char* kAssetName = "alphashape-sample-brighton-beach.zip"
 /// Where the newest release serves its assets from.
 inline constexpr const char* kLatestDownloadBase =
     "https://github.com/aniketpratapsingh/alphashape/releases/latest/download/";
+/// Where a specific release serves its assets from: <base>v<version>/.
+inline constexpr const char* kReleasesDownloadBase =
+    "https://github.com/aniketpratapsingh/alphashape/releases/download/";
 /// Shown when a download fails: the page a user can fetch the zip from by hand.
 inline constexpr const char* kReleasesPageUrl =
     "https://github.com/aniketpratapsingh/alphashape/releases/latest";
@@ -60,9 +67,19 @@ struct Extracted {
 Extracted extract_sample_zip(const std::filesystem::path& zip_path,
                              const std::filesystem::path& dest_dir);
 
+/// The directory URL of release v<version> of this repository (ending in '/'), or "" when
+/// `version` is empty or holds anything but letters, digits and ".-+" (so the host and path stay
+/// fixed whatever the build reports). Includes prerelease suffixes: "0.2.0-rc.1".
+std::string own_release_base_url(std::string_view version);
+
 struct FetchOptions {
-    /// Directory URL (ending in '/') the asset and SHA256SUMS are fetched from. Tests use a
-    /// file:// URL.
+    /// Tried first when not empty: the directory URL (ending in '/') of the build's own release,
+    /// normally own_release_base_url(<build version>). When it has no SHA256SUMS (HTTP 404, no
+    /// such tag) or does not list the sample, base_url is used instead; any other failure is
+    /// reported as it is.
+    std::string own_base_url;
+    /// Directory URL (ending in '/') the asset and SHA256SUMS are fetched from when the own
+    /// release does not have them. Tests use a file:// URL.
     std::string base_url = kLatestDownloadBase;
     /// Called with (bytes received, total bytes or 0 when unknown) while the zip downloads.
     std::function<void(std::uint64_t, std::uint64_t)> progress;
@@ -78,8 +95,19 @@ struct FetchOptions {
 /// or alphashape::CancelledError when FetchOptions::cancelled asked to stop.
 Extracted fetch_sample(const std::filesystem::path& dest_dir, const FetchOptions& options = {});
 
+/// Whether the user's shell expands "images/*" itself (POSIX shells do; cmd.exe and PowerShell
+/// do not pass a glob on to programs).
+#ifdef _WIN32
+inline constexpr bool kShellExpandsGlobs = false;
+#else
+inline constexpr bool kShellExpandsGlobs = true;
+#endif
+
 /// The commands the command line prints after a fetch: create a project from the photographs and
-/// align them. `project` is the path proposed for the project file.
-std::string next_steps_text(const Extracted& extracted, const std::string& project);
+/// align them. `project` is the path proposed for the project file. Where the shell does not
+/// expand globs the photographs are listed one by one, so the command works as printed in cmd
+/// and PowerShell too.
+std::string next_steps_text(const Extracted& extracted, const std::string& project,
+                            bool shell_expands_globs = kShellExpandsGlobs);
 
 }  // namespace alphashape::sample

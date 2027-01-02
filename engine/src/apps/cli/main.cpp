@@ -75,7 +75,7 @@ constexpr const char* kUsage =
     "  alphashape-cli --help\n"
     "\n"
     "--fetch-sample downloads the sample project (real drone photographs, about 70 MB) from\n"
-    "the newest release, checks it against that release's SHA256SUMS, unpacks it into <dir>\n"
+    "this version's release (else the newest one), checks it against that release's SHA256SUMS, unpacks it into <dir>\n"
     "and prints the commands to run next. Nothing is downloaded otherwise.\n"
     "\n"
     "--time-budget cancels the task when the given wall-clock seconds elapse;\n"
@@ -588,6 +588,8 @@ int run_fetch_sample(const std::string& dir) {
     const fs::path dest = alphashape::platform::path_from_utf8(dir);
     const bool tty = alphashape::platform::is_tty(alphashape::platform::Stream::Stderr);
     alphashape::sample::FetchOptions options;
+    // This build's own release first (a release candidate has no "latest"), then the newest.
+    options.own_base_url = alphashape::sample::own_release_base_url(ALPHASHAPE_CLI_VERSION);
     options.cancelled = []() { return g_stop_signal != 0; };
     std::signal(SIGINT, stop_signal_handler);
     std::signal(SIGTERM, stop_signal_handler);
@@ -608,7 +610,7 @@ int run_fetch_sample(const std::string& dir) {
             std::fprintf(stderr, "[download] %d%%\n", pct);
         }
     };
-    std::fprintf(stderr, "Downloading %s from the newest release...\n",
+    std::fprintf(stderr, "Downloading %s from the release of this version (or the newest release)...\n",
                  alphashape::sample::kAssetName);
     alphashape::sample::Extracted extracted;
     try {

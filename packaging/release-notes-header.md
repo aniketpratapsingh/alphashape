@@ -25,8 +25,8 @@ Each installer is also attached without the version in its name
 `alphashape-sample-brighton-beach.zip` holds 18 geotagged drone photographs
 ([OpenDroneMap](https://github.com/OpenDroneMap/drone_dataset_brighton_beach), BSD 2-Clause,
 licence included). In the app choose **Help → Try the Sample Project**; on the command line run
-`alphashape-cli --fetch-sample <folder>`. Both download it from this page's newest release and
-check it against `SHA256SUMS`.
+`alphashape-cli --fetch-sample <folder>`. Both download it from the release of the running version (else the newest release) and
+check it against that release's `SHA256SUMS`.
 
 ### Verify the download
 

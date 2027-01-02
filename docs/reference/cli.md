@@ -38,7 +38,7 @@ round.
 | `--list-params <Task>` | one line per parameter: name, type, default, description (tab-separated) |
 | `--project <file> --task <Task>` | loads the project, runs the task, saves the project |
 | `--new <file> --add-images <img>...` | creates a project with one chunk and runs `AddPhotos` on the images; every following argument that does not start with `--` is an image path |
-| `--fetch-sample <dir>` | downloads the sample project (18 real drone photographs, about 70 MB) from the newest release, checks it against that release's `SHA256SUMS`, unpacks it into `<dir>` and prints the commands to run next; the only option that uses the network, see [Try the sample project](../getting-started/sample-project.md) |
+| `--fetch-sample <dir>` | downloads the sample project (18 real drone photographs, about 70 MB) from the release of this version (else the newest release), checks it against the `SHA256SUMS` of the release that served it, unpacks it into `<dir>` and prints the commands to run next; the only option that uses the network, see [Try the sample project](../getting-started/sample-project.md) |
 | `--make-sheet <type> --out <file>` | writes a printable marker sheet (see below) |
 | `--gpu-info` | lists the Vulkan devices the engine can use; exits 1 with the reason when there is none |
 | `--proj-info` | prints the PROJ version and the database it resolved; exits 1 when none is found |

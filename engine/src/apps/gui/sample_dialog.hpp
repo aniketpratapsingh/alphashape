@@ -5,8 +5,9 @@
 // A first-time user without photographs of their own gets 18 real drone photographs in one
 // click. The dialog explains what will happen (size, source, licence), lets the user choose the
 // folder, and downloads nothing until Download is pressed. The transfer runs on a worker thread
-// through the Qt-free sample::fetch_sample (HTTPS from this repository's newest release,
-// verified against that release's SHA256SUMS), with a progress bar and a working Cancel.
+// through the Qt-free sample::fetch_sample (HTTPS from this repository: the running
+// version's own release first, else the newest one, verified against the SHA256SUMS of the
+// release that served it), with a progress bar and a working Cancel.
 //
 // On success the dialog is accepted and photos() lists the unpacked photographs; MainWindow
 // then starts a project from them. A failure (offline, no such release yet, checksum mismatch)

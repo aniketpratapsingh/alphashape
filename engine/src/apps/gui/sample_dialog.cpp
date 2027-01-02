@@ -17,6 +17,7 @@
 #include <QVBoxLayout>
 
 #include "base/platform/env.hpp"
+#include "apps/gui/update_checker.hpp"
 #include "base/utils/error.hpp"
 
 namespace alphashape::gui {
@@ -41,7 +42,9 @@ QString native(const std::filesystem::path& path) {
 SampleDialog::SampleDialog(const QString& initial_folder, QWidget* parent)
     : QDialog(parent),
       fetcher_([](const std::filesystem::path& dir, const sample::FetchOptions& options) {
-          return sample::fetch_sample(dir, options);
+          sample::FetchOptions with_own_release = options;
+          with_own_release.own_base_url = sample::own_release_base_url(running_version());
+          return sample::fetch_sample(dir, with_own_release);
       }),
       relay_(new SampleRelay, LaterDelete{}),
       cancel_flag_(std::make_shared<std::atomic<bool>>(false)) {
@@ -90,8 +93,8 @@ void SampleDialog::build_ui() {
     auto* layout = new QVBoxLayout(this);
 
     auto* intro = new QLabel(
-        tr("This downloads 18 real drone photographs (about 70 MB) from the newest alphashape "
-           "release, checks them against that release's SHA256SUMS and unpacks them, then starts "
+        tr("This downloads 18 real drone photographs (about 70 MB) from this version's "
+           "alphashape release (or the newest one), checks them against that release's SHA256SUMS and unpacks them, then starts "
            "a project with them.\n\n"
            "The photographs are from OpenDroneMap's Brighton Beach sample, published under the "
            "BSD 2-Clause licence; the licence text is unpacked with them. Nothing is downloaded "
