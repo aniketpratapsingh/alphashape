@@ -114,7 +114,9 @@ def _project_version():
     return found.group(1)
 
 
-SHOWCASE = ["ortho", "dem", "pointcloud", "mesh"]
+# The mesh render is left out of the landing page for now: at the settings that fit a regular
+# runner (depth maps at 1/8, a low face count) it is too coarse to represent the engine.
+SHOWCASE = ["ortho", "dem", "pointcloud"]
 
 
 def on_config(config):
