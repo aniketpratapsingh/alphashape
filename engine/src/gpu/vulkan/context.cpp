@@ -749,6 +749,25 @@ void VulkanBuffer::download(void* data, std::size_t bytes, std::size_t offset) c
 // modulo and no dangling region, so no live ticket can alias what a transfer
 // is reading or writing.
 
+VkResult VulkanBackend::create_signalled_fence(VkFence* fence) {
+    VkFenceCreateInfo fence_info{};
+    fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    fence_info.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+    return instance_->fns.CreateFence(device_handle_, &fence_info, nullptr, fence);
+}
+
+void VulkanBackend::rearm_fence_after_failed_submit(VkFence* fence) noexcept {
+    // vkQueueSubmit failed after the fence was reset, so the fence is
+    // unsignalled and nothing will ever signal it. Swap in a signalled one so a
+    // later drain does not wait for work that was never queued. If even that
+    // fails the old fence stays (the device is in trouble anyway).
+    VkFence fresh = VK_NULL_HANDLE;
+    if (create_signalled_fence(&fresh) == VK_SUCCESS) {
+        instance_->fns.DestroyFence(device_handle_, *fence, nullptr);
+        *fence = fresh;
+    }
+}
+
 void VulkanBackend::ensure_staging() {
     if (staging_ != VK_NULL_HANDLE && transfer_pool_ != VK_NULL_HANDLE &&
         transfer_fence_ != VK_NULL_HANDLE) {
@@ -812,9 +831,7 @@ void VulkanBackend::ensure_staging() {
     if (result != VK_SUCCESS) {
         throw Error(vk_result_string("vkAllocateCommandBuffers", result));
     }
-    VkFenceCreateInfo fence_info{};
-    fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    result = fns.CreateFence(device_handle_, &fence_info, nullptr, &transfer_fence_);
+    result = create_signalled_fence(&transfer_fence_);
     if (result != VK_SUCCESS) {
         throw Error(vk_result_string("vkCreateFence", result));
     }
@@ -892,6 +909,9 @@ void VulkanBackend::run_transfer(VkBuffer device_buffer, VkDeviceSize staging_of
     if (result != VK_SUCCESS) {
         throw Error(vk_result_string("vkEndCommandBuffer", result));
     }
+    if (consume_forced_submit_failure()) {
+        throw Error("gpu: transfer failed before submit (forced by test hook)");
+    }
     result = fns.ResetFences(device_handle_, 1, &transfer_fence_);
     if (result != VK_SUCCESS) {
         throw Error(vk_result_string("vkResetFences", result));
@@ -907,6 +927,7 @@ void VulkanBackend::run_transfer(VkBuffer device_buffer, VkDeviceSize staging_of
         result = fns.QueueSubmit(queues_[0], 1, &submit, transfer_fence_);
     }
     if (result != VK_SUCCESS) {
+        rearm_fence_after_failed_submit(&transfer_fence_);
         throw Error(vk_result_string("vkQueueSubmit", result));
     }
     wait_fence(transfer_fence_);
@@ -940,9 +961,7 @@ void VulkanBackend::ensure_image_transfer() {
         image_commands_ = VK_NULL_HANDLE;
         throw Error(vk_result_string("vkAllocateCommandBuffers", result));
     }
-    VkFenceCreateInfo fence_info{};
-    fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    result = fns.CreateFence(device_handle_, &fence_info, nullptr, &image_fence_);
+    result = create_signalled_fence(&image_fence_);
     if (result != VK_SUCCESS) {
         fns.DestroyCommandPool(device_handle_, image_pool_, nullptr);
         image_pool_ = VK_NULL_HANDLE;
@@ -1145,6 +1164,10 @@ void VulkanBackend::image_transfer(VkImage image, int width, int height, Format 
         vmaDestroyBuffer(allocator_, staging, staging_allocation);
         throw Error(vk_result_string("vkEndCommandBuffer", result));
     }
+    if (consume_forced_submit_failure()) {
+        vmaDestroyBuffer(allocator_, staging, staging_allocation);
+        throw Error("gpu: image copy failed before submit (forced by test hook)");
+    }
     result = fns.ResetFences(device_handle_, 1, &fence);
     if (result != VK_SUCCESS) {
         vmaDestroyBuffer(allocator_, staging, staging_allocation);
@@ -1159,6 +1182,7 @@ void VulkanBackend::image_transfer(VkImage image, int width, int height, Format 
         result = fns.QueueSubmit(queues_[0], 1, &submit, fence);
     }
     if (result != VK_SUCCESS) {
+        rearm_fence_after_failed_submit(&image_fence_);
         vmaDestroyBuffer(allocator_, staging, staging_allocation);
         throw Error(vk_result_string("vkQueueSubmit", result));
     }

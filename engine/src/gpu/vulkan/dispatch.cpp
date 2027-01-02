@@ -640,9 +640,7 @@ void VulkanBackend::record_and_submit(Slot& slot,
     }
 
     if (slot.fence == VK_NULL_HANDLE) {
-        VkFenceCreateInfo fence_info{};
-        fence_info.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        result = fns.CreateFence(device_handle_, &fence_info, nullptr, &slot.fence);
+        result = create_signalled_fence(&slot.fence);
         if (result != VK_SUCCESS) {
             throw Error(vk_result_string("vkCreateFence", result));
         }
@@ -658,6 +656,7 @@ void VulkanBackend::record_and_submit(Slot& slot,
     submit.pCommandBuffers = &slot.command_buffer;
     result = fns.QueueSubmit(queue(slot.queue), 1, &submit, slot.fence);
     if (result != VK_SUCCESS) {
+        rearm_fence_after_failed_submit(&slot.fence);
         if (result == VK_ERROR_DEVICE_LOST) {
             note_device_lost("VK_ERROR_DEVICE_LOST from vkQueueSubmit");
         }

@@ -51,6 +51,7 @@ std::string g_device_lost_detail;
 std::atomic<std::uint64_t> g_device_lost_generation{0};
 /// Test hook: the next fence wait reports a timeout instead of waiting.
 std::atomic<bool> g_forced_fence_timeout{false};
+std::atomic<bool> g_forced_submit_failure{false};
 
 void read_environment() {
     const char* value = std::getenv("ALPHASHAPE_GPU");
@@ -163,6 +164,8 @@ std::uint64_t device_lost_generation() { return g_device_lost_generation.load();
 
 void force_fence_timeout_once() { g_forced_fence_timeout.store(true); }
 bool consume_forced_fence_timeout() { return g_forced_fence_timeout.exchange(false); }
+void force_submit_failure_once() { g_forced_submit_failure.store(true); }
+bool consume_forced_submit_failure() { return g_forced_submit_failure.exchange(false); }
 
 void reset_device_lost() {
     // Re-arm the generation: the next loss is a new one, even though the counter

@@ -106,6 +106,12 @@ std::string device_lost_reason();
 void force_fence_timeout_once();
 /// Test hook: returns true once if a forced timeout is pending.
 bool consume_forced_fence_timeout();
+/// Test hook: makes the next transfer (buffer staging copy or image copy) throw
+/// after its command buffer is recorded but before it is submitted, which is
+/// how a real failure between "fence created" and "first submit" looks.
+void force_submit_failure_once();
+/// Test hook: returns true once if a forced pre-submit failure is pending.
+bool consume_forced_submit_failure();
 /// Test hook: clears the device-lost state so the rest of a test binary can use
 /// the device again. Production code never calls this.
 void reset_device_lost();
