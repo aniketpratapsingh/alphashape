@@ -229,7 +229,7 @@ TEST_F(SampleDialogTest, BrowseChoosesTheFolderTheFetchUses) {
 
 TEST_F(SampleDialogTest, AnEmptyFolderIsRefusedWithoutFetching) {
     auto transfer = std::make_shared<FakeTransfer>();
-    SampleDialog dialog(QString());
+    SampleDialog dialog{QString()};
     dialog.set_fetcher([transfer](const fs::path&, const sample::FetchOptions&) -> sample::Extracted {
         ++transfer->calls;
         return sample::Extracted{};
