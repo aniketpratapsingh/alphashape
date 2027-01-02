@@ -209,6 +209,15 @@ private:
     void ensure_staging();
     /// Creates the image-copy command pool, buffer and fence on first use.
     void ensure_image_transfer();
+    /// Creates a fence that starts signalled. A fence nothing has submitted
+    /// must count as "no work pending": the destructor drain waits on every
+    /// fence, and an unsignalled one that was never submitted would be waited
+    /// for the whole budget and then declare the device lost. Every submit
+    /// path resets its fence immediately before vkQueueSubmit.
+    VkResult create_signalled_fence(VkFence* fence);
+    /// Replaces a fence left unsignalled by a failed submit with a fresh
+    /// signalled one (a fence cannot be signalled from the host).
+    void rearm_fence_after_failed_submit(VkFence* fence) noexcept;
 
     struct Quarantined {
         VkBuffer buffer = VK_NULL_HANDLE;

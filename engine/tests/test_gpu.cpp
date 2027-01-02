@@ -1619,6 +1619,75 @@ TEST(Gpu, ForcedFenceTimeoutFallsBackAndDisablesGpu) {
     EXPECT_FLOAT_EQ(fresh.read<float>(1)[0], 1.0f);
 }
 
+namespace {
+// After a transfer threw before it was submitted, destroying a buffer runs the
+// destructor drain, which waits on every fence the backend owns. The drain must
+// return at once (nothing was queued) and must not mark the device lost.
+void expect_prompt_drain_and_gpu_still_on(Context& context) {
+    const auto start = std::chrono::steady_clock::now();
+    {
+        Buffer scratch = make_buffer(context, 4096, MemoryKind::HostVisible);
+        ASSERT_EQ(scratch.size(), 4096u);
+    }
+    const double seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    EXPECT_LT(seconds, 2.0) << "the drain waited on a fence that was never submitted";
+    EXPECT_FALSE(detail::device_lost()) << detail::device_lost_reason();
+    EXPECT_TRUE(available());
+
+    // The GPU still works: a device-local round trip goes through the same
+    // transfer fence that was left behind.
+    const std::vector<std::uint8_t> source = pattern_bytes(8192, 5);
+    Buffer buffer = make_buffer(context, source.size(), MemoryKind::DeviceLocal);
+    buffer.upload(source.data(), source.size());
+    std::vector<std::uint8_t> result(source.size());
+    buffer.download(result.data(), result.size());
+    EXPECT_EQ(result, source);
+}
+}  // namespace
+
+TEST(Gpu, TransferFailingBeforeSubmitDoesNotSwitchGpuOff) {
+    REQUIRE_GPU();
+    DeviceStateGuard state_guard;
+    (void)state_guard;
+    // A fresh context, so the transfer fence is created by the failing call
+    // itself (a fence that already ran a submission is signalled and hides the
+    // bug).
+    auto context = create_context();
+    ASSERT_NE(context, nullptr);
+    (void)detail::consume_forced_submit_failure();
+
+    const std::vector<std::uint8_t> source = pattern_bytes(8192, 3);
+    Buffer buffer = make_buffer(*context, source.size(), MemoryKind::DeviceLocal);
+    detail::force_submit_failure_once();
+    bool threw = false;
+    try {
+        buffer.upload(source.data(), source.size());
+    } catch (const Error&) {
+        threw = true;
+    }
+    if (!threw) {
+        (void)detail::consume_forced_submit_failure();
+        GTEST_SKIP() << "this device does not stage device-local uploads";
+    }
+    expect_prompt_drain_and_gpu_still_on(*context);
+}
+
+TEST(Gpu, ImageCopyFailingBeforeSubmitDoesNotSwitchGpuOff) {
+    REQUIRE_GPU();
+    DeviceStateGuard state_guard;
+    (void)state_guard;
+    auto context = create_context();
+    ASSERT_NE(context, nullptr);
+    (void)detail::consume_forced_submit_failure();
+
+    const std::vector<std::uint8_t> pixels(8 * 8, 7);
+    detail::force_submit_failure_once();
+    EXPECT_THROW(Image2D::create(*context, 8, 8, Format::R8Unorm, pixels.data()), Error);
+    EXPECT_FALSE(detail::consume_forced_submit_failure()) << "the hook was never reached";
+    expect_prompt_drain_and_gpu_still_on(*context);
+}
+
 TEST(Gpu, SiblingOperationFallsBackAfterDeviceLost) {
     REQUIRE_GPU();
     DeviceStateGuard state_guard;
