@@ -16,6 +16,10 @@ name: Publish release
 #   alphashape-windows-x86_64.exe           without the version in the name, so that
 #   alphashape-linux-x86_64.AppImage        releases/latest/download/<name> (the README's
 #   alphashape-linux-amd64.deb              download buttons) always fetches the newest one
+#   alphashape-<tag>-sample-brighton-beach.zip   18 real drone photographs with their BSD-2 licence
+#   alphashape-sample-brighton-beach.zip    the same bytes without the version (what "Try the sample
+#                                           project" and `alphashape-cli --fetch-sample` download
+#                                           from releases/latest)
 #   NOTICE.txt                              third-party notices, from packaging/licenses/deps.yaml
 #   LICENSE                                 the GPL text NOTICE.txt refers to
 #   sbom.spdx.json                          SPDX 2.3, the same component list
@@ -147,6 +151,27 @@ jobs:
             cp -- "$src" "dist/alphashape-${suffix}"
             cmp -- "$src" "dist/alphashape-${suffix}"
           done
+          ls -l dist
+
+      # The sample project: OpenDroneMap's brighton beach photographs (BSD 2-Clause), from the
+      # same pinned tarball and SHA-256 as the benchmark (tools/bench/datasets.json), repacked
+      # unmodified with the upstream licence and a README. The version-less copy is what the
+      # app and `alphashape-cli --fetch-sample` fetch from releases/latest; both are listed in
+      # SHA256SUMS (written below), which is what they verify the download against.
+      - name: Sample project zip
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 -I tools/sample/test_make_brighton_zip.py
+          read -r url sha < <(python3 -I tools/sample/make_brighton_zip.py --print-pin)
+          curl -fsSL --retry 5 --retry-delay 10 -o brighton.tar.gz "$url"
+          echo "$sha  brighton.tar.gz" | sha256sum -c -
+          python3 -I tools/sample/make_brighton_zip.py --tarball brighton.tar.gz \
+            --out "dist/alphashape-${TAG}-sample-brighton-beach.zip"
+          cp -- "dist/alphashape-${TAG}-sample-brighton-beach.zip" dist/alphashape-sample-brighton-beach.zip
+          cmp -- "dist/alphashape-${TAG}-sample-brighton-beach.zip" dist/alphashape-sample-brighton-beach.zip
+          rm brighton.tar.gz
           ls -l dist
 
       # NOTICE.txt and sbom.spdx.json are generated from the same list, so they cannot disagree
@@ -362,6 +387,33 @@ jobs:
           done
           echo "all four version-less installers are byte-identical to the versioned ones"
 
+      # The sample project is fetched by name from releases/latest/download by the app and the
+      # CLI, so the version-less zip must exist, match the versioned one, be a sound archive with
+      # the layout the extractor requires, and be listed in SHA256SUMS (checked below).
+      - name: The sample project zip is sound
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          versioned="dist/alphashape-${TAG}-sample-brighton-beach.zip"
+          plain="dist/alphashape-sample-brighton-beach.zip"
+          for f in "$versioned" "$plain"; do
+            [ -f "$f" ] || { echo "::error::$f is missing from the release"; ls -l dist; exit 1; }
+          done
+          cmp -- "$versioned" "$plain" || { echo "::error::$plain differs from $versioned"; exit 1; }
+          python3 -I - "$plain" <<'PY'
+          import sys, zipfile
+          folder = "alphashape-sample-brighton-beach/"
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              assert z.testzip() is None, "corrupt entry"
+              names = z.namelist()
+              assert all(n.startswith(folder) for n in names), names
+              photos = [n for n in names if n.startswith(folder + "images/") and n.lower().endswith((".jpg", ".jpeg"))]
+              assert len(photos) == 18, f"{len(photos)} photographs"
+              assert folder + "LICENSE.txt" in names and folder + "README.txt" in names, names
+              print(f"sample zip: {len(photos)} photographs, licence and readme present")
+          PY
+
       - name: Check the checksums (Linux)
         if: runner.os == 'Linux'
         working-directory: dist
@@ -388,7 +440,7 @@ jobs:
             if ($actual -ne $expected) { throw "$name is corrupt: $actual, SHA256SUMS says $expected" }
             $checked++
           }
-          if ($checked -lt 13) { throw "only $checked assets checked; the release is incomplete" }
+          if ($checked -lt 15) { throw "only $checked assets checked; the release is incomplete" }
           "checked $checked assets"
 
       # The notice and the SBOM must describe the release, not just exist. One platform runs

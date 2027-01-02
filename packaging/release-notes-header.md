@@ -20,6 +20,14 @@ Each installer is also attached without the version in its name
 `alphashape-linux-x86_64.AppImage`, `alphashape-linux-amd64.deb`): the same bytes, so
 `releases/latest/download/<name>` always fetches the newest one.
 
+### Try it on real photographs
+
+`alphashape-sample-brighton-beach.zip` holds 18 geotagged drone photographs
+([OpenDroneMap](https://github.com/OpenDroneMap/drone_dataset_brighton_beach), BSD 2-Clause,
+licence included). In the app choose **Help → Try the Sample Project**; on the command line run
+`alphashape-cli --fetch-sample <folder>`. Both download it from this page's newest release and
+check it against `SHA256SUMS`.
+
 ### Verify the download
 
 `SHA256SUMS` lists every asset in this release except `provenance.sigstore.json`:
