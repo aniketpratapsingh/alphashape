@@ -141,8 +141,7 @@ jobs:
           setup-python: false
 
       - name: Restore compiler cache
-        id: cache_linux
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-linux-gcc-${{ github.ref_name }}-${{ github.sha }}
@@ -272,19 +271,6 @@ jobs:
             dist/*.AppImage
           if-no-files-found: error
 
-      # Written only by a run that built the commit it was started for (no `ref` input, or one equal
-      # to github.sha): a caller that passes another `ref` builds a different tree and must not seed the cache that later runs of
-      # this branch restore. Exact-key hits have nothing new to store.
-      - name: Save compiler cache
-        if: >-
-          success() && steps.cache_linux.outputs.cache-hit != 'true' &&
-          (inputs.ref == '' || inputs.ref == github.sha)
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .ccache
-          key: ccache-linux-gcc-${{ github.ref_name }}-${{ github.sha }}
-
   # Install the packages the way a user would, on a clean Ubuntu 24.04, and run them.
   linux-package-smoke:
     name: Linux packages (clean ubuntu:24.04)
@@ -357,8 +343,7 @@ jobs:
           setup-python: false
 
       - name: Restore compiler cache
-        id: cache_macos
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .ccache
           key: ccache-macos-clang-${{ github.ref_name }}-${{ github.sha }}
@@ -481,19 +466,6 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
-      # Written only by a run that built the commit it was started for (no `ref` input, or one equal
-      # to github.sha): a caller that passes another `ref` builds a different tree and must not seed the cache that later runs of
-      # this branch restore. Exact-key hits have nothing new to store.
-      - name: Save compiler cache
-        if: >-
-          success() && steps.cache_macos.outputs.cache-hit != 'true' &&
-          (inputs.ref == '' || inputs.ref == github.sha)
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .ccache
-          key: ccache-macos-clang-${{ github.ref_name }}-${{ github.sha }}
-
   # Mount the DMG on a fresh runner with Homebrew moved out of the way, then run everything.
   macos-package-smoke:
     name: macOS DMG (fresh runner, no Homebrew)
@@ -563,8 +535,7 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Restore vcpkg binary cache
-        id: cache_windows
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .vcpkg-bincache
           key: vcpkg-x64-windows-${{ hashFiles('.github/workflows/build.yml') }}
@@ -806,19 +777,6 @@ jobs:
             dist/*.exe
             dist/PYTHON-ABI.txt
           if-no-files-found: error
-
-      # Written only by a run that built the commit it was started for (no `ref` input, or one equal
-      # to github.sha): a caller that passes another `ref` builds a different tree and must not seed the cache that later runs of
-      # this branch restore. Exact-key hits have nothing new to store.
-      - name: Save vcpkg binary cache
-        if: >-
-          success() && steps.cache_windows.outputs.cache-hit != 'true' &&
-          (inputs.ref == '' || inputs.ref == github.sha)
-        continue-on-error: true
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .vcpkg-bincache
-          key: vcpkg-x64-windows-${{ hashFiles('.github/workflows/build.yml') }}
 
   # The installer is attested here: SHA-256 for the download instructions in
   # packaging/windows/README-smartscreen.md, a listing of what the payload
