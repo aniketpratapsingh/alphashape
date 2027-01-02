@@ -104,6 +104,9 @@ extra:
     - icon: fontawesome/brands/github
       link: https://github.com/aniketpratapsingh/alphashape
       name: alphashape on GitHub
+    - icon: simple/githubsponsors
+      link: https://github.com/sponsors/aniketpratapsingh
+      name: Sponsor on GitHub
     - icon: simple/buymeacoffee
       link: https://buymeacoffee.com/aniketpratapsingh
       name: Buy me a coffee
