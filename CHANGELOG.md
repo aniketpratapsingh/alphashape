@@ -6,6 +6,8 @@ All notable changes to alphashape are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.10.1] - 2027-01-02
+
 ### Added
 
 - **User manual and landing page.** A documentation site built with MkDocs and the Material
@@ -2961,6 +2963,7 @@ without one), and there is no georeferencing, marker editing or tiled-model outp
   0.5th-99.5th percentile core is now clipped to that core plus 3%; an ordinary,
   outlier-free sample set keeps exactly the grid it always had.
 
+[0.10.1]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.10.1
 [0.10.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.10.0
 [0.9.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.9.0
 [0.8.0]: https://github.com/aniketpratapsingh/alphashape/releases/tag/v0.8.0
