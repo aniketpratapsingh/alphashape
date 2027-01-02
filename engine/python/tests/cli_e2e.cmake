@@ -283,4 +283,21 @@ foreach(flag --version -V)
     endif()
 endforeach()
 
+# 7. --fetch-sample is documented in --help, needs its directory argument (64 without it), and
+#    cannot be mixed with another mode. Nothing here opens a network connection: the download
+#    itself is covered by the unit tests against a local release directory.
+execute_process(COMMAND "${CLI}" --help RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 0 OR NOT out MATCHES "--fetch-sample <dir>")
+    message(FATAL_ERROR "--help does not document --fetch-sample (exit ${rc}):\n${out}")
+endif()
+execute_process(COMMAND "${CLI}" --fetch-sample RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET)
+if(NOT rc EQUAL 64)
+    message(FATAL_ERROR "--fetch-sample without a directory exited ${rc}, expected 64")
+endif()
+execute_process(COMMAND "${CLI}" --fetch-sample somewhere --list-tasks
+    RESULT_VARIABLE rc OUTPUT_QUIET ERROR_QUIET)
+if(NOT rc EQUAL 64)
+    message(FATAL_ERROR "--fetch-sample mixed with --list-tasks exited ${rc}, expected 64")
+endif()
+
 message(STATUS "cli_e2e: all checks passed")
