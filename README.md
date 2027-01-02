@@ -9,6 +9,7 @@
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/15791/badge)](https://www.bestpractices.dev/projects/15791)
 [![License: GPL v3+](https://img.shields.io/badge/License-GPLv3%2B-blue.svg)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/aniketpratapsingh)
+[![GitHub Sponsors](https://img.shields.io/github/sponsors/aniketpratapsingh?logo=githubsponsors&label=Sponsors&color=EA4AAA)](https://github.com/sponsors/aniketpratapsingh)
 
 [![Download for macOS](https://img.shields.io/badge/Download-macOS%20(Apple%20silicon)-black?logo=apple&style=for-the-badge)](https://github.com/aniketpratapsingh/alphashape/releases/latest/download/alphashape-macos-arm64.dmg)
 [![Download for Windows](https://img.shields.io/badge/Download-Windows%20(x86--64)-0078D4?logo=windows&style=for-the-badge)](https://github.com/aniketpratapsingh/alphashape/releases/latest/download/alphashape-windows-x86_64.exe)
@@ -397,10 +398,11 @@ design/         design system and GUI mockups
 ## Support the project
 
 alphashape is free and built in the open. If it is useful to you, you can support its
-development at [Buy Me a Coffee](https://buymeacoffee.com/aniketpratapsingh). Contributions
+development through [GitHub Sponsors](https://github.com/sponsors/aniketpratapsingh) or [Buy Me a Coffee](https://buymeacoffee.com/aniketpratapsingh). Contributions
 go towards running the project, starting with an Apple Developer account so the macOS app
 can be signed and notarised (no more security warnings on first launch) and a project domain.
 
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub-EA4AAA?logo=githubsponsors&logoColor=white&style=for-the-badge)](https://github.com/sponsors/aniketpratapsingh)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-support-FFDD00?logo=buymeacoffee&logoColor=black&style=for-the-badge)](https://buymeacoffee.com/aniketpratapsingh)
 
 ## Contributing
