@@ -6,6 +6,7 @@
 #include <system_error>
 #include <utility>
 
+#include "base/platform/page_allocator.hpp"
 #include "base/utils/error.hpp"
 
 namespace alphashape::elevation {
@@ -43,7 +44,7 @@ PlaneSample from_record(const Record& r) {
 }
 
 void append_records(std::ofstream& out, const PlaneSample* begin, const PlaneSample* end) {
-    std::vector<Record> block;
+    platform::PageVector<Record> block;
     block.reserve(std::min<std::size_t>(static_cast<std::size_t>(end - begin), kReadChunkSamples));
     for (const PlaneSample* it = begin; it != end;) {
         block.clear();
@@ -104,7 +105,7 @@ void SampleSpool::finish() {
             spill_memory();
         }
         out_.flush();
-        std::vector<PlaneSample>().swap(memory_);  // give the buffer back
+        SampleVector().swap(memory_);  // give the buffer back
     }
 }
 
@@ -119,8 +120,8 @@ void SampleSpool::for_each_chunk(const ChunkFn& fn) const {
     if (!in) {
         throw Error("BuildDem: cannot reopen the sample spill file " + file_.string());
     }
-    std::vector<Record> records(kReadChunkSamples);
-    std::vector<PlaneSample> chunk;
+    platform::PageVector<Record> records(kReadChunkSamples);
+    SampleVector chunk;
     chunk.reserve(kReadChunkSamples);
     while (in) {
         in.read(reinterpret_cast<char*>(records.data()),
@@ -137,12 +138,12 @@ void SampleSpool::for_each_chunk(const ChunkFn& fn) const {
     }
 }
 
-std::vector<PlaneSample> SampleSpool::take_all() {
+SampleVector SampleSpool::take_all() {
     if (!spilled_) {
         return std::move(memory_);
     }
     finish();
-    std::vector<PlaneSample> all;
+    SampleVector all;
     all.reserve(total_);
     for_each_chunk([&all](const PlaneSample* begin, const PlaneSample* end) {
         all.insert(all.end(), begin, end);
@@ -182,7 +183,7 @@ void TileBuckets::add(std::size_t bucket, const PlaneSample& sample) {
 
 void TileBuckets::flush_all() {
     for (std::size_t b = 0; b < buffers_.size(); ++b) {
-        std::vector<PlaneSample>& buffer = buffers_[b];
+        SampleVector& buffer = buffers_[b];
         if (buffer.empty()) {
             continue;
         }
@@ -192,15 +193,15 @@ void TileBuckets::flush_all() {
         }
         append_records(out, buffer.data(), buffer.data() + buffer.size());
         written_[b] = 1U;
-        std::vector<PlaneSample>().swap(buffer);
+        SampleVector().swap(buffer);
     }
     buffered_ = 0;
 }
 
 void TileBuckets::finish() { flush_all(); }
 
-std::vector<PlaneSample> TileBuckets::read(std::size_t bucket) const {
-    std::vector<PlaneSample> out;
+SampleVector TileBuckets::read(std::size_t bucket) const {
+    SampleVector out;
     if (written_[bucket] == 0U) {
         return out;
     }
@@ -211,7 +212,7 @@ std::vector<PlaneSample> TileBuckets::read(std::size_t bucket) const {
     const std::size_t count = static_cast<std::size_t>(in.tellg()) / sizeof(Record);
     in.seekg(0);
     out.reserve(count);
-    std::vector<Record> records(std::min<std::size_t>(count, kReadChunkSamples));
+    platform::PageVector<Record> records(std::min<std::size_t>(count, kReadChunkSamples));
     std::size_t remaining = count;
     while (remaining > 0) {
         const std::size_t want = std::min(remaining, records.size());

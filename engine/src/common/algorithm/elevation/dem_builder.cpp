@@ -19,6 +19,7 @@
 
 #include <Eigen/Core>
 
+#include "base/platform/page_allocator.hpp"
 #include "base/utils/error.hpp"
 #include "base/utils/log.hpp"
 #include "base/io/scratch_dir.hpp"
@@ -397,7 +398,7 @@ bool clip_axis(double core_lo, double core_hi, double* lo, double* hi) {
     return clipped;
 }
 
-PlaneBox samples_box(const std::vector<PlaneSample>& samples, ClipReport* report = nullptr) {
+PlaneBox samples_box(const SampleVector& samples, ClipReport* report = nullptr) {
     PlaneBox box;
     box.min = samples.front().p;
     box.max = samples.front().p;
@@ -589,7 +590,7 @@ PlaneBox vertices_box(const std::vector<Eigen::Vector3d>& vertices) {
 /// Automatic resolution for the point-cloud / depth-map sources: the median
 /// depth-map ground sample distance, or sqrt(footprint area / N) when only
 /// points are available. Rounded to kAutoResolutionDigits significant figures.
-double auto_resolution(const std::vector<PlaneSample>& samples,
+double auto_resolution(const SampleVector& samples,
                        const std::vector<double>& per_map_gsd) {
     if (!per_map_gsd.empty()) {
         std::vector<double> copy = per_map_gsd;
@@ -1769,7 +1770,7 @@ namespace {
 /// keep all). `frame` supplies the CRS and the metres-per-plane-unit scale.
 Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                                 const SurfaceFrame& frame, const RasterGrid& grid,
-                                std::vector<PlaneSample>& samples,
+                                SampleVector& samples,
                                 SampleSpool* spilled,
                                 const ModelSamples& model,
                                 const KeepRegion& keep,
@@ -2033,8 +2034,8 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
             if (cancel_requested()) {
                 stop_for_cancel();
             }
-            std::vector<float> tile_data(tile_cells, std::numeric_limits<float>::quiet_NaN());
-            std::vector<float> conf_tile(tile_cells, 0.0F);
+            platform::PageVector<float> tile_data(tile_cells, std::numeric_limits<float>::quiet_NaN());
+            platform::PageVector<float> conf_tile(tile_cells, 0.0F);
             std::vector<std::uint8_t> kind_tile(tile_cells, 0U);
             RasterGrid sub = grid;
             sub.width = tw;
@@ -2057,7 +2058,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
                 const std::size_t t =
                     static_cast<std::size_t>(ty) * static_cast<std::size_t>(tile_cols) +
                     static_cast<std::size_t>(tx);
-                std::vector<PlaneSample> bucket_samples;
+                SampleVector bucket_samples;
                 const PlaneSample* begin = samples.data() + tile_start[t];
                 const PlaneSample* end = samples.data() + tile_start[t + 1];
                 if (buckets) {
@@ -2110,7 +2111,7 @@ Elevation build_dem_out_of_core(const Chunk& chunk, const DemOptions& options,
     }
     // The samples are no longer needed: release them so the peak resident set
     // during the fill / TGV passes does not carry the whole sample vector.
-    std::vector<PlaneSample>().swap(samples);
+    SampleVector().swap(samples);
     buckets.reset();
     tick(0.55);
 
@@ -3202,7 +3203,7 @@ Elevation build_dem(const Chunk& chunk, const DemOptions& options,
     // A spool that stayed in memory is the ordinary sample vector; one that
     // spilled is streamed from disk and only the store-backed path can consume it.
     const bool samples_spilled = spool.spilled();
-    std::vector<PlaneSample> samples;
+    SampleVector samples;
     if (source != Source::Model && !samples_spilled) {
         samples = spool.take_all();
     }
