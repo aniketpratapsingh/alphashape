@@ -49,7 +49,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install the generator's dependencies
-        run: pip install --disable-pip-version-check numpy Pillow
+        run: pip install --disable-pip-version-check numpy==2.2.6 Pillow==13.0.0
 
       # The generator's own test: it renders the dataset, checks the tree, the
       # GPS EXIF, the manifest, and that two runs are byte-identical. It lives

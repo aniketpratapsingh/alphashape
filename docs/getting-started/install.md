@@ -17,8 +17,9 @@ a version-less name that always points at the newest release.
 | Linux, any distribution, x86-64 | `alphashape-linux-x86_64.AppImage` | the app and the command line, with every non-glibc dependency bundled (no Python module) |
 
 A release also carries `alphashape-<version>-linux-x86_64.tar.gz` and
-`alphashape-<version>-windows-x86_64.zip` archives, plus `SHA256SUMS`, `NOTICE.txt` and
-`sbom.spdx.json`.
+`alphashape-<version>-windows-x86_64.zip` archives, plus `SHA256SUMS`, `NOTICE.txt`,
+`sbom.spdx.json` and `provenance.sigstore.json` (the Sigstore bundle of the installers' build
+provenance; verify with `gh attestation verify <file> --bundle provenance.sigstore.json --repo aniketpratapsingh/alphashape`).
 
 ## Verify the download
 

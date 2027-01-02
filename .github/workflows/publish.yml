@@ -20,6 +20,9 @@ name: Publish release
 #   LICENSE                                 the GPL text NOTICE.txt refers to
 #   sbom.spdx.json                          SPDX 2.3, the same component list
 #   SHA256SUMS                              every file above except itself
+#   provenance.sigstore.json                Sigstore bundle of the build-provenance attestation for the
+#                                           installers, uploaded by the attest job after SHA256SUMS was
+#                                           written (so it is the one asset SHA256SUMS does not list)
 #
 # Every consumer of the published files must therefore pick the versioned installer by its
 # full name (alphashape-<tag>-...), never by a bare *.dmg / *.exe glob: there are two of each.
@@ -68,6 +71,10 @@ on:
       release-url:
         description: URL of the created release
         value: ${{ jobs.publish.outputs.release-url }}
+
+# Read-only by default; each job below asks for exactly what it writes.
+permissions:
+  contents: read
 
 # One publisher per tag. A re-run replaces the release, so two concurrent runs for the same tag
 # would race over `gh release delete` + create. The callers set it, because a job that calls a
@@ -266,12 +273,27 @@ jobs:
             compgen -G "dist/${pattern}" >/dev/null || { echo "::error::$pattern is not on the release"; exit 1; }
           done
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
+        id: provenance
         with:
           subject-path: |
             dist/*.deb
             dist/*.AppImage
             dist/*.dmg
             dist/*.exe
+
+      # The Sigstore bundle goes on the release as an asset, so the provenance can be checked
+      # offline (`gh attestation verify --bundle`) and is visible to release scanners. It cannot
+      # be in SHA256SUMS: the attestation is made from the published bytes, after that file.
+      - name: Attach the Sigstore bundle to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: |
+          [ -s "$BUNDLE" ] || { echo "::error::no Sigstore bundle at '$BUNDLE'"; exit 1; }
+          cp "$BUNDLE" provenance.sigstore.json
+          gh release upload "$TAG" provenance.sigstore.json --clobber
 
   # A fresh runner per OS, no build dependencies: download from the release, check the
   # checksums, then run the same install-and-use scripts the build job ran -- on the bytes a
@@ -283,7 +305,8 @@ jobs:
   # bundle's own GPU check cannot pass there whatever the bundle contains.
   verify:
     name: Verify ${{ matrix.name }} download
-    needs: publish
+    # After attest, so the Sigstore bundle is on the release before the asset checks look.
+    needs: [publish, attest]
     strategy:
       fail-fast: false
       matrix:
@@ -317,7 +340,7 @@ jobs:
       - name: Every asset is on the release
         shell: bash
         run: |
-          for required in '*.deb' '*.AppImage' '*.dmg' '*.exe' '*.tar.gz' '*.zip' SHA256SUMS NOTICE.txt sbom.spdx.json LICENSE; do
+          for required in '*.deb' '*.AppImage' '*.dmg' '*.exe' '*.tar.gz' '*.zip' SHA256SUMS NOTICE.txt sbom.spdx.json LICENSE provenance.sigstore.json; do
             compgen -G "dist/${required}" >/dev/null || { echo "::error::$required is missing from the release"; ls -l dist; exit 1; }
           done
           ls -l dist
@@ -398,7 +421,9 @@ jobs:
           # SHA256SUMS covers every other published file, and nothing that is not there.
           listed = {line.split("  ", 1)[1] for line in
                     Path("dist/SHA256SUMS").read_text(encoding="utf-8").splitlines() if line}
-          on_disk = {p.name for p in Path("dist").iterdir() if p.is_file()} - {"SHA256SUMS"}
+          # The Sigstore bundle is made after SHA256SUMS, from the published bytes, so it is the
+          # one asset the checksum file does not list.
+          on_disk = {p.name for p in Path("dist").iterdir() if p.is_file()} - {"SHA256SUMS", "provenance.sigstore.json"}
           assert listed == on_disk, f"SHA256SUMS mismatch: extra {listed - on_disk}, missing {on_disk - listed}"
 
           print(f"NOTICE.txt and sbom.spdx.json cover {len(names)} components; "

@@ -214,7 +214,7 @@ jobs:
         # The manifest commands need nothing, but the metrics tests below do, and
         # installing once here keeps the matrix and hash steps free of a separate
         # Python setup.
-        run: python3 -m pip install --disable-pip-version-check numpy
+        run: python3 -m pip install --disable-pip-version-check numpy==2.2.6
 
       - name: Resolve datasets and cache key
         id: plan

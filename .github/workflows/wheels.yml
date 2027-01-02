@@ -64,14 +64,14 @@ jobs:
       CMAKE_BUILD_PARALLEL_LEVEL: "4"
       VERSION_LABEL: ${{ startsWith(inputs.tag || github.ref_name, 'v') && (inputs.tag || github.ref_name) || 'dev' }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.SOURCE_REF }}
 
       # ---- Linux -------------------------------------------------------------------------
       - name: Cache (vcpkg binaries)
         if: runner.os != 'macOS'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .vcpkg-bincache
           key: wheels-${{ runner.os }}-${{ matrix.python }}-${{ hashFiles('.github/workflows/wheels.yml', '.github/vcpkg-triplets/**', 'packaging/pypi/build-deps-linux.sh') }}-${{ github.sha }}
@@ -160,7 +160,7 @@ jobs:
             for f in wheelhouse/*.whl; do [ -f "$f" ] && echo "- \`$(basename "$f")\`: $(du -h "$f" | cut -f1)"; done
           } >> "$GITHUB_STEP_SUMMARY" || true
 
-      - uses: actions/upload-artifact@v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheels-${{ matrix.os }}-cp${{ matrix.python }}
           path: wheelhouse/*.whl
@@ -172,7 +172,7 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheels-*
           path: dist
@@ -183,7 +183,7 @@ jobs:
           ls -l dist
           n="$(ls dist/*.whl | wc -l)"
           [ "$n" -eq 12 ] || { echo "::error::expected 12 wheels (3 platforms x 4 Pythons), found $n"; exit 1; }
-          python3 -m pip install --disable-pip-version-check twine
+          python3 -m pip install --disable-pip-version-check twine==7.0.0
           python3 -m twine check --strict dist/*.whl
           ref="${{ inputs.tag || github.ref_name }}"
           if [[ "$ref" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
@@ -208,7 +208,7 @@ jobs:
     permissions:
       id-token: write
     steps:
-      - uses: actions/download-artifact@v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: wheels-*
           path: dist

@@ -22,7 +22,7 @@ Each installer is also attached without the version in its name
 
 ### Verify the download
 
-`SHA256SUMS` lists every asset in this release:
+`SHA256SUMS` lists every asset in this release except `provenance.sigstore.json`:
 
 ```sh
 sha256sum -c SHA256SUMS      # Linux
@@ -35,6 +35,14 @@ Build provenance is attested for the installers (`.deb`, `.AppImage`, `.dmg`, `.
 ```sh
 gh attestation verify alphashape-@VERSION@-linux-amd64.deb \
   --repo aniketpratapsingh/alphashape
+```
+
+The Sigstore bundle of that attestation is attached as `provenance.sigstore.json`, so it
+can also be checked offline:
+
+```sh
+gh attestation verify alphashape-@VERSION@-linux-amd64.deb \
+  --bundle provenance.sigstore.json --repo aniketpratapsingh/alphashape
 ```
 
 ### Third-party notices and bill of materials
