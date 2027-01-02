@@ -150,11 +150,6 @@ jobs:
             ccache-linux-gcc-${{ github.ref_name }}-
             ccache-linux-gcc-main-
 
-      - name: Which commit is checked out
-        id: head_cache_linux
-        shell: bash
-        run: echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
       - name: Configure
         env:
           VERSION_LABEL: ${{ inputs.version }}
@@ -277,13 +272,13 @@ jobs:
             dist/*.AppImage
           if-no-files-found: error
 
-      # Written only by a run that built the commit it was started for: a caller that passes
-      # another `ref` builds a different tree and must not seed the cache that later runs of
+      # Written only by a run that built the commit it was started for (no `ref` input, or one equal
+      # to github.sha): a caller that passes another `ref` builds a different tree and must not seed the cache that later runs of
       # this branch restore. Exact-key hits have nothing new to store.
       - name: Save compiler cache
         if: >-
           success() && steps.cache_linux.outputs.cache-hit != 'true' &&
-          github.sha == steps.head_cache_linux.outputs.head
+          (inputs.ref == '' || inputs.ref == github.sha)
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -370,11 +365,6 @@ jobs:
           restore-keys: |
             ccache-macos-clang-${{ github.ref_name }}-
             ccache-macos-clang-main-
-
-      - name: Which commit is checked out
-        id: head_cache_macos
-        shell: bash
-        run: echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Configure
         env:
@@ -491,13 +481,13 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
-      # Written only by a run that built the commit it was started for: a caller that passes
-      # another `ref` builds a different tree and must not seed the cache that later runs of
+      # Written only by a run that built the commit it was started for (no `ref` input, or one equal
+      # to github.sha): a caller that passes another `ref` builds a different tree and must not seed the cache that later runs of
       # this branch restore. Exact-key hits have nothing new to store.
       - name: Save compiler cache
         if: >-
           success() && steps.cache_macos.outputs.cache-hit != 'true' &&
-          github.sha == steps.head_cache_macos.outputs.head
+          (inputs.ref == '' || inputs.ref == github.sha)
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -579,11 +569,6 @@ jobs:
           path: .vcpkg-bincache
           key: vcpkg-x64-windows-${{ hashFiles('.github/workflows/build.yml') }}
           restore-keys: vcpkg-x64-windows-
-
-      - name: Which commit is checked out
-        id: head_cache_windows
-        shell: bash
-        run: echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies (vcpkg)
         shell: pwsh
@@ -822,13 +807,13 @@ jobs:
             dist/PYTHON-ABI.txt
           if-no-files-found: error
 
-      # Written only by a run that built the commit it was started for: a caller that passes
-      # another `ref` builds a different tree and must not seed the cache that later runs of
+      # Written only by a run that built the commit it was started for (no `ref` input, or one equal
+      # to github.sha): a caller that passes another `ref` builds a different tree and must not seed the cache that later runs of
       # this branch restore. Exact-key hits have nothing new to store.
       - name: Save vcpkg binary cache
         if: >-
           success() && steps.cache_windows.outputs.cache-hit != 'true' &&
-          github.sha == steps.head_cache_windows.outputs.head
+          (inputs.ref == '' || inputs.ref == github.sha)
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
