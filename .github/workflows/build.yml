@@ -141,7 +141,7 @@ jobs:
           setup-python: false
 
       - name: Restore compiler cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@v6
         with:
           path: .ccache
           key: ccache-linux-gcc-${{ github.ref_name }}-${{ github.sha }}
@@ -343,7 +343,7 @@ jobs:
           setup-python: false
 
       - name: Restore compiler cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@v6
         with:
           path: .ccache
           key: ccache-macos-clang-${{ github.ref_name }}-${{ github.sha }}
@@ -535,7 +535,7 @@ jobs:
           ref: ${{ inputs.ref }}
 
       - name: Restore vcpkg binary cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache@v6
         with:
           path: .vcpkg-bincache
           key: vcpkg-x64-windows-${{ hashFiles('.github/workflows/build.yml') }}
