@@ -69,6 +69,7 @@ nav:
       - Install: getting-started/install.md
       - First project in the app: getting-started/first-project-gui.md
       - First project on the command line: getting-started/first-project-cli.md
+      - Try the sample project: getting-started/sample-project.md
   - User guide:
       - Overview: guide/index.md
       - Importing photos: guide/photos.md

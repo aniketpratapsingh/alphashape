@@ -105,6 +105,8 @@ public:
     QPushButton* open_button() const { return open_button_; }
     QPushButton* add_photos_button() const { return add_photos_button_; }
     QPushButton* sample_button() const { return sample_button_; }
+    /// "Try the sample project...": always shown; downloads the sample on request.
+    QPushButton* try_sample_button() const { return try_sample_button_; }
 
     /// Enable or disable the entry points (the window disables them while a job runs).
     void set_actions_enabled(bool enabled);
@@ -126,6 +128,8 @@ Q_SIGNALS:
     void add_photos_requested(const QStringList& files);
     /// A project path was chosen (a recent entry or the sample).
     void open_path_requested(const QString& path);
+    /// The user asked to download and open the sample project (nothing is fetched until then).
+    void try_sample_requested();
     /// The recent entry for `path` was removed from the list.
     void recent_removed(const QString& path);
     /// Files were dropped on the screen; MainWindow sorts them into "open this project" or
@@ -172,6 +176,7 @@ private:
     QPushButton* open_button_ = nullptr;
     QPushButton* add_photos_button_ = nullptr;
     QPushButton* sample_button_ = nullptr;
+    QPushButton* try_sample_button_ = nullptr;
     QLabel* recent_title_ = nullptr;
     QListWidget* recent_ = nullptr;
     QLabel* empty_ = nullptr;

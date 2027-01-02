@@ -201,6 +201,17 @@ void StartScreen::build() {
     sample_button_->setVisible(false);
     column->addWidget(sample_button_);
 
+    try_sample_button_ = new QPushButton(tr("Try the sample project..."), column_host);
+    try_sample_button_->setObjectName(QStringLiteral("start.try_sample"));
+    try_sample_button_->setToolTip(
+        tr("Download 18 real drone photographs and start a project with them"));
+    connect(try_sample_button_, &QPushButton::clicked, this, [this]() {
+        if (actions_enabled_) {
+            Q_EMIT try_sample_requested();
+        }
+    });
+    column->addWidget(try_sample_button_);
+
     column->addSpacing(16);
 
     auto* divider = new QFrame(column_host);
@@ -464,7 +475,8 @@ QMenu* StartScreen::build_recent_menu(int row) {
 
 void StartScreen::set_actions_enabled(bool enabled) {
     actions_enabled_ = enabled;
-    for (QPushButton* button : {new_button_, open_button_, add_photos_button_}) {
+    for (QPushButton* button :
+         {new_button_, open_button_, add_photos_button_, try_sample_button_}) {
         button->setEnabled(enabled);
     }
     if (sample_button_ != nullptr) {

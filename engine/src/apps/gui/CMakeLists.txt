@@ -45,6 +45,7 @@ add_library(alphashape_gui_lib STATIC
     workflow.cpp
     update_checker.cpp
     update_dialog.cpp
+    sample_dialog.cpp
     update_source.cpp
     installer.cpp
     export_controller.cpp

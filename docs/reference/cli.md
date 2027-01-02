@@ -22,6 +22,7 @@ alphashape-cli --new <file.psx> --add-images <img> [<img> ...]
 alphashape-cli --make-sheet <type> --out <file.pdf|file.png>
     [--paper A4|Letter] [--size-mm 25] [--first-code N] [--count N]
     [--dpi 300] [--cols 9 --rows 6 --square-mm 25]
+alphashape-cli --fetch-sample <dir>
 alphashape-cli --version
 alphashape-cli --help
 ```
@@ -37,6 +38,7 @@ round.
 | `--list-params <Task>` | one line per parameter: name, type, default, description (tab-separated) |
 | `--project <file> --task <Task>` | loads the project, runs the task, saves the project |
 | `--new <file> --add-images <img>...` | creates a project with one chunk and runs `AddPhotos` on the images; every following argument that does not start with `--` is an image path |
+| `--fetch-sample <dir>` | downloads the sample project (18 real drone photographs, about 70 MB) from the newest release, checks it against that release's `SHA256SUMS`, unpacks it into `<dir>` and prints the commands to run next; the only option that uses the network, see [Try the sample project](../getting-started/sample-project.md) |
 | `--make-sheet <type> --out <file>` | writes a printable marker sheet (see below) |
 | `--gpu-info` | lists the Vulkan devices the engine can use; exits 1 with the reason when there is none |
 | `--proj-info` | prints the PROJ version and the database it resolved; exits 1 when none is found |

@@ -95,7 +95,7 @@ TEST_F(MainWindowTest, EveryMenuAndActionExistsWithAStableName) {
         "action.tools.region_resize", "action.tools.region_rotate",
         "action.tools.transform_object", "action.tools.update_transform",
         "action.tools.reset_transform", "action.help.check_updates",
-        "action.help.about", "action.help.repository",
+        "action.help.about", "action.help.repository", "action.help.try_sample",
     };
     for (const QString& name : actions) {
         EXPECT_NE(action(name), nullptr) << name.toStdString();
