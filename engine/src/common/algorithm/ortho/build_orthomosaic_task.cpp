@@ -6341,6 +6341,8 @@ void BuildOrthomosaicTask::run(Document& document, Params& params,
                                 << "s t_seam=" << t_seam << "s t_mosaic=" << t_mosaic
                                 << "s t_copy=" << t_copy << "s rss_mb="
                                 << platform::current_resident_set_bytes() / (1024U * 1024U)
+                                << " footprint_mb="
+                                << platform::current_footprint_bytes() / (1024U * 1024U)
                                 << " labels_bytes=" << result.labels.memory_bytes()
                                 << " photo_cache_bytes=" << photos.budget_bytes();
         }

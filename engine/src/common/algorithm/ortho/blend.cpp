@@ -51,7 +51,7 @@ bool tile_deviant(const std::vector<std::vector<std::uint8_t>>* avoid, std::size
 struct Plane {
     int w = 0;
     int h = 0;
-    std::vector<float> v;
+    platform::PageVector<float> v;
 
     float& at(int x, int y) { return v[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)]; }
     float at(int x, int y) const { return v[static_cast<std::size_t>(y) * static_cast<std::size_t>(w) + static_cast<std::size_t>(x)]; }
@@ -379,15 +379,18 @@ void fill_invalid_reference(std::vector<float>& v, int w, int h,
 // out[c] = out[src[c]] in fill order (the order cells were filled) reproduces
 // the reference for any plane, because a source is always known before the cell
 // that reads it.
-std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& valid,
-                                               int w, int h, int max_passes,
-                                               std::vector<std::int32_t>* order) {
+template <template <class> class Alloc>
+std::vector<std::int32_t, Alloc<std::int32_t>> fill_sources_impl(
+    const std::vector<std::uint8_t>& valid, int w, int h, int max_passes,
+    std::vector<std::int32_t, Alloc<std::int32_t>>* order) {
+    using Ints = std::vector<std::int32_t, Alloc<std::int32_t>>;
+    using Sizes = std::vector<std::size_t, Alloc<std::size_t>>;
     const std::size_t n = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
     const std::size_t ws = static_cast<std::size_t>(w);
-    std::vector<std::int32_t> src(n, -1);
+    Ints src(n, -1);
     // pass[i] = the pass at which cell i became known (0 = valid), -1 = unknown.
-    std::vector<std::int32_t> pass(n, -1);
-    std::vector<std::size_t> frontier;
+    Ints pass(n, -1);
+    Sizes frontier;
     for (std::size_t i = 0; i < n; ++i) {
         if (valid[i] != 0) {
             src[i] = static_cast<std::int32_t>(i);
@@ -400,9 +403,9 @@ std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& 
     }
     // queued[i] = the pass at which cell i was last added as a candidate, so a
     // cell reached from several frontier cells is queued once per pass.
-    std::vector<std::int32_t> queued(n, -1);
-    std::vector<std::size_t> candidates;
-    std::vector<std::size_t> next;
+    Ints queued(n, -1);
+    Sizes candidates;
+    Sizes next;
     int d = 0;
     while (!frontier.empty() && (max_passes < 0 || d < max_passes)) {
         ++d;
@@ -472,6 +475,18 @@ std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& 
         frontier.swap(next);
     }
     return src;
+}
+
+std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& valid,
+                                               int w, int h, int max_passes,
+                                               std::vector<std::int32_t>* order) {
+    return fill_sources_impl<std::allocator>(valid, w, h, max_passes, order);
+}
+
+platform::PageVector<std::int32_t> fill_invalid_sources_paged(
+    const std::vector<std::uint8_t>& valid, int w, int h, int max_passes,
+    platform::PageVector<std::int32_t>* order) {
+    return fill_sources_impl<platform::PageBackedAllocator>(valid, w, h, max_passes, order);
 }
 
 void fill_invalid_frontier(std::vector<float>& v, int w, int h,
@@ -750,15 +765,15 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
             // the source cell and fill order once, then copy each channel's values in
             // that order. Sources are always known before the cell that reads them,
             // so out[c] = out[src[c]] in fill order is the per-channel flood exactly.
-            std::vector<std::int32_t> fill_order;
-            const std::vector<std::int32_t> fill_src =
-                detail::fill_invalid_sources(tile_mask, width, height, fill_passes, &fill_order);
+            platform::PageVector<std::int32_t> fill_order;
+            const platform::PageVector<std::int32_t> fill_src = detail::fill_invalid_sources_paged(
+                tile_mask, width, height, fill_passes, &fill_order);
             if (device != nullptr) {
                 // Device path: extend each channel's colour in place, hand the three
                 // planes and the label mask to the accumulator, which builds both
                 // pyramids and fuses them on the device.
                 for (int c = 0; c < 3; ++c) {
-                    std::vector<float>& plane = gauss_ch[static_cast<std::size_t>(c)].v;
+                    platform::PageVector<float>& plane = gauss_ch[static_cast<std::size_t>(c)].v;
                     for (const std::int32_t cell : fill_order) {
                         plane[static_cast<std::size_t>(cell)] =
                             plane[static_cast<std::size_t>(fill_src[static_cast<std::size_t>(cell)])];
@@ -831,8 +846,10 @@ OrthoMosaic blend(int width, int height, const std::vector<OrthoTile>& tiles,
                 std::vector<std::array<std::vector<float>, 3>> fused = device.download();
                 for (int c = 0; c < 3; ++c) {
                     for (int k = 0; k <= levels; ++k) {
-                        num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)].v =
-                            std::move(fused[static_cast<std::size_t>(k)][static_cast<std::size_t>(c)]);
+                        const std::vector<float>& level =
+                            fused[static_cast<std::size_t>(k)][static_cast<std::size_t>(c)];
+                        num[static_cast<std::size_t>(c)][static_cast<std::size_t>(k)].v.assign(
+                            level.begin(), level.end());
                     }
                 }
                 return true;
@@ -1116,9 +1133,9 @@ std::vector<GeoRaster<std::uint16_t>> blend_bands(
             }
         }
         const std::vector<Plane> mask_pyr = weight_pyramid(pad_plane(std::move(mask)), levels);
-        std::vector<std::int32_t> fill_order;
-        const std::vector<std::int32_t> fill_src =
-            detail::fill_invalid_sources(tile_mask, width, height, fill_passes, &fill_order);
+        platform::PageVector<std::int32_t> fill_order;
+        const platform::PageVector<std::int32_t> fill_src = detail::fill_invalid_sources_paged(
+            tile_mask, width, height, fill_passes, &fill_order);
         for (int b = 0; b < band_count; ++b) {
             Plane filled = band_planes[static_cast<std::size_t>(b)];
             // Fill in pass order, so a cell's source is already filled.

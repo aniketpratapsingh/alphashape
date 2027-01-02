@@ -160,6 +160,19 @@ std::uint64_t reclaimable_memory_bytes(const VmPageCounts& counts, std::uint64_t
     return total_bytes != 0 ? std::min(bytes, total_bytes) : bytes;
 }
 
+std::uint64_t current_footprint_bytes() {
+#if defined(__APPLE__)
+    ::task_vm_info_data_t info{};
+    ::mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (::task_info(::mach_task_self(), TASK_VM_INFO, reinterpret_cast<::task_info_t>(&info),
+                    &count) == KERN_SUCCESS &&
+        count >= TASK_VM_INFO_REV1_COUNT) {
+        return static_cast<std::uint64_t>(info.phys_footprint);
+    }
+#endif
+    return current_resident_set_bytes();
+}
+
 void release_free_memory() {
 #if defined(__APPLE__)
     malloc_zone_pressure_relief(nullptr, 0);

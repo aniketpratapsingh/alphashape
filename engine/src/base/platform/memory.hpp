@@ -49,6 +49,12 @@ std::uint64_t reclaimable_memory_bytes(const VmPageCounts& counts, std::uint64_t
 /// peak_resident_set_bytes()'s high-water mark.
 std::uint64_t current_resident_set_bytes();
 
+/// What the OS charges this process for its memory. On macOS that is the physical
+/// footprint, which leaves out pages the allocator has freed but not unmapped;
+/// elsewhere it is the resident set. For diagnostics next to
+/// current_resident_set_bytes(), which is the figure plans are held to.
+std::uint64_t current_footprint_bytes();
+
 /// Ask the allocator to hand memory it holds but the program no longer uses back
 /// to the OS (glibc malloc_trim, macOS malloc_zone_pressure_relief; a no-op
 /// elsewhere). A long loop that allocates and frees large buffers per iteration

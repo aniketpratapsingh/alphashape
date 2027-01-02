@@ -374,7 +374,7 @@ TEST(OrthoGain, apply_with_gain_one_is_the_identity) {
     tile.height = 2;
     tile.rgb = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
     tile.valid = {1, 1, 1, 1};
-    const std::vector<std::uint8_t> before = tile.rgb;
+    const auto before = tile.rgb;
     apply_gain(tile, {1.0, 1.0, 1.0});
     EXPECT_EQ(tile.rgb, before);
 }
@@ -729,7 +729,7 @@ TEST(OrthoAffine, apply_is_the_identity_for_an_identity_model) {
     tile.valid = {1, 1, 1, 1, 1, 1};
     tile.rgb = {0, 40, 255, 10, 20, 30, 200, 100, 50,
                 1, 2, 3,   4,  5,  6,  7,   8,   9};
-    const std::vector<std::uint8_t> before = tile.rgb;
+    const auto before = tile.rgb;
     apply_colour(tile, CameraColour{});
     EXPECT_EQ(tile.rgb, before);
 }

@@ -12,10 +12,13 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <iterator>
+#include <new>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -31,12 +34,17 @@
 #include <unistd.h>
 #endif
 
+#if defined(__APPLE__)
+#include <malloc/malloc.h>
+#endif
+
 #include <gtest/gtest.h>
 
 #include "base/platform/console.hpp"
 #include "base/platform/dynamic_library.hpp"
 #include "base/platform/env.hpp"
 #include "base/platform/memory.hpp"
+#include "base/platform/page_allocator.hpp"
 #include "base/platform/paths.hpp"
 #include "base/platform/process.hpp"
 #include "base/platform/temp.hpp"
@@ -748,6 +756,53 @@ TEST(Platform, CurrentResidentSetIsBelowThePeak) {
     ASSERT_GT(peak, 0U) << "the platform cannot report the peak resident set size";
     EXPECT_LE(current, peak + kAccountingSlack)
         << "current " << current << " > peak " << peak << " + slack";
+}
+
+TEST(Platform, PageBackedBuffersLeaveTheResidentSetWhenFreed) {
+    // libmalloc keeps the freed pages of mid-sized blocks mapped on macOS, which
+    // is what made the resident count of a long block loop drift. A page-backed
+    // vector of that size hands its pages back when it is destroyed. Where the
+    // allocator only forwards to operator new (other platforms, sanitizer
+    // builds) the test has nothing to check.
+    if (!plat::page_backed_active()) {
+        GTEST_SKIP() << "large requests are not page backed in this build";
+    }
+    constexpr std::uint64_t kMiB = 1024ULL * 1024ULL;
+    const std::uint64_t before = plat::current_resident_set_bytes();
+    std::uint64_t held = 0;
+    for (int round = 0; round < 3; ++round) {
+        std::vector<plat::PageVector<std::uint8_t>> buffers;
+        for (int i = 0; i < 48; ++i) {
+            buffers.emplace_back(static_cast<std::size_t>(2 * kMiB), std::uint8_t{1});
+        }
+        held = plat::current_resident_set_bytes();
+        EXPECT_GE(plat::page_backed_bytes(), 48U * 2U * kMiB);
+    }
+    const std::uint64_t after = plat::current_resident_set_bytes();
+    EXPECT_GE(held, before + 80 * kMiB) << "96 MiB of touched buffers must be counted";
+    EXPECT_LE(after, before + 32 * kMiB) << "freed buffers must leave the resident set";
+    EXPECT_EQ(plat::page_backed_bytes(), 0U);
+}
+
+TEST(Platform, PageBackedVectorsBehaveLikeVectors) {
+    // Growth through the threshold, moves, copies and small sizes all keep their
+    // contents, whether or not the build maps large buffers.
+    plat::PageVector<std::uint32_t> grown;
+    for (std::uint32_t i = 0; i < 300000; ++i) {
+        grown.push_back(i * 7U);
+    }
+    for (std::uint32_t i = 0; i < 300000; ++i) {
+        ASSERT_EQ(grown[i], i * 7U);
+    }
+    plat::PageVector<std::uint32_t> moved = std::move(grown);
+    plat::PageVector<std::uint32_t> copy = moved;
+    EXPECT_EQ(copy.size(), 300000U);
+    EXPECT_EQ(copy.back(), 299999U * 7U);
+    plat::PageVector<std::uint8_t> small(100, std::uint8_t{9});
+    EXPECT_EQ(small[99], 9);
+    copy.assign(10, 4U);
+    copy.shrink_to_fit();
+    EXPECT_EQ(copy.size(), 10U);
 }
 
 TEST(Platform, MemoryBudgetWithoutOverrideStaysWithinTheDocumentedBounds) {

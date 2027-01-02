@@ -39,6 +39,8 @@
 #include <optional>
 #include <vector>
 
+#include "base/platform/page_allocator.hpp"
+
 #include <Eigen/Core>
 
 #include "image/image.hpp"
@@ -159,9 +161,12 @@ struct OrthoTile {
     int y0 = 0;                             ///< topmost output-grid row held
     int width = 0;                          ///< 0 when the camera covers nothing
     int height = 0;
-    std::vector<std::uint8_t> rgb;          ///< 3 * width * height, row-major
-    std::vector<std::uint8_t> valid;        ///< width * height, 1 when visible
-    std::vector<float> score;               ///< width * height, (0, 1]; 0 invalid
+    // Page-backed: a block's tiles are allocated and freed once per block, and
+    // their size is in the range where the macOS allocator keeps freed pages
+    // mapped (see base/platform/page_allocator.hpp).
+    platform::PageVector<std::uint8_t> rgb;    ///< 3 * width * height, row-major
+    platform::PageVector<std::uint8_t> valid;  ///< width * height, 1 when visible
+    platform::PageVector<float> score;         ///< width * height, (0, 1]; 0 invalid
     /// Optional per-band samples, one plane per band, each width*height in the
     /// tile's own cell order. Empty unless the camera carried a multiband
     /// source. A cell is valid here exactly where `valid` is 1.
