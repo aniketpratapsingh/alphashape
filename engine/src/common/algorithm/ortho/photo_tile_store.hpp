@@ -37,6 +37,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "base/platform/page_allocator.hpp"
 #include "image/image.hpp"
 
 namespace alphashape::ortho {
@@ -146,7 +147,7 @@ private:
     /// `file` is this slot's open scratch file, positioned by the loader.
     /// With `keep` false a tile that is not already cached is read into a
     /// scratch buffer and not inserted (the reference is valid until the next call).
-    const std::vector<std::uint8_t>& tile_for(const Slot& slot, std::size_t slot_index, int tx,
+    const platform::PageVector<std::uint8_t>& tile_for(const Slot& slot, std::size_t slot_index, int tx,
                                               int ty, std::ifstream& file, bool keep = true);
 
     /// crop() with the choice of keeping the tiles it reads in the LRU.
@@ -161,9 +162,9 @@ private:
     // Tile LRU: front is most-recently-used.
     struct TileEntry {
         TileKey key;
-        std::vector<std::uint8_t> data;
+        platform::PageVector<std::uint8_t> data;
     };
-    std::vector<std::uint8_t> scratch_tile_;  ///< the tile of a non-keeping read
+    platform::PageVector<std::uint8_t> scratch_tile_;  ///< the tile of a non-keeping read
     std::list<TileEntry> lru_;
     std::unordered_map<TileKey, std::list<TileEntry>::iterator, TileKeyHash> index_;
     std::uint64_t lru_bytes_ = 0;

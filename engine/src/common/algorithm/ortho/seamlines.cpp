@@ -50,12 +50,12 @@ struct Field {
     /// Optional per-tile deviant mask (see SeamOptions::avoid); nullptr entry
     /// means that tile has no mask. Read through index(t, col, row).
     std::vector<const std::uint8_t*> avoid;
-    std::vector<double> best;
-    std::vector<std::uint8_t> any_valid;
+    platform::PageVector<double> best;
+    platform::PageVector<std::uint8_t> any_valid;
     /// Number of tiles valid at each cell: a lone valid camera is never
     /// penalised for being deviant, because dropping it would make a hole.
-    std::vector<std::int32_t> valid_count;
-    std::vector<std::size_t> parity[2];
+    platform::PageVector<std::int32_t> valid_count;
+    platform::PageVector<std::size_t> parity[2];
 
     std::size_t cells() const {
         return static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
@@ -413,7 +413,7 @@ bool expand_alpha(const Field& field, std::vector<std::int32_t>& labels, int alp
 
     // Graph node per cell that is neither already `alpha` nor fixed by region;
     // source side = switch.
-    std::vector<int> node(cells, -1);
+    platform::PageVector<int> node(cells, -1);
     int count = 0;
     for (int row = 0; row < height; ++row) {
         for (int col = 0; col < width; ++col) {
@@ -577,7 +577,7 @@ void icm_sweep(const Field& field, std::vector<std::int32_t>& labels,
     const int width = field.width;
     const int height = field.height;
     for (int phase = 0; phase < 2; ++phase) {
-        const std::vector<std::size_t>& list = field.parity[phase];
+        const platform::PageVector<std::size_t>& list = field.parity[phase];
         const std::ptrdiff_t count = static_cast<std::ptrdiff_t>(list.size());
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static)
@@ -649,10 +649,10 @@ void icm_sweep(const Field& field, std::vector<std::int32_t>& labels,
 /// crop box (scaled down), so a large flight does not pay C x "all coarse
 /// cells" at every pyramid level.
 struct Coarse {
-    std::vector<std::vector<std::uint8_t>> rgb;
-    std::vector<std::vector<float>> score;
-    std::vector<std::vector<std::uint8_t>> valid;
-    std::vector<std::vector<std::uint8_t>> avoid;
+    std::vector<platform::PageVector<std::uint8_t>> rgb;
+    std::vector<platform::PageVector<float>> score;
+    std::vector<platform::PageVector<std::uint8_t>> valid;
+    std::vector<platform::PageVector<std::uint8_t>> avoid;
     Field field;
 };
 

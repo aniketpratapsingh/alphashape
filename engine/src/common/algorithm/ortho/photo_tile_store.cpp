@@ -160,9 +160,8 @@ bool PhotoTileStore::spill(std::size_t slot, const Image& image) {
     return true;
 }
 
-const std::vector<std::uint8_t>& PhotoTileStore::tile_for(const Slot& slot, std::size_t slot_index,
-                                                          int tx, int ty, std::ifstream& file,
-                                                          bool keep) {
+const platform::PageVector<std::uint8_t>& PhotoTileStore::tile_for(
+    const Slot& slot, std::size_t slot_index, int tx, int ty, std::ifstream& file, bool keep) {
     const TileKey key{static_cast<std::uint32_t>(slot_index), static_cast<std::uint32_t>(tx),
                       static_cast<std::uint32_t>(ty)};
     const auto found = index_.find(key);
@@ -183,7 +182,7 @@ const std::vector<std::uint8_t>& PhotoTileStore::tile_for(const Slot& slot, std:
     if (!file) {
         throw Error("PhotoTileStore: seek failed for " + slot.path);
     }
-    std::vector<std::uint8_t> data(tile_bytes);
+    platform::PageVector<std::uint8_t> data(tile_bytes);
     file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(tile_bytes));
     if (static_cast<std::size_t>(file.gcount()) != tile_bytes) {
         throw Error("PhotoTileStore: short read for " + slot.path);
@@ -244,7 +243,7 @@ PhotoTileStore::Crop PhotoTileStore::crop_impl(std::size_t slot, int x0, int y0,
     const int ch = entry.channels;
     for (int ty = ty0; ty <= ty1; ++ty) {
         for (int tx = tx0; tx <= tx1; ++tx) {
-            const std::vector<std::uint8_t>& tile = tile_for(entry, slot, tx, ty, file, keep);
+            const platform::PageVector<std::uint8_t>& tile = tile_for(entry, slot, tx, ty, file, keep);
             // The overlap of this tile with the requested rectangle.
             const int tile_x0 = tx * kTileSize;
             const int tile_y0 = ty * kTileSize;

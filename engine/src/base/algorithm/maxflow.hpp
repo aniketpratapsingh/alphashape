@@ -15,6 +15,8 @@
 
 #include <vector>
 
+#include "base/platform/page_allocator.hpp"
+
 namespace alphashape {
 
 /// Capacities at or below this are treated as zero (edges are not stored,
@@ -48,15 +50,15 @@ private:
     void relabel(int u);
     void global_relabel();
 
-    std::vector<int> head_;
-    std::vector<int> to_;
-    std::vector<int> next_;
-    std::vector<double> cap_;
-    std::vector<int> height_;
-    std::vector<int> current_;
-    std::vector<double> excess_;
-    std::vector<char> seen_;
-    std::vector<int> queue_;
+    platform::PageVector<int> head_;
+    platform::PageVector<int> to_;
+    platform::PageVector<int> next_;
+    platform::PageVector<double> cap_;
+    platform::PageVector<int> height_;
+    platform::PageVector<int> current_;
+    platform::PageVector<double> excess_;
+    platform::PageVector<char> seen_;
+    platform::PageVector<int> queue_;
     int nodes_ = 0;
     int source_ = -1;
     int sink_ = -1;
