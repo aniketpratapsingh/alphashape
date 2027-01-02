@@ -178,7 +178,7 @@ void SampleDialog::start() {
     const Fetcher fetcher = fetcher_;
     const std::filesystem::path path = platform::path_from_utf8(target.toStdString());
 
-    std::thread([=]() {
+    auto work = [=]() {
         sample::FetchOptions options;
         options.cancelled = [cancel]() { return cancel->load(); };
         int last_percent = -1;
@@ -209,7 +209,9 @@ void SampleDialog::start() {
             error = QString::fromUtf8(e.what());
         }
         Q_EMIT relay->finished(generation, ok, photos, root, cancelled, error);
-    }).detach();
+    };
+    std::thread worker(work);
+    worker.detach();
 }
 
 void SampleDialog::on_progress(qint64 received, qint64 total) {
