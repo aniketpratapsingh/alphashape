@@ -52,6 +52,13 @@ faq:
       command-line tool and in the Python module (<code>pip install alphashape-photogrammetry</code>).
       A project started in one can be continued in another. See
       <a href="getting-started/first-project-cli/">the command-line guide</a>.
+  - q: Is this the same as other apps called Alphashape?
+    a: >-
+      No. Other software also uses the name Alphashape, including a desktop photogrammetry app
+      built on OpenDroneMap. This project is not affiliated with it. The official source code and
+      downloads are only at
+      <a href="https://github.com/aniketpratapsingh/alphashape">github.com/aniketpratapsingh/alphashape</a>,
+      and the Python package is <code>alphashape-photogrammetry</code>.
 ---
 
 <!-- The landing page is rendered by overrides/home.html from this front matter. -->
