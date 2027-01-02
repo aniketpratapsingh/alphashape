@@ -18,6 +18,13 @@
 Linux also has a [.deb package](https://github.com/aniketpratapsingh/alphashape/releases/latest/download/alphashape-linux-amd64.deb) for Ubuntu 24.04.
 All downloads, checksums and release notes: [latest release](https://github.com/aniketpratapsingh/alphashape/releases/latest).
 
+![Orthomosaic, dense point cloud and elevation model built by alphashape from 18 drone photos](docs/assets/readme-banner.png)
+
+<sub>Real output from the released command-line tool on the 18 photos of the OpenDroneMap
+[brighton beach](https://github.com/OpenDroneMap/drone_dataset_brighton_beach) sample
+(&copy; 2017 Piero Toffanin / OpenDroneMap, BSD 2-Clause licence), rendered at a reduced
+resolution. More on the [website](https://aniketpratapsingh.github.io/alphashape/#showcase).</sub>
+
 alphashape turns overlapping photographs into camera poses, dense point clouds, textured
 meshes, digital elevation models (DEMs) and orthomosaics. It has a desktop application, a
 command-line tool and a Python module, all driving the same processing tasks, and it uses
