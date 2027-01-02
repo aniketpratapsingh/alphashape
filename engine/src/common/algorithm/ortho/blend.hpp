@@ -45,6 +45,12 @@ std::vector<std::int32_t> fill_invalid_sources(const std::vector<std::uint8_t>& 
                                                int w, int h, int max_passes,
                                                std::vector<std::int32_t>* order = nullptr);
 
+/// fill_invalid_sources with page-backed result and order buffers, for the blend,
+/// which resolves one per tile and frees it again (see page_allocator.hpp).
+platform::PageVector<std::int32_t> fill_invalid_sources_paged(
+    const std::vector<std::uint8_t>& valid, int w, int h, int max_passes,
+    platform::PageVector<std::int32_t>* order);
+
 }  // namespace detail
 
 /// Metashape's public Blending names: MosaicBlending / AverageBlending /

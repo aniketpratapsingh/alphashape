@@ -1628,6 +1628,7 @@ static void run_memory_case(std::int64_t block_size, bool assert_model, double r
     std::vector<std::string> plan_lines;
     std::size_t block_lines = 0;
     const std::uint64_t baseline = platform::current_resident_set_bytes();
+    const std::uint64_t baseline_footprint = platform::current_footprint_bytes();
     const auto start = std::chrono::steady_clock::now();
     {
         ScopedLogSink sink(
@@ -1688,6 +1689,11 @@ static void run_memory_case(std::int64_t block_size, bool assert_model, double r
               << asset.data->raster.grid.height << " cells, " << scene.chunk->cameras().size()
               << " cameras, " << seconds << " s, baseline RSS " << to_mb(baseline)
               << " MB, peak RSS " << to_mb(peak) << " MB, growth " << growth_mb << " MB\n";
+    // The OS's own charge for the process, next to the resident count above.
+    std::cout << "[ortho-tiled] MemoryBounded footprint: baseline " << to_mb(baseline_footprint)
+              << " MB, at the end " << to_mb(platform::current_footprint_bytes())
+              << " MB; resident at the end " << to_mb(platform::current_resident_set_bytes())
+              << " MB\n";
     for (const auto& [stage, stage_peak] : phase_peak) {
         std::cout << "[ortho-tiled] MemoryBounded phase " << stage << ": peak "
                   << to_mb(stage_peak) << " MB (growth " << to_mb(stage_peak) - to_mb(baseline)

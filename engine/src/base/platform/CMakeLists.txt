@@ -7,6 +7,7 @@ add_library(alphashape_platform STATIC
     temp.cpp
     env.cpp
     memory.cpp
+    page_allocator.cpp
     console.cpp
     process.cpp
     paths.cpp
