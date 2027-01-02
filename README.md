@@ -66,6 +66,13 @@ Task and parameter names follow the naming of Agisoft Metashape's public Python 
 that existing processing scripts are easy to port. alphashape is an independent project.
 It is not affiliated with, endorsed by or derived from Agisoft or Metashape.
 
+Other software also uses the name Alphashape, including a desktop photogrammetry app built on
+OpenDroneMap. This project is not affiliated with it. The official source, releases and
+documentation are only at
+[github.com/aniketpratapsingh/alphashape](https://github.com/aniketpratapsingh/alphashape) and
+[aniketpratapsingh.github.io/alphashape](https://aniketpratapsingh.github.io/alphashape/), and
+the Python package is `alphashape-photogrammetry` on PyPI.
+
 ## Install
 
 Use the download buttons at the top, or pick the package for your platform from the
